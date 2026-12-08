@@ -82,14 +82,14 @@ static inline uint64_t mix(uint64_t h, uint64_t x) {
   return h ^ (h >> 33);
 }
 
-static uint32_t plen_of(uint32_t kind, uint32_t n) {
-  switch (kind) {
+static uint32_t plen_of(uint32_t w0, uint32_t n) {
+  switch (w0 & 0xffu) {
   case K_MV: return 1;
   case K_BOOL: return 1;
   case K_INT: return 2;
   case K_STR: return 1;
   case K_SET: return n;
-  case K_FCN: return 2 * n;
+  case K_FCN: return (w0 & F_REC) ? n + 1 : 2 * n;
   default: return n;
   }
 }
@@ -149,7 +149,7 @@ static V idalloc(uint32_t kind) {
 
 static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   uint32_t kind = w0 & 0xffu;
-  uint32_t pl = plen_of(kind, n);
+  uint32_t pl = plen_of(w0, n);
   uint64_t h = mix(mix(0x1234567ull, w0), n);
   for (uint32_t i = 0; i < pl; i++) h = mix(h, pay[i]);
   stripe_t *s = &stripes[(h >> 44) & (NSTRIPE - 1)];
@@ -178,7 +178,7 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
 
 static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   if (!tl_transient) return intern(w0, n, pay);
-  uint32_t kind = w0 & 0xffu, pl = plen_of(kind, n);
+  uint32_t kind = w0 & 0xffu, pl = plen_of(w0, n);
   uint64_t words = (4 + pl + 3) & ~3ull;
   if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
   uint32_t *e = tl_ta + tl_ta_top;
@@ -217,7 +217,7 @@ static V evac(V v, uint64_t m) {
   if (off < m) return v;
   uint32_t *e = tl_ta + off;
   if (e[3] == FWD) return e[2];
-  uint32_t kind = e[0] & 0xffu, n = e[1], pl = plen_of(kind, n);
+  uint32_t kind = e[0] & 0xffu, n = e[1], pl = plen_of(e[0], n);
   uint64_t words = (4 + pl + 3) & ~3ull, no = ev_top;
   ev_top += words;
   uint32_t *d = tl_ev + no;
@@ -254,7 +254,7 @@ V tl_keep_slow(uint64_t m, V r) {
 V tl_persist(V v) {
   if (!(v & VT) || v == VNONE) return v;
   uint32_t *e = vp(v);
-  uint32_t kind = e[0] & 0xffu, n = e[1], pl = plen_of(kind, n);
+  uint32_t n = e[1], pl = plen_of(e[0], n);
   size_t m = tmp_mark();
   V *p = tmp_alloc(pl + 1);
   for (uint32_t i = 0; i < pl; i++) p[i] = tl_persist(e[4 + i]);
@@ -285,7 +285,7 @@ void tl_mem_stats(tl_mem *m) {
       if (!o && id != VFALSE) continue;
       uint32_t *e = tl_heap + o;
       m->vals[k]++;
-      m->payload += (uint64_t)plen_of(e[0] & 0xffu, e[1]) * 4;
+      m->payload += (uint64_t)plen_of(e[0], e[1]) * 4;
       m->headers += 16;
     }
   }
@@ -372,6 +372,8 @@ V v_mv(uint32_t rank, const char *name) {
 }
 
 static int64_t ival(V v) { uint32_t *d = VD(v); return (int64_t)(((uint64_t)d[1] << 32) | d[0]); }
+static inline uint32_t *fkeys(V f) { uint32_t *e = vp(f); return (e[0] & F_REC) ? vp(e[4]) + 4 : e + 4; }
+static inline uint32_t *fvals(V f) { uint32_t *e = vp(f); return (e[0] & F_REC) ? e + 5 : e + 4 + e[1]; }
 
 int vcmp(V a, V b) {
   if (a == b) return 0;
@@ -397,9 +399,15 @@ int vcmp(V a, V b) {
   case K_FCN: {
     uint32_t na = VN(a), nb = VN(b);
     if (na != nb) return na < nb ? -1 : 1;
+    uint32_t *ea = vp(a), *eb = vp(b);
+    if ((ea[0] & eb[0] & F_REC) && ea[4] == eb[4]) {
+      for (uint32_t i = 0; i < na; i++) { int c = vcmp(ea[5 + i], eb[5 + i]); if (c) return c; }
+      return 0;
+    }
+    uint32_t *ka = fkeys(a), *kb = fkeys(b), *xa = fvals(a), *xb = fvals(b);
     for (uint32_t i = 0; i < na; i++) {
-      int c = vcmp(VD(a)[i], VD(b)[i]); if (c) return c;
-      c = vcmp(VD(a)[na + i], VD(b)[nb + i]); if (c) return c;
+      int c = vcmp(ka[i], kb[i]); if (c) return c;
+      c = vcmp(xa[i], xb[i]); if (c) return c;
     }
     return 0;
   }
@@ -437,7 +445,20 @@ V mk_set(V *e, size_t n) {
 static __thread V *qs_keys;
 static int cmp_idx(const void *x, const void *y) { return vcmp(qs_keys[*(const uint32_t *)x], qs_keys[*(const uint32_t *)y]); }
 
+static V mk_rec(V shape, const V *v, size_t n) {
+  size_t m = tmp_mark();
+  V *p = tmp_alloc(n + 1);
+  p[0] = shape;
+  memcpy(p + 1, v, n * sizeof(V));
+  V r = mkv(K_FCN | F_REC, (uint32_t)n, p);
+  tmp_release(m);
+  return r;
+}
+
 static V mk_fcn_sorted(V *k, V *v, size_t n) {
+  int rec = n > 0;
+  for (size_t i = 0; i < n && rec; i++) rec = VK(k[i]) == K_STR;
+  if (rec) return mk_rec(intern(K_SET, (uint32_t)n, k), v, n);
   size_t m = tmp_mark();
   V *p = tmp_alloc(2 * n);
   int seq = 1;
@@ -645,7 +666,7 @@ V v_norm(V v) { return VK(v) == K_LAZY ? set_force(v) : v; }
 
 static int fcn_find(V f, V x, uint32_t *pos) {
   uint32_t n = VN(f);
-  uint32_t *d = VD(f);
+  uint32_t *d = fkeys(f);
   if (VSEQ(f) && VK(x) == K_INT) {
     int64_t i = ival(x);
     if (i >= 1 && i <= (int64_t)n) { *pos = (uint32_t)(i - 1); return 1; }
@@ -685,15 +706,17 @@ int set_mem(V s, V x) {
   case L_FCNS: {
     if (VK(x) != K_FCN) return 0;
     if (!veq(fcn_domain(x), a[0])) return 0;
-    for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[1], VD(x)[VN(x) + i])) return 0;
+    uint32_t *xv = fvals(x);
+    for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[1], xv[i])) return 0;
     return 1;
   }
   case L_RCDS: {
     uint32_t nf = n / 2;
     if (VK(x) != K_FCN || VN(x) != nf) return 0;
+    uint32_t *xk = fkeys(x), *xv = fvals(x);
     for (uint32_t i = 0; i < nf; i++) {
-      if (!veq(VD(x)[i], a[i])) return 0;
-      if (!set_mem(a[nf + i], VD(x)[nf + i])) return 0;
+      if (!veq(xk[i], a[i])) return 0;
+      if (!set_mem(a[nf + i], xv[i])) return 0;
     }
     return 1;
   }
@@ -801,23 +824,25 @@ V fcn_apply(V f, V x) {
     printf("function: "); tl_print(stdout, f); printf("\nargument: "); tl_print(stdout, x); printf("\n");
     tl_fail(75, "Attempted to apply function to an argument not in its domain");
   }
-  return VD(f)[VN(f) + pos];
+  return fvals(f)[pos];
 }
 
 V rec_get(V r, V field) { return fcn_apply(r, field); }
 
-V rec_get_slow(V r, V field, uint32_t *ic) {
+V rec_get_slow(V r, V field, uint64_t *ic) {
   need_fcn(r);
   uint32_t pos;
   if (VK(field) == K_STR && fcn_find(r, field, &pos)) {
-    __atomic_store_n(ic, pos, __ATOMIC_RELAXED);
-    return VD(r)[VN(r) + pos];
+    uint32_t *e = vp(r);
+    if (e[0] & F_REC) __atomic_store_n(ic, ((uint64_t)e[4] << 32) | pos, __ATOMIC_RELAXED);
+    return fvals(r)[pos];
   }
   return fcn_apply(r, field);
 }
 
 V fcn_domain(V f) {
   need_fcn(f);
+  if (vp(f)[0] & F_REC) return VD(f)[0];
   return mk_set_sorted(VD(f), VN(f));
 }
 
@@ -826,7 +851,7 @@ V fcn_select(V f, V *path, int plen) {
     if (VK(f) != K_FCN) return VNONE;
     uint32_t pos;
     if (!fcn_find(f, path[i], &pos)) return VNONE;
-    f = VD(f)[VN(f) + pos];
+    f = fvals(f)[pos];
   }
   return f;
 }
@@ -836,8 +861,8 @@ V fcn_update_own(V f, V *path, int plen, V nv) {
   need_fcn(f);
   uint32_t pos;
   if (!fcn_find(f, path[0], &pos)) return f;
-  uint32_t n = VN(f);
-  VD(f)[n + pos] = fcn_update(VD(f)[n + pos], path + 1, plen - 1, nv);
+  V *fv = fvals(f);
+  fv[pos] = fcn_update(fv[pos], path + 1, plen - 1, nv);
   return f;
 }
 
@@ -846,14 +871,15 @@ V fcn_update(V f, V *path, int plen, V nv) {
   need_fcn(f);
   uint32_t pos;
   if (!fcn_find(f, path[0], &pos)) return f;
-  uint32_t n = VN(f);
-  V sub = fcn_update(VD(f)[n + pos], path + 1, plen - 1, nv);
-  if (sub == VD(f)[n + pos]) return f;
+  uint32_t n = VN(f), w0 = vp(f)[0], pl = plen_of(w0, n);
+  V *fv = fvals(f);
+  V sub = fcn_update(fv[pos], path + 1, plen - 1, nv);
+  if (sub == fv[pos]) return f;
   size_t m = tmp_mark();
-  V *p = tmp_alloc(2 * n);
-  memcpy(p, VD(f), (size_t)2 * n * 4);
-  p[n + pos] = sub;
-  V r = mkv(vp(f)[0] & 0xffffu, n, p);
+  V *p = tmp_alloc(pl);
+  memcpy(p, VD(f), (size_t)pl * 4);
+  p[(fv - VD(f)) + pos] = sub;
+  V r = mkv(w0 & 0xffffu, n, p);
   tmp_release(m);
   return r;
 }
@@ -926,11 +952,6 @@ void tl_assert(V cond, V msg) {
   }
 }
 
-static int all_str_keys(V f) {
-  for (uint32_t i = 0; i < VN(f); i++) if (VK(VD(f)[i]) != K_STR) return 0;
-  return VN(f) > 0;
-}
-
 void tl_print(FILE *f, V v) {
   if (v == VNONE) { fputs("null", f); return; }
   switch (VK(v)) {
@@ -943,25 +964,25 @@ void tl_print(FILE *f, V v) {
     fputc('}', f);
     return;
   case K_FCN: {
-    uint32_t n = VN(v);
+    uint32_t n = VN(v), *k = fkeys(v), *x = fvals(v);
     if (VSEQ(v) || n == 0) {
       fputs("<<", f);
-      for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); tl_print(f, VD(v)[n + i]); }
+      for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); tl_print(f, x[i]); }
       fputs(">>", f);
-    } else if (all_str_keys(v)) {
+    } else if (vp(v)[0] & F_REC) {
       fputc('[', f);
       for (uint32_t i = 0; i < n; i++) {
         if (i) fputs(", ", f);
-        uint32_t r = VD(VD(v)[i])[0];
+        uint32_t r = VD(k[i])[0];
         fprintf(f, "%s |-> ", r < nstrnames && strnames[r] ? strnames[r] : "?");
-        tl_print(f, VD(v)[n + i]);
+        tl_print(f, x[i]);
       }
       fputc(']', f);
     } else {
       fputc('(', f);
       for (uint32_t i = 0; i < n; i++) {
         if (i) fputs(" @@ ", f);
-        tl_print(f, VD(v)[i]); fputs(" :> ", f); tl_print(f, VD(v)[n + i]);
+        tl_print(f, k[i]); fputs(" :> ", f); tl_print(f, x[i]);
       }
       fputc(')', f);
     }
@@ -982,11 +1003,12 @@ V tl_merge(V f, V g) {
   size_t m = tmp_mark();
   V *k = tmp_alloc(nf + ng), *v = tmp_alloc(nf + ng);
   size_t w = 0;
-  for (uint32_t i = 0; i < nf; i++) { k[w] = VD(f)[i]; v[w++] = VD(f)[nf + i]; }
+  uint32_t *fk = fkeys(f), *fv = fvals(f), *gk = fkeys(g), *gv = fvals(g);
+  for (uint32_t i = 0; i < nf; i++) { k[w] = fk[i]; v[w++] = fv[i]; }
   for (uint32_t i = 0; i < ng; i++) {
     uint32_t pos;
-    if (fcn_find(f, VD(g)[i], &pos)) continue;
-    k[w] = VD(g)[i]; v[w++] = VD(g)[ng + i];
+    if (fcn_find(f, gk[i], &pos)) continue;
+    k[w] = gk[i]; v[w++] = gv[i];
   }
   V r = mk_fcn(k, v, w);
   tmp_release(m);
@@ -1078,15 +1100,15 @@ static V perm_compute(int p, V v) {
     return r;
   }
   case K_FCN: {
-    uint32_t n = VN(v);
+    uint32_t n = VN(v), *vk = fkeys(v), *vv = fvals(v);
     size_t m = tmp_mark();
     V *k = tmp_alloc(n + 1), *w = tmp_alloc(n + 1);
     int same = 1;
     for (uint32_t i = 0; i < n; i++) {
-      k[i] = perm_apply(p, VD(v)[i]); w[i] = perm_apply(p, VD(v)[n + i]);
-      if (k[i] != VD(v)[i] || w[i] != VD(v)[n + i]) same = 0;
+      k[i] = perm_apply(p, vk[i]); w[i] = perm_apply(p, vv[i]);
+      if (k[i] != vk[i] || w[i] != vv[i]) same = 0;
     }
-    V r = same ? v : mk_fcn(k, w, n);
+    V r = same ? v : (vp(v)[0] & F_REC) ? mk_rec(VD(v)[0], w, n) : mk_fcn(k, w, n);
     tmp_release(m);
     return r;
   }
@@ -1129,13 +1151,13 @@ void tl_sym_init(V perms) {
   plk = calloc((size_t)nperms, sizeof(atomic_int));
   pcnt = calloc((size_t)nperms, sizeof(uint64_t));
   perm_to = malloc((uint64_t)nperms * perm_n * sizeof(V));
-  for (uint32_t i = 0; i < perm_n; i++) perm_from[i] = VD(first)[i];
+  for (uint32_t i = 0; i < perm_n; i++) perm_from[i] = fkeys(first)[i];
   for (int p = 0; p < nperms; p++) {
     V f = VD(perms)[p];
     if (VK(f) != K_FCN || VN(f) != perm_n) tl_fail(75, "SYMMETRY set is not a set of permutations of one set");
     for (uint32_t i = 0; i < perm_n; i++) {
-      if (VD(f)[i] != perm_from[i]) tl_fail(75, "SYMMETRY permutations differ in domain");
-      perm_to[(uint64_t)p * perm_n + i] = VD(f)[perm_n + i];
+      if (fkeys(f)[i] != perm_from[i]) tl_fail(75, "SYMMETRY permutations differ in domain");
+      perm_to[(uint64_t)p * perm_n + i] = fvals(f)[i];
     }
   }
 }

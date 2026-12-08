@@ -12,6 +12,7 @@ typedef uint32_t V;
 enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY, K_MV };
 enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING };
 #define F_SEQ 0x100u
+#define F_REC 0x200u
 
 extern uint32_t *tl_heap;
 extern uint64_t *tl_off;
@@ -90,12 +91,12 @@ V fcn_select(V f, V *path, int plen);
 V fcn_update(V f, V *path, int plen, V nv);
 V fcn_update_own(V f, V *path, int plen, V nv);
 V rec_get(V r, V field);
-V rec_get_slow(V r, V field, uint32_t *ic);
-static inline V rec_get_c(V r, V field, uint32_t *ic) {
-  uint32_t p = __atomic_load_n(ic, __ATOMIC_RELAXED);
+V rec_get_slow(V r, V field, uint64_t *ic);
+static inline V rec_get_c(V r, V field, uint64_t *ic) {
+  uint64_t c = __atomic_load_n(ic, __ATOMIC_RELAXED);
   if (VK(r) == K_FCN) {
     uint32_t *e = vp(r);
-    if (p < e[1] && e[4 + p] == field) return e[4 + e[1] + p];
+    if ((e[0] & F_REC) && e[4] == (uint32_t)(c >> 32)) return e[5 + (uint32_t)c];
   }
   return rec_get_slow(r, field, ic);
 }

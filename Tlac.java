@@ -756,7 +756,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case OPCODE_rs: {
       String ic = "_ic" + (icCount++);
-      protos.append("static uint32_t ").append(ic).append(";\n");
+      protos.append("static uint64_t ").append(ic).append(";\n");
       return "rec_get_c(" + ev(g[0], x) + ", " + ev(g[1], x) + ", &" + ic + ")";
     }
     case OPCODE_fa: {
