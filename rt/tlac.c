@@ -10,8 +10,8 @@
 
 uint32_t *tl_heap;
 uint64_t *tl_off;
-static _Atomic uint64_t heap_top, nvals;
-static __thread uint64_t h_cur, h_end, id_cur, id_end;
+static _Atomic uint64_t heap_top, nvals[8];
+static __thread uint64_t h_cur, h_end, id_cur[8], id_end[8];
 #define HCHUNK (1u << 18)
 #define IDCHUNK 4096u
 #define NSTRIPE 4096u
@@ -131,13 +131,13 @@ static uint64_t halloc(uint64_t words) {
   return r;
 }
 
-static V idalloc(void) {
-  if (id_cur == id_end) {
-    id_cur = atomic_fetch_add_explicit(&nvals, IDCHUNK, memory_order_relaxed);
-    id_end = id_cur + IDCHUNK;
-    if (id_end >= VNONE) tl_fail(75, "value table full");
+static V idalloc(uint32_t kind) {
+  if (id_cur[kind] == id_end[kind]) {
+    id_cur[kind] = atomic_fetch_add_explicit(&nvals[kind], IDCHUNK, memory_order_relaxed);
+    id_end[kind] = id_cur[kind] + IDCHUNK;
+    if (id_end[kind] > VIDX) tl_fail(75, "value table full");
   }
-  return (V)id_cur++;
+  return (V)(kind << VKSHIFT) | (V)id_cur[kind]++;
 }
 
 static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
@@ -157,7 +157,7 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   if (!tb || (s->cnt + 1) * 2 > tb->cap) { stripe_grow(s); tb = atomic_load_explicit(&s->tab, memory_order_relaxed); }
   int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
   if (r >= 0) { spin_unlock(&s->lk); return (V)r; }
-  V id = idalloc();
+  V id = idalloc(kind);
   uint64_t off = halloc(4 + pl);
   uint32_t *e = tl_heap + off;
   e[0] = w0; e[1] = n; e[2] = (uint32_t)h; e[3] = (uint32_t)(h >> 32);
@@ -169,7 +169,11 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   return id;
 }
 
-uint64_t tl_heap_bytes(void) { return atomic_load(&heap_top) * 4 + atomic_load(&nvals) * 8; }
+uint64_t tl_heap_bytes(void) {
+  uint64_t n = 0;
+  for (int k = 0; k < 8; k++) n += atomic_load(&nvals[k]);
+  return atomic_load(&heap_top) * 4 + n * 8;
+}
 
 void tl_thread_init(void) {
   if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
@@ -182,7 +186,7 @@ V *tmp_alloc(size_t n) { V *p = tmp_base + tmp_top; tmp_top += n; return p; }
 
 void tl_rt_init(void) {
   tl_heap = reserve((size_t)1 << 37);
-  tl_off = reserve((size_t)1 << 35);
+  tl_off = reserve((size_t)1 << 34);
   tl_thread_init();
   uint32_t f = 0, t = 1;
   intern(K_BOOL, 0, &f);

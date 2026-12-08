@@ -17,7 +17,9 @@ extern uint32_t *tl_heap;
 extern uint64_t *tl_off;
 
 static inline uint32_t *vp(V v) { return tl_heap + tl_off[v]; }
-static inline uint32_t VK(V v) { return vp(v)[0] & 0xffu; }
+#define VKSHIFT 28
+#define VIDX 0x0FFFFFFFu
+static inline uint32_t VK(V v) { return (v >> VKSHIFT) & 7u; }
 static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }
 static inline uint32_t VN(V v) { return vp(v)[1]; }
 static inline uint32_t *VD(V v) { return vp(v) + 4; }
