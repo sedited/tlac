@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
+#include <signal.h>
 
 static int NV, NT;
 static V *states;
@@ -15,6 +16,7 @@ static _Atomic uint64_t nstates;
 static uint64_t lvl_lo, lvl_hi;
 static _Atomic uint64_t next_ix;
 static int done;
+static volatile sig_atomic_t term;
 static pthread_barrier_t bar;
 static struct timespec t0;
 static double last_progress;
@@ -137,12 +139,31 @@ static void print_trace(int64_t last, const V *extra) {
   free(chain);
 }
 
+static void mem_stats(void) {
+  tl_mem m;
+  tl_mem_stats(&m);
+  uint64_t ns = atomic_load(&nstates), vis = sizeof shards;
+  for (uint32_t i = 0; i < NSHARD; i++) vis += shards[i].cap * 4;
+  double d = ns ? (double)ns : 1.0;
+  struct { const char *name; uint64_t b; } r[] = {
+    {"value payload", m.payload}, {"value headers", m.headers}, {"heap chunk slack", m.heap - m.payload - m.headers},
+    {"value offsets", m.off}, {"intern index", m.index}, {"retired intern tables", m.retired}, {"visited index", vis},
+    {"states", ns * (uint64_t)NV * 4}, {"parents", ns * 4}, {"arenas last expansion", m.ta_cur}, {"arena peaks summed", m.ta_sum}, {"RSS", m.rss},
+  };
+  printf("Memory (MB, bytes per state):");
+  for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) printf("%s %s %llu %.1f", i ? "," : "", r[i].name, (unsigned long long)(r[i].b >> 20), (double)r[i].b / d);
+  printf(", largest arena %llu MB\n", (unsigned long long)(m.ta_max >> 20));
+  static const char *kn[] = {"bool", "int", "string", "set", "fcn", "lazy", "model value"};
+  uint64_t tv = 0;
+  printf("Interned values (count, per state):");
+  for (int k = 0; k < 7; k++) { printf(" %s %llu %.3f,", kn[k], (unsigned long long)m.vals[k], (double)m.vals[k] / d); tv += m.vals[k]; }
+  printf(" all %llu %.3f\n", (unsigned long long)tv, (double)tv / d);
+}
+
 static void stats_line(void) {
   printf("%llu states generated, %llu distinct states found, %llu states left on queue.\n",
          (unsigned long long)total_gen(), (unsigned long long)atomic_load(&nstates), (unsigned long long)queued());
-  if (getenv("TLAC_MEMSTATS"))
-    printf("Memory: values %llu MB, largest expansion %llu MB, states %llu MB\n", (unsigned long long)(tl_heap_bytes() >> 20), (unsigned long long)(tl_arena_max() >> 20),
-           (unsigned long long)((atomic_load(&nstates) * ((uint64_t)NV * 4 + 4 + 8)) >> 20));
+  if (getenv("TLAC_MEMSTATS")) mem_stats();
 }
 
 static _Noreturn void finish(int code) {
@@ -258,6 +279,7 @@ static void *worker(void *arg) {
       uint64_t e = c + CHUNK < lvl_hi ? c + CHUNK : lvl_hi;
       for (uint64_t i = c; i < e; i++) expand(i);
       if (tid == 0) {
+        if (term) { printf("Terminated.\n"); finish(143); }
         double t = elapsed();
         if (t - last_progress >= 60) {
           last_progress = t;
@@ -280,6 +302,8 @@ static void *worker(void *arg) {
   return NULL;
 }
 
+static void on_term(int sig) { (void)sig; term = 1; }
+
 int main(void) {
   clock_gettime(CLOCK_MONOTONIC, &t0);
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
@@ -301,6 +325,7 @@ int main(void) {
   lvl_hi = atomic_load(&nstates);
   atomic_store(&next_ix, 0);
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
+  if (getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
   for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
   worker((void *)(intptr_t)0);

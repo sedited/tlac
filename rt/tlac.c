@@ -176,12 +176,6 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   return id;
 }
 
-uint64_t tl_heap_bytes(void) {
-  uint64_t n = 0;
-  for (int k = 0; k < 8; k++) n += atomic_load(&nvals[k]);
-  return atomic_load(&heap_top) * 4 + n * 8;
-}
-
 static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   if (!tl_transient) return intern(w0, n, pay);
   uint32_t kind = w0 & 0xffu, pl = plen_of(kind, n);
@@ -195,13 +189,17 @@ static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   return id;
 }
 
-static _Atomic uint64_t ta_max;
-uint64_t tl_arena_max(void) { return atomic_load(&ta_max) * 4; }
+#define NTHR 1024
+static _Atomic int nthr;
+static uint64_t thr_cur[NTHR], thr_peak[NTHR];
+static __thread int thr_ix = NTHR;
 
 void tl_transient_begin(void) {
   uint64_t hw = ta_hw > tl_ta_top ? ta_hw : tl_ta_top;
-  uint64_t mx = atomic_load_explicit(&ta_max, memory_order_relaxed);
-  while (hw > mx && !atomic_compare_exchange_weak(&ta_max, &mx, hw)) {}
+  if (thr_ix < NTHR) {
+    thr_cur[thr_ix] = hw;
+    if (hw > thr_peak[thr_ix]) thr_peak[thr_ix] = hw;
+  }
   if (hw > TA_KEEP) {
     madvise(tl_ta + TA_KEEP, (size_t)(hw - TA_KEEP) * 4, MADV_DONTNEED);
     madvise(tl_ev + TA_KEEP, (size_t)(hw - TA_KEEP) * 4, MADV_DONTNEED);
@@ -266,10 +264,51 @@ V tl_persist(V v) {
 }
 
 void tl_thread_init(void) {
-  if (!tl_ta) tl_ta = reserve((size_t)TA_WORDS * 4);
+  if (!tl_ta) {
+    tl_ta = reserve((size_t)TA_WORDS * 4);
+    int k = atomic_fetch_add(&nthr, 1);
+    if (k < NTHR) thr_ix = k;
+  }
   if (!tl_ev) tl_ev = reserve((size_t)TA_WORDS * 4);
   if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
   tmp_top = 0;
+}
+
+void tl_mem_stats(tl_mem *m) {
+  memset(m, 0, sizeof *m);
+  for (uint32_t k = 0; k < 8; k++) {
+    uint64_t n = atomic_load(&nvals[k]);
+    m->off += n * 8;
+    for (uint64_t i = 0; i < n; i++) {
+      V id = (V)(k << VKSHIFT) | (V)i;
+      uint64_t o = tl_off[id];
+      if (!o && id != VFALSE) continue;
+      uint32_t *e = tl_heap + o;
+      m->vals[k]++;
+      m->payload += (uint64_t)plen_of(e[0] & 0xffu, e[1]) * 4;
+      m->headers += 16;
+    }
+  }
+  m->heap = atomic_load(&heap_top) * 4;
+  m->index = sizeof stripes;
+  for (uint32_t i = 0; i < NSTRIPE; i++) {
+    itab_t *tb = atomic_load(&stripes[i].tab);
+    if (!tb) continue;
+    m->index += sizeof(itab_t) + tb->cap * 4;
+    m->retired += tb->cap > 256 ? (tb->cap - 256) * 4 + sizeof(itab_t) * (uint64_t)__builtin_ctzll(tb->cap / 256) : 0;
+  }
+  int nt = atomic_load(&nthr);
+  for (int i = 0; i < nt && i < NTHR; i++) {
+    uint64_t c = thr_cur[i] * 4, p = thr_peak[i] * 4;
+    m->ta_cur += c;
+    m->ta_sum += p;
+    if (p > m->ta_max) m->ta_max = p;
+  }
+  long pg = sysconf(_SC_PAGESIZE);
+  unsigned long sz = 0, rss = 0;
+  FILE *f = fopen("/proc/self/statm", "r");
+  if (f) { if (fscanf(f, "%lu %lu", &sz, &rss) != 2) rss = 0; fclose(f); }
+  m->rss = (uint64_t)rss * (uint64_t)pg;
 }
 
 size_t tmp_mark(void) { return tmp_top; }

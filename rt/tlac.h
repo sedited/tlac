@@ -40,8 +40,8 @@ void tl_thread_init(void);
 void tl_err_lock(void);
 V tl_persist(V v);
 void tl_transient_begin(void);
-uint64_t tl_heap_bytes(void);
-uint64_t tl_arena_max(void);
+typedef struct { uint64_t vals[8], payload, headers, heap, off, index, retired, ta_cur, ta_max, ta_sum, rss; } tl_mem;
+void tl_mem_stats(tl_mem *m);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 
