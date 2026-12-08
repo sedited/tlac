@@ -18,6 +18,10 @@ static __thread uint64_t h_cur, h_end, id_cur[8], id_end[8];
 typedef struct { uint64_t cap; _Atomic uint32_t slot[]; } itab_t;
 typedef struct { atomic_int lk; _Atomic(itab_t *) tab; uint64_t cnt; } __attribute__((aligned(64))) stripe_t;
 static stripe_t stripes[NSTRIPE];
+__thread uint32_t *tl_ta;
+__thread int tl_transient;
+static __thread uint64_t ta_top;
+#define TA_WORDS (1ull << 28)
 static __thread V *tmp_base;
 static __thread size_t tmp_top;
 static pthread_mutex_t err_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
@@ -175,7 +179,34 @@ uint64_t tl_heap_bytes(void) {
   return atomic_load(&heap_top) * 4 + n * 8;
 }
 
+static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
+  if (!tl_transient) return intern(w0, n, pay);
+  uint32_t kind = w0 & 0xffu, pl = plen_of(kind, n);
+  if (ta_top + 4 + pl > TA_WORDS) tl_fail(75, "transient arena full");
+  uint32_t *e = tl_ta + ta_top;
+  e[0] = w0; e[1] = n; e[2] = 0; e[3] = 0;
+  memcpy(e + 4, pay, (size_t)pl * 4);
+  V id = VT | (kind << VKSHIFT) | (V)ta_top;
+  ta_top += 4 + pl;
+  return id;
+}
+
+void tl_transient_begin(void) { ta_top = 0; tl_transient = 1; }
+
+V tl_persist(V v) {
+  if (!(v & VT) || v == VNONE) return v;
+  uint32_t *e = vp(v);
+  uint32_t kind = e[0] & 0xffu, n = e[1], pl = plen_of(kind, n);
+  size_t m = tmp_mark();
+  V *p = tmp_alloc(pl + 1);
+  for (uint32_t i = 0; i < pl; i++) p[i] = tl_persist(e[4 + i]);
+  V r = intern(e[0], n, p);
+  tmp_release(m);
+  return r;
+}
+
 void tl_thread_init(void) {
+  if (!tl_ta) tl_ta = reserve((size_t)TA_WORDS * 4);
   if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
   tmp_top = 0;
 }
@@ -278,13 +309,17 @@ int vcmp(V a, V b) {
 
 int veq(V a, V b) {
   if (a == b) return 1;
-  if (VK(a) == K_LAZY || VK(b) == K_LAZY) return v_norm(a) == v_norm(b);
+  if (a == VNONE || b == VNONE) return 0;
+  if (VK(a) == K_LAZY) a = v_norm(a);
+  if (VK(b) == K_LAZY) b = v_norm(b);
+  if (a == b) return 1;
+  if ((a | b) & VT) return vcmp(a, b) == 0;
   return 0;
 }
 
 static int cmp_qs(const void *x, const void *y) { return vcmp(*(const V *)x, *(const V *)y); }
 
-V mk_set_sorted(V *e, size_t n) { return intern(K_SET, (uint32_t)n, e); }
+V mk_set_sorted(V *e, size_t n) { return mkv(K_SET, (uint32_t)n, e); }
 
 V mk_set(V *e, size_t n) {
   for (size_t i = 0; i < n; i++) if (VK(e[i]) == K_LAZY) e[i] = v_norm(e[i]);
@@ -293,10 +328,10 @@ V mk_set(V *e, size_t n) {
   if (!sorted) {
     qsort(e, n, sizeof(V), cmp_qs);
     size_t m = 0;
-    for (size_t i = 0; i < n; i++) if (m == 0 || e[m - 1] != e[i]) e[m++] = e[i];
+    for (size_t i = 0; i < n; i++) if (m == 0 || vcmp(e[m - 1], e[i]) != 0) e[m++] = e[i];
     n = m;
   }
-  return intern(K_SET, (uint32_t)n, e);
+  return mkv(K_SET, (uint32_t)n, e);
 }
 
 static __thread V *qs_keys;
@@ -310,7 +345,7 @@ static V mk_fcn_sorted(V *k, V *v, size_t n) {
     p[i] = k[i]; p[n + i] = v[i];
     if (seq && !(VK(k[i]) == K_INT && ival(k[i]) == (int64_t)i + 1)) seq = 0;
   }
-  V r = intern(K_FCN | (seq ? F_SEQ : 0), (uint32_t)n, p);
+  V r = mkv(K_FCN | (seq ? F_SEQ : 0), (uint32_t)n, p);
   tmp_release(m);
   return r;
 }
@@ -333,7 +368,7 @@ V mk_fcn(V *k, V *v, size_t n) {
   qs_keys = save;
   size_t w = 0;
   for (size_t i = 0; i < n; i++) {
-    if (w && k2[w - 1] == k[idx[i]]) { v2[w - 1] = v[idx[i]]; continue; }
+    if (w && vcmp(k2[w - 1], k[idx[i]]) == 0) { v2[w - 1] = v[idx[i]]; continue; }
     k2[w] = k[idx[i]]; v2[w] = v[idx[i]]; w++;
   }
   V r = mk_fcn_sorted(k2, v2, w);
@@ -351,7 +386,7 @@ V mk_seq(V *v, size_t n) {
   return r;
 }
 
-V mk_lazy(uint32_t sub, V *a, size_t n) { return intern(K_LAZY | (sub << 16), (uint32_t)n, a); }
+V mk_lazy(uint32_t sub, V *a, size_t n) { return mkv(K_LAZY | (sub << 16), (uint32_t)n, a); }
 
 V v_interval(int64_t lo, int64_t hi) {
   if (hi < lo) return mk_set_sorted(NULL, 0);
@@ -494,7 +529,7 @@ int set_mem(V s, V x) {
     uint32_t nf = n / 2;
     if (VK(x) != K_FCN || VN(x) != nf) return 0;
     for (uint32_t i = 0; i < nf; i++) {
-      if (VD(x)[i] != a[i]) return 0;
+      if (!veq(VD(x)[i], a[i])) return 0;
       if (!set_mem(a[nf + i], VD(x)[nf + i])) return 0;
     }
     return 1;
@@ -635,7 +670,7 @@ V fcn_update(V f, V *path, int plen, V nv) {
   V *p = tmp_alloc(2 * n);
   memcpy(p, VD(f), (size_t)2 * n * 4);
   p[n + pos] = sub;
-  V r = intern(vp(f)[0] & 0xffffu, n, p);
+  V r = mkv(vp(f)[0] & 0xffffu, n, p);
   tmp_release(m);
   return r;
 }

@@ -482,7 +482,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     protos.append("static V ").append(c).append("(void);\n");
     Ctx x = new Ctx(new Env(null), false, false, null, new ArrayList<>());
     String body = ev(d.getBody(), x);
-    bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { m = ").append(body).append("; __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
+    bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { m = tl_persist(").append(body).append("); __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
     return c;
   }
 
@@ -922,7 +922,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       String t = target(x), r = nm("_r"), as = nm("_as");
       o.append("{ V ").append(r).append(" = ").append(ev(g[1], x)).append("; if (VK(").append(r).append(") == K_LAZY) ").append(r).append(" = v_norm(").append(r).append(");\n");
       o.append("int ").append(as).append(" = ").append(t).append("[").append(i).append("] == VNONE;\n");
-      o.append("if (").append(as).append(" || ").append(t).append("[").append(i).append("] == ").append(r).append(") {\n");
+      o.append("if (").append(as).append(" || veq(").append(t).append("[").append(i).append("], ").append(r).append(")) {\n");
       o.append("if (").append(as).append(") ").append(t).append("[").append(i).append("] = ").append(r).append(";\n");
       k.emit(o, x.live(r));
       o.append("if (").append(as).append(") ").append(t).append("[").append(i).append("] = VNONE;\n} }\n");
@@ -1000,7 +1000,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         String t = target(x), r = nm("_r"), as = nm("_as");
         if (x.init) throw refuse("UNCHANGED in initial predicate", e);
         o.append("{ V ").append(r).append(" = s0[").append(i).append("]; int ").append(as).append(" = s1[").append(i).append("] == VNONE;\n");
-        o.append("if (").append(as).append(" || s1[").append(i).append("] == ").append(r).append(") {\nif (").append(as).append(") s1[").append(i).append("] = ").append(r).append(";\n");
+        o.append("if (").append(as).append(" || veq(s1[").append(i).append("], ").append(r).append(")) {\nif (").append(as).append(") s1[").append(i).append("] = ").append(r).append(";\n");
         k.emit(o, x);
         o.append("if (").append(as).append(") s1[").append(i).append("] = VNONE;\n} }\n");
         return;

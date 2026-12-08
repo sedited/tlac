@@ -208,14 +208,22 @@ void tl_emit(V *s0, V *s1) {
   tstat[tid].gen++;
   cur_succ++;
   for (int i = 0; i < NV; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.varnames[i]);
-  V *s = s1;
-  V tmp[256];
-  if (tl_spec.nsym) { memcpy(tmp, s1, (size_t)NV * sizeof(V)); tl_spec.canon(tmp); s = tmp; }
+  V ps[256], tmp[256];
+  for (int i = 0; i < NV; i++) ps[i] = tl_persist(s1[i]);
+  V *s = ps;
+  if (tl_spec.nsym) {
+    int sv = tl_transient;
+    tl_transient = 0;
+    memcpy(tmp, ps, (size_t)NV * sizeof(V));
+    tl_spec.canon(tmp);
+    tl_transient = sv;
+    s = tmp;
+  }
   int isnew;
   insert(s, (uint32_t)head_ix, &isnew);
   if (isnew) {
-    int k = tl_spec.inv(s1);
-    if (k >= 0) violated_inv(k, (int64_t)head_ix, s1);
+    int k = tl_spec.inv(ps);
+    if (k >= 0) violated_inv(k, (int64_t)head_ix, ps);
   }
   int k = tl_spec.act(s0, s1);
   if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
@@ -224,6 +232,7 @@ void tl_emit(V *s0, V *s1) {
 static void expand(uint64_t i) {
   V cur[256], s1[256];
   head_ix = i;
+  tl_transient_begin();
   memcpy(cur, states + i * NV, (size_t)NV * sizeof(V));
   tl_unassigned(s1, NV);
   cur_succ = 0;
