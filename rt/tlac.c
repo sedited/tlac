@@ -4,14 +4,23 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <stdatomic.h>
+#include <pthread.h>
+#include <unistd.h>
 
 uint32_t *tl_heap;
 uint64_t *tl_off;
-static uint64_t heap_top, nvals;
-static uint32_t *itab;
-static uint64_t icap, icount;
-static V *tmp_base;
-static size_t tmp_top;
+static _Atomic uint64_t heap_top, nvals;
+static __thread uint64_t h_cur, h_end, id_cur, id_end;
+#define HCHUNK (1u << 18)
+#define IDCHUNK 4096u
+#define NSTRIPE 4096u
+typedef struct { uint64_t cap; _Atomic uint32_t slot[]; } itab_t;
+typedef struct { atomic_int lk; _Atomic(itab_t *) tab; uint64_t cnt; } __attribute__((aligned(64))) stripe_t;
+static stripe_t stripes[NSTRIPE];
+static __thread V *tmp_base;
+static __thread size_t tmp_top;
+static pthread_mutex_t err_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static const char **strnames;
 static uint32_t nstrnames;
 static const char **mvnames;
@@ -27,8 +36,27 @@ static void *reserve(size_t bytes) {
   return p;
 }
 
+void tl_err_lock(void) { pthread_mutex_lock(&err_mu); }
+
+#if defined(__x86_64__) || defined(__i386__)
+#define CPU_RELAX() __builtin_ia32_pause()
+#elif defined(__aarch64__)
+#define CPU_RELAX() __asm__ __volatile__("yield")
+#else
+#define CPU_RELAX() ((void)0)
+#endif
+
+static inline void spin_lock(atomic_int *l) {
+  for (;;) {
+    if (!atomic_exchange_explicit(l, 1, memory_order_acquire)) return;
+    while (atomic_load_explicit(l, memory_order_relaxed)) CPU_RELAX();
+  }
+}
+static inline void spin_unlock(atomic_int *l) { atomic_store_explicit(l, 0, memory_order_release); }
+
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
+  tl_err_lock();
   va_start(ap, fmt);
   fflush(stdout);
   if (code == 14) printf("Error: The first argument of Assert evaluated to FALSE; the second argument was: ");
@@ -38,7 +66,7 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_end(ap);
   if (tl_error_hook) tl_error_hook();
   fflush(stdout);
-  exit(code);
+  _exit(code);
 }
 
 static inline uint64_t mix(uint64_t h, uint64_t x) {
@@ -59,21 +87,57 @@ static uint32_t plen_of(uint32_t kind, uint32_t n) {
   }
 }
 
-static void itab_grow(void) {
-  uint64_t ncap = icap ? icap * 2 : (1u << 20);
-  uint32_t *nt = calloc(ncap, sizeof(uint32_t));
-  for (uint64_t i = 0; i < icap; i++) {
-    uint32_t id = itab[i];
+static void stripe_grow(stripe_t *s) {
+  itab_t *o = atomic_load_explicit(&s->tab, memory_order_relaxed);
+  uint64_t ocap = o ? o->cap : 0;
+  uint64_t ncap = ocap ? ocap * 2 : 256;
+  itab_t *n = calloc(1, sizeof(itab_t) + ncap * sizeof(uint32_t));
+  if (!n) { perror("calloc"); exit(75); }
+  n->cap = ncap;
+  for (uint64_t i = 0; i < ocap; i++) {
+    uint32_t id = atomic_load_explicit(&o->slot[i], memory_order_relaxed);
     if (!id) continue;
     uint32_t *h = tl_heap + tl_off[id - 1];
-    uint64_t hv = ((uint64_t)h[3] << 32) | h[2];
-    uint64_t j = hv & (ncap - 1);
-    while (nt[j]) j = (j + 1) & (ncap - 1);
-    nt[j] = id;
+    uint64_t j = h[2] & (ncap - 1);
+    while (atomic_load_explicit(&n->slot[j], memory_order_relaxed)) j = (j + 1) & (ncap - 1);
+    atomic_store_explicit(&n->slot[j], id, memory_order_relaxed);
   }
-  free(itab);
-  itab = nt;
-  icap = ncap;
+  atomic_store_explicit(&s->tab, n, memory_order_release);
+}
+
+static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl) {
+  uint32_t *e = tl_heap + tl_off[id - 1];
+  return e[0] == w0 && e[1] == n && e[2] == (uint32_t)h && e[3] == (uint32_t)(h >> 32) && memcmp(e + 4, pay, (size_t)pl * 4) == 0;
+}
+
+static inline int64_t iprobe(itab_t *tb, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl, uint64_t *slot) {
+  uint64_t j = (uint32_t)h & (tb->cap - 1);
+  for (;;) {
+    uint32_t id = atomic_load_explicit(&tb->slot[j], memory_order_acquire);
+    if (!id) { *slot = j; return -1; }
+    if (ient_eq(id, w0, n, h, pay, pl)) return (int64_t)id - 1;
+    j = (j + 1) & (tb->cap - 1);
+  }
+}
+
+static uint64_t halloc(uint64_t words) {
+  if (h_cur + words > h_end) {
+    uint64_t sz = words > HCHUNK ? words : HCHUNK;
+    h_cur = atomic_fetch_add_explicit(&heap_top, sz, memory_order_relaxed);
+    h_end = h_cur + sz;
+  }
+  uint64_t r = h_cur;
+  h_cur += words;
+  return r;
+}
+
+static V idalloc(void) {
+  if (id_cur == id_end) {
+    id_cur = atomic_fetch_add_explicit(&nvals, IDCHUNK, memory_order_relaxed);
+    id_end = id_cur + IDCHUNK;
+    if (id_end >= VNONE) tl_fail(75, "value table full");
+  }
+  return (V)id_cur++;
 }
 
 static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
@@ -81,26 +145,33 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   uint32_t pl = plen_of(kind, n);
   uint64_t h = mix(mix(0x1234567ull, w0), n);
   for (uint32_t i = 0; i < pl; i++) h = mix(h, pay[i]);
-  if ((icount + 1) * 2 > icap) itab_grow();
-  uint64_t j = h & (icap - 1);
-  for (;;) {
-    uint32_t id = itab[j];
-    if (!id) break;
-    uint32_t *e = tl_heap + tl_off[id - 1];
-    if (e[0] == w0 && e[1] == n && e[2] == (uint32_t)h && e[3] == (uint32_t)(h >> 32) &&
-        memcmp(e + 4, pay, (size_t)pl * 4) == 0)
-      return id - 1;
-    j = (j + 1) & (icap - 1);
+  stripe_t *s = &stripes[(h >> 44) & (NSTRIPE - 1)];
+  uint64_t slot;
+  itab_t *tb = atomic_load_explicit(&s->tab, memory_order_acquire);
+  if (tb) {
+    int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
+    if (r >= 0) return (V)r;
   }
-  V id = (V)nvals++;
-  tl_off[id] = heap_top;
-  uint32_t *e = tl_heap + heap_top;
+  spin_lock(&s->lk);
+  tb = atomic_load_explicit(&s->tab, memory_order_relaxed);
+  if (!tb || (s->cnt + 1) * 2 > tb->cap) { stripe_grow(s); tb = atomic_load_explicit(&s->tab, memory_order_relaxed); }
+  int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
+  if (r >= 0) { spin_unlock(&s->lk); return (V)r; }
+  V id = idalloc();
+  uint64_t off = halloc(4 + pl);
+  uint32_t *e = tl_heap + off;
   e[0] = w0; e[1] = n; e[2] = (uint32_t)h; e[3] = (uint32_t)(h >> 32);
   memcpy(e + 4, pay, (size_t)pl * 4);
-  heap_top += 4 + pl;
-  itab[j] = id + 1;
-  icount++;
+  tl_off[id] = off;
+  atomic_store_explicit(&tb->slot[slot], id + 1, memory_order_release);
+  s->cnt++;
+  spin_unlock(&s->lk);
   return id;
+}
+
+void tl_thread_init(void) {
+  if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
+  tmp_top = 0;
 }
 
 size_t tmp_mark(void) { return tmp_top; }
@@ -110,7 +181,7 @@ V *tmp_alloc(size_t n) { V *p = tmp_base + tmp_top; tmp_top += n; return p; }
 void tl_rt_init(void) {
   tl_heap = reserve((size_t)1 << 37);
   tl_off = reserve((size_t)1 << 35);
-  tmp_base = reserve((size_t)1 << 34);
+  tl_thread_init();
   uint32_t f = 0, t = 1;
   intern(K_BOOL, 0, &f);
   intern(K_BOOL, 0, &t);
@@ -222,7 +293,7 @@ V mk_set(V *e, size_t n) {
   return intern(K_SET, (uint32_t)n, e);
 }
 
-static V *qs_keys;
+static __thread V *qs_keys;
 static int cmp_idx(const void *x, const void *y) { return vcmp(qs_keys[*(const uint32_t *)x], qs_keys[*(const uint32_t *)y]); }
 
 static V mk_fcn_sorted(V *k, V *v, size_t n) {
@@ -755,8 +826,8 @@ V tl_permutations(V s) {
 static int nperms;
 static V *perm_from, *perm_to;
 static uint32_t perm_n;
-static uint32_t **pmemo_k, **pmemo_v;
-static uint64_t *pmemo_cap, *pmemo_cnt;
+static __thread uint32_t **pmemo_k, **pmemo_v;
+static __thread uint64_t *pmemo_cap, *pmemo_cnt;
 
 static V perm_lookup_mv(int p, V v) {
   for (uint32_t i = 0; i < perm_n; i++) if (perm_from[i] == v) return perm_to[(uint64_t)p * perm_n + i];
@@ -813,6 +884,10 @@ static V perm_apply(int p, V v) {
   uint32_t kd = VK(v);
   if (kd == K_BOOL || kd == K_INT || kd == K_STR) return v;
   if (kd == K_MV) return perm_lookup_mv(p, v);
+  if (!pmemo_k) {
+    pmemo_k = calloc(nperms, sizeof(uint32_t *)); pmemo_v = calloc(nperms, sizeof(uint32_t *));
+    pmemo_cap = calloc(nperms, sizeof(uint64_t)); pmemo_cnt = calloc(nperms, sizeof(uint64_t));
+  }
   if ((pmemo_cnt[p] + 1) * 2 > pmemo_cap[p]) pmemo_grow(p);
   uint64_t j = ((uint64_t)v * 0x9e3779b97f4a7c15ull >> 20) & (pmemo_cap[p] - 1);
   while (pmemo_k[p][j] != VNONE) {
@@ -844,8 +919,6 @@ void tl_sym_init(V perms) {
       perm_to[(uint64_t)p * perm_n + i] = VD(f)[perm_n + i];
     }
   }
-  pmemo_k = calloc(nperms, sizeof(uint32_t *)); pmemo_v = calloc(nperms, sizeof(uint32_t *));
-  pmemo_cap = calloc(nperms, sizeof(uint64_t)); pmemo_cnt = calloc(nperms, sizeof(uint64_t));
 }
 
 void tl_sym_canon(V *s) {

@@ -23,7 +23,7 @@ if [ $RC != 0 ]; then
   echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
   exit 4
 fi
-$CC -O2 -std=gnu11 -w -I "$RT" "$RT/tlac.c" "$RT/bfs.c" "$O/model.c" -o "$O/model" > "$O/cc.log" 2>&1 || {
+$CC -O2 -std=gnu11 -pthread -w -I "$RT" "$RT/tlac.c" "$RT/bfs.c" "$O/model.c" -o "$O/model" > "$O/cc.log" 2>&1 || {
   echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
 T1=$(date +%s.%N)
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1

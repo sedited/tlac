@@ -482,8 +482,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     protos.append("static V ").append(c).append("(void);\n");
     Ctx x = new Ctx(new Env(null), false, false, null, new ArrayList<>());
     String body = ev(d.getBody(), x);
-    bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  if (")
-          .append(c).append("_m == VNONE) ").append(c).append("_m = ").append(body).append(";\n  return ").append(c).append("_m;\n}\n");
+    bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { m = ").append(body).append("; __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
     return c;
   }
 
@@ -1099,7 +1098,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     StringBuilder out = new StringBuilder();
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"variable %s is not assigned\", tl_spec.varnames[i]); _rv; })\n");
-    out.append("V tl_merge(V f, V g);\nstatic int tl_en_flag;\n");
+    out.append("V tl_merge(V f, V g);\nstatic __thread int tl_en_flag;\n");
     for (String s : strVars.values()) out.append("static V ").append(s).append(";\n");
     for (String s : mvVars.values()) out.append("static V ").append(s).append(";\n");
     out.append(protos);
