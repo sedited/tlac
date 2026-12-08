@@ -18,6 +18,11 @@ static __thread uint64_t h_cur, h_end, id_cur[8], id_end[8];
 typedef struct { uint64_t cap; _Atomic uint32_t slot[]; } itab_t;
 typedef struct { atomic_int lk; _Atomic(itab_t *) tab; uint64_t cnt; } __attribute__((aligned(64))) stripe_t;
 static stripe_t stripes[NSTRIPE];
+typedef struct { void *p; uint64_t bytes, tag; } ret_t;
+static ret_t *ret;
+static uint64_t ret_n, ret_cap, ret_bytes;
+static _Atomic uint64_t ret_pend, epoch;
+static atomic_int ret_lk;
 __thread uint32_t *tl_ta;
 __thread int tl_transient;
 __thread uint64_t tl_ta_top;
@@ -94,6 +99,19 @@ static uint32_t plen_of(uint32_t w0, uint32_t n) {
   }
 }
 
+static void retire(void *p, uint64_t bytes) {
+  spin_lock(&ret_lk);
+  if (ret_n == ret_cap) {
+    ret_cap = ret_cap ? ret_cap * 2 : 1024;
+    ret = realloc(ret, ret_cap * sizeof(ret_t));
+    if (!ret) { perror("realloc"); exit(75); }
+  }
+  ret[ret_n++] = (ret_t){p, bytes, atomic_fetch_add(&epoch, 1)};
+  ret_bytes += bytes;
+  atomic_store(&ret_pend, ret_n);
+  spin_unlock(&ret_lk);
+}
+
 static void stripe_grow(stripe_t *s) {
   itab_t *o = atomic_load_explicit(&s->tab, memory_order_relaxed);
   uint64_t ocap = o ? o->cap : 0;
@@ -110,6 +128,7 @@ static void stripe_grow(stripe_t *s) {
     atomic_store_explicit(&n->slot[j], id, memory_order_relaxed);
   }
   atomic_store_explicit(&s->tab, n, memory_order_release);
+  if (o) retire(o, sizeof(itab_t) + ocap * sizeof(uint32_t));
 }
 
 static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl) {
@@ -193,6 +212,26 @@ static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
 static _Atomic int nthr;
 static uint64_t thr_cur[NTHR], thr_peak[NTHR];
 static __thread int thr_ix = NTHR;
+static _Atomic uint64_t thr_seen[NTHR];
+
+void tl_offline(void) { if (thr_ix < NTHR) atomic_store(&thr_seen[thr_ix], UINT64_MAX); }
+
+void tl_qs(void) {
+  if (thr_ix < NTHR) atomic_store(&thr_seen[thr_ix], atomic_load(&epoch));
+  atomic_thread_fence(memory_order_seq_cst);
+  if (!atomic_load_explicit(&ret_pend, memory_order_relaxed) || atomic_exchange_explicit(&ret_lk, 1, memory_order_acquire)) return;
+  uint64_t lo = UINT64_MAX;
+  int nt = atomic_load(&nthr);
+  for (int i = 0; i < nt && i < NTHR; i++) { uint64_t s = atomic_load(&thr_seen[i]); if (s < lo) lo = s; }
+  uint64_t w = 0;
+  for (uint64_t i = 0; i < ret_n; i++) {
+    if (ret[i].tag < lo) { free(ret[i].p); ret_bytes -= ret[i].bytes; }
+    else ret[w++] = ret[i];
+  }
+  ret_n = w;
+  atomic_store(&ret_pend, ret_n);
+  spin_unlock(&ret_lk);
+}
 
 void tl_transient_begin(void) {
   uint64_t hw = ta_hw > tl_ta_top ? ta_hw : tl_ta_top;
@@ -295,8 +334,8 @@ void tl_mem_stats(tl_mem *m) {
     itab_t *tb = atomic_load(&stripes[i].tab);
     if (!tb) continue;
     m->index += sizeof(itab_t) + tb->cap * 4;
-    m->retired += tb->cap > 256 ? (tb->cap - 256) * 4 + sizeof(itab_t) * (uint64_t)__builtin_ctzll(tb->cap / 256) : 0;
   }
+  m->retired = ret_bytes;
   int nt = atomic_load(&nthr);
   for (int i = 0; i < nt && i < NTHR; i++) {
     uint64_t c = thr_cur[i] * 4, p = thr_peak[i] * 4;
@@ -589,6 +628,7 @@ static void ftab_put(V v, V r) {
         atomic_store_explicit(&n->slot[j], x, memory_order_relaxed);
       }
       atomic_store_explicit(&ftab, n, memory_order_release);
+      if (tb) retire(tb, sizeof(ftab_t) + ocap * sizeof(uint64_t));
       tb = n;
     }
     uint64_t j = fhash(v) & (tb->cap - 1);
@@ -1073,6 +1113,7 @@ static void ptab_grow(int p) {
     atomic_store_explicit(&n->slot[j], x, memory_order_relaxed);
   }
   atomic_store_explicit(&ptab[p], n, memory_order_release);
+  if (o) retire(o, sizeof(ptab_t) + ocap * sizeof(uint64_t));
 }
 
 static inline int ptab_find(ptab_t *tb, V v, V *r) {

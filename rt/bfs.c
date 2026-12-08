@@ -276,6 +276,7 @@ static void *worker(void *arg) {
     for (;;) {
       uint64_t c = atomic_fetch_add_explicit(&next_ix, CHUNK, memory_order_relaxed);
       if (c >= lvl_hi) break;
+      tl_qs();
       uint64_t e = c + CHUNK < lvl_hi ? c + CHUNK : lvl_hi;
       for (uint64_t i = c; i < e; i++) expand(i);
       if (tid == 0) {
@@ -289,6 +290,7 @@ static void *worker(void *arg) {
         }
       }
     }
+    tl_offline();
     int r = pthread_barrier_wait(&bar);
     if (r == PTHREAD_BARRIER_SERIAL_THREAD) {
       lvl_lo = lvl_hi;

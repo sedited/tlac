@@ -41,6 +41,8 @@ void tl_thread_init(void);
 void tl_err_lock(void);
 V tl_persist(V v);
 void tl_transient_begin(void);
+void tl_qs(void);
+void tl_offline(void);
 typedef struct { uint64_t vals[8], payload, headers, heap, off, index, retired, ta_cur, ta_max, ta_sum, rss; } tl_mem;
 void tl_mem_stats(tl_mem *m);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
