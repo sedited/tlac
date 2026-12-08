@@ -9,7 +9,7 @@ typedef uint32_t V;
 #define VFALSE 0u
 #define VTRUE 1u
 
-enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY };
+enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY, K_MV };
 enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING };
 #define F_SEQ 0x100u
 
@@ -32,6 +32,10 @@ int64_t int_of(V v);
 static inline V v_bool(int b) { return b ? VTRUE : VFALSE; }
 int truth(V v);
 V v_str(uint32_t rank, const char *name);
+V v_mv(uint32_t rank, const char *name);
+V tl_permutations(V s);
+void tl_sym_init(V perms);
+void tl_sym_canon(V *s);
 
 int vcmp(V a, V b);
 V v_norm(V v);

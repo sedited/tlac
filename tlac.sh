@@ -9,7 +9,15 @@ CC=${CC:-cc}
 mkdir -p "$O"
 [ -f "$SPECS/$C.cfg" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 T0=$(date +%s.%N)
-java -cp "$JAR" "$ROOT/tools/tlac/Tlac.java" "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1
+H=$(sha256sum "$ROOT/tools/tlac/Tlac.java" | cut -c1-16)
+CLS=$(realpath -m "${TLA_OUT:-$ROOT/out}")/tlac/.classes-$H
+if [ ! -f "$CLS/Tlac.class" ]; then
+  mkdir -p "$CLS.tmp$$"
+  if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+  "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$ROOT/tools/tlac/Tlac.java" > "$O/javac.log" 2>&1 && mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null
+  rm -rf "$CLS.tmp$$"
+fi
+java -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1
 RC=$?
 if [ $RC != 0 ]; then
   echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"

@@ -14,6 +14,8 @@ static V *tmp_base;
 static size_t tmp_top;
 static const char **strnames;
 static uint32_t nstrnames;
+static const char **mvnames;
+static uint32_t nmvnames;
 static V smallint[1200];
 void (*tl_error_hook)(void);
 #define SMALL_LO (-100)
@@ -47,6 +49,7 @@ static inline uint64_t mix(uint64_t h, uint64_t x) {
 
 static uint32_t plen_of(uint32_t kind, uint32_t n) {
   switch (kind) {
+  case K_MV: return 1;
   case K_BOOL: return 1;
   case K_INT: return 2;
   case K_STR: return 1;
@@ -149,6 +152,17 @@ V v_str(uint32_t rank, const char *name) {
   return intern(K_STR, 0, &rank);
 }
 
+V v_mv(uint32_t rank, const char *name) {
+  if (rank >= nmvnames) {
+    uint32_t nn = rank + 64;
+    mvnames = realloc(mvnames, nn * sizeof(char *));
+    for (uint32_t i = nmvnames; i < nn; i++) mvnames[i] = NULL;
+    nmvnames = nn;
+  }
+  mvnames[rank] = name;
+  return intern(K_MV, 0, &rank);
+}
+
 static int64_t ival(V v) { uint32_t *d = VD(v); return (int64_t)(((uint64_t)d[1] << 32) | d[0]); }
 
 int vcmp(V a, V b) {
@@ -156,8 +170,13 @@ int vcmp(V a, V b) {
   uint32_t ka = VK(a), kb = VK(b);
   if (ka == K_LAZY) { a = v_norm(a); ka = VK(a); if (a == b) return 0; }
   if (kb == K_LAZY) { b = v_norm(b); kb = VK(b); if (a == b) return 0; }
-  if (ka != kb) return ka < kb ? -1 : 1;
+  if (ka != kb) {
+    if (ka == K_MV) return -1;
+    if (kb == K_MV) return 1;
+    return ka < kb ? -1 : 1;
+  }
   switch (ka) {
+  case K_MV: { uint32_t x = VD(a)[0], y = VD(b)[0]; return x < y ? -1 : x > y; }
   case K_BOOL: return (int)VD(a)[0] - (int)VD(b)[0];
   case K_INT: { int64_t x = ival(a), y = ival(b); return x < y ? -1 : x > y; }
   case K_STR: { uint32_t x = VD(a)[0], y = VD(b)[0]; return x < y ? -1 : x > y; }
@@ -681,6 +700,7 @@ void tl_print(FILE *f, V v) {
     return;
   }
   case K_LAZY: tl_print(f, set_force(v)); return;
+  case K_MV: { uint32_t r = VD(v)[0]; fputs(r < nmvnames && mvnames[r] ? mvnames[r] : "?", f); return; }
   }
 }
 
@@ -703,4 +723,138 @@ V tl_merge(V f, V g) {
   V r = mk_fcn(k, v, w);
   tmp_release(m);
   return r;
+}
+
+V tl_permutations(V s) {
+  s = set_force(s);
+  uint32_t n = VN(s);
+  if (n > 9) tl_fail(75, "Permutations of a set with more than 9 elements");
+  uint64_t total = 1;
+  for (uint32_t i = 2; i <= n; i++) total *= i;
+  size_t m = tmp_mark();
+  V *out = tmp_alloc(total + 1), *vals = tmp_alloc(n + 1);
+  uint32_t *perm = (uint32_t *)tmp_alloc(n + 1);
+  for (uint32_t i = 0; i < n; i++) perm[i] = i;
+  uint64_t w = 0;
+  for (;;) {
+    for (uint32_t i = 0; i < n; i++) vals[i] = VD(s)[perm[i]];
+    out[w++] = mk_fcn(VD(s), vals, n);
+    int64_t i = (int64_t)n - 2;
+    while (i >= 0 && perm[i] > perm[i + 1]) i--;
+    if (i < 0) break;
+    int64_t j = (int64_t)n - 1;
+    while (perm[j] < perm[i]) j--;
+    uint32_t t = perm[i]; perm[i] = perm[j]; perm[j] = t;
+    for (int64_t a = i + 1, b = (int64_t)n - 1; a < b; a++, b--) { t = perm[a]; perm[a] = perm[b]; perm[b] = t; }
+  }
+  V r = mk_set(out, w);
+  tmp_release(m);
+  return r;
+}
+
+static int nperms;
+static V *perm_from, *perm_to;
+static uint32_t perm_n;
+static uint32_t **pmemo_k, **pmemo_v;
+static uint64_t *pmemo_cap, *pmemo_cnt;
+
+static V perm_lookup_mv(int p, V v) {
+  for (uint32_t i = 0; i < perm_n; i++) if (perm_from[i] == v) return perm_to[(uint64_t)p * perm_n + i];
+  return v;
+}
+
+static V perm_apply(int p, V v);
+
+static void pmemo_grow(int p) {
+  uint64_t ncap = pmemo_cap[p] ? pmemo_cap[p] * 2 : 4096;
+  uint32_t *nk = malloc(ncap * 4), *nv = malloc(ncap * 4);
+  for (uint64_t i = 0; i < ncap; i++) nk[i] = VNONE;
+  for (uint64_t i = 0; i < pmemo_cap[p]; i++) {
+    if (pmemo_k[p][i] == VNONE) continue;
+    uint64_t j = ((uint64_t)pmemo_k[p][i] * 0x9e3779b97f4a7c15ull >> 20) & (ncap - 1);
+    while (nk[j] != VNONE) j = (j + 1) & (ncap - 1);
+    nk[j] = pmemo_k[p][i]; nv[j] = pmemo_v[p][i];
+  }
+  free(pmemo_k[p]); free(pmemo_v[p]);
+  pmemo_k[p] = nk; pmemo_v[p] = nv; pmemo_cap[p] = ncap;
+}
+
+static V perm_compute(int p, V v) {
+  switch (VK(v)) {
+  case K_MV: return perm_lookup_mv(p, v);
+  case K_SET: {
+    uint32_t n = VN(v);
+    size_t m = tmp_mark();
+    V *e = tmp_alloc(n + 1);
+    int same = 1;
+    for (uint32_t i = 0; i < n; i++) { e[i] = perm_apply(p, VD(v)[i]); if (e[i] != VD(v)[i]) same = 0; }
+    V r = same ? v : mk_set(e, n);
+    tmp_release(m);
+    return r;
+  }
+  case K_FCN: {
+    uint32_t n = VN(v);
+    size_t m = tmp_mark();
+    V *k = tmp_alloc(n + 1), *w = tmp_alloc(n + 1);
+    int same = 1;
+    for (uint32_t i = 0; i < n; i++) {
+      k[i] = perm_apply(p, VD(v)[i]); w[i] = perm_apply(p, VD(v)[n + i]);
+      if (k[i] != VD(v)[i] || w[i] != VD(v)[n + i]) same = 0;
+    }
+    V r = same ? v : mk_fcn(k, w, n);
+    tmp_release(m);
+    return r;
+  }
+  default: return v;
+  }
+}
+
+static V perm_apply(int p, V v) {
+  uint32_t kd = VK(v);
+  if (kd == K_BOOL || kd == K_INT || kd == K_STR) return v;
+  if (kd == K_MV) return perm_lookup_mv(p, v);
+  if ((pmemo_cnt[p] + 1) * 2 > pmemo_cap[p]) pmemo_grow(p);
+  uint64_t j = ((uint64_t)v * 0x9e3779b97f4a7c15ull >> 20) & (pmemo_cap[p] - 1);
+  while (pmemo_k[p][j] != VNONE) {
+    if (pmemo_k[p][j] == v) return pmemo_v[p][j];
+    j = (j + 1) & (pmemo_cap[p] - 1);
+  }
+  V r = perm_compute(p, v);
+  if ((pmemo_cnt[p] + 1) * 2 > pmemo_cap[p]) pmemo_grow(p);
+  j = ((uint64_t)v * 0x9e3779b97f4a7c15ull >> 20) & (pmemo_cap[p] - 1);
+  while (pmemo_k[p][j] != VNONE) j = (j + 1) & (pmemo_cap[p] - 1);
+  pmemo_k[p][j] = v; pmemo_v[p][j] = r; pmemo_cnt[p]++;
+  return r;
+}
+
+void tl_sym_init(V perms) {
+  perms = set_force(perms);
+  nperms = (int)VN(perms);
+  if (!nperms) return;
+  V first = VD(perms)[0];
+  perm_n = VN(first);
+  perm_from = malloc(perm_n * sizeof(V));
+  perm_to = malloc((uint64_t)nperms * perm_n * sizeof(V));
+  for (uint32_t i = 0; i < perm_n; i++) perm_from[i] = VD(first)[i];
+  for (int p = 0; p < nperms; p++) {
+    V f = VD(perms)[p];
+    if (VK(f) != K_FCN || VN(f) != perm_n) tl_fail(75, "SYMMETRY set is not a set of permutations of one set");
+    for (uint32_t i = 0; i < perm_n; i++) {
+      if (VD(f)[i] != perm_from[i]) tl_fail(75, "SYMMETRY permutations differ in domain");
+      perm_to[(uint64_t)p * perm_n + i] = VD(f)[perm_n + i];
+    }
+  }
+  pmemo_k = calloc(nperms, sizeof(uint32_t *)); pmemo_v = calloc(nperms, sizeof(uint32_t *));
+  pmemo_cap = calloc(nperms, sizeof(uint64_t)); pmemo_cnt = calloc(nperms, sizeof(uint64_t));
+}
+
+void tl_sym_canon(V *s) {
+  int nv = tl_spec.nvars;
+  V best[256], cur[256];
+  memcpy(best, s, (size_t)nv * sizeof(V));
+  for (int p = 0; p < nperms; p++) {
+    for (int i = 0; i < nv; i++) cur[i] = perm_apply(p, s[i]);
+    if (memcmp(cur, best, (size_t)nv * sizeof(V)) < 0) memcpy(best, cur, (size_t)nv * sizeof(V));
+  }
+  memcpy(s, best, (size_t)nv * sizeof(V));
 }

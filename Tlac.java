@@ -28,6 +28,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   record BLetFn(OpDefNode def, Env env) implements Bind {}
   record BOpArg(ExprOrOpArgNode arg, Env env) implements Bind {}
   record BExpr(ExprOrOpArgNode e, Env env, String memo) implements Bind {}
+  record BLetRec(OpDefNode def, String fn, List<String> live) implements Bind {}
 
   static final class Env {
     final Map<SymbolNode, Bind> m;
@@ -76,6 +77,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   final Map<OpDefNode, String> cdefs = new HashMap<>();
   final Map<SymbolNode, String> constVals = new HashMap<>();
   final Set<String> strings = new TreeSet<>();
+  final Map<String, String> mvVars = new LinkedHashMap<>();
   int fresh = 0;
 
   static final Set<String> STD = Set.of("Naturals", "Integers", "Sequences", "FiniteSets", "TLC");
@@ -110,7 +112,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (v instanceof BoolValue bv) return bv.val ? "VTRUE" : "VFALSE";
     if (v instanceof IntValue iv) return "v_int(" + iv.val + ")";
     if (v instanceof StringValue sv) return str(sv.getVal());
-    if (v instanceof ModelValue) throw refuse("model value " + v, where);
+    if (v instanceof ModelValue mv) {
+      String k = mv.val.toString();
+      return mvVars.computeIfAbsent(k, kk -> "M" + mvVars.size());
+    }
     if (v instanceof IntervalValue in) return "v_interval(" + in.low + ", " + in.high + ")";
     if (v instanceof TupleValue tv) {
       StringBuilder b = new StringBuilder("({ V _e[" + Math.max(1, tv.elems.length) + "]; ");
@@ -312,6 +317,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (lb != null) {
       if (lb instanceof BLet l && g.length == 0) return useBind(l, x, n);
       if (lb instanceof BLetFn lf) return inlineCall(lf.def(), lf.env(), g, x, n);
+      if (lb instanceof BLetRec lr) {
+        StringBuilder c = new StringBuilder(lr.fn() + "(" + (x.primed ? "s1, NULL" : "s0, s1"));
+        for (String v : lr.live()) c.append(", ").append(v);
+        for (ExprOrOpArgNode a : g) c.append(", ").append(ev(a, x));
+        return c.append(")").toString();
+      }
       throw refuse("LET binding use", n);
     }
     if (isStd(d)) return std(d, g, x, n);
@@ -381,6 +392,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (BuiltInOPs.getOpCode(d.getName()) != 0 || isStd(d)) throw refuse("builtin passed as operator argument " + d.getName(), n);
     FormalParamNode[] ps = d.getParams();
     if (ps.length != vals.length) throw refuse("operator argument arity", n);
+    Bind lfb = oa.env().get(d);
+    if (lfb instanceof BLetFn lf) {
+      Env e = new Env(lf.env());
+      for (int i = 0; i < ps.length; i++) e.m.put(ps[i], new BVal(vals[i]));
+      return ev(d.getBody(), new Ctx(e, x.primed, x.init, x.at, x.live));
+    }
     if (d.getName().toString().equals("LAMBDA")) {
       Env e = new Env(oa.env());
       for (int i = 0; i < ps.length; i++) e.m.put(ps[i], new BVal(vals[i]));
@@ -408,11 +425,37 @@ public class Tlac implements ToolGlobals, ASTConstants {
     throw refuse("binding used as value", n);
   }
 
+  int nrec = 0;
+
+  Ctx letRec(OpDefNode d, Ctx c) {
+    if (d.getArity() == 0) throw refuse("recursive LET definition without arguments " + d.getName(), d);
+    for (FormalParamNode p : d.getParams()) if (p.getArity() > 0) throw refuse("recursive higher-order LET definition " + d.getName(), d);
+    String fn = "lr" + (nrec++) + "_" + safe(d.getName().toString());
+    List<String> lv = new ArrayList<>(c.live);
+    Env e = c.env.with(d, new BLetRec(d, fn, lv));
+    StringBuilder sig = new StringBuilder("static V " + fn + "(V *s0, V *s1");
+    for (String v : lv) sig.append(", V ").append(v);
+    Env be = new Env(e);
+    List<String> blv = new ArrayList<>(lv);
+    FormalParamNode[] ps = d.getParams();
+    for (int i = 0; i < ps.length; i++) {
+      String pn = "_rp" + (fresh++);
+      sig.append(", V ").append(pn);
+      be.m.put(ps[i], new BVal(pn));
+      blv.add(pn);
+    }
+    sig.append(")");
+    protos.append(sig).append(";\n");
+    String body = ev(d.getBody(), new Ctx(be, false, false, null, blv));
+    bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  return ").append(body).append(";\n}\n");
+    return c.env(e);
+  }
+
   String evLet(LetInNode n, Ctx x) {
     StringBuilder o = new StringBuilder("({ ");
     Ctx c = x;
     for (OpDefNode d : n.getLets()) {
-      if (d.getInRecursive()) throw refuse("recursive LET definition " + d.getName(), d);
+      if (d.getInRecursive()) { c = letRec(d, c); continue; }
       if (d.getArity() == 0) {
         String m = nm("_L");
         o.append("V ").append(m).append(" = VNONE; ");
@@ -434,6 +477,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     String c = cdefs.get(d);
     if (c != null) return c;
     c = "cd" + cdefs.size() + "_" + safe(d.getName().toString());
+    if (System.getenv("TLAC_DEBUG") != null) System.err.println("cdef " + d.getName() + " " + d.getLocation());
     cdefs.put(d, c);
     protos.append("static V ").append(c).append("(void);\n");
     Ctx x = new Ctx(new Env(null), false, false, null, new ArrayList<>());
@@ -515,6 +559,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case "Print": return "({ V _pv = " + ev(g[1], x) + "; tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); _pv; })";
     case "PrintT": return "({ tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); VTRUE; })";
     case "TLCEval": return ev(g[0], x);
+    case "Permutations": return "tl_permutations(" + ev(g[0], x) + ")";
     case ":>": return "({ V _k = " + ev(g[0], x) + ", _v = " + ev(g[1], x) + "; mk_fcn(&_k, &_v, 1); })";
     case "@@": return "tl_merge(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     default:
@@ -685,6 +730,22 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case OPCODE_sa: return "v_bool(" + bo(g[0], x) + " || veq(" + ev(g[1], x.prime()) + ", " + ev(g[1], x) + "))";
     case OPCODE_aa: return "v_bool(" + bo(g[0], x) + " && !veq(" + ev(g[1], x.prime()) + ", " + ev(g[1], x) + "))";
     case OPCODE_nop: return ev(g[0], x);
+    case OPCODE_enabled: {
+      if (x.primed || x.init) throw refuse("ENABLED inside a primed or initial context", n);
+      String f = "en" + (nen++);
+      List<String> lv = new ArrayList<>(x.live);
+      StringBuilder sig = new StringBuilder("static int " + f + "(V *s0");
+      for (String v : lv) sig.append(", V ").append(v);
+      sig.append(")");
+      protos.append(sig).append(";\n");
+      StringBuilder b = new StringBuilder();
+      act(g[0], new Ctx(x.env, false, false, null, lv), (o, y) -> o.append("tl_en_flag = 1;\n"), b);
+      bodies.append(sig).append(" {\n  V s1b[").append(Math.max(1, vars.length)).append("]; V *s1 = s1b; tl_unassigned(s1, ").append(vars.length)
+            .append(");\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
+      StringBuilder c = new StringBuilder("v_bool(" + f + "(s0");
+      for (String v : lv) c.append(", ").append(v);
+      return c.append("))").toString();
+    }
     default:
       throw refuse("builtin " + n.getOperator().getName(), n);
     }
@@ -715,6 +776,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   int nk = 0;
+  int nen = 0;
 
   K lift(K k, Ctx x) {
     String f = "k" + (nk++);
@@ -754,7 +816,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Ctx c = x;
       o.append("{\n");
       for (OpDefNode d : l.getLets()) {
-        if (d.getInRecursive()) throw refuse("recursive LET definition " + d.getName(), d);
+        if (d.getInRecursive()) { c = letRec(d, c); continue; }
         if (d.getArity() == 0) {
           String m = nm("_L");
           o.append("V ").append(m).append(" = VNONE;\n");
@@ -979,7 +1041,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (mc.getConstraints().size() > 0 || mc.getActionConstraints().size() > 0) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT in the config");
     if (mc.getView() != null && !mc.getView().isEmpty()) throw new Refuse("VIEW in the config");
     String sym = mc.getSymmetry();
-    if (sym != null && !sym.isEmpty()) throw new Refuse("SYMMETRY in the config");
+    String symInit = "";
+    if (sym != null && !sym.isEmpty()) {
+      OpDefNode sd = null;
+      for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs()) if (od.getName().toString().equals(sym)) sd = od;
+      if (sd == null || sd.getArity() != 0) throw new Refuse("SYMMETRY " + sym + " is not a definition without arguments");
+      symInit = "  tl_sym_init(" + cdef(sd) + "());\n";
+    }
     if (tool.getImpliedTemporals().length > 0) throw new Refuse("temporal (liveness) properties");
 
     StringBuilder initB = new StringBuilder();
@@ -1023,14 +1091,19 @@ public class Tlac implements ToolGlobals, ASTConstants {
     StringBuilder strInit = new StringBuilder();
     for (int r = 0; r < sorted.size(); r++)
       strInit.append("  ").append(strVars.get(sorted.get(r))).append(" = v_str(").append(r).append(", ").append(cstr(sorted.get(r))).append(");\n");
+    List<String> mvs = new ArrayList<>(mvVars.keySet());
+    mvs.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
+    for (int r = 0; r < mvs.size(); r++)
+      strInit.append("  ").append(mvVars.get(mvs.get(r))).append(" = v_mv(").append(r).append(", ").append(cstr(mvs.get(r))).append(");\n");
 
     StringBuilder out = new StringBuilder();
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"variable %s is not assigned\", tl_spec.varnames[i]); _rv; })\n");
-    out.append("V tl_merge(V f, V g);\n");
+    out.append("V tl_merge(V f, V g);\nstatic int tl_en_flag;\n");
     for (String s : strVars.values()) out.append("static V ").append(s).append(";\n");
+    for (String s : mvVars.values()) out.append("static V ").append(s).append(";\n");
     out.append(protos);
-    out.append("static void tl_consts(void) {\n").append(strInit).append(consts).append("}\n");
+    out.append("static void tl_consts(void) {\n").append(strInit).append(consts).append(symInit).append("}\n");
     out.append(bodies);
     out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(initB).append("}\n");
     out.append("static void tl_next(V *s0, V *s1) {\n").append(nextB).append("}\n");
@@ -1048,7 +1121,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append("NULL};\n");
     out.append("const tl_model tl_spec = {").append(vars.length).append(", tl_varnames, ").append(invs.length).append(", ").append(acts.length).append(", ")
        .append(ips.length).append(", tl_invnames, tl_actnames, tl_initnames, ").append(mc.getCheckDeadlock() ? 1 : 0)
-       .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, 0, NULL};\n");
+       .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : "1, tl_sym_canon").append("};\n");
     return out.toString();
   }
 
@@ -1075,6 +1148,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       try (Writer w = new FileWriter(a[3])) { w.write(c); }
     } catch (Refuse r) {
       System.err.println("tlac: refused: " + r.getMessage());
+      if (System.getenv("TLAC_DEBUG") != null) r.printStackTrace();
       System.exit(4);
     }
   }
