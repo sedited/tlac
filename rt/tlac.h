@@ -1,0 +1,112 @@
+#ifndef TLAC_H
+#define TLAC_H
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+
+typedef uint32_t V;
+#define VNONE 0xFFFFFFFFu
+#define VFALSE 0u
+#define VTRUE 1u
+
+enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY };
+enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING };
+#define F_SEQ 0x100u
+
+extern uint32_t *tl_heap;
+extern uint64_t *tl_off;
+
+static inline uint32_t *vp(V v) { return tl_heap + tl_off[v]; }
+static inline uint32_t VK(V v) { return vp(v)[0] & 0xffu; }
+static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }
+static inline uint32_t VN(V v) { return vp(v)[1]; }
+static inline uint32_t *VD(V v) { return vp(v) + 4; }
+static inline int VSEQ(V v) { return (vp(v)[0] & F_SEQ) != 0; }
+
+void tl_rt_init(void);
+_Noreturn void tl_fail(int code, const char *fmt, ...);
+void tl_print(FILE *f, V v);
+
+V v_int(int64_t x);
+int64_t int_of(V v);
+static inline V v_bool(int b) { return b ? VTRUE : VFALSE; }
+int truth(V v);
+V v_str(uint32_t rank, const char *name);
+
+int vcmp(V a, V b);
+V v_norm(V v);
+int veq(V a, V b);
+
+size_t tmp_mark(void);
+void tmp_release(size_t m);
+V *tmp_alloc(size_t n);
+
+V mk_set(V *e, size_t n);
+V mk_set_sorted(V *e, size_t n);
+V mk_fcn(V *k, V *v, size_t n);
+V mk_seq(V *v, size_t n);
+V mk_lazy(uint32_t sub, V *a, size_t n);
+V v_interval(int64_t lo, int64_t hi);
+
+V set_force(V s);
+int set_mem(V s, V x);
+V set_union(V a, V b);
+V set_inter(V a, V b);
+V set_diff(V a, V b);
+int set_subseteq(V a, V b);
+int64_t set_card(V s);
+V set_bigunion(V s);
+V set_subset(V s);
+V set_fcns(V d, V r);
+V set_seqs(V s);
+V set_prod(V *s, size_t n);
+V set_rcds(V *k, V *s, size_t n);
+
+V fcn_apply(V f, V x);
+V fcn_domain(V f);
+V fcn_select(V f, V *path, int plen);
+V fcn_update(V f, V *path, int plen, V nv);
+V rec_get(V r, V field);
+
+int64_t seq_len(V s);
+V seq_head(V s);
+V seq_tail(V s);
+V seq_append(V s, V x);
+V seq_concat(V a, V b);
+V seq_subseq(V s, int64_t m, int64_t n);
+
+V int_add(V a, V b);
+V int_sub(V a, V b);
+V int_mul(V a, V b);
+V int_div(V a, V b);
+V int_mod(V a, V b);
+V int_neg(V a);
+V int_pow(V a, V b);
+int int_lt(V a, V b);
+int int_le(V a, V b);
+
+void tl_assert(V cond, V msg);
+V tl_merge(V f, V g);
+
+typedef struct {
+  int nvars;
+  const char *const *varnames;
+  int ninv, nact, ninit;
+  const char *const *invnames, *const *actnames, *const *initnames;
+  int deadlock;
+  void (*consts)(void);
+  void (*init)(V *s0);
+  void (*next)(V *s0, V *s1);
+  int (*inv)(V *s0);
+  int (*act)(V *s0, V *s1);
+  int (*initprop)(V *s0);
+  int nsym;
+  void (*canon)(V *s);
+} tl_model;
+
+extern const tl_model tl_spec;
+void tl_emit_init(V *s0);
+void tl_emit(V *s0, V *s1);
+void tl_unassigned(V *s, int nvars);
+extern void (*tl_error_hook)(void);
+#endif
