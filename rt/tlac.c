@@ -875,33 +875,6 @@ V seq_subseq(V s, int64_t lo, int64_t hi) {
   return r;
 }
 
-V int_add(V a, V b) { return v_int(int_of(a) + int_of(b)); }
-V int_sub(V a, V b) { return v_int(int_of(a) - int_of(b)); }
-V int_mul(V a, V b) { return v_int(int_of(a) * int_of(b)); }
-V int_neg(V a) { return v_int(-int_of(a)); }
-V int_div(V a, V b) {
-  int64_t x = int_of(a), y = int_of(b);
-  if (y == 0) tl_fail(75, "The second argument of \\div is 0");
-  int64_t q = x / y;
-  if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
-  return v_int(q);
-}
-V int_mod(V a, V b) {
-  int64_t x = int_of(a), y = int_of(b);
-  if (y <= 0) tl_fail(75, "The second argument of %% should be a positive number");
-  int64_t r = x % y;
-  if (r < 0) r += y;
-  return v_int(r);
-}
-V int_pow(V a, V b) {
-  int64_t x = int_of(a), y = int_of(b), r = 1;
-  if (y < 0) tl_fail(75, "Negative exponent");
-  while (y--) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_fail(75, "Overflow in ^"); }
-  return v_int(r);
-}
-int int_lt(V a, V b) { return int_of(a) < int_of(b); }
-int int_le(V a, V b) { return int_of(a) <= int_of(b); }
-
 void tl_assert(V cond, V msg) {
   if (!truth(cond)) {
     fflush(stdout);

@@ -107,15 +107,32 @@ V seq_append(V s, V x);
 V seq_concat(V a, V b);
 V seq_subseq(V s, int64_t m, int64_t n);
 
-V int_add(V a, V b);
-V int_sub(V a, V b);
-V int_mul(V a, V b);
-V int_div(V a, V b);
-V int_mod(V a, V b);
-V int_neg(V a);
-V int_pow(V a, V b);
-int int_lt(V a, V b);
-int int_le(V a, V b);
+static inline int64_t i_chk(int64_t x) {
+  if (__builtin_expect(x > 2147483647ll || x < -2147483648ll, 0)) tl_fail(75, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
+  return x;
+}
+static inline int64_t i_add(int64_t a, int64_t b) { return i_chk(a + b); }
+static inline int64_t i_sub(int64_t a, int64_t b) { return i_chk(a - b); }
+static inline int64_t i_mul(int64_t a, int64_t b) { return i_chk(a * b); }
+static inline int64_t i_neg(int64_t a) { return i_chk(-a); }
+static inline int64_t i_div(int64_t x, int64_t y) {
+  if (y == 0) tl_fail(75, "The second argument of \\div is 0");
+  int64_t q = x / y;
+  if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
+  return i_chk(q);
+}
+static inline int64_t i_mod(int64_t x, int64_t y) {
+  if (y <= 0) tl_fail(75, "The second argument of %% should be a positive number");
+  int64_t r = x % y;
+  if (r < 0) r += y;
+  return r;
+}
+static inline int64_t i_pow(int64_t x, int64_t y) {
+  int64_t r = 1;
+  if (y < 0) tl_fail(75, "Negative exponent");
+  while (y--) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_fail(75, "Overflow in ^"); }
+  return r;
+}
 
 void tl_assert(V cond, V msg);
 V tl_merge(V f, V g);

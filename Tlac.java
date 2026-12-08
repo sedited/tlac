@@ -183,7 +183,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case StringKind: return str(((StringNode) n).getRep());
     case OpApplKind: return evAppl((OpApplNode) n, x);
-    case LetInKind: return evLet((LetInNode) n, x);
+    case LetInKind: return letIn((LetInNode) n, x, false);
     case AtNodeKind:
       if (x.at == null) throw refuse("@ outside EXCEPT", n);
       return x.at;
@@ -212,8 +212,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
       case OPCODE_lnot: return "(!" + bo(g[0], x) + ")";
       case OPCODE_implies: return "(!" + bo(g[0], x) + " || " + bo(g[1], x) + ")";
       case OPCODE_equiv: return "(" + bo(g[0], x) + " == " + bo(g[1], x) + ")";
-      case OPCODE_eq: return "veq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-      case OPCODE_noteq: return "(!veq(" + ev(g[0], x) + ", " + ev(g[1], x) + "))";
+      case OPCODE_eq:
+        if (isInt(g[0]) && isInt(g[1])) return "(" + iv(g[0], x) + " == " + iv(g[1], x) + ")";
+        return "veq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
+      case OPCODE_noteq:
+        if (isInt(g[0]) && isInt(g[1])) return "(" + iv(g[0], x) + " != " + iv(g[1], x) + ")";
+        return "(!veq(" + ev(g[0], x) + ", " + ev(g[1], x) + "))";
       case OPCODE_in: return "set_mem(" + ev(g[1], x) + ", " + ev(g[0], x) + ")";
       case OPCODE_notin: return "(!set_mem(" + ev(g[1], x) + ", " + ev(g[0], x) + "))";
       case OPCODE_subseteq: return "set_subseteq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
@@ -224,15 +228,72 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (op instanceof OpDefNode d && oc == 0 && isStd(d)) {
         String nmS = d.getName().toString();
         switch (nmS) {
-        case "<": return "int_lt(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-        case ">": return "int_lt(" + ev(g[1], x) + ", " + ev(g[0], x) + ")";
-        case "\\leq": case "=<": case "<=": return "int_le(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-        case "\\geq": case ">=": return "int_le(" + ev(g[1], x) + ", " + ev(g[0], x) + ")";
+        case "<": return "(" + iv(g[0], x) + " < " + iv(g[1], x) + ")";
+        case ">": return "(" + iv(g[0], x) + " > " + iv(g[1], x) + ")";
+        case "\\leq": case "=<": case "<=": return "(" + iv(g[0], x) + " <= " + iv(g[1], x) + ")";
+        case "\\geq": case ">=": return "(" + iv(g[0], x) + " >= " + iv(g[1], x) + ")";
         default:
         }
       }
     }
     return "truth(" + ev(n, x) + ")";
+  }
+
+  static final Set<String> IARITH = Set.of("+", "-", "*", "\\div", "%", "^", "-.");
+
+  OpDefNode stdOp(SemanticNode n) {
+    if (n.getKind() != OpApplKind) return null;
+    if (!(((OpApplNode) n).getOperator() instanceof OpDefNode d)) return null;
+    if (BuiltInOPs.getOpCode(d.getName()) != 0 || d.getKind() == BuiltInKind || !isStd(d)) return null;
+    return d;
+  }
+
+  tlc2.value.impl.IntValue intConst(SemanticNode n) {
+    if (n.getKind() != OpApplKind) return null;
+    OpApplNode a = (OpApplNode) n;
+    if (!(a.getOperator() instanceof OpDeclNode d) || d.getKind() != ConstantDeclKind || a.getArgs().length > 0) return null;
+    return tool.lookup(d, Context.Empty, false) instanceof tlc2.value.impl.IntValue v ? v : null;
+  }
+
+  boolean isInt(SemanticNode n) {
+    if (n.getKind() == NumeralKind) return ((NumeralNode) n).bigVal() == null;
+    if (n.getKind() == LetInKind) return isInt(((LetInNode) n).getBody());
+    if (n.getKind() != OpApplKind) return false;
+    OpApplNode a = (OpApplNode) n;
+    if (a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_ite) return isInt(a.getArgs()[1]) && isInt(a.getArgs()[2]);
+    OpDefNode d = stdOp(n);
+    if (d != null) {
+      String s = d.getName().toString();
+      return IARITH.contains(s) || s.equals("Len") || s.equals("Cardinality");
+    }
+    return intConst(n) != null;
+  }
+
+  String iv(SemanticNode n, Ctx x) {
+    if (n.getKind() == NumeralKind && ((NumeralNode) n).bigVal() == null) return Integer.toString(((NumeralNode) n).val());
+    if (n.getKind() == LetInKind) return letIn((LetInNode) n, x, true);
+    if (n.getKind() != OpApplKind) return "int_of(" + ev(n, x) + ")";
+    ExprOrOpArgNode[] g = ((OpApplNode) n).getArgs();
+    if (((OpApplNode) n).getOperator() instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == OPCODE_ite)
+      return "(" + bo(g[0], x) + " ? " + iv(g[1], x) + " : " + iv(g[2], x) + ")";
+    tlc2.value.impl.IntValue c = intConst(n);
+    if (c != null) return "(" + c.val + ")";
+    OpDefNode d = stdOp(n);
+    if (d != null) {
+      switch (d.getName().toString()) {
+      case "+": return "i_add(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
+      case "-": return "i_sub(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
+      case "*": return "i_mul(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
+      case "\\div": return "i_div(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
+      case "%": return "i_mod(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
+      case "^": return "i_pow(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
+      case "-.": return "i_neg(" + iv(g[0], x) + ")";
+      case "Len": return "seq_len(" + ev(g[0], x) + ")";
+      case "Cardinality": return "i_chk(set_card(" + ev(g[0], x) + "))";
+      default:
+      }
+    }
+    return "int_of(" + ev(n, x) + ")";
   }
 
   String quant(OpApplNode a, Ctx x, boolean exists) {
@@ -483,7 +544,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return c.env(e);
   }
 
-  String evLet(LetInNode n, Ctx x) {
+  String letIn(LetInNode n, Ctx x, boolean asInt) {
     StringBuilder o = new StringBuilder("({ ");
     Ctx c = x;
     for (OpDefNode d : n.getLets()) {
@@ -501,7 +562,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         c = c.env(e);
       }
     }
-    o.append(ev(n.getBody(), c)).append("; })");
+    o.append(asInt ? iv(n.getBody(), c) : ev(n.getBody(), c)).append("; })");
     return o.toString();
   }
 
@@ -558,15 +619,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
   String std(OpDefNode d, ExprOrOpArgNode[] g, Ctx x, SemanticNode n) {
     String s = d.getName().toString();
     switch (s) {
-    case "+": return "int_add(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-    case "-": return "int_sub(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-    case "*": return "int_mul(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-    case "\\div": return "int_div(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-    case "%": return "int_mod(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-    case "^": return "int_pow(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-    case "-.": return "int_neg(" + ev(g[0], x) + ")";
+    case "+": case "-": case "*": case "\\div": case "%": case "^": case "-.": return "v_int(" + iv(n, x) + ")";
     case "<": case ">": case "\\leq": case "=<": case "<=": case "\\geq": case ">=": return "v_bool(" + bo(n, x) + ")";
-    case "..": return "v_interval(int_of(" + ev(g[0], x) + "), int_of(" + ev(g[1], x) + "))";
+    case "..": return "v_interval(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
     case "Nat": return "mk_lazy(L_NAT, NULL, 0)";
     case "Int": return "mk_lazy(L_INT, NULL, 0)";
     case "Seq": return "set_seqs(" + ev(g[0], x) + ")";
@@ -575,7 +630,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case "Append": return "seq_append(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     case "Head": return "seq_head(" + ev(g[0], x) + ")";
     case "Tail": return "seq_tail(" + ev(g[0], x) + ")";
-    case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", int_of(" + ev(g[1], x) + "), int_of(" + ev(g[2], x) + "))";
+    case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", " + iv(g[1], x) + ", " + iv(g[2], x) + ")";
     case "SelectSeq": {
       String sq = nm("_sq"), i = nm("_i"), w = nm("_w"), buf = nm("_b"), mk = nm("_m"), e = nm("_x");
       BOpArg oa = new BOpArg(g[1], x.env);
