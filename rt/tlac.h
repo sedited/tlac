@@ -21,6 +21,13 @@ extern uint64_t *tl_off;
 #define VT 0x80000000u
 extern __thread uint32_t *tl_ta;
 extern __thread int tl_transient;
+extern __thread uint64_t tl_ta_top;
+void tl_release_slow(uint64_t m, V *const *roots, int n);
+V tl_keep_slow(uint64_t m, V r);
+#define TL_MARK() tl_ta_top
+#define TL_KEEP(m, r) ({ V _kr = (r); if (tl_ta_top != (m)) _kr = tl_keep_slow((m), _kr); _kr; })
+#define TL_REL(m, n, ...) do { if (tl_ta_top != (m)) tl_release_slow((m), (V *[]){__VA_ARGS__}, (n)); } while (0)
+#define TL_REL0(m) do { if (tl_ta_top != (m)) tl_release_slow((m), NULL, 0); } while (0)
 static inline uint32_t *vp(V v) { return (v & VT) ? tl_ta + ((size_t)(v & VIDX) << 2) : tl_heap + tl_off[v]; }
 static inline uint32_t VK(V v) { return (v >> VKSHIFT) & 7u; }
 static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }

@@ -221,12 +221,14 @@ void tl_emit(V *s0, V *s1) {
   }
   int isnew;
   insert(s, (uint32_t)head_ix, &isnew);
+  uint64_t m = TL_MARK();
   if (isnew) {
     int k = tl_spec.inv(ps);
     if (k >= 0) violated_inv(k, (int64_t)head_ix, ps);
   }
   int k = tl_spec.act(s0, s1);
   if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+  TL_REL0(m);
 }
 
 static void expand(uint64_t i) {

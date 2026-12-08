@@ -20,9 +20,11 @@ typedef struct { atomic_int lk; _Atomic(itab_t *) tab; uint64_t cnt; } __attribu
 static stripe_t stripes[NSTRIPE];
 __thread uint32_t *tl_ta;
 __thread int tl_transient;
-static __thread uint64_t ta_top;
+__thread uint64_t tl_ta_top;
+static __thread uint64_t ta_hw, ev_top;
+static __thread uint32_t *tl_ev;
 #define TA_WORDS (1ull << 30)
-#define TA_KEEP (1ull << 24)
+#define TA_KEEP (1ull << 20)
 static __thread V *tmp_base;
 static __thread size_t tmp_top;
 static pthread_mutex_t err_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
@@ -184,12 +186,12 @@ static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   if (!tl_transient) return intern(w0, n, pay);
   uint32_t kind = w0 & 0xffu, pl = plen_of(kind, n);
   uint64_t words = (4 + pl + 3) & ~3ull;
-  if (ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
-  uint32_t *e = tl_ta + ta_top;
+  if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+  uint32_t *e = tl_ta + tl_ta_top;
   e[0] = w0; e[1] = n; e[2] = 0; e[3] = 0;
   memcpy(e + 4, pay, (size_t)pl * 4);
-  V id = VT | (kind << VKSHIFT) | (V)(ta_top >> 2);
-  ta_top += words;
+  V id = VT | (kind << VKSHIFT) | (V)(tl_ta_top >> 2);
+  tl_ta_top += words;
   return id;
 }
 
@@ -197,11 +199,58 @@ static _Atomic uint64_t ta_max;
 uint64_t tl_arena_max(void) { return atomic_load(&ta_max) * 4; }
 
 void tl_transient_begin(void) {
+  uint64_t hw = ta_hw > tl_ta_top ? ta_hw : tl_ta_top;
   uint64_t mx = atomic_load_explicit(&ta_max, memory_order_relaxed);
-  while (ta_top > mx && !atomic_compare_exchange_weak(&ta_max, &mx, ta_top)) {}
-  if (ta_top > TA_KEEP) madvise(tl_ta + TA_KEEP, (size_t)(ta_top - TA_KEEP) * 4, MADV_DONTNEED);
-  ta_top = 0;
+  while (hw > mx && !atomic_compare_exchange_weak(&ta_max, &mx, hw)) {}
+  if (hw > TA_KEEP) {
+    madvise(tl_ta + TA_KEEP, (size_t)(hw - TA_KEEP) * 4, MADV_DONTNEED);
+    madvise(tl_ev + TA_KEEP, (size_t)(hw - TA_KEEP) * 4, MADV_DONTNEED);
+  }
+  tl_ta_top = 0;
+  ta_hw = 0;
   tl_transient = 1;
+}
+
+#define FWD 0xFFFFFFFFu
+
+static V evac(V v, uint64_t m) {
+  if (v == VNONE || !(v & VT)) return v;
+  uint64_t off = (uint64_t)(v & VIDX) << 2;
+  if (off < m) return v;
+  uint32_t *e = tl_ta + off;
+  if (e[3] == FWD) return e[2];
+  uint32_t kind = e[0] & 0xffu, n = e[1], pl = plen_of(kind, n);
+  uint64_t words = (4 + pl + 3) & ~3ull, no = ev_top;
+  ev_top += words;
+  uint32_t *d = tl_ev + no;
+  memcpy(d, e, (size_t)(4 + pl) * 4);
+  d[2] = 0; d[3] = 0;
+  V nid = VT | (kind << VKSHIFT) | (V)((m + no) >> 2);
+  e[2] = nid; e[3] = FWD;
+  for (uint32_t i = 0; i < pl; i++) d[4 + i] = evac(d[4 + i], m);
+  return nid;
+}
+
+void tl_release_slow(uint64_t m, V *const *roots, int n) {
+  if (tl_ta_top > ta_hw) ta_hw = tl_ta_top;
+  int need = 0;
+  for (int i = 0; i < n && !need; i++) {
+    V v = *roots[i];
+    need = v != VNONE && (v & VT) && ((uint64_t)(v & VIDX) << 2) >= m;
+  }
+  if (!need) { tl_ta_top = m; return; }
+  V nv[n];
+  ev_top = 0;
+  for (int i = 0; i < n; i++) nv[i] = evac(*roots[i], m);
+  for (int i = 0; i < n; i++) *roots[i] = nv[i];
+  memcpy(tl_ta + m, tl_ev, (size_t)ev_top * 4);
+  tl_ta_top = m + ev_top;
+}
+
+V tl_keep_slow(uint64_t m, V r) {
+  V *rp[1] = {&r};
+  tl_release_slow(m, rp, 1);
+  return r;
 }
 
 V tl_persist(V v) {
@@ -218,6 +267,7 @@ V tl_persist(V v) {
 
 void tl_thread_init(void) {
   if (!tl_ta) tl_ta = reserve((size_t)TA_WORDS * 4);
+  if (!tl_ev) tl_ev = reserve((size_t)TA_WORDS * 4);
   if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
   tmp_top = 0;
 }
