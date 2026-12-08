@@ -19,7 +19,7 @@ static uint32_t nmvnames;
 static V smallint[1200];
 void (*tl_error_hook)(void);
 #define SMALL_LO (-100)
-#define ENUM_LIMIT 1000000ull
+#define ENUM_LIMIT (1ull << 28)
 
 static void *reserve(size_t bytes) {
   void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -296,7 +296,7 @@ static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int per
   for (size_t i = 0; i < nk; i++) {
     uint64_t c = VN(perkey ? ranges[i] : r);
     total *= c;
-    if (total > ENUM_LIMIT) tl_fail(75, "Attempted to construct a set with too many elements (>1000000)");
+    if (total > ENUM_LIMIT) tl_fail(75, "Attempted to enumerate a function set with more than 2^28 elements");
   }
   size_t m = tmp_mark();
   V *out = tmp_alloc(total ? total : 1);
@@ -347,7 +347,7 @@ V set_force(V s) {
   case L_SUBSET: {
     V b = set_force(a[0]);
     uint32_t nb = VN(b);
-    if (nb > 20) tl_fail(75, "Attempted to construct a set with too many elements (>1000000)");
+    if (nb > 28) tl_fail(75, "Attempted to enumerate SUBSET of a set with more than 28 elements");
     uint64_t total = 1ull << nb;
     size_t m = tmp_mark();
     V *out = tmp_alloc(total), *el = tmp_alloc(nb + 1);
