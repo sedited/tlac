@@ -6,7 +6,7 @@ SPECS=$(realpath -m "${TLAC_SPECS:-$ROOT/models/$MODEL/specs}")
 O=$(realpath -m "${TLA_OUT:-$ROOT/out}")/tlac/$MODEL/$C
 RT=$ROOT/tools/tlac/rt
 CC=${CC:-cc}
-mkdir -p "$O"
+mkdir -p "$O/tmp"
 [ -f "$SPECS/$C.cfg" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 T0=$(date +%s.%N)
 H=$(sha256sum "$ROOT/tools/tlac/Tlac.java" | cut -c1-16)
@@ -17,7 +17,7 @@ if [ ! -f "$CLS/Tlac.class" ]; then
   "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$ROOT/tools/tlac/Tlac.java" > "$O/javac.log" 2>&1 && mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null
   rm -rf "$CLS.tmp$$"
 fi
-java -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1
+java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1
 RC=$?
 if [ $RC != 0 ]; then
   echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
