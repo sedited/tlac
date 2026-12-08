@@ -33,6 +33,13 @@ addrrelay	W_answer	invariant	WNoAnswer	31	8	16	cache
 addrrelay	W_blockup	invariant	WNoBlockUp	213	7	16	cache
 addrrelay	W_fetchdone	invariant	WNoFetchDone	1516	12	16	cache
 addrrelay	W_inrelay	invariant	WNoInboundRelay	18	6	16	cache
+addrrelay	A_ibd	pass		1675	0	14	tlac
+addrrelay	C_getaddrall	invariant	BlockOnly	5	3	14	tlac
+addrrelay	A_feeler	pass		81	0	14	tlac
+addrrelay	C_nobonus	invariant	NoRespLimited	88	12	14	tlac
+addrrelay	C_answerout	invariant	OneAnswer	967	7	14	tlac
+addrrelay	O_ibd_self	invariant	NoSelfLimited	1430	22	14	tlac
+addrrelay	C_nosetup	invariant	BlockOnly	5050	7	14	tlac
 blockdownload	B_good2	pass		51	0	2	cache
 blockdownload	B_good_silent	pass		64	0	2	cache
 blockdownload	B_good_slow	pass		86	0	2	cache
@@ -512,6 +519,17 @@ headerssync	HTW_prot	invariant	NeverProtected	7167	38	4	cache
 headerssync	HTW_oldchain	invariant	NeverOldChain	4921	30	4	cache
 headerssync	HTW_hdrtimeout	invariant	NeverHeadersTimeout	217	11	4	cache
 headerssync	HTW_adv_evict	invariant	NeverEvicted	1797495	25	4	cache
+headerssync	HLC_reqtrans	pass		8	0	14	tlac
+headerssync	HL_none	pass		17	0	14	tlac
+headerssync	HL_inv	pass		60	0	14	tlac
+headerssync	HL_hdr	pass		60	0	14	tlac
+headerssync	HL_deep	pass		60	0	14	tlac
+headerssync	HLC_skip	pass		70	0	14	tlac
+headerssync	HL_inv_long	pass		95	0	14	tlac
+headerssync	HL_adv_p2b1	pass		318	0	14	tlac
+headerssync	HL_adv	pass		348	0	14	tlac
+headerssync	HLC_maxcommit	pass		358	0	14	tlac
+headerssync	HL_adv_long	pass		693	0	14	tlac
 httpserver	keepalive	pass		14035191	0	16	cache
 httpserver	keepalive3	pass		9079848	0	16	cache
 httpserver	old_send_ready	invariant	ReadyImpliesData	199976	46	2	cache
@@ -599,6 +617,36 @@ leveldb	W_torn	invariant	W_TornTail	306	16	16	cache
 leveldb	W_manswitch	invariant	W_ManSwitchCrash	457	16	14	cache
 leveldb	W_replay_l0	invariant	W_ReplayL0	39	17	16	cache
 leveldb	L_core3_pp_d2	pass		209820	0	14	cache
+leveldb	L_switch_oj_d1	pass		362	0	14	tlac
+leveldb	L_bg_oj_d1	pass		580	0	14	tlac
+leveldb	L_compact_oj_d1	pass		621	0	14	tlac
+leveldb	L_core1_oj_d1	pass		626	0	14	tlac
+leveldb	L_group_oj_d1	pass		644	0	14	tlac
+leveldb	L_coreflush_oj_d1	pass		666	0	14	tlac
+leveldb	L_switch_pj_d1	pass		818	0	14	tlac
+leveldb	L_core2_oj_d1	pass		844	0	14	tlac
+leveldb	L_compact_pj_d1	pass		979	0	14	tlac
+leveldb	L_core1_pj_d1	pass		1037	0	14	tlac
+leveldb	L_bg_pj_d1	pass		1154	0	14	tlac
+leveldb	L_switch_pjg_d1	pass		1181	0	14	tlac
+leveldb	L_compact_pjg_d1	pass		1246	0	14	tlac
+leveldb	L_core3_oj_d1	pass		1262	0	14	tlac
+leveldb	L_core1_pjg_d1	pass		1353	0	14	tlac
+leveldb	L_bg_pjg_d1	pass		1631	0	14	tlac
+leveldb	L_coreflush_pj_d1	pass		1711	0	14	tlac
+leveldb	L_bg_pj_d1_nologsync	pass		1711	0	14	tlac
+leveldb	L_switch_pp_d1	pass		1717	0	14	tlac
+leveldb	L_group_pj_d1	pass		1741	0	14	tlac
+leveldb	L_core2_pj_d1	pass		1989	0	14	tlac
+leveldb	L_coreflush_pjg_d1	pass		2603	0	14	tlac
+leveldb	L_group_pjg_d1	pass		2659	0	14	tlac
+leveldb	L_compact_pp_d1	pass		2772	0	14	tlac
+leveldb	L_group_pp_d1	pass		2901	0	14	tlac
+leveldb	L_bg_pp_d1	pass		2917	0	14	tlac
+leveldb	L_core2_pjg_d1	pass		2966	0	14	tlac
+leveldb	L_switch_oj_d2	pass		3410	0	14	tlac
+leveldb	L_coreflush_pp_d1	pass		3862	0	14	tlac
+leveldb	L_core1_pp_d1	pass		3949	0	14	tlac
 libmultiprocess	MpRequest_disconnect	pass		1713	0	14	cache
 libmultiprocess	MpRequest_param	invariant	NoCancelSyncCycle	119	16	14	cache
 libmultiprocess	MpRequest_param_deadlock	deadlock		119	16	14	cache
