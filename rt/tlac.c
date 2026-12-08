@@ -169,6 +169,8 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   return id;
 }
 
+uint64_t tl_heap_bytes(void) { return atomic_load(&heap_top) * 4 + atomic_load(&nvals) * 8; }
+
 void tl_thread_init(void) {
   if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
   tmp_top = 0;

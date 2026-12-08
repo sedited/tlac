@@ -26,6 +26,7 @@ static inline int VSEQ(V v) { return (vp(v)[0] & F_SEQ) != 0; }
 void tl_rt_init(void);
 void tl_thread_init(void);
 void tl_err_lock(void);
+uint64_t tl_heap_bytes(void);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 

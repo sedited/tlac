@@ -26,6 +26,7 @@ fi
 $CC -O2 -std=gnu11 -pthread -w -I "$RT" "$RT/tlac.c" "$RT/bfs.c" "$O/model.c" -o "$O/model" > "$O/cc.log" 2>&1 || {
   echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
 T1=$(date +%s.%N)
+[ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build $(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")s"; exit 0; }
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1
 RC=$?
 V=$(grep -m1 -oE "Model checking completed. No error has been found.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Deadlock reached|Error: [^.]*" "$O/$C.out")
@@ -34,3 +35,4 @@ T=$(grep -cE "^State [0-9]+:" "$O/$C.out")
 F=$(grep -oE "Finished in [0-9.]+s" "$O/$C.out" | grep -oE "[0-9.]+")
 [ $RC = 124 ] && V="capped at ${CAP}s${V:+, $V}"
 echo "$C | exit $RC | ${V:-?} | ${S:-?} | trace $T states | build $(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")s search ${F:-?}s"
+exit $RC
