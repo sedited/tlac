@@ -21,7 +21,8 @@ static stripe_t stripes[NSTRIPE];
 __thread uint32_t *tl_ta;
 __thread int tl_transient;
 static __thread uint64_t ta_top;
-#define TA_WORDS (1ull << 28)
+#define TA_WORDS (1ull << 30)
+#define TA_KEEP (1ull << 24)
 static __thread V *tmp_base;
 static __thread size_t tmp_top;
 static pthread_mutex_t err_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
@@ -182,16 +183,26 @@ uint64_t tl_heap_bytes(void) {
 static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   if (!tl_transient) return intern(w0, n, pay);
   uint32_t kind = w0 & 0xffu, pl = plen_of(kind, n);
-  if (ta_top + 4 + pl > TA_WORDS) tl_fail(75, "transient arena full");
+  uint64_t words = (4 + pl + 3) & ~3ull;
+  if (ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
   uint32_t *e = tl_ta + ta_top;
   e[0] = w0; e[1] = n; e[2] = 0; e[3] = 0;
   memcpy(e + 4, pay, (size_t)pl * 4);
-  V id = VT | (kind << VKSHIFT) | (V)ta_top;
-  ta_top += 4 + pl;
+  V id = VT | (kind << VKSHIFT) | (V)(ta_top >> 2);
+  ta_top += words;
   return id;
 }
 
-void tl_transient_begin(void) { ta_top = 0; tl_transient = 1; }
+static _Atomic uint64_t ta_max;
+uint64_t tl_arena_max(void) { return atomic_load(&ta_max) * 4; }
+
+void tl_transient_begin(void) {
+  uint64_t mx = atomic_load_explicit(&ta_max, memory_order_relaxed);
+  while (ta_top > mx && !atomic_compare_exchange_weak(&ta_max, &mx, ta_top)) {}
+  if (ta_top > TA_KEEP) madvise(tl_ta + TA_KEEP, (size_t)(ta_top - TA_KEEP) * 4, MADV_DONTNEED);
+  ta_top = 0;
+  tl_transient = 1;
+}
 
 V tl_persist(V v) {
   if (!(v & VT) || v == VNONE) return v;
@@ -386,7 +397,10 @@ V mk_seq(V *v, size_t n) {
   return r;
 }
 
-V mk_lazy(uint32_t sub, V *a, size_t n) { return mkv(K_LAZY | (sub << 16), (uint32_t)n, a); }
+V mk_lazy(uint32_t sub, V *a, size_t n) {
+  for (size_t i = 0; i < n; i++) if (a[i] & VT) return mkv(K_LAZY | (sub << 16), (uint32_t)n, a);
+  return intern(K_LAZY | (sub << 16), (uint32_t)n, a);
+}
 
 V v_interval(int64_t lo, int64_t hi) {
   if (hi < lo) return mk_set_sorted(NULL, 0);
@@ -394,7 +408,7 @@ V v_interval(int64_t lo, int64_t hi) {
   size_t n = (size_t)(hi - lo + 1), m = tmp_mark();
   V *e = tmp_alloc(n);
   for (size_t i = 0; i < n; i++) e[i] = v_int(lo + (int64_t)i);
-  V r = mk_set_sorted(e, n);
+  V r = intern(K_SET, (uint32_t)n, e);
   tmp_release(m);
   return r;
 }
@@ -429,9 +443,69 @@ static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int per
   return res;
 }
 
+typedef struct { uint64_t cap; _Atomic uint64_t slot[]; } ftab_t;
+static _Atomic(ftab_t *) ftab;
+static atomic_int flk;
+static uint64_t fcnt;
+
+static inline uint64_t fhash(V v) { return ((uint64_t)v * 0x9e3779b97f4a7c15ull) >> 20; }
+
+static int ftab_find(ftab_t *tb, V v, V *r) {
+  if (!tb) return 0;
+  uint64_t key = (uint64_t)v + 1, j = fhash(v) & (tb->cap - 1);
+  for (;;) {
+    uint64_t x = atomic_load_explicit(&tb->slot[j], memory_order_acquire);
+    if (!x) return 0;
+    if ((x >> 32) == key) { *r = (V)x; return 1; }
+    j = (j + 1) & (tb->cap - 1);
+  }
+}
+
+static void ftab_put(V v, V r) {
+  spin_lock(&flk);
+  ftab_t *tb = atomic_load_explicit(&ftab, memory_order_relaxed);
+  V q;
+  if (!ftab_find(tb, v, &q)) {
+    if (!tb || (fcnt + 1) * 2 > tb->cap) {
+      uint64_t ocap = tb ? tb->cap : 0, ncap = ocap ? ocap * 2 : 1024;
+      ftab_t *n = calloc(1, sizeof(ftab_t) + ncap * sizeof(uint64_t));
+      if (!n) { perror("calloc"); exit(75); }
+      n->cap = ncap;
+      for (uint64_t i = 0; i < ocap; i++) {
+        uint64_t x = atomic_load_explicit(&tb->slot[i], memory_order_relaxed);
+        if (!x) continue;
+        uint64_t j = fhash((V)((x >> 32) - 1)) & (ncap - 1);
+        while (atomic_load_explicit(&n->slot[j], memory_order_relaxed)) j = (j + 1) & (ncap - 1);
+        atomic_store_explicit(&n->slot[j], x, memory_order_relaxed);
+      }
+      atomic_store_explicit(&ftab, n, memory_order_release);
+      tb = n;
+    }
+    uint64_t j = fhash(v) & (tb->cap - 1);
+    while (atomic_load_explicit(&tb->slot[j], memory_order_relaxed)) j = (j + 1) & (tb->cap - 1);
+    atomic_store_explicit(&tb->slot[j], (((uint64_t)v + 1) << 32) | r, memory_order_release);
+    fcnt++;
+  }
+  spin_unlock(&flk);
+}
+
+static V set_force_raw(V s);
+
 V set_force(V s) {
   need_set(s);
   if (VK(s) == K_SET) return s;
+  if (s & VT) return set_force_raw(s);
+  V r;
+  if (ftab_find(atomic_load_explicit(&ftab, memory_order_acquire), s, &r)) return r;
+  int sv = tl_transient;
+  tl_transient = 0;
+  r = set_force_raw(s);
+  tl_transient = sv;
+  ftab_put(s, r);
+  return r;
+}
+
+static V set_force_raw(V s) {
   uint32_t n = VN(s);
   V a[8];
   for (uint32_t i = 0; i < n && i < 8; i++) a[i] = VD(s)[i];

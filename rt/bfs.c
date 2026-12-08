@@ -141,7 +141,7 @@ static void stats_line(void) {
   printf("%llu states generated, %llu distinct states found, %llu states left on queue.\n",
          (unsigned long long)total_gen(), (unsigned long long)atomic_load(&nstates), (unsigned long long)queued());
   if (getenv("TLAC_MEMSTATS"))
-    printf("Memory: values %llu MB, states %llu MB\n", (unsigned long long)(tl_heap_bytes() >> 20),
+    printf("Memory: values %llu MB, largest expansion %llu MB, states %llu MB\n", (unsigned long long)(tl_heap_bytes() >> 20), (unsigned long long)(tl_arena_max() >> 20),
            (unsigned long long)((atomic_load(&nstates) * ((uint64_t)NV * 4 + 4 + 8)) >> 20));
 }
 

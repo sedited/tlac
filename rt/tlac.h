@@ -21,7 +21,7 @@ extern uint64_t *tl_off;
 #define VT 0x80000000u
 extern __thread uint32_t *tl_ta;
 extern __thread int tl_transient;
-static inline uint32_t *vp(V v) { return (v & VT) ? tl_ta + (v & VIDX) : tl_heap + tl_off[v]; }
+static inline uint32_t *vp(V v) { return (v & VT) ? tl_ta + ((size_t)(v & VIDX) << 2) : tl_heap + tl_off[v]; }
 static inline uint32_t VK(V v) { return (v >> VKSHIFT) & 7u; }
 static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }
 static inline uint32_t VN(V v) { return vp(v)[1]; }
@@ -34,6 +34,7 @@ void tl_err_lock(void);
 V tl_persist(V v);
 void tl_transient_begin(void);
 uint64_t tl_heap_bytes(void);
+uint64_t tl_arena_max(void);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 
