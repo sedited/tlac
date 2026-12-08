@@ -492,6 +492,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return b.toString();
   }
 
+  int icCount;
+
   String opFn(OpDefNode d) {
     String f = opFns.get(d);
     if (f != null) return f;
@@ -663,7 +665,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
       return o.append("set_rcds(").append(k).append(", ").append(v).append(", ").append(g.length).append("); })").toString();
     }
-    case OPCODE_rs: return "rec_get(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
+    case OPCODE_rs: {
+      String ic = "_ic" + (icCount++);
+      protos.append("static uint32_t ").append(ic).append(";\n");
+      return "rec_get_c(" + ev(g[0], x) + ", " + ev(g[1], x) + ", &" + ic + ")";
+    }
     case OPCODE_fa: {
       String f = ev(g[0], x);
       return "fcn_apply(" + f + ", " + ev(g[1], x) + ")";

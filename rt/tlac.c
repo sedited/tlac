@@ -643,6 +643,16 @@ V fcn_apply(V f, V x) {
 
 V rec_get(V r, V field) { return fcn_apply(r, field); }
 
+V rec_get_slow(V r, V field, uint32_t *ic) {
+  need_fcn(r);
+  uint32_t pos;
+  if (VK(field) == K_STR && fcn_find(r, field, &pos)) {
+    __atomic_store_n(ic, pos, __ATOMIC_RELAXED);
+    return VD(r)[VN(r) + pos];
+  }
+  return fcn_apply(r, field);
+}
+
 V fcn_domain(V f) {
   need_fcn(f);
   return mk_set_sorted(VD(f), VN(f));

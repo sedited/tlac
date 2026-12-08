@@ -81,6 +81,15 @@ V fcn_domain(V f);
 V fcn_select(V f, V *path, int plen);
 V fcn_update(V f, V *path, int plen, V nv);
 V rec_get(V r, V field);
+V rec_get_slow(V r, V field, uint32_t *ic);
+static inline V rec_get_c(V r, V field, uint32_t *ic) {
+  uint32_t p = __atomic_load_n(ic, __ATOMIC_RELAXED);
+  if (VK(r) == K_FCN) {
+    uint32_t *e = vp(r);
+    if (p < e[1] && e[4 + p] == field) return e[4 + e[1] + p];
+  }
+  return rec_get_slow(r, field, ic);
+}
 
 int64_t seq_len(V s);
 V seq_head(V s);
