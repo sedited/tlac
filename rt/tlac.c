@@ -792,6 +792,16 @@ V fcn_select(V f, V *path, int plen) {
   return f;
 }
 
+V fcn_update_own(V f, V *path, int plen, V nv) {
+  if (plen == 0 || !(f & VT)) return fcn_update(f, path, plen, nv);
+  need_fcn(f);
+  uint32_t pos;
+  if (!fcn_find(f, path[0], &pos)) return f;
+  uint32_t n = VN(f);
+  VD(f)[n + pos] = fcn_update(VD(f)[n + pos], path + 1, plen - 1, nv);
+  return f;
+}
+
 V fcn_update(V f, V *path, int plen, V nv) {
   if (plen == 0) return v_norm(nv);
   need_fcn(f);

@@ -88,6 +88,7 @@ V fcn_apply(V f, V x);
 V fcn_domain(V f);
 V fcn_select(V f, V *path, int plen);
 V fcn_update(V f, V *path, int plen, V nv);
+V fcn_update_own(V f, V *path, int plen, V nv);
 V rec_get(V r, V field);
 V rec_get_slow(V r, V field, uint32_t *ic);
 static inline V rec_get_c(V r, V field, uint32_t *ic) {

@@ -747,7 +747,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case OPCODE_exc: {
       String r = nm("_r");
-      StringBuilder o = new StringBuilder("({ V " + r + " = " + ev(g[0], x) + "; ");
+      boolean fresh = g[0] instanceof OpApplNode ga && ga.getOperator() instanceof OpDefNode gd && BuiltInOPs.getOpCode(gd.getName()) == OPCODE_rc;
+      StringBuilder o = new StringBuilder("({ V " + r + "_0 = " + ev(g[0], x) + ", " + r + " = " + r + "_0; ");
       for (int i = 1; i < g.length; i++) {
         ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
         ExprOrOpArgNode[] path = ((OpApplNode) pa[0]).getArgs();
@@ -755,7 +756,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         o.append("{ V ").append(p).append("[").append(path.length).append("]; ").append(list(path, x, p));
         o.append("V ").append(at).append(" = fcn_select(").append(r).append(", ").append(p).append(", ").append(path.length).append("); ");
         Ctx ax = x.at(at).live(at, r);
-        o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = fcn_update(").append(r).append(", ").append(p).append(", ")
+        o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : r + " != " + r + "_0").append(" ? fcn_update_own : fcn_update)(").append(r).append(", ").append(p).append(", ")
          .append(path.length).append(", ").append(ev(pa[1], ax)).append("); } ");
       }
       return o.append(r).append("; })").toString();
