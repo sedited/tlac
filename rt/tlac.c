@@ -826,8 +826,10 @@ V tl_permutations(V s) {
 static int nperms;
 static V *perm_from, *perm_to;
 static uint32_t perm_n;
-static __thread uint32_t **pmemo_k, **pmemo_v;
-static __thread uint64_t *pmemo_cap, *pmemo_cnt;
+typedef struct { uint64_t cap; _Atomic uint64_t slot[]; } ptab_t;
+static _Atomic(ptab_t *) *ptab;
+static atomic_int *plk;
+static uint64_t *pcnt;
 
 static V perm_lookup_mv(int p, V v) {
   for (uint32_t i = 0; i < perm_n; i++) if (perm_from[i] == v) return perm_to[(uint64_t)p * perm_n + i];
@@ -836,18 +838,33 @@ static V perm_lookup_mv(int p, V v) {
 
 static V perm_apply(int p, V v);
 
-static void pmemo_grow(int p) {
-  uint64_t ncap = pmemo_cap[p] ? pmemo_cap[p] * 2 : 4096;
-  uint32_t *nk = malloc(ncap * 4), *nv = malloc(ncap * 4);
-  for (uint64_t i = 0; i < ncap; i++) nk[i] = VNONE;
-  for (uint64_t i = 0; i < pmemo_cap[p]; i++) {
-    if (pmemo_k[p][i] == VNONE) continue;
-    uint64_t j = ((uint64_t)pmemo_k[p][i] * 0x9e3779b97f4a7c15ull >> 20) & (ncap - 1);
-    while (nk[j] != VNONE) j = (j + 1) & (ncap - 1);
-    nk[j] = pmemo_k[p][i]; nv[j] = pmemo_v[p][i];
+static inline uint64_t phash(V v) { return ((uint64_t)v * 0x9e3779b97f4a7c15ull) >> 20; }
+
+static void ptab_grow(int p) {
+  ptab_t *o = atomic_load_explicit(&ptab[p], memory_order_relaxed);
+  uint64_t ocap = o ? o->cap : 0, ncap = ocap ? ocap * 2 : 4096;
+  ptab_t *n = calloc(1, sizeof(ptab_t) + ncap * sizeof(uint64_t));
+  if (!n) { perror("calloc"); exit(75); }
+  n->cap = ncap;
+  for (uint64_t i = 0; i < ocap; i++) {
+    uint64_t x = atomic_load_explicit(&o->slot[i], memory_order_relaxed);
+    if (!x) continue;
+    uint64_t j = phash((V)((x >> 32) - 1)) & (ncap - 1);
+    while (atomic_load_explicit(&n->slot[j], memory_order_relaxed)) j = (j + 1) & (ncap - 1);
+    atomic_store_explicit(&n->slot[j], x, memory_order_relaxed);
   }
-  free(pmemo_k[p]); free(pmemo_v[p]);
-  pmemo_k[p] = nk; pmemo_v[p] = nv; pmemo_cap[p] = ncap;
+  atomic_store_explicit(&ptab[p], n, memory_order_release);
+}
+
+static inline int ptab_find(ptab_t *tb, V v, V *r) {
+  if (!tb) return 0;
+  uint64_t key = (uint64_t)v + 1, j = phash(v) & (tb->cap - 1);
+  for (;;) {
+    uint64_t x = atomic_load_explicit(&tb->slot[j], memory_order_acquire);
+    if (!x) return 0;
+    if ((x >> 32) == key) { *r = (V)x; return 1; }
+    j = (j + 1) & (tb->cap - 1);
+  }
 }
 
 static V perm_compute(int p, V v) {
@@ -884,21 +901,23 @@ static V perm_apply(int p, V v) {
   uint32_t kd = VK(v);
   if (kd == K_BOOL || kd == K_INT || kd == K_STR) return v;
   if (kd == K_MV) return perm_lookup_mv(p, v);
-  if (!pmemo_k) {
-    pmemo_k = calloc(nperms, sizeof(uint32_t *)); pmemo_v = calloc(nperms, sizeof(uint32_t *));
-    pmemo_cap = calloc(nperms, sizeof(uint64_t)); pmemo_cnt = calloc(nperms, sizeof(uint64_t));
+  V r;
+  if (ptab_find(atomic_load_explicit(&ptab[p], memory_order_acquire), v, &r)) return r;
+  r = perm_compute(p, v);
+  for (;;) {
+    if (!atomic_exchange_explicit(&plk[p], 1, memory_order_acquire)) break;
+    while (atomic_load_explicit(&plk[p], memory_order_relaxed)) CPU_RELAX();
   }
-  if ((pmemo_cnt[p] + 1) * 2 > pmemo_cap[p]) pmemo_grow(p);
-  uint64_t j = ((uint64_t)v * 0x9e3779b97f4a7c15ull >> 20) & (pmemo_cap[p] - 1);
-  while (pmemo_k[p][j] != VNONE) {
-    if (pmemo_k[p][j] == v) return pmemo_v[p][j];
-    j = (j + 1) & (pmemo_cap[p] - 1);
+  ptab_t *tb = atomic_load_explicit(&ptab[p], memory_order_relaxed);
+  V q;
+  if (!ptab_find(tb, v, &q)) {
+    if (!tb || (pcnt[p] + 1) * 2 > tb->cap) { ptab_grow(p); tb = atomic_load_explicit(&ptab[p], memory_order_relaxed); }
+    uint64_t j = phash(v) & (tb->cap - 1);
+    while (atomic_load_explicit(&tb->slot[j], memory_order_relaxed)) j = (j + 1) & (tb->cap - 1);
+    atomic_store_explicit(&tb->slot[j], (((uint64_t)v + 1) << 32) | r, memory_order_release);
+    pcnt[p]++;
   }
-  V r = perm_compute(p, v);
-  if ((pmemo_cnt[p] + 1) * 2 > pmemo_cap[p]) pmemo_grow(p);
-  j = ((uint64_t)v * 0x9e3779b97f4a7c15ull >> 20) & (pmemo_cap[p] - 1);
-  while (pmemo_k[p][j] != VNONE) j = (j + 1) & (pmemo_cap[p] - 1);
-  pmemo_k[p][j] = v; pmemo_v[p][j] = r; pmemo_cnt[p]++;
+  atomic_store_explicit(&plk[p], 0, memory_order_release);
   return r;
 }
 
@@ -909,6 +928,9 @@ void tl_sym_init(V perms) {
   V first = VD(perms)[0];
   perm_n = VN(first);
   perm_from = malloc(perm_n * sizeof(V));
+  ptab = calloc((size_t)nperms, sizeof(*ptab));
+  plk = calloc((size_t)nperms, sizeof(atomic_int));
+  pcnt = calloc((size_t)nperms, sizeof(uint64_t));
   perm_to = malloc((uint64_t)nperms * perm_n * sizeof(V));
   for (uint32_t i = 0; i < perm_n; i++) perm_from[i] = VD(first)[i];
   for (int p = 0; p < nperms; p++) {
