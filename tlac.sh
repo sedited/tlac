@@ -8,25 +8,33 @@ RT=$ROOT/tools/tlac/rt
 CC=${CC:-cc}
 mkdir -p "$O/tmp"
 [ -f "$SPECS/$C.cfg" ] || python3 "$SPECS/../cfgs.py" > /dev/null
-T0=$(date +%s.%N)
-H=$(sha256sum "$ROOT/tools/tlac/Tlac.java" | cut -c1-16)
-CLS=$(realpath -m "${TLA_OUT:-$ROOT/out}")/tlac/.classes-$H
-if [ ! -f "$CLS/Tlac.class" ]; then
-  mkdir -p "$CLS.tmp$$"
-  if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
-  "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$ROOT/tools/tlac/Tlac.java" > "$O/javac.log" 2>&1 && mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null
-  rm -rf "$CLS.tmp$$"
+K=$( (echo "$M $CC"; cat "$JAR" "$ROOT/tools/tlac/Tlac.java" "$RT"/* "$ROOT/tools/tlac/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
+if [ -x "$O/model" ] && [ "$(cut -d" " -f1 "$O/model.key" 2>/dev/null)" = "$K" ]; then
+  BT=$(cut -d" " -f2 "$O/model.key")
+else
+  rm -f "$O/model.key"
+  T0=$(date +%s.%N)
+  H=$(sha256sum "$ROOT/tools/tlac/Tlac.java" | cut -c1-16)
+  CLS=$(realpath -m "${TLA_OUT:-$ROOT/out}")/tlac/.classes-$H
+  if [ ! -f "$CLS/Tlac.class" ]; then
+    mkdir -p "$CLS.tmp$$"
+    if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+    "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$ROOT/tools/tlac/Tlac.java" > "$O/javac.log" 2>&1 && mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null
+    rm -rf "$CLS.tmp$$"
+  fi
+  java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1
+  RC=$?
+  if [ $RC != 0 ]; then
+    echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
+    exit 4
+  fi
+  $CC -O2 -std=gnu11 -pthread -w -I "$RT" "$RT/tlac.c" "$RT/bfs.c" "$O/model.c" -o "$O/model" > "$O/cc.log" 2>&1 || {
+    echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+  T1=$(date +%s.%N)
+  BT=$(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")
+  echo "$K $BT" > "$O/model.key"
 fi
-java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1
-RC=$?
-if [ $RC != 0 ]; then
-  echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
-  exit 4
-fi
-$CC -O2 -std=gnu11 -pthread -w -I "$RT" "$RT/tlac.c" "$RT/bfs.c" "$O/model.c" -o "$O/model" > "$O/cc.log" 2>&1 || {
-  echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
-T1=$(date +%s.%N)
-[ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build $(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")s"; exit 0; }
+[ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1
 RC=$?
 V=$(grep -m1 -oE "Model checking completed. No error has been found.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Deadlock reached|Error: [^.]*" "$O/$C.out")
@@ -34,5 +42,5 @@ S=$(grep -oE "[0-9,]+ distinct states found" "$O/$C.out" | tail -1)
 T=$(grep -cE "^State [0-9]+:" "$O/$C.out")
 F=$(grep -oE "Finished in [0-9.]+s" "$O/$C.out" | grep -oE "[0-9.]+")
 [ $RC = 124 ] && V="capped at ${CAP}s${V:+, $V}"
-echo "$C | exit $RC | ${V:-?} | ${S:-?} | trace $T states | build $(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")s search ${F:-?}s"
+echo "$C | exit $RC | ${V:-?} | ${S:-?} | trace $T states | build ${BT}s search ${F:-?}s"
 exit $RC
