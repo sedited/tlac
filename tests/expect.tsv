@@ -1,0 +1,38 @@
+config	module	verdict	distinct	trace	tlac
+R_F1_P1	R	Error: Temporal properties were violated	6	5	refused
+R_F1_P2	R	Error: Temporal properties were violated	6	4	refused
+R_F1_P3	R	Error: Temporal properties were violated	6	4	refused
+R_F1_P4	R	Model checking completed. No error has been found.	6	0	same
+R_F1_P5	R	Error: Temporal properties were violated	6	4	same
+R_F1_P6	R	Model checking completed. No error has been found.	6	0	same
+R_F1_P7	R	Model checking completed. No error has been found.	6	0	same
+R_F1_P8	R	Error: Temporal properties were violated	6	4	refused
+R_F2_P4	R	Model checking completed. No error has been found.	6	0	refused
+R_F3_P4	R	Error: Temporal properties were violated	6	4	refused
+R_Spec_P4	R	Error: Temporal properties were violated	6	4	same
+Rng	Rng	Error: Invariant TypeOK is violated	5	5	same
+SymT	SymT	Model checking completed. No error has been found.	13839	0	same
+a_choose	a_choose	Error: Invariant Inv is violated by the initial state:	0	0	same
+a_sym	a_sym	Model checking completed. No error has been found.	4	0	same
+b_lazy	b_lazy	Model checking completed. No error has been found.	4	0	same
+c_short	c_short	Model checking completed. No error has been found.	5	0	same
+c_short2	c_short	Error: Evaluating invariant InvErr failed	4	4	same
+d_except	d_except	Error: Invariant Inv is violated	4	4	same
+e_prime	e_prime	Error: Deadlock reached	2	2	same
+f_div	f_div	Error: Invariant Inv is violated by the initial state:	0	0	same
+f_div2	f_div	Error: The second argument of % should be a positive number, but instead it is:	1	0	same
+f_int	f_int	Error: Overflow when computing 2147483647+1	2	2	same
+f_mul	f_mul	Error: Overflow when computing 65536*65536	2	2	same
+g_assert	g_assert	Error: The first argument of Assert evaluated to FALSE; the second argument was:	3	3	same
+h_seq	h_seq	Error: Invariant Inv is violated by the initial state:	0	0	same
+h_seq2	h_seq	Error: The third argument of SubSeq must be in the domain of its first argument:	1	0	same
+h_seq3	h_seq	Error: Attempted to apply Tail to the empty sequence	1	0	same
+h_seq4	h_seq	Error: The second argument of SubSeq must be in the domain of its first argument:	1	0	same
+i_mix1	i_mix	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+i_mix2	i_mix	Error: Attempted to compare an integer with non-integer:	1	0	same
+i_mix4	i_mix	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+i_mix5	i_mix	Error: Attempted to compare record:	1	0	same
+i_rec	i_rec	Model checking completed. No error has been found.	1	0	same
+i_rec2	i_rec	Error: Invariant Inv2 is violated by the initial state:	0	0	same
+j_live	j_live	Error: Temporal properties were violated	1	2	same
+j_live2	j_live	Model checking completed. No error has been found.	3	0	same

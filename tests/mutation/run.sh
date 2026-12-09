@@ -1,0 +1,16 @@
+#!/bin/bash
+D=$(cd "$(dirname "$0")/../.." && pwd)
+[ -n "$TLA2TOOLS" ] || for J in "$D/tla2tools.jar" "$D/../tla2tools.jar"; do [ -f "$J" ] && export TLA2TOOLS=$J && break; done
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+C=0; S=0
+for m in ${*:-$(python3 -I "$D/tests/mutation/muts.py" list)}; do
+  rm -rf "$W/t"; mkdir -p "$W/t"
+  cp -a "$D/Tlac.java" "$D/tlac.sh" "$D/rt" "$D/tests" "$W/t/"
+  python3 -I "$D/tests/mutation/muts.py" "$m" "$W/t" || { echo "$m | mutation does not apply"; continue; }
+  N=$(TLA_OUT=$W/out "$W/t/tests/run.sh" 2>&1 | grep -c '^FAIL')
+  if [ "$m" = m00_control ]; then echo "$m | $N failures"
+  elif [ "$N" -gt 0 ]; then C=$((C + 1)); echo "$m | caught, $N failures"
+  else S=$((S + 1)); echo "$m | survived"; fi
+done
+echo "$C caught, $S survived"

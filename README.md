@@ -1,0 +1,11 @@
+# tlac
+
+Compiles a TLA+ spec and TLC config to a native checker with TLC's verdicts and distinct state counts. Experimental;
+TLC is the reference.
+
+    ./fetch-tlc.sh
+    ./tlac.sh <specdir> <Module> <config> [cap s]
+    just test
+
+`TLAC_THREADS`, `TLAC_FP=1` (fingerprints, frontier on disk, safety only), `TLAC_MEMSTATS=1`. Unsupported constructs
+exit with code 4 and the reason.
