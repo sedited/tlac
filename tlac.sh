@@ -21,7 +21,9 @@ MF="-O1 -std=gnu11 -pthread -w"
 [ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
 mkdir -p "$O/tmp"
 LK=$( (echo "$CC $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
-LIB=$OUTD/tlac/.rt-$LK
+CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
+mkdir -p "$CACHE" 2> /dev/null && [ -w "$CACHE" ] || CACHE=$OUTD/tlac
+LIB=$CACHE/rt-$LK
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
 K=$( (echo "$M $CC $LK${TLAC_MAX:+ max $TLAC_MAX}"; cat "$JAR" "$HERE/Tlac.java" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
@@ -30,8 +32,19 @@ if [ -x "$O/model" ] && [ "$(cut -d" " -f1 "$O/model.key" 2>/dev/null)" = "$K" ]
 else
   rm -f "$O/model.key"
   T0=$(date +%s.%N)
+  RTP=
+  if [ ! -f "$LIB/bfs.o" ]; then
+    (
+      mkdir -p "$LIB.tmp$$"
+      $CC $CF -c "$RT/tlac.c" -o "$LIB.tmp$$/tlac.o" > "$O/rt1.log" 2>&1 &
+      $CC $CF -c "$RT/bfs.c" -o "$LIB.tmp$$/bfs.o" > "$O/rt2.log" 2>&1
+      B=$?; wait $! && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null
+      rm -rf "$LIB.tmp$$"
+    ) &
+    RTP=$!
+  fi
   H=$(sha256sum "$HERE/Tlac.java" | cut -c1-16)
-  CLS=$OUTD/tlac/.classes-$H
+  CLS=$CACHE/classes-$H
   if [ ! -f "$CLS/Tlac.class" ]; then
     mkdir -p "$CLS.tmp$$"
     if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
@@ -40,16 +53,13 @@ else
   fi
   java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1
   RC=$?
+  [ -z "$RTP" ] || wait $RTP
   if [ $RC != 0 ]; then
     echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
     exit 4
   fi
-  : > "$O/cc.log"
-  if [ ! -f "$LIB/bfs.o" ]; then
-    mkdir -p "$LIB.tmp$$"
-    $CC $CF -c "$RT/tlac.c" -o "$LIB.tmp$$/tlac.o" >> "$O/cc.log" 2>&1 && $CC $CF -c "$RT/bfs.c" -o "$LIB.tmp$$/bfs.o" >> "$O/cc.log" 2>&1 && mv -T "$LIB.tmp$$" "$LIB" 2>/dev/null
-    rm -rf "$LIB.tmp$$"
-  fi
+  cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
+  rm -f "$O"/rt?.log
   $CC $MF -I "$RT" "$O/model.c" "$LIB/tlac.o" "$LIB/bfs.o" -o "$O/model" >> "$O/cc.log" 2>&1 || {
     echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
   T1=$(date +%s.%N)
