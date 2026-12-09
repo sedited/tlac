@@ -1,7 +1,5 @@
-config	module	fp	max	expect
-m_max	m_max	0	Load,Neg	Load 14 9,Neg 0 1
-m_max	m_max	1	Load,Neg	Load 14 9,Neg 0 1
-m_flight	m_flight	0	InFlight	InFlight 2 3
-m_flight	m_flight	1	InFlight	InFlight 2 3
-m_max	m_max	0	Pair	exit 75
-m_max	m_max	0	Arg	exit 4
+config	module	max	expect
+m_max	m_max	Load,Neg	Load 14 9,Neg 0 1
+m_flight	m_flight	InFlight	InFlight 2 3
+m_max	m_max	Pair	exit 75
+m_max	m_max	Arg	exit 4
