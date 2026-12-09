@@ -84,7 +84,29 @@ public class Tlac implements ToolGlobals, ASTConstants {
   final Map<SymbolNode, String> constVals = new HashMap<>();
   final Set<String> strings = new TreeSet<>();
   final Map<String, String> mvVars = new LinkedHashMap<>();
+  final Map<List<String>, String> recShapes = new LinkedHashMap<>();
+  final Set<String> usedAt = new HashSet<>();
   int fresh = 0;
+
+  String recShape(List<String> keys) {
+    String r = recShapes.get(keys);
+    if (r != null) return r;
+    r = "RS" + recShapes.size();
+    recShapes.put(keys, r);
+    protos.append("static V ").append(r).append(";\n");
+    consts.append("  { V _rk[] = {").append(String.join(", ", keys)).append("}; ").append(r).append(" = mk_rec_shape(_rk, ").append(keys.size()).append("); }\n");
+    return r;
+  }
+
+  static boolean mentions(StringBuilder b, String id) {
+    for (int i = b.indexOf(id); i >= 0; i = b.indexOf(id, i + 1)) {
+      int j = i + id.length();
+      boolean lb = i == 0 || !(Character.isLetterOrDigit(b.charAt(i - 1)) || b.charAt(i - 1) == '_');
+      boolean rb = j == b.length() || !(Character.isLetterOrDigit(b.charAt(j)) || b.charAt(j) == '_');
+      if (lb && rb) return true;
+    }
+    return false;
+  }
   final Map<String, Integer> sites = new LinkedHashMap<>(Map.of("(runtime)", 0));
   int curSite = 0;
 
@@ -209,6 +231,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case LetInKind: return letIn((LetInNode) n, x, false);
     case AtNodeKind:
       if (x.at == null) throw refuse("@ outside EXCEPT", n);
+      usedAt.add(x.at);
       return x.at;
     case OpArgKind: throw refuse("operator argument used as a value", n);
     default: throw refuse("expression kind " + n.getKind(), n);
@@ -1142,6 +1165,30 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return "({ V " + a + "[" + g.length + "]; " + list(g, x, a) + "mk_seq(" + a + ", " + g.length + "); })";
     }
     case OPCODE_rc: {
+      boolean allStr = g.length > 0;
+      Set<String> seen = new HashSet<>();
+      for (int i = 0; i < g.length && allStr; i++) {
+        ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
+        if (!(pa[0] instanceof StringNode sn) || !seen.add(sn.getRep().toString())) allStr = false;
+      }
+      if (allStr) {
+        Integer[] ord = new Integer[g.length];
+        for (int i = 0; i < g.length; i++) ord[i] = i;
+        Arrays.sort(ord, Comparator.comparingInt(i -> ((StringNode) ((OpApplNode) g[i]).getArgs()[0]).getRep().getTok()));
+        int[] pos = new int[g.length];
+        List<String> keys = new ArrayList<>(g.length);
+        for (int s = 0; s < g.length; s++) {
+          pos[ord[s]] = s;
+          keys.add(str(((StringNode) ((OpApplNode) g[ord[s]]).getArgs()[0]).getRep()));
+        }
+        String sh = recShape(keys), v = nm("_v");
+        StringBuilder o = new StringBuilder("({ V " + v + "[" + g.length + "]; ");
+        for (int i = 0; i < g.length; i++) {
+          ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
+          o.append(v).append("[").append(pos[i]).append("] = ").append(ev(pa[1], x)).append("; ");
+        }
+        return o.append("mk_rec_v(").append(sh).append(", ").append(v).append(", ").append(g.length).append("); })").toString();
+      }
       String k = nm("_k"), v = nm("_v");
       StringBuilder o = new StringBuilder("({ V " + k + "[" + g.length + "], " + v + "[" + g.length + "]; ");
       for (int i = 0; i < g.length; i++) {
@@ -3079,11 +3126,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Ctx c = x;
       if (usesAt(val)) {
         String at = nm("_at");
-        o.append("{ V ").append(at).append(" = ").append(L.kind == LLEAF ? boxLeaf(L, p + "[0]") : lb(L) + "(" + p + ")").append(";\n");
         if (L.kind == LLEAF && L.t != null) atTx.put(at, txOfRaw(L.t, p + "[0]"));
         c = x.at(at).live(at);
-        assignInto(L, p, val, c, o, f);
-        o.append("}\n");
+        StringBuilder body = new StringBuilder();
+        assignInto(L, p, val, c, body, f);
+        if (usedAt.contains(at) || mentions(body, at)) {
+          o.append("{ V ").append(at).append(" = ").append(L.kind == LLEAF ? boxLeaf(L, p + "[0]") : lb(L) + "(" + p + ")").append(";\n")
+           .append(body).append("}\n");
+        } else {
+          o.append(body);
+        }
         return;
       }
       assignInto(L, p, val, c, o, f);

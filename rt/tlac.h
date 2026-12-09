@@ -114,6 +114,8 @@ V *tmp_alloc(size_t n);
 V mk_set(V *e, size_t n);
 V mk_set_sorted(V *e, size_t n);
 V mk_fcn(V *k, V *v, size_t n);
+V mk_rec_shape(const V *k, size_t n);
+V mk_rec_v(V shape, V *v, size_t n);
 V mk_seq(V *v, size_t n);
 V mk_lazy(uint32_t sub, V *a, size_t n);
 V v_interval(int64_t lo, int64_t hi);

@@ -605,13 +605,33 @@ static __thread V *qs_keys;
 static int cmp_idx(const void *x, const void *y) { return vcmp(qs_keys[*(const uint32_t *)x], qs_keys[*(const uint32_t *)y]); }
 
 static V mk_rec(V shape, const V *v, size_t n) {
+  if (tl_transient) {
+    TLC(TLC_TRANS);
+    uint64_t words = (5 + n + 3) & ~3ull;
+    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    uint32_t *e = tl_ta + tl_ta_top;
+    e[0] = K_FCN | F_REC; e[1] = (uint32_t)n; e[2] = 0; e[3] = 0;
+    e[4] = shape;
+    memcpy(e + 5, v, n * sizeof(V));
+    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
+    tl_ta_top += words;
+    return id;
+  }
   size_t m = tmp_mark();
   V *p = tmp_alloc(n + 1);
   p[0] = shape;
   memcpy(p + 1, v, n * sizeof(V));
-  V r = mkv(K_FCN | F_REC, (uint32_t)n, p);
+  V r = intern(K_FCN | F_REC, (uint32_t)n, p);
   tmp_release(m);
   return r;
+}
+
+V mk_rec_shape(const V *k, size_t n) { return intern(K_SET, (uint32_t)n, k); }
+
+V mk_rec_v(V shape, V *v, size_t n) {
+  TLC(TLC_FCNMK);
+  for (size_t i = 0; i < n; i++) if (VK(v[i]) == K_LAZY) v[i] = v_norm(v[i]);
+  return mk_rec(shape, v, n);
 }
 
 static V mk_fcn_sorted(V *k, V *v, size_t n) {
@@ -659,12 +679,25 @@ V mk_fcn(V *k, V *v, size_t n) {
 }
 
 V mk_seq(V *v, size_t n) {
+  TLC(TLC_FCNMK);
   if (n == 0) return VEMPTY_SEQ;
-  size_t m = tmp_mark();
-  V *k = tmp_alloc(n);
-  for (size_t i = 0; i < n; i++) k[i] = v_int((int64_t)i + 1);
   for (size_t i = 0; i < n; i++) if (VK(v[i]) == K_LAZY) v[i] = v_norm(v[i]);
-  V r = mk_fcn_sorted(k, v, n);
+  if (tl_transient) {
+    TLC(TLC_TRANS);
+    uint64_t words = (4 + 2 * n + 3) & ~3ull;
+    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    uint32_t *e = tl_ta + tl_ta_top;
+    e[0] = K_FCN | F_SEQ; e[1] = (uint32_t)n; e[2] = 0; e[3] = 0;
+    for (size_t i = 0; i < n; i++) e[4 + i] = v_int((int64_t)i + 1);
+    memcpy(e + 4 + n, v, n * sizeof(V));
+    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
+    tl_ta_top += words;
+    return id;
+  }
+  size_t m = tmp_mark();
+  V *p = tmp_alloc(2 * n);
+  for (size_t i = 0; i < n; i++) { p[i] = v_int((int64_t)i + 1); p[n + i] = v[i]; }
+  V r = intern(K_FCN | F_SEQ, (uint32_t)n, p);
   tmp_release(m);
   return r;
 }
