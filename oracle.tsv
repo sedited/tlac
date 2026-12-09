@@ -1239,3 +1239,7 @@ chainselect	L_precA	pass		1109690	0	7	fresh
 chainselect	L_sysA_rs	pass		1805630	0	7	fresh
 chainselect	L2_precA	pass		1109690	0	7	fresh
 chainselect	L2_invD_q2	pass		2551452	0	7	fresh
+chainselect	X_opsF_q2	pass		28758562	0	14	fresh
+chainselect	K2_X_opsF_q2	pass		28758562	0	14	fresh
+chainselect	V_reconF_q2	pass		5376058	0	14	fresh
+chainselect	V_invprecF_q2	pass		11841118	0	14	fresh
