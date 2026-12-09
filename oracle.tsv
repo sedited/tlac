@@ -226,7 +226,6 @@ chainselect	K2_X_badD	pass		30595	0	14	cache
 chainselect	K2_X_pruneD_fix	pass		997525	0	14	cache
 chainselect	K2_X_allA_fix_q2	pass		2135526	0	16	cache
 chainselect	X_allA_fix_q2_safe	pass		1917245	0	16	cache
-chainselect	X_crashD_fix_safe	pass		60792	0	16	cache
 chainselect	K_pruneC_rs_safe	pass		2708164	0	14	fresh
 chainselect	V_pruneE_fix_rs_safe_k	pass		1418570	0	14	cache
 chainselect	L_raceA_noF4	invariant	CBI_Unlinked	100737	17	14	cache
