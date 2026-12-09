@@ -44,9 +44,6 @@ void (*tl_error_hook)(void);
 static void *reserve(size_t bytes) {
   void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (p == MAP_FAILED) { perror("mmap"); exit(75); }
-#ifdef MADV_HUGEPAGE
-  madvise(p, bytes, MADV_HUGEPAGE);
-#endif
   return p;
 }
 
@@ -962,35 +959,19 @@ static int fcn_find(V f, V x, uint32_t *pos) {
   return 0;
 }
 
-#define MCAP_INIT 4096u
-#define MCAP_MAX (1u << 19)
+#define MCAP 4096u
 #define MWIN 16384u
 
 V *tl_memo_slot(tl_mc *c, int n, const V *k) {
   if (c->off) return NULL;
   for (int i = 0; i < n; i++) if ((k[i] & VT) || k[i] == VNONE) return NULL;
   if (!c->t) {
-    c->cap = MCAP_INIT;
+    c->cap = MCAP;
     if (!(c->t = calloc((size_t)c->cap * (size_t)(n + 1), sizeof(V)))) { perror("calloc"); exit(75); }
   }
   if (++c->look >= MWIN) {
     if (!c->keep && c->hit * 2 < MWIN) c->keep = 1;
-    if (c->hit * 4 < MWIN && c->cap < MCAP_MAX) {
-      uint32_t ocap = c->cap, ncap = ocap * 2;
-      V *nt = calloc((size_t)ncap * (size_t)(n + 1), sizeof(V));
-      if (nt) {
-        size_t w = (size_t)(n + 1);
-        for (uint32_t i = 0; i < ocap; i++) {
-          V *oe = c->t + (size_t)i * w;
-          if (!oe[n]) continue;
-          V *ne = nt + (size_t)(tl_mhash(n, oe) & (ncap - 1)) * w;
-          memcpy(ne, oe, w * sizeof(V));
-        }
-        free(c->t);
-        c->t = nt;
-        c->cap = ncap;
-      }
-    } else if (c->hit * 8 < MWIN) {
+    if (c->hit * 8 < MWIN) {
       c->off = 1;
       return NULL;
     }
