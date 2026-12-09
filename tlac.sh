@@ -3,12 +3,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 3 ] || { echo "usage: tlac.sh <specdir|model> <Module> <config> [cap s]"; exit 2; }
 NAME=$1; M=$2; C=$(basename "${3%.cfg}"); CAP=${4:-300}
 if [ -n "$TLAC_SPECS" ]; then SPECS=$TLAC_SPECS
-elif [ -d "$NAME" ] && compgen -G "$NAME/*.tla" > /dev/null; then SPECS=$NAME; NAME=$(realpath "$NAME"); [ "$(basename "$NAME")" = specs ] && NAME=$(dirname "$NAME"); NAME=$(basename "$NAME")
+elif [ -d "$NAME" ] && ls "$NAME"/*.tla > /dev/null 2>&1; then SPECS=$NAME; NAME=$(realpath "$NAME"); [ "$(basename "$NAME")" = specs ] && NAME=$(dirname "$NAME"); NAME=$(basename "$NAME")
 else SPECS=$HERE/../../models/$NAME/specs
 fi
 SPECS=$(realpath -m "$SPECS")
 [ -d "$SPECS" ] || { echo "no spec directory $SPECS"; exit 2; }
-if [ -d "$HERE/../../models" ]; then OUTD=$HERE/../../out; else OUTD=$HERE/out; fi
+if [ -d "$HERE/../../models" ]; then OUTD=$HERE/../../out; else OUTD=$PWD/out; fi
 OUTD=$(realpath -m "${TLA_OUT:-$OUTD}")
 JAR=$TLA2TOOLS
 [ -n "$JAR" ] || for J in "$HERE/tla2tools.jar" "$HERE/../tla2tools.jar"; do [ -f "$J" ] && { JAR=$J; break; }; done
