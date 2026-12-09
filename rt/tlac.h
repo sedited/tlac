@@ -336,6 +336,7 @@ typedef struct {
 extern const tl_model tl_spec;
 void tl_emit_init(V *s0);
 void tl_emit(V *s0, V *s1);
+void tl_emit_full(V *s0, V *s1);
 void tl_unassigned(V *s, int nvars);
 V tl_mbox(uint64_t m, const V *u, uint32_t n);
 V tl_munbox(V v, const V *u, uint32_t n);

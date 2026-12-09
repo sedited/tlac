@@ -1557,7 +1557,7 @@ void tl_print(FILE *f, V v) {
 }
 
 void tl_unassigned(V *s, int nvars) {
-  for (int i = 0; i < nvars; i++) s[i] = VNONE;
+  memset(s, 0xFF, (size_t)(2 * nvars) * sizeof(V));
 }
 
 V tl_merge(V f, V g) {

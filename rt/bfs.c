@@ -517,11 +517,11 @@ void tl_emit_init(V *s0) {
   if (NMAX) max_eval(s0, ix);
 }
 
-void tl_emit(V *s0, V *s1) {
+static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
-  for (int i = 0; i < NS; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]);
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]);
   V psb[NS], tmp[NS];
   V *ps = s1;
   uint32_t w[NW];
@@ -599,6 +599,14 @@ void tl_emit(V *s0, V *s1) {
   TL_LEAVE();
 }
 
+void tl_emit(V *s0, V *s1) {
+  tl_emit_impl(s0, s1, 1);
+}
+
+void tl_emit_full(V *s0, V *s1) {
+  tl_emit_impl(s0, s1, 0);
+}
+
 static void live_bits(uint64_t i, V *s) {
   uint64_t *b = sbits + i * (uint64_t)SW;
   int nf = tl_spec.nfair;
@@ -625,7 +633,7 @@ static void expand(uint64_t i, const uint32_t *st) {
   head_ix = i;
   tl_transient_begin();
   unpack(st, cur);
-  tl_unassigned(s1, NS);
+  memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
   cur_succ = 0;
   if (LIVE) {
     elog_t *l = &elogs[tid];
