@@ -33,4 +33,6 @@ while IFS=$'\t' read -r DIR M C X; do
   done
   b=$(echo ${T[base]} | med); h=$(echo ${T[head]} | med)
   printf '%-18s %9s %8.3f %10.0f %9s %9s\n' "$C" "$X" "$(awk "BEGIN{print $h / $b}")" "$(awk "BEGIN{print $X / $h}")" "${B[base]}" "${B[head]}"
+  [ -n "${B[base]}" ] && [ -n "${B[head]}" ] && awk "BEGIN{exit !(${B[head]} > ${B[base]} * 1.05)}" && GROWN="$GROWN $C"
 done < "$D/configs.tsv"
+[ -z "$GROWN" ] || { echo "memory per state grew over 5%:$GROWN" >&2; exit 3; }
