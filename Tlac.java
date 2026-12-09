@@ -4837,7 +4837,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     System.setOut(new PrintStream(new ByteArrayOutputStream()));
     FastTool tool;
     try {
-      tool = new FastTool(a[0], a[1], a[2], new SimpleFilenameToStream(a[0]));
+      tool = new FastTool(a[0], a[1], new java.io.File(a[0], a[2]).getAbsolutePath(), new SimpleFilenameToStream(a[0]));
     } catch (Throwable t) {
       System.setOut(realOut);
       System.err.println("tlac: TLC front end failed: " + t);
