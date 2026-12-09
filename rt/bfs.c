@@ -39,9 +39,17 @@ static __thread uint64_t ch_cur, ch_end;
 static uint64_t CHUNK_IX;
 #define HOLE 0xFFFFFFFEu
 #define BK 64
+#define RFLT_N 2048u
+#define RFLT_M (RFLT_N - 1u)
+#define RFLT4_N 1024u
+#define RFLT4_M (RFLT4_N - 1u)
 static int BATCH;
 static __thread uint32_t *bw, *bpr, bn;
 static __thread uint64_t *bh;
+static __thread uint64_t *rflt2;
+static __thread uint32_t *rflt4;
+static __thread uint64_t rflt_v[RFLT_N / 64u];
+static __thread int rflt_on;
 static __thread uint64_t head_ix;
 static __thread uint64_t cur_succ;
 static __thread int in_search;
@@ -676,6 +684,39 @@ void tl_emit_init(V *s0) {
   if (NMAX) max_eval(s0, ix);
 }
 
+static inline int rflt_hit(const uint32_t *w, uint64_t h) {
+  if (NW == 2) {
+    uint32_t slot = (uint32_t)h & RFLT_M;
+    uint64_t bit = 1ull << (slot & 63u);
+    uint64_t *vp = &rflt_v[slot >> 6];
+    uint64_t x;
+    memcpy(&x, w, 8);
+    if ((*vp & bit) && rflt2[slot] == x) return 1;
+    rflt2[slot] = x;
+    *vp |= bit;
+    return 0;
+  }
+  uint32_t slot = (uint32_t)h & RFLT4_M;
+  uint64_t bit = 1ull << (slot & 63u);
+  uint64_t *vp = &rflt_v[slot >> 6];
+  uint32_t *p = rflt4 + (size_t)slot * 4u;
+  if (*vp & bit) {
+    if (NW == 4) {
+      uint64_t a0, a1, b0, b1;
+      memcpy(&a0, p, 8); memcpy(&b0, w, 8);
+      memcpy(&a1, p + 2, 8); memcpy(&b1, w + 2, 8);
+      if (((a0 ^ b0) | (a1 ^ b1)) == 0) return 1;
+    } else if (NW == 3) {
+      uint64_t a0, b0;
+      memcpy(&a0, p, 8); memcpy(&b0, w, 8);
+      if (a0 == b0 && p[2] == w[2]) return 1;
+    } else if (p[0] == w[0]) return 1;
+  }
+  memcpy(p, w, (size_t)NW * 4u);
+  *vp |= bit;
+  return 0;
+}
+
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   if (__builtin_expect(ocap, 0)) { oemit(s1); return; }
   TL_ENTER(0);
@@ -692,13 +733,22 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
     TL_SITE(0);
   }
+  int use_rflt = rflt_on;
   if (tl_spec.canon_pack) {
+    if (use_rflt) {
+      if (!pack(ps, w)) outside(s1, 0);
+      if (rflt_hit(w, shash(w))) goto dup;
+    }
     if (!tl_spec.canon_pack(ps, w)) outside(s1, 0);
   } else {
     if (!tl_spec.nsym || tl_spec.pack) {
       if (!pack(ps, w)) outside(s1, 0);
     }
     if (tl_spec.nsym) {
+      if (use_rflt) {
+        const uint32_t *rw = tl_spec.pack ? w : ps;
+        if (rflt_hit(rw, shash(rw))) goto dup;
+      }
       int sv = tl_transient;
       tl_transient = 0;
       memcpy(tmp, ps, (size_t)NS * sizeof(V));
@@ -714,21 +764,24 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     if (NW == 2) {
       uint64_t x;
       memcpy(&x, w, 8);
-      memcpy(bw + (size_t)bn * 2, &x, 8);
       h = mix64(x);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
+      memcpy(bw + (size_t)bn * 2, &x, 8);
     } else if (NW == 4) {
       uint64_t x0, x1;
       memcpy(&x0, w, 8);
       memcpy(&x1, w + 2, 8);
+      h = shash128(x0, x1);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
       memcpy(bw + (size_t)bn * 4, &x0, 8);
       memcpy(bw + (size_t)bn * 4 + 2, &x1, 8);
-      h = shash128(x0, x1);
     } else if (NW == 3) {
       uint64_t x0;
       memcpy(&x0, w, 8);
+      h = shash128(x0, w[2]);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
       memcpy(bw + (size_t)bn * 3, &x0, 8);
       bw[(size_t)bn * 3 + 2] = w[2];
-      h = shash128(x0, w[2]);
     } else {
       if (NW) memcpy(bw + (size_t)bn * NW, w, (size_t)NW * 4);
       h = shash(w);
@@ -740,6 +793,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
       bflush();
       head_ix = hx;
     }
+  dup:
     if (tl_spec.nact) {
       uint64_t m = TL_MARK();
       int k = tl_spec.act(s0, s1);
@@ -844,6 +898,10 @@ static void *worker(void *arg) {
     bpr = malloc(BK * 4);
     bh = malloc(BK * 8);
     if (!bw || !bpr || !bh) { perror("malloc"); exit(75); }
+    if (tl_spec.nsym || ALL_TYPED) {
+      if (NW == 2) { rflt2 = malloc(RFLT_N * 8); if (!rflt2) { perror("malloc"); exit(75); } rflt_on = 1; }
+      else if (NW >= 1 && NW <= 4) { rflt4 = malloc(RFLT4_N * 16); if (!rflt4) { perror("malloc"); exit(75); } rflt_on = 1; }
+    }
   }
   for (;;) {
     uint64_t ch = lvl_chunk;
