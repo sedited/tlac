@@ -1245,6 +1245,31 @@ V fcn_apply(V f, V x) {
   return fvals(f)[pos];
 }
 
+V fcn_apply2(V f, V a, V b) {
+  need_fcn(f);
+  if (__builtin_expect(VK(a) == K_LAZY, 0)) a = v_norm(a);
+  if (__builtin_expect(VK(b) == K_LAZY, 0)) b = v_norm(b);
+  uint32_t n = VN(f);
+  if (n && !is_rec(f)) {
+    uint32_t *fk = fkeys(f);
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+      uint32_t mid = (lo + hi) >> 1;
+      V k = fk[mid];
+      if (__builtin_expect(VK(k) != K_FCN || !VSEQ(k) || VN(k) != 2, 0)) goto slow;
+      uint32_t *kv = fvals(k);
+      int c = vcmp(kv[0], a);
+      if (!c) c = vcmp(kv[1], b);
+      if (!c) { TLC(TLC_APPLY); return fvals(f)[mid]; }
+      if (c < 0) lo = mid + 1;
+      else hi = mid;
+    }
+  }
+slow:;
+  V t[2] = {a, b};
+  return fcn_apply(f, mk_seq(t, 2));
+}
+
 V rec_get(V r, V field) { return fcn_apply(r, field); }
 
 V rec_get_slow(V r, V field, uint64_t *ic) {
@@ -1720,9 +1745,6 @@ V tl_munbox(V v, const V *u, uint32_t n) {
 _Noreturn void tl_oot(const char *var) {
   tl_fail(75, "%s was assigned a value outside the type derived from the invariants and then read in the same step", var);
 }
-
-uint32_t *tl_fkeys(V f) { return fkeys(f); }
-uint32_t *tl_fvals(V f) { return fvals(f); }
 
 _Noreturn void tl_dfail(V f, V k) {
   fcn_apply(f, k);

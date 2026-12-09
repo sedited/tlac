@@ -163,6 +163,7 @@ V set_prod(V *s, size_t n);
 V set_rcds(V *k, V *s, size_t n);
 
 V fcn_apply(V f, V x);
+V fcn_apply2(V f, V a, V b);
 V fcn_domain(V f);
 V fcn_select(V f, V *path, int plen);
 V fcn_update(V f, V *path, int plen, V nv);
@@ -337,8 +338,16 @@ void tl_unassigned(V *s, int nvars);
 V tl_mbox(uint64_t m, const V *u, uint32_t n);
 V tl_munbox(V v, const V *u, uint32_t n);
 _Noreturn void tl_oot(const char *var);
-uint32_t *tl_fkeys(V f);
-uint32_t *tl_fvals(V f);
+static inline uint32_t *tl_fkeys(V f) {
+  if (VRS(f)) return VD(rchunk(f)->shape);
+  uint32_t *e = vp(f);
+  return (e[0] & F_REC) ? VD(e[4]) : e + 4;
+}
+static inline uint32_t *tl_fvals(V f) {
+  if (VRS(f)) return rs_vals(f);
+  uint32_t *e = vp(f);
+  return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
+}
 _Noreturn void tl_dfail(V f, V k);
 int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(void);
