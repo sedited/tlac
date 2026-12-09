@@ -240,6 +240,9 @@ typedef struct {
   int (*invb)(V *b);
   int nsites;
   const char *const *sitenames;
+  int nmax;
+  const char *const *maxnames;
+  void (*maxv)(V *s0, int64_t *r);
 } tl_model;
 
 extern const tl_model tl_spec;

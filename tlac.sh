@@ -24,7 +24,7 @@ LK=$( (echo "$CC $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
 LIB=$OUTD/tlac/.rt-$LK
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
-K=$( (echo "$M $CC $LK"; cat "$JAR" "$HERE/Tlac.java" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
+K=$( (echo "$M $CC $LK${TLAC_MAX:+ max $TLAC_MAX}"; cat "$JAR" "$HERE/Tlac.java" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
 if [ -x "$O/model" ] && [ "$(cut -d" " -f1 "$O/model.key" 2>/dev/null)" = "$K" ]; then
   BT=$(cut -d" " -f2 "$O/model.key")
 else

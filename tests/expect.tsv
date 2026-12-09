@@ -47,3 +47,8 @@ MC	examples/N-Queens/MC	Error: Invariant NoSolutions is violated	40	5	same
 Chameneos	examples/Chameneos/Chameneos	Model checking completed. No error has been found.	34534	0	refused
 Prisoners	examples/Prisoners/Prisoners	Model checking completed. No error has been found.	214	0	refused
 CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	refused
+m_flight_le	m_flight	Model checking completed. No error has been found.	33	0	same
+m_flight_lt	m_flight	Error: Invariant FlightLt is violated	4	3	same
+m_max_le	m_max	Model checking completed. No error has been found.	35	0	same
+m_max_lt	m_max	Error: Invariant LoadLt is violated	34	9	same
+m_max_lt2	m_max	Error: Invariant NegLt is violated by the initial state:	0	0	same

@@ -7,5 +7,6 @@ TLC is the reference.
     ./tlac.sh <specdir> <Module> <config> [cap s]
     just test
 
-`TLAC_THREADS`, `TLAC_FP=1` (fingerprints, frontier on disk, safety only), `TLAC_MEMSTATS=1`. Unsupported constructs
-exit with code 4 and the reason.
+`TLAC_THREADS`, `TLAC_FP=1` (fingerprints, frontier on disk, safety only), `TLAC_MEMSTATS=1`,
+`TLAC_MAX=Def1,Def2` (maximum of each integer state definition, with a shortest trace). Unsupported constructs exit
+with code 4 and the reason.

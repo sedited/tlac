@@ -53,6 +53,11 @@ static const char *fpdir;
 typedef struct { uint32_t *st; uint64_t *par; uint64_t n; } obuf_t;
 static __thread obuf_t ob;
 static __thread uint32_t *rbuf;
+typedef struct { _Atomic uint64_t best; int64_t ref; uint32_t lev; uint32_t *w; } max_t;
+static max_t *mx;
+static int NMAX, mxdone;
+static volatile sig_atomic_t bfsdone;
+static atomic_int mxlk;
 
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
@@ -324,7 +329,7 @@ static void print_packed(int k, const uint32_t *w, int init) {
   print_state(k, s, init);
 }
 
-static void fp_trace(uint64_t pos, const V *extra) {
+static void fp_trace(uint32_t lvl, uint64_t pos, const V *extra) {
   uint32_t *buf = malloc((size_t)(lvl + 1) * (size_t)NW * 4);
   if (!buf) { perror("malloc"); exit(75); }
   for (int64_t l = lvl; l >= 0; l--) {
@@ -337,7 +342,7 @@ static void fp_trace(uint64_t pos, const V *extra) {
 }
 
 static void print_trace(int64_t last, const V *extra) {
-  if (FP) { fp_trace((uint64_t)last, extra); return; }
+  if (FP) { fp_trace(lvl, (uint64_t)last, extra); return; }
   uint64_t len = 0;
   for (int64_t i = last; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
   int64_t *chain = malloc(sizeof(int64_t) * (len + 1));
@@ -378,7 +383,44 @@ static void stats_line(void) {
   if (getenv("TLAC_MEMSTATS")) mem_stats();
 }
 
+static void max_eval(const V *s, uint64_t key, int64_t ref, const uint32_t *w) {
+  int64_t r[NMAX];
+  tl_spec.maxv((V *)s, r);
+  for (int k = 0; k < NMAX; k++) {
+    uint64_t p = ((uint64_t)((uint32_t)r[k] ^ 0x80000000u) << 32) | (uint32_t)~key;
+    if (p <= atomic_load_explicit(&mx[k].best, memory_order_relaxed)) continue;
+    lock(&mxlk);
+    if (p > atomic_load_explicit(&mx[k].best, memory_order_relaxed)) {
+      mx[k].ref = ref;
+      mx[k].lev = lvl;
+      if (FP) memcpy(mx[k].w, w, (size_t)NW * 4);
+      atomic_store_explicit(&mx[k].best, p, memory_order_relaxed);
+    }
+    unlock(&mxlk);
+  }
+}
+
+static void max_print(void) {
+  if (mxdone) return;
+  mxdone = 1;
+  lock(&mxlk);
+  for (int k = 0; k < NMAX; k++) {
+    uint64_t b = atomic_load(&mx[k].best);
+    if (!b) continue;
+    printf("Maximum of %s: %d%s\n", tl_spec.maxnames[k], (int32_t)((uint32_t)(b >> 32) ^ 0x80000000u), bfsdone ? "" : " (lower bound)");
+    if (!FP) print_trace(mx[k].ref, NULL);
+    else if (mx[k].ref < 0) print_packed(1, mx[k].w, 1);
+    else {
+      V s[NS];
+      unpack(mx[k].w, s);
+      fp_trace(mx[k].lev, (uint64_t)mx[k].ref, s);
+    }
+  }
+  unlock(&mxlk);
+}
+
 static _Noreturn void finish(int code) {
+  if (NMAX) max_print();
   stats_line();
 #ifdef TLAC_COUNT
   tl_cnt_report(atomic_load(&nstates));
@@ -442,6 +484,7 @@ static void gflush(uint32_t g) {
     uint64_t m = TL_MARK();
     int k = tl_spec.inv(s);
     if (k >= 0) violated_inv(k, (int64_t)b->par[i], s);
+    if (NMAX) max_eval(s, (uint64_t)idx[i], idx[i], NULL);
     TL_REL0(m);
   }
   head_ix = hx;
@@ -481,10 +524,11 @@ void tl_emit_init(V *s0) {
   if (!pack(s0, w)) outside(s0, 1);
   if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
   int isnew;
+  int64_t ix = -1;
   if (FP) {
     isnew = fp_insert(w);
     if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(w, UINT64_MAX); }
-  } else insert(w, 0xFFFFFFFFu, &isnew);
+  } else ix = insert(w, 0xFFFFFFFFu, &isnew);
   if (!isnew) return;
   int k = tl_spec.inv(s0);
   if (k >= 0) {
@@ -500,6 +544,7 @@ void tl_emit_init(V *s0) {
     print_state(1, s0, 1);
     finish(13);
   }
+  if (NMAX) max_eval(s0, FP ? 0 : (uint64_t)ix, ix, w);
 }
 
 void tl_emit(V *s0, V *s1) {
@@ -552,6 +597,7 @@ void tl_emit(V *s0, V *s1) {
   if (isnew) {
     int k = tl_spec.inv(ps);
     if (k >= 0) violated_inv(k, (int64_t)head_ix, ps);
+    if (NMAX) max_eval(ps, FP ? lvl + 1 : (uint64_t)idx, FP ? (int64_t)head_ix : idx, w);
   }
   int k = tl_spec.act(s0, s1);
   if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
@@ -732,7 +778,7 @@ static void fp_setup(void) {
   printf("Fingerprints: SipHash-%d-%d-128, key %016llx%016llx, frontier in %s\n", SIPC, SIPD, (unsigned long long)fpk0, (unsigned long long)fpk1, fpdir);
 }
 
-static void on_term(int sig) { (void)sig; term = 1; }
+static void on_term(int sig) { (void)sig; if (bfsdone) _exit(143); term = 1; }
 
 static uint32_t *tag, *idx, *low, *stk, *outb, *sb, *mark, *bpar, *bq;
 static uint8_t *onstk;
@@ -1000,6 +1046,12 @@ int main(void) {
     eix = reserve((size_t)1 << 35);
     elogs = calloc((size_t)NT, sizeof(elog_t));
   }
+  NMAX = tl_spec.nmax;
+  if (NMAX) {
+    mx = calloc((size_t)NMAX, sizeof(max_t));
+    if (!mx) { perror("calloc"); exit(75); }
+    for (int k = 0; k < NMAX; k++) if (FP && !(mx[k].w = malloc((size_t)NW * 4))) { perror("malloc"); exit(75); }
+  }
   tl_spec.consts();
   V s0[2 * NS];
   tl_unassigned(s0, NS);
@@ -1017,13 +1069,15 @@ int main(void) {
   }
   BUF = NT > 1 && !LIVE && !FP && !tl_spec.nsym;
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
-  if (FP || getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
+  if (FP || NMAX || getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
   void *(*w)(void *) = FP ? fp_worker : worker;
   for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, w, (void *)(intptr_t)i);
   w((void *)(intptr_t)0);
   for (int i = 1; i < NT; i++) pthread_join(th[i], NULL);
   in_search = 0;
+  bfsdone = 1;
+  if (NMAX) max_print();
   if (LIVE) live_check();
   printf("Model checking completed. No error has been found.\n");
   finish(0);

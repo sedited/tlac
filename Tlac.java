@@ -3478,6 +3478,22 @@ public class Tlac implements ToolGlobals, ASTConstants {
       invB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
       invB.append("  if (!(").append(bo(invs[i].pred, c)).append(")) return ").append(i).append(";\n");
     }
+    StringBuilder maxB = new StringBuilder();
+    List<String> maxNames = new ArrayList<>();
+    String mxe = System.getenv("TLAC_MAX");
+    if (mxe != null) for (String nm : mxe.split(",")) {
+      nm = nm.trim();
+      if (nm.isEmpty()) continue;
+      OpDefNode md = null;
+      for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs()) if (od.getName().toString().equals(nm)) md = od;
+      if (md == null || md.getArity() != 0 || md.getKind() != UserDefinedOpKind || md.getBody() == null || levelOf(md) > 1)
+        throw new Refuse("TLAC_MAX " + nm + " is not a state-level definition without arguments");
+      if (!symInit.isEmpty()) throw new Refuse("SYMMETRY with TLAC_MAX");
+      Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
+      maxB.append("  TL_SITE(").append(site("maximum " + nm)).append(");\n");
+      maxB.append("  r[").append(maxNames.size()).append("] = ").append(iv(md.getBody(), c)).append(";\n");
+      maxNames.add(nm);
+    }
     StringBuilder actB = new StringBuilder();
     Action[] acts = tool.getImpliedActions();
     String[] actNames = tool.getImpliedActNames();
@@ -3536,6 +3552,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append("static int tl_inv(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invB).append("  return -1;\n}\n");
     out.append("static int tl_act(V *s0, V *s1) {\n").append(actB).append("  return -1;\n}\n");
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
+    if (!maxNames.isEmpty()) out.append("static void tl_max(V *s0, int64_t *r) {\n  V *s1 = NULL; (void)s1;\n").append(maxB).append("}\n");
     out.append(liveDefs);
     out.append("static const char *const tl_varnames[] = {");
     for (OpDeclNode v : vars) out.append(cstr(v.getName().toString())).append(", ");
@@ -3549,6 +3566,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     for (String s : tool.getImpliedActNames()) out.append(cstr(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_initnames[] = {");
     for (String s : tool.getImpliedInitNames()) out.append(cstr(s)).append(", ");
+    out.append("NULL};\nstatic const char *const tl_maxnames[] = {");
+    for (String s : maxNames) out.append(cstr(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_sitenames[] = {");
     for (String s : sites.keySet()) out.append(cstr(s)).append(", ");
     out.append("NULL};\n");
@@ -3557,7 +3576,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
        .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : anyTyped ? "1, tl_canon_t" : "1, tl_sym_canon").append(", ").append(fairs.size())
        .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives, ")
        .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
-       .append(", ").append(sites.size()).append(", tl_sitenames};\n");
+       .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL};\n" : ", tl_maxnames, tl_max};\n");
     return out.toString();
   }
 
