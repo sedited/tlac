@@ -52,3 +52,4 @@ m_flight_lt	m_flight	Error: Invariant FlightLt is violated	4	3	same
 m_max_le	m_max	Model checking completed. No error has been found.	35	0	same
 m_max_lt	m_max	Error: Invariant LoadLt is violated	34	9	same
 m_max_lt2	m_max	Error: Invariant NegLt is violated by the initial state:	0	0	same
+n_letrec	n_letrec	Error: Invariant Ok is violated.	2	2	same

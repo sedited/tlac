@@ -453,7 +453,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (lb instanceof BLetFn lf) return inlineCall(lf.def(), lf.env(), g, x, n);
       if (lb instanceof BLetRec lr) {
         List<String> pre = new ArrayList<>(List.of(x.primed ? "s1" : "s0", x.primed ? "NULL" : "s1"));
-        pre.addAll(lr.live());
+        for (String v : lr.live()) pre.add(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
         return recCall(lr.fn(), pre, g, x);
       }
       throw refuse("LET binding use", n);
@@ -762,7 +762,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     List<String> lv = new ArrayList<>(c.live);
     Env e = c.env.with(d, new BLetRec(d, fn, lv));
     StringBuilder sig = new StringBuilder("static V " + fn + "(V *s0, V *s1");
-    for (String v : lv) sig.append(", V ").append(v);
+    for (String v : lv) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
     Env be = new Env(e);
     List<String> blv = new ArrayList<>(lv);
     FormalParamNode[] ps = d.getParams();
