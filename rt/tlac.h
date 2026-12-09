@@ -251,6 +251,7 @@ static inline V seq_head(V s) {
 }
 V seq_tail(V s);
 V seq_append(V s, V x);
+V seq_tail_append(V s, V x);
 V seq_concat(V a, V b);
 V seq_subseq(V s, int64_t m, int64_t n);
 

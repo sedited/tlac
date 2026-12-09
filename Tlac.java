@@ -1105,7 +1105,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case "\\o": case "\\circ": return "seq_concat(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     case "Append": return "seq_append(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     case "Head": return "seq_head(" + ev(g[0], x) + ")";
-    case "Tail": return "seq_tail(" + ev(g[0], x) + ")";
+    case "Tail":
+      if (g[0] instanceof OpApplNode ta && ta.getOperator() instanceof OpDefNode td && isStd(td) && td.getName().toString().equals("Append"))
+        return "seq_tail_append(" + ev(ta.getArgs()[0], x) + ", " + ev(ta.getArgs()[1], x) + ")";
+      return "seq_tail(" + ev(g[0], x) + ")";
     case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", " + iv(g[1], x) + ", " + iv(g[2], x) + ")";
     case "SelectSeq": {
       String sq = nm("_sq"), i = nm("_i"), w = nm("_w"), buf = nm("_b"), mk = nm("_m"), e = nm("_x");

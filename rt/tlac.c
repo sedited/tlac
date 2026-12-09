@@ -126,6 +126,9 @@ static inline uint64_t ihash(uint32_t w0, uint32_t n, const uint32_t *pay, uint3
     h = hstep(h, pay[0]);
     pay++;
     pl--;
+  } else if (w0 == (K_FCN | F_SEQ)) {
+    pay += n;
+    pl = n;
   }
   uint32_t i = 0;
   for (; i + 1 < pl; i += 2) h = hstep(h, (uint64_t)pay[i] | ((uint64_t)pay[i + 1] << 32));
@@ -174,7 +177,14 @@ static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, cons
     return 1;
   }
   uint32_t *e = tl_heap + tl_off[id - 1];
-  return e[0] == w0 && e[1] == n && e[2] == (uint32_t)h && e[3] == (uint32_t)(h >> 32) && memcmp(e + 4, pay, (size_t)pl * 4) == 0;
+  if (e[0] != w0 || e[1] != n || e[2] != (uint32_t)h || e[3] != (uint32_t)(h >> 32)) return 0;
+  if (w0 == (K_FCN | F_SEQ)) { e += 4 + n; pay += n; pl = n; }
+  else e += 4;
+  if (pl <= 8) {
+    for (uint32_t i = 0; i < pl; i++) if (e[i] != pay[i]) return 0;
+    return 1;
+  }
+  return memcmp(e, pay, (size_t)pl * 4) == 0;
 }
 
 static inline int64_t iprobe(itab_t *tb, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl, uint64_t *slot) {
@@ -184,7 +194,7 @@ static inline int64_t iprobe(itab_t *tb, uint32_t w0, uint32_t n, uint64_t h, co
     uint8_t x = atomic_load_explicit(&tb->fp[j], memory_order_acquire);
     if (!x) { *slot = j; return -1; }
     if (x == f) {
-      uint32_t id = atomic_load_explicit(&tb->slot[j], memory_order_acquire);
+      uint32_t id = atomic_load_explicit(&tb->slot[j], memory_order_relaxed);
       if (ient_eq(id, w0, n, h, pay, pl)) return (int64_t)id - 1;
     }
     j = (j + 1) & (tb->cap - 1);
@@ -391,24 +401,27 @@ V tl_keep_slow(uint64_t m, V r) {
 V tl_persist_slow(V v) {
   uint32_t *e = vp(v);
   if (e[3] == PERS) return e[2];
-  uint32_t n = e[1], pl = plen_of(e[0], n);
+  uint32_t w0 = e[0], n = e[1], pl = plen_of(w0, n);
+  uint32_t st = w0 == (K_FCN | F_SEQ) ? n : w0 == (K_FCN | F_REC) ? 1u : 0u;
   int any_t = 0;
-  for (uint32_t i = 0; i < pl; i++) {
+  for (uint32_t i = st; i < pl; i++) {
     V x = e[4 + i];
     if ((x & VT) && x != VNONE) { any_t = 1; break; }
   }
   V r;
   if (!any_t) {
-    r = intern(e[0], n, e + 4);
+    r = intern(w0, n, e + 4);
   } else if (pl <= 32) {
     V p[32];
-    for (uint32_t i = 0; i < pl; i++) p[i] = tl_persist(e[4 + i]);
-    r = intern(e[0], n, p);
+    if (st) memcpy(p, e + 4, (size_t)st * 4);
+    for (uint32_t i = st; i < pl; i++) p[i] = tl_persist(e[4 + i]);
+    r = intern(w0, n, p);
   } else {
     size_t m = tmp_mark();
     V *p = tmp_alloc(pl + 1);
-    for (uint32_t i = 0; i < pl; i++) p[i] = tl_persist(e[4 + i]);
-    r = intern(e[0], n, p);
+    if (st) memcpy(p, e + 4, (size_t)st * 4);
+    for (uint32_t i = st; i < pl; i++) p[i] = tl_persist(e[4 + i]);
+    r = intern(w0, n, p);
     tmp_release(m);
   }
   e[2] = r;
@@ -1310,16 +1323,29 @@ V fcn_update_own(V f, V *path, int plen, V nv) {
 }
 
 V fcn_update(V f, V *path, int plen, V nv) {
-  if (plen == 0) return v_norm(nv);
+  if (plen == 0) return VK(nv) == K_LAZY ? v_norm(nv) : nv;
   need_fcn(f);
   uint32_t pos;
   if (!fcn_find(f, path[0], &pos)) return f;
   uint32_t n = VN(f);
   V *fv = fvals(f);
-  V sub = fcn_update(fv[pos], path + 1, plen - 1, nv);
+  V sub = plen == 1 ? (VK(nv) == K_LAZY ? v_norm(nv) : nv) : fcn_update(fv[pos], path + 1, plen - 1, nv);
   if (sub == fv[pos]) return f;
   TLC(TLC_EXCEPT);
   if (is_rec(f)) {
+    if (tl_transient) {
+      TLC(TLC_TRANS);
+      uint64_t words = (5 + (uint64_t)n + 3) & ~3ull;
+      if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+      uint32_t *e = tl_ta + tl_ta_top;
+      e[0] = K_FCN | F_REC; e[1] = n; e[2] = 0; e[3] = 0;
+      e[4] = rec_shape(f);
+      memcpy(e + 5, fv, (size_t)n * 4);
+      e[5 + pos] = sub;
+      V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
+      tl_ta_top += words;
+      return id;
+    }
     size_t m = tmp_mark();
     V *w = tmp_alloc(n);
     memcpy(w, fv, (size_t)n * 4);
@@ -1329,6 +1355,18 @@ V fcn_update(V f, V *path, int plen, V nv) {
     return r;
   }
   uint32_t w0 = vp(f)[0], pl = plen_of(w0, n);
+  if (tl_transient) {
+    TLC(TLC_TRANS);
+    uint64_t words = (4 + (uint64_t)pl + 3) & ~3ull;
+    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    uint32_t *e = tl_ta + tl_ta_top;
+    e[0] = w0 & 0xffffu; e[1] = n; e[2] = 0; e[3] = 0;
+    memcpy(e + 4, VD(f), (size_t)pl * 4);
+    e[4 + (fv - VD(f)) + pos] = sub;
+    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
+    tl_ta_top += words;
+    return id;
+  }
   size_t m = tmp_mark();
   V *p = tmp_alloc(pl);
   memcpy(p, VD(f), (size_t)pl * 4);
@@ -1351,7 +1389,52 @@ V seq_tail(V s) {
   uint32_t n = VN(s);
   if (!n) tl_fail(75, "Attempted to apply Tail to the empty sequence");
   if (n == 1) return VEMPTY_SEQ;
+  if (tl_transient) {
+    TLC(TLC_FCNMK);
+    TLC(TLC_TRANS);
+    uint32_t m = n - 1;
+    uint64_t words = (4 + 2 * (uint64_t)m + 3) & ~3ull;
+    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    uint32_t *e = tl_ta + tl_ta_top;
+    e[0] = K_FCN | F_SEQ; e[1] = m; e[2] = 0; e[3] = 0;
+    uint32_t *sv = VD(s) + n + 1;
+    for (uint32_t i = 0; i < m; i++) e[4 + i] = v_int((int64_t)i + 1);
+    for (uint32_t i = 0; i < m; i++) e[4 + m + i] = sv[i];
+    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
+    tl_ta_top += words;
+    return id;
+  }
   return mk_seq(VD(s) + n + 1, n - 1);
+}
+
+V seq_tail_append(V s, V x) {
+  TLC(TLC_SEQ);
+  need_seq(s);
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  uint32_t n = VN(s);
+  if (!n) return VEMPTY_SEQ;
+  if (tl_transient) {
+    TLC(TLC_FCNMK);
+    TLC(TLC_TRANS);
+    uint64_t words = (4 + 2 * (uint64_t)n + 3) & ~3ull;
+    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    uint32_t *e = tl_ta + tl_ta_top;
+    e[0] = K_FCN | F_SEQ; e[1] = n; e[2] = 0; e[3] = 0;
+    uint32_t *sv = VD(s) + n + 1;
+    for (uint32_t i = 0; i < n; i++) e[4 + i] = v_int((int64_t)i + 1);
+    for (uint32_t i = 0; i + 1 < n; i++) e[4 + n + i] = sv[i];
+    e[4 + 2 * n - 1] = x;
+    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
+    tl_ta_top += words;
+    return id;
+  }
+  size_t m = tmp_mark();
+  V *v = tmp_alloc(n);
+  if (n > 1) memcpy(v, VD(s) + n + 1, (size_t)(n - 1) * 4);
+  v[n - 1] = x;
+  V r = mk_seq(v, n);
+  tmp_release(m);
+  return r;
 }
 
 V seq_append(V s, V x) {
