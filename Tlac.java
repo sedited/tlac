@@ -957,7 +957,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       bodies.append("  V _mk[] = {").append(String.join(", ", mk)).append("}, *_me, _mr = tl_memo_getp(&").append(mc).append(", ").append(mk.size()).append(", ").append(np).append(", _mk, &_me);\n");
       for (int i = 0; i < ps.length; i++) bodies.append(lz[i] ? "  if (_Ap" + i + "->memo != VNONE) _Ap" + i + "->memo = _mk[" + i + "];\n" : "  p" + i + " = _mk[" + i + "];\n");
       bodies.append("  if (_mr != VNONE) return TL_RET(_mr);\n");
-      bodies.append("  return TL_RET(tl_memo_put(_me, ").append(mk.size()).append(", _mk, ").append(body).append("));\n}\n");
+      bodies.append("  return TL_RET(tl_memo_put(&").append(mc).append(", _me, ").append(mk.size()).append(", _mk, ").append(body).append("));\n}\n");
     } else bodies.append("  return TL_RET(").append(body).append(");\n}\n");
     return f;
   }

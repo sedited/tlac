@@ -226,10 +226,11 @@ static inline V tl_memo_getp(tl_mc *c, int n, int np, V *k, V **slot) {
   if (!c->off && !c->keep) for (int i = 0; i < np; i++) if ((k[i] & VT) && k[i] != VNONE) k[i] = tl_persist(k[i]);
   return tl_memo_get(c, n, k, slot);
 }
-static inline V tl_memo_put(V *e, int n, const V *k, V r) {
+static inline V tl_memo_put(tl_mc *c, V *e, int n, const V *k, V r) {
   if (!e) return r;
   TLC(TLC_MMISS);
   r = tl_persist(r);
+  e = c->t + (size_t)(tl_mhash(n, k) & (c->cap - 1)) * (size_t)(n + 1);
   for (int i = 0; i < n; i++) e[i] = k[i];
   e[n] = r + 1;
   return r;

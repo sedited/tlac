@@ -1010,7 +1010,7 @@ int set_mem(V s, V x) {
     V r = tl_memo_get(&sm_mc, 2, key, &e);
     if (r != VNONE) return (int)r;
     int b = set_mem_e(s, x);
-    if (e) { TLC(TLC_MMISS); e[0] = s; e[1] = x; e[2] = (V)b + 1; }
+    tl_memo_put(&sm_mc, e, 2, key, (V)b);
     return b;
   }
   return set_mem_e(s, x);
