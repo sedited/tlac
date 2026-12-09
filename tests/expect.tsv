@@ -54,3 +54,4 @@ m_max_lt	m_max	Error: Invariant LoadLt is violated	34	9	same
 m_max_lt2	m_max	Error: Invariant NegLt is violated by the initial state:	0	0	same
 n_letrec	n_letrec	Error: Invariant Ok is violated.	2	2	same
 o_applazy	o_applazy	Model checking completed. No error has been found.	3	0	same
+o_domset	o_domset	Model checking completed. No error has been found.	3	0	same

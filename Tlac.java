@@ -1937,13 +1937,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (bs != null) for (ExprNode b : bs) markVars(b, bad, seen);
   }
 
-  Univ fcDom(SemanticNode e, int depth) {
+  Univ fcDom(SemanticNode e, boolean set, int depth) {
     if (depth > 8 || e == null) return null;
-    if (e instanceof LetInNode l) return fcDom(l.getBody(), depth + 1);
+    if (e instanceof LetInNode l) return fcDom(l.getBody(), set, depth + 1);
     if (!(e instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return null;
     int oc = BuiltInOPs.getOpCode(d.getName());
     ExprOrOpArgNode[] g = a.getArgs();
-    if (oc == OPCODE_fc) {
+    if (oc == OPCODE_fc && !set) {
       FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
       ExprNode[] bs = a.getBdedQuantBounds();
       boolean[] tup = a.isBdedQuantATuple();
@@ -1951,16 +1951,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return domUniv(constEval(bs[0]));
       return null;
     }
-    if (oc == OPCODE_sof && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>()))
+    if (oc == OPCODE_sof && set && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>()))
       return domUniv(constEval(g[0]));
     if (oc == OPCODE_ite) {
-      Univ u1 = fcDom(g[1], depth + 1), u2 = fcDom(g[2], depth + 1);
+      Univ u1 = fcDom(g[1], set, depth + 1), u2 = fcDom(g[2], set, depth + 1);
       return u1 != null && u1 == u2 ? u1 : null;
     }
     if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
       Object o = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = o instanceof OpDefNode od ? od : d;
-      if (dd.getBody() != null && dd.getArity() == 0) return fcDom(dd.getBody(), depth + 1);
+      if (dd.getBody() != null && dd.getArity() == 0) return fcDom(dd.getBody(), set, depth + 1);
     }
     return null;
   }
@@ -1974,7 +1974,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     int oc = BuiltInOPs.getOpCode(d.getName());
     ExprOrOpArgNode[] g = a.getArgs();
     if (oc == OPCODE_exc) return preservesDom(g[0], vi, dom, depth + 1);
-    if (oc == OPCODE_fc) return fcDom(a, depth) == dom;
+    if (oc == OPCODE_fc) return fcDom(a, false, depth) == dom;
     if (oc == OPCODE_ite) return preservesDom(g[1], vi, dom, depth + 1) && preservesDom(g[2], vi, dom, depth + 1);
     if (oc == OPCODE_case) {
       for (ExprOrOpArgNode arm : g) {
@@ -2006,13 +2006,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (oc == OPCODE_eq) {
       int v0 = bareVar(g[0]), v1 = bareVar(g[1]);
       if (v0 >= 0) {
-        Univ u = fcDom(g[1], 0);
+        Univ u = fcDom(g[1], false, 0);
         if (u == null) badInit[v0] = true;
         else if (initDom[v0] == null) initDom[v0] = u;
         else if (initDom[v0] != u) badInit[v0] = true;
       }
       if (v1 >= 0) {
-        Univ u = fcDom(g[0], 0);
+        Univ u = fcDom(g[0], false, 0);
         if (u == null) badInit[v1] = true;
         else if (initDom[v1] == null) initDom[v1] = u;
         else if (initDom[v1] != u) badInit[v1] = true;
@@ -2022,7 +2022,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (oc == OPCODE_in) {
       int v0 = bareVar(g[0]);
       if (v0 >= 0) {
-        Univ u = fcDom(g[1], 0);
+        Univ u = fcDom(g[1], true, 0);
         if (u == null) badInit[v0] = true;
         else if (initDom[v0] == null) initDom[v0] = u;
         else if (initDom[v0] != u) badInit[v0] = true;
@@ -2070,7 +2070,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (oc == OPCODE_in) {
         int v0 = primedVar(g[0]);
         if (v0 >= 0) {
-          if (initDom[v0] != null && fcDom(g[1], 0) != initDom[v0]) badNext[v0] = true;
+          if (initDom[v0] != null && fcDom(g[1], true, 0) != initDom[v0]) badNext[v0] = true;
           scanNextDom(g[1], initDom, badNext, seen);
           return;
         }
