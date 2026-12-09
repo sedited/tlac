@@ -87,3 +87,4 @@ q_atom5	q_atom	Model checking completed. No error has been found.	2	0	same
 q_add1	q_add	Error: TLC threw an unexpected exception.	1	1	same
 q_add2	q_add	Model checking completed. No error has been found.	2	0	same
 r_mullevel	r_mullevel	Model checking completed. No error has been found.	12	0	same
+r_en_thunk	r_en_thunk	Model checking completed. No error has been found.	3	0	same

@@ -1777,14 +1777,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       String f = "en" + (nen++);
       List<String> lv = new ArrayList<>(x.live);
       StringBuilder sig = new StringBuilder("static int " + f + "(V *s0");
-      for (String v : lv) sig.append(", V ").append(v);
+      for (String v : lv) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
       sig.append(")");
       protos.append(sig).append(";\n");
       StringBuilder b = new StringBuilder();
       act(g[0], new Ctx(x.env, false, false, null, lv, 0L, 0L, ++fnScope), simpleK((o, y) -> o.append("tl_en_flag = 1;\n")), b);
       bodies.append(sig).append(" {\n  V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
       StringBuilder c = new StringBuilder("v_bool(" + f + "(s0");
-      for (String v : lv) c.append(", ").append(v);
+      for (String v : lv) c.append(", ").append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
       return c.append("))").toString();
     }
     default:
