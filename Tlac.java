@@ -3779,31 +3779,95 @@ public class Tlac implements ToolGlobals, ASTConstants {
       used += b;
     }
     int nw = any ? w + 1 : nb;
+    boolean mixedRadix = false;
+    long[] card = new long[nslots];
+    int firstTyped = -1;
+    if (!sym && any && nw > nb + 1) {
+      long prod = 1;
+      boolean ok = true;
+      for (int j = 0; j < nslots; j++) {
+        Ty t = st[j];
+        if (t == null) continue;
+        if (firstTyped < 0) firstTyped = j;
+        long c = t.k == TB ? 2L : t.k == TI ? (t.hi - t.lo + 1L) : t.k == TE ? (long) t.fixed.n : (t.fixed.n <= 31 ? (1L << t.fixed.n) : -1L);
+        if (c <= 0 || prod > (1L << 32) / c) { ok = false; break; }
+        card[j] = c;
+        prod *= c;
+      }
+      if (ok && firstTyped >= 0) {
+        mixedRadix = true;
+        nw = nb + 1;
+      }
+    }
     StringBuilder pk = new StringBuilder("TL_HOT static int tl_pack(const V *s, uint32_t *w) {\n");
     StringBuilder up = new StringBuilder("TL_HOT static void tl_unpack(const uint32_t *w, V *s) {\n");
-    for (int k = nb; k < nw; k++) pk.append("  w[").append(k).append("] = 0;\n");
-    int bw = 0;
-    for (int j = 0; j < nslots; j++) {
-      Ty t = st[j];
-      if (t == null) {
+    if (mixedRadix) {
+      int bw = 0;
+      for (int j = 0; j < nslots; j++) {
+        if (st[j] != null) continue;
         if (ag[j]) pk.append("  if (s[").append(j).append("] == VOOT) return 0;\n");
         pk.append("  w[").append(bw).append("] = s[").append(j).append("];\n");
         up.append("  s[").append(j).append("] = w[").append(bw).append("];\n");
         bw++;
-        continue;
       }
-      String m = Long.toString((1L << bits[j]) - 1) + "u", word = "w[" + wi[j] + "]";
-      pk.append("  { V r = s[").append(j).append("]; ");
-      switch (t.k) {
-      case TB: pk.append("if (r > 1u) return 0; "); break;
-      case TI: pk.append("if (r > ").append(t.hi - t.lo).append("u) return 0; "); break;
-      case TE: pk.append("if (r >= NATOMS) return 0; r = (V)U").append(t.fixed.id).append("p[r]; if (r == VNONE) return 0; "); break;
-      default: pk.append("if (r >> ").append(t.fixed.n).append(") return 0; ");
+      pk.append("  uint32_t _acc = 0;\n");
+      for (int j = 0; j < nslots; j++) {
+        Ty t = st[j];
+        if (t == null) continue;
+        pk.append("  { V r = s[").append(j).append("]; ");
+        switch (t.k) {
+        case TB: pk.append("if (r > 1u) return 0; "); break;
+        case TI: pk.append("if (r > ").append(t.hi - t.lo).append("u) return 0; "); break;
+        case TE: pk.append("if (r >= NATOMS) return 0; r = (V)U").append(t.fixed.id).append("p[r]; if (r == VNONE) return 0; "); break;
+        default: pk.append("if (r >> ").append(t.fixed.n).append(") return 0; ");
+        }
+        if (j == firstTyped) pk.append("_acc = r; }\n");
+        else if (card[j] > 1) pk.append("_acc = _acc * ").append(card[j]).append("u + r; }\n");
+        else pk.append("}\n");
       }
-      if (bits[j] > 0) pk.append(word).append(" |= r << ").append(sh[j]).append("; ");
-      pk.append("}\n");
-      String fld = bits[j] > 0 ? "((" + word + " >> " + sh[j] + ") & " + m + ")" : "0u";
-      up.append("  s[").append(j).append("] = ").append(t.k == TE ? "U" + t.fixed.id + "a[" + fld + "]" : fld).append(";\n");
+      pk.append("  w[").append(nb).append("] = _acc;\n");
+      up.append("  uint32_t _acc = w[").append(nb).append("];\n");
+      for (int j = nslots - 1; j >= 0; j--) {
+        Ty t = st[j];
+        if (t == null) continue;
+        String rv;
+        if (j == firstTyped) {
+          rv = "_acc";
+        } else if (card[j] > 1) {
+          up.append("  { uint32_t _r = _acc % ").append(card[j]).append("u; _acc /= ").append(card[j]).append("u; ");
+          rv = "_r";
+        } else {
+          rv = "0u";
+        }
+        String val = t.k == TE ? "U" + t.fixed.id + "a[" + rv + "]" : rv;
+        if (j != firstTyped && card[j] > 1) up.append("s[").append(j).append("] = ").append(val).append("; }\n");
+        else up.append("  s[").append(j).append("] = ").append(val).append(";\n");
+      }
+    } else {
+      for (int k = nb; k < nw; k++) pk.append("  w[").append(k).append("] = 0;\n");
+      int bw = 0;
+      for (int j = 0; j < nslots; j++) {
+        Ty t = st[j];
+        if (t == null) {
+          if (ag[j]) pk.append("  if (s[").append(j).append("] == VOOT) return 0;\n");
+          pk.append("  w[").append(bw).append("] = s[").append(j).append("];\n");
+          up.append("  s[").append(j).append("] = w[").append(bw).append("];\n");
+          bw++;
+          continue;
+        }
+        String m = Long.toString((1L << bits[j]) - 1) + "u", word = "w[" + wi[j] + "]";
+        pk.append("  { V r = s[").append(j).append("]; ");
+        switch (t.k) {
+        case TB: pk.append("if (r > 1u) return 0; "); break;
+        case TI: pk.append("if (r > ").append(t.hi - t.lo).append("u) return 0; "); break;
+        case TE: pk.append("if (r >= NATOMS) return 0; r = (V)U").append(t.fixed.id).append("p[r]; if (r == VNONE) return 0; "); break;
+        default: pk.append("if (r >> ").append(t.fixed.n).append(") return 0; ");
+        }
+        if (bits[j] > 0) pk.append(word).append(" |= r << ").append(sh[j]).append("; ");
+        pk.append("}\n");
+        String fld = bits[j] > 0 ? "((" + word + " >> " + sh[j] + ") & " + m + ")" : "0u";
+        up.append("  s[").append(j).append("] = ").append(t.k == TE ? "U" + t.fixed.id + "a[" + fld + "]" : fld).append(";\n");
+      }
     }
     StringBuilder bx = new StringBuilder("static void tl_boxall(const V *s, V *b) {\n");
     for (int i = 0; i < vars.length; i++) {
