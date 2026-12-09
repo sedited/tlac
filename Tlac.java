@@ -866,7 +866,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         lv.add(c);
       }
     }
-    Ctx bx = new Ctx(e, x.primed, x.init, x.at, lv);
+    Ctx bx = new Ctx(e, x.primed, x.init, x.at, lv, -1L, 0L, x.scope);
     o.append(ev(d.getBody(), bx)).append("; })");
     return o.toString();
   }
@@ -1059,12 +1059,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (lfb instanceof BLetFn lf) {
       Env e = new Env(lf.env());
       for (int i = 0; i < ps.length; i++) e.m.put(ps[i], bv(vals[i]));
-      return ev(d.getBody(), new Ctx(e, x.primed, x.init, x.at, x.live));
+      return ev(d.getBody(), new Ctx(e, x.primed, x.init, x.at, x.live, -1L, 0L, x.scope));
     }
     if (d.getName().toString().equals("LAMBDA")) {
       Env e = new Env(oa.env());
       for (int i = 0; i < ps.length; i++) e.m.put(ps[i], bv(vals[i]));
-      return ev(d.getBody(), new Ctx(e, x.primed, x.init, x.at, x.live));
+      return ev(d.getBody(), new Ctx(e, x.primed, x.init, x.at, x.live, -1L, 0L, x.scope));
     }
     for (FormalParamNode p : ps) if (p.getArity() > 0) throw refuse("higher-order operator passed as argument", n);
     String[] a = new String[vals.length + 2];
@@ -1081,7 +1081,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (b instanceof BTyped t) return boxTx(t.v());
     if (b instanceof BThunk t) return "tl_force(" + t.p() + ")";
     if (b instanceof BLet l) {
-      Ctx lx = new Ctx(l.env(), x.primed, x.init, null, x.live);
+      Ctx lx = new Ctx(l.env(), x.primed, x.init, null, x.live, -1L, 0L, x.scope);
       return "(" + l.memo() + " != VNONE ? " + l.memo() + " : (" + l.memo() + " = " + ev(l.def().getBody(), lx) + "))";
     }
     if (b instanceof BExpr e) {
@@ -1113,7 +1113,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     sig.append(")");
     protos.append(sig).append(";\n");
-    String body = ev(d.getBody(), new Ctx(be, false, false, null, blv));
+    String body = ev(d.getBody(), new Ctx(be, false, false, null, blv, -1L, 0L, ++fnScope));
     bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  return ").append(body).append(";\n}\n");
     return c.env(e);
   }
@@ -2752,7 +2752,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (inlining > 8) return null;
     inlining++;
     try {
-      TX r = tv(dd.getBody(), new Ctx(e, x.primed, x.init, null, x.live));
+      TX r = tv(dd.getBody(), new Ctx(e, x.primed, x.init, null, x.live, -1L, 0L, x.scope));
       return r == null || (r.c != null && r.c.length() > 3000) ? null : r;
     } finally {
       inlining--;
@@ -4150,7 +4150,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
             }
             inlining++;
             try {
-              assignInto(L, p, dd.getBody(), new Ctx(en, x.primed, x.init, x.at, lv), o, f);
+              assignInto(L, p, dd.getBody(), new Ctx(en, x.primed, x.init, x.at, lv, -1L, 0L, x.scope), o, f);
             } finally {
               inlining--;
             }
@@ -4208,7 +4208,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Loc gl = loc(g[i], x);
       en.m.put(ps[i], gl != null && gl.lay.kind != LLEAF ? new BLoc(gl) : bv("0"));
     }
-    return shapeOf(dd.getBody(), new Ctx(en, x.primed, x.init, null, x.live), depth + 1);
+    return shapeOf(dd.getBody(), new Ctx(en, x.primed, x.init, null, x.live, -1L, 0L, x.scope), depth + 1);
   }
 
   void copyConv(Loc src, Lay dst, String p, StringBuilder o, String f) {
