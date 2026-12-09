@@ -130,3 +130,11 @@ MCReachable	examples/MisraReachability/MCReachable	Model checking completed. No 
 r_invlvl	r_invlvl	Error: Invariant Inv is violated	3	3	same
 r_invovr	r_invovr	Error: Invariant Inv is violated by the initial state:	0	0	same
 r_invinst	r_invinst	Error: Invariant Inv is violated	4	4	same
+t_err	t_eflush	Error: Invariant Inv is violated	2	1	same
+t_assert	t_eflush	Error: Invariant Inv is violated	2	1	same
+t_act	t_eflush	Error: Invariant Inv is violated	2	2	same
+t_out	t_eflush	Error: Invariant Inv is violated	2	2	same
+t_two	t_eflush	Error: Invariant Inv is violated	2	2	same
+t_cross_w1	t_eflush	Error: Invariant Inv is violated	3	2	same
+t_dead_w1	t_eflush	Error: Invariant Inv is violated	3	2	same
+t_cons	t_eflush	Error: Invariant Inv is violated	2	2	same

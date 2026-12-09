@@ -39,6 +39,8 @@ static const char **mvnames;
 static uint32_t nmvnames;
 V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 void (*tl_error_hook)(void);
+void (*tl_flush_hook)(void);
+static void pre_fail(void) { if (tl_flush_hook) tl_flush_hook(); }
 #define ENUM_LIMIT (1ull << 28)
 
 static void *reserve(size_t bytes) {
@@ -67,6 +69,7 @@ static inline void spin_unlock(atomic_int *l) { atomic_store_explicit(l, 0, memo
 
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
+  pre_fail();
   tl_err_lock();
   va_start(ap, fmt);
   fflush(stdout);
@@ -589,7 +592,7 @@ V v_int_slow(int64_t x) {
 }
 
 int64_t int_of_slow(V v) {
-  if (VK(v) != K_INT) { printf("non-integer: "); tl_print(stdout, v); tl_fail(75, "Attempted to use a non-integer as an integer"); }
+  if (VK(v) != K_INT) { pre_fail(); printf("non-integer: "); tl_print(stdout, v); tl_fail(75, "Attempted to use a non-integer as an integer"); }
   uint32_t *d = VD(v);
   return (int64_t)(((uint64_t)d[1] << 32) | d[0]);
 }
@@ -597,6 +600,7 @@ int64_t int_of_slow(V v) {
 int truth_slow(V v) {
   if (v == VTRUE) return 1;
   if (v == VFALSE) return 0;
+  pre_fail();
   printf("non-boolean: "); tl_print(stdout, v);
   tl_fail(75, "Attempted to use a non-Boolean as a Boolean");
 }
@@ -865,7 +869,7 @@ V v_interval(int64_t lo, int64_t hi) {
 }
 
 static void need_set(V s) {
-  if (VK(s) != K_SET && VK(s) != K_LAZY) { printf("value: "); tl_print(stdout, s); tl_fail(75, "Attempted to use a non-set as a set"); }
+  if (VK(s) != K_SET && VK(s) != K_LAZY) { pre_fail(); printf("value: "); tl_print(stdout, s); tl_fail(75, "Attempted to use a non-set as a set"); }
 }
 
 static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int perkey) {
@@ -1377,7 +1381,7 @@ V set_rcds(V *k, V *s, size_t n) {
 }
 
 static void need_fcn(V f) {
-  if (VK(f) != K_FCN) { printf("value: "); tl_print(stdout, f); tl_fail(75, "Attempted to apply a non-function"); }
+  if (VK(f) != K_FCN) { pre_fail(); printf("value: "); tl_print(stdout, f); tl_fail(75, "Attempted to apply a non-function"); }
 }
 
 V fcn_apply_pos(V f, V x, uint32_t *pos) {
@@ -1385,6 +1389,7 @@ V fcn_apply_pos(V f, V x, uint32_t *pos) {
   need_fcn(f);
   if (VK(x) == K_LAZY) x = v_norm(x);
   if (!fcn_find(f, x, pos)) {
+    pre_fail();
     printf("function: "); tl_print(stdout, f); printf("\nargument: "); tl_print(stdout, x); printf("\n");
     tl_fail(75, "Attempted to apply function to an argument not in its domain");
   }
@@ -1548,7 +1553,7 @@ V fcn_update(V f, V *path, int plen, V nv) {
 }
 
 static void need_seq(V s) {
-  if (VK(s) != K_FCN || !(VSEQ(s) || VN(s) == 0)) { printf("value: "); tl_print(stdout, s); tl_fail(75, "Attempted to use a non-sequence as a sequence"); }
+  if (VK(s) != K_FCN || !(VSEQ(s) || VN(s) == 0)) { pre_fail(); printf("value: "); tl_print(stdout, s); tl_fail(75, "Attempted to use a non-sequence as a sequence"); }
 }
 
 int64_t seq_len_slow(V s) { need_seq(s); return VN(s); }
@@ -1686,6 +1691,7 @@ V seq_subseq(V s, int64_t lo, int64_t hi) {
 
 void tl_assert(V cond, V msg) {
   if (!truth(cond)) {
+    pre_fail();
     fflush(stdout);
     printf("Error: The first argument of Assert evaluated to FALSE; the second argument was:\n");
     tl_print(stdout, msg);

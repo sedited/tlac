@@ -54,6 +54,8 @@ static __thread int rflt_on;
 static __thread uint64_t head_ix;
 static __thread uint64_t cur_succ;
 static __thread int in_search;
+static __thread int no_trunc;
+static __thread uint64_t trunc_ix = UINT64_MAX;
 static int SW, ES, GB0, GSP, GAP;
 static uint64_t ninit, *sbits, *eix;
 typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
@@ -548,7 +550,7 @@ static void on_error(void) {
 static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   tl_err_lock();
   printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
-  print_trace(idx, extra);
+  print_trace(idx, (uint64_t)idx == trunc_ix ? NULL : extra);
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(extra); fputc('\n', ofp); }
   finish(12);
 }
@@ -568,7 +570,10 @@ static inline uint64_t calc_chunk(uint64_t n) {
   return c;
 }
 
+static void eflush(int trunc);
+
 static _Noreturn void outside(const V *s, int init) {
+  if (!init) eflush(0);
   V b[NV];
   tl_spec.boxall(s, b);
   int k = tl_spec.invb(b);
@@ -671,6 +676,17 @@ static void bflush_g(void) { bflush_nw(NW); }
 static void (*bflush_fn)(void);
 static inline void bflush(void) { bflush_fn(); }
 
+static void eflush(int trunc) {
+  if (!BATCH || !in_search || !bn || ocap) return;
+  uint64_t hx = head_ix;
+  if (trunc && !no_trunc) trunc_ix = hx;
+  bflush();
+  trunc_ix = UINT64_MAX;
+  head_ix = hx;
+}
+
+static void on_fail(void) { eflush(1); }
+
 static void close_chunk(void) {
   for (uint64_t i = ch_cur; i < ch_end; i++) parent[i] = HOLE;
   ch_cur = ch_end = 0;
@@ -758,19 +774,22 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
-  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]);
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) { no_trunc = 1; tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]); }
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
+    no_trunc = 1;
     if (!tl_spec.cons(s1) || !tl_spec.acons(s0, s1)) {
       for (int i = 0; i < NS; i++) if (s1[i] == VOOT) outside(s1, 0);
       int k = tl_spec.inv(s1);
-      if (k >= 0) violated_inv(k, (int64_t)head_ix, s1);
+      if (k >= 0) { eflush(0); violated_inv(k, (int64_t)head_ix, s1); }
       k = tl_spec.act(s0, s1);
-      if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+      if (k >= 0) { eflush(0); violated_act(k, (int64_t)head_ix, s1); }
+      no_trunc = 0;
       TL_REL0(m);
       TL_LEAVE();
       return;
     }
+    no_trunc = 0;
     TL_REL0(m);
   }
   V psb[NS], tmp[NS];
@@ -851,9 +870,11 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   dup:
     if (tl_spec.nact) {
       uint64_t m = TL_MARK();
+      no_trunc = 1;
       int k = tl_spec.act(s0, s1);
+      no_trunc = 0;
       if (k >= 0) {
-        if (tl_spec.ninv) { int ik = tl_spec.inv(ps); if (ik >= 0) violated_inv(ik, (int64_t)head_ix, ps); }
+        eflush(0);
         violated_act(k, (int64_t)head_ix, s1);
       }
       TL_REL0(m);
@@ -950,6 +971,7 @@ static void expand(uint64_t i, const uint32_t *st) {
   }
   tl_spec.next(cur, s1);
   if (cur_succ == 0 && tl_spec.deadlock) {
+    eflush(0);
     tl_err_lock();
     printf("Error: Deadlock reached.\n");
     print_trace((int64_t)i, NULL);
@@ -1502,6 +1524,7 @@ int main(void) {
   states = reserve((size_t)1 << 39);
   parent = reserve((size_t)1 << 34);
   tl_error_hook = on_error;
+  tl_flush_hook = on_fail;
   BATCH = !LIVE;
   bflush_fn = NW == 2 ? bflush_2 : NW == 4 ? bflush_4 : NW == 3 ? bflush_3 : NW == 1 ? bflush_1 : bflush_g;
   CHUNK_IX = LIVE ? 1 : 64;

@@ -374,4 +374,5 @@ static inline uint32_t *tl_fvals(V f) {
 _Noreturn void tl_dfail(V f, V k);
 int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(void);
+extern void (*tl_flush_hook)(void);
 #endif
