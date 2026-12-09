@@ -201,5 +201,9 @@ void tl_unassigned(V *s, int nvars);
 V tl_mbox(uint64_t m, const V *u, uint32_t n);
 V tl_munbox(V v, const V *u, uint32_t n);
 _Noreturn void tl_oot(const char *var);
+uint32_t *tl_fkeys(V f);
+uint32_t *tl_fvals(V f);
+_Noreturn void tl_dfail(V f, V k);
+int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(void);
 #endif

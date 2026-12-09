@@ -461,7 +461,7 @@ void tl_emit(V *s0, V *s1) {
   V ps[NS], tmp[NS];
   uint32_t w[NW];
   const unsigned char *ty = tl_spec.typed;
-  if (ty) for (int i = 0; i < NS; i++) ps[i] = ty[i] ? s1[i] : tl_persist(s1[i]);
+  if (ty) for (int i = 0; i < NS; i++) ps[i] = ty[i] || s1[i] == VOOT ? s1[i] : tl_persist(s1[i]);
   else for (int i = 0; i < NS; i++) ps[i] = tl_persist(s1[i]);
   if (!pack(ps, w)) outside(s1, 0);
   if (tl_spec.nsym) {

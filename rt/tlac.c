@@ -1351,3 +1351,23 @@ V tl_munbox(V v, const V *u, uint32_t n) {
 _Noreturn void tl_oot(const char *var) {
   tl_fail(75, "%s was assigned a value outside the type derived from the invariants and then read in the same step", var);
 }
+
+uint32_t *tl_fkeys(V f) { return fkeys(f); }
+uint32_t *tl_fvals(V f) { return fvals(f); }
+
+_Noreturn void tl_dfail(V f, V k) {
+  fcn_apply(f, k);
+  tl_fail(75, "Attempted to apply function to an argument not in its domain");
+}
+
+int tl_lpos(V k, const V *u, uint32_t n) {
+  if (VK(k) == K_LAZY) k = v_norm(k);
+  uint32_t lo = 0, hi = n;
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) / 2;
+    int c = vcmp(u[mid], k);
+    if (c == 0) return (int)mid;
+    if (c < 0) lo = mid + 1; else hi = mid;
+  }
+  return -1;
+}
