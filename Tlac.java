@@ -1812,6 +1812,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Action[] invs = tool.getInvariants();
     if (tool.getImpliedTemporals().length > 0 && st != null) return;
     for (Action a : invs) if (a.con == Context.Empty) collectTypes(a.pred, new HashSet<>());
+    inferInitNextLayouts();
     if (st != null) {
       Set<String> dom = symDomain();
       for (int i = 0; i < vty.length; i++) {
@@ -1871,6 +1872,230 @@ public class Tlac implements ToolGlobals, ASTConstants {
     OpDefNode dd = o instanceof OpDefNode od ? od : d;
     if (dd.getBody() == null || dd.getArity() != 0 || !seen.add(dd)) return;
     collectTypes(dd.getBody(), seen);
+  }
+
+  int bareVar(SemanticNode n) {
+    if (n instanceof OpApplNode a && a.getOperator() instanceof OpDeclNode v && v.getKind() == VariableDeclKind && a.getArgs().length == 0) {
+      Integer i = varIndex.get(v);
+      return i != null ? i : -1;
+    }
+    return -1;
+  }
+
+  int primedVar(SemanticNode n) {
+    if (n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_prime)
+      return bareVar(a.getArgs()[0]);
+    return -1;
+  }
+
+  void markVars(SemanticNode n, boolean[] bad, Set<OpDefNode> seen) {
+    if (n == null) return;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) markVars(d.getBody(), bad, seen);
+      markVars(l.getBody(), bad, seen);
+      return;
+    }
+    if (!(n instanceof OpApplNode a)) return;
+    int vi = bareVar(a);
+    if (vi >= 0) { bad[vi] = true; return; }
+    if (a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && seen.add(dd)) markVars(dd.getBody(), bad, seen);
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) markVars(g, bad, seen);
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) markVars(b, bad, seen);
+  }
+
+  Univ fcDom(SemanticNode e, int depth) {
+    if (depth > 8 || e == null) return null;
+    if (e instanceof LetInNode l) return fcDom(l.getBody(), depth + 1);
+    if (!(e instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return null;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (oc == OPCODE_fc) {
+      FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
+      ExprNode[] bs = a.getBdedQuantBounds();
+      boolean[] tup = a.isBdedQuantATuple();
+      if (ps.length == 1 && !tup[0] && ps[0].length == 1 && levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>()))
+        return domUniv(constEval(bs[0]));
+      return null;
+    }
+    if (oc == OPCODE_sof && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>()))
+      return domUniv(constEval(g[0]));
+    if (oc == OPCODE_ite) {
+      Univ u1 = fcDom(g[1], depth + 1), u2 = fcDom(g[2], depth + 1);
+      return u1 != null && u1 == u2 ? u1 : null;
+    }
+    if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && dd.getArity() == 0) return fcDom(dd.getBody(), depth + 1);
+    }
+    return null;
+  }
+
+  boolean preservesDom(SemanticNode e, int vi, Univ dom, int depth) {
+    if (depth > 8 || e == null) return false;
+    if (e instanceof LetInNode l) return preservesDom(l.getBody(), vi, dom, depth + 1);
+    if (!(e instanceof OpApplNode a)) return false;
+    if (bareVar(a) == vi) return true;
+    if (!(a.getOperator() instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (oc == OPCODE_exc) return preservesDom(g[0], vi, dom, depth + 1);
+    if (oc == OPCODE_fc) return fcDom(a, depth) == dom;
+    if (oc == OPCODE_ite) return preservesDom(g[1], vi, dom, depth + 1) && preservesDom(g[2], vi, dom, depth + 1);
+    if (oc == OPCODE_case) {
+      for (ExprOrOpArgNode arm : g) {
+        if (!(arm instanceof OpApplNode pa)) return false;
+        ExprOrOpArgNode[] pg = pa.getArgs();
+        if (!preservesDom(pg[pg.length - 1], vi, dom, depth + 1)) return false;
+      }
+      return true;
+    }
+    if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && dd.getArity() == 0) return preservesDom(dd.getBody(), vi, dom, depth + 1);
+    }
+    return false;
+  }
+
+  void scanInitDom(SemanticNode n, Univ[] initDom, boolean[] badInit, Set<OpDefNode> seen) {
+    if (n == null) return;
+    if (n instanceof LetInNode l) { scanInitDom(l.getBody(), initDom, badInit, seen); return; }
+    if (!(n instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (oc == OPCODE_cl || oc == OPCODE_land || oc == OPCODE_dl || oc == OPCODE_lor || oc == OPCODE_be || oc == OPCODE_bf) {
+      for (ExprOrOpArgNode x : g) scanInitDom(x, initDom, badInit, seen);
+      return;
+    }
+    if (oc == OPCODE_ite) { scanInitDom(g[1], initDom, badInit, seen); scanInitDom(g[2], initDom, badInit, seen); return; }
+    if (oc == OPCODE_eq) {
+      int v0 = bareVar(g[0]), v1 = bareVar(g[1]);
+      if (v0 >= 0) {
+        Univ u = fcDom(g[1], 0);
+        if (u == null) badInit[v0] = true;
+        else if (initDom[v0] == null) initDom[v0] = u;
+        else if (initDom[v0] != u) badInit[v0] = true;
+      }
+      if (v1 >= 0) {
+        Univ u = fcDom(g[0], 0);
+        if (u == null) badInit[v1] = true;
+        else if (initDom[v1] == null) initDom[v1] = u;
+        else if (initDom[v1] != u) badInit[v1] = true;
+      }
+      return;
+    }
+    if (oc == OPCODE_in) {
+      int v0 = bareVar(g[0]);
+      if (v0 >= 0) {
+        Univ u = fcDom(g[1], 0);
+        if (u == null) badInit[v0] = true;
+        else if (initDom[v0] == null) initDom[v0] = u;
+        else if (initDom[v0] != u) badInit[v0] = true;
+      }
+      return;
+    }
+    if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      for (ExprOrOpArgNode x : g) markVars(x, badInit, new HashSet<>());
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && seen.add(dd)) scanInitDom(dd.getBody(), initDom, badInit, seen);
+    }
+  }
+
+  void scanNextDom(SemanticNode n, Univ[] initDom, boolean[] badNext, Set<OpDefNode> seen) {
+    if (n == null) return;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) scanNextDom(d.getBody(), initDom, badNext, seen);
+      scanNextDom(l.getBody(), initDom, badNext, seen);
+      return;
+    }
+    if (!(n instanceof OpApplNode a)) return;
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_unchanged) return;
+      if (oc == OPCODE_prime) {
+        if (bareVar(g[0]) < 0) markVars(g[0], badNext, new HashSet<>());
+        return;
+      }
+      if (oc == OPCODE_eq) {
+        int v0 = primedVar(g[0]), v1 = primedVar(g[1]);
+        if (v0 >= 0) {
+          if (initDom[v0] != null && !preservesDom(g[1], v0, initDom[v0], 0)) badNext[v0] = true;
+          scanNextDom(g[1], initDom, badNext, seen);
+          return;
+        }
+        if (v1 >= 0) {
+          if (initDom[v1] != null && !preservesDom(g[0], v1, initDom[v1], 0)) badNext[v1] = true;
+          scanNextDom(g[0], initDom, badNext, seen);
+          return;
+        }
+      }
+      if (oc == OPCODE_in) {
+        int v0 = primedVar(g[0]);
+        if (v0 >= 0) {
+          if (initDom[v0] != null && fcDom(g[1], 0) != initDom[v0]) badNext[v0] = true;
+          scanNextDom(g[1], initDom, badNext, seen);
+          return;
+        }
+      }
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        for (ExprOrOpArgNode x : g) if (hasPrime(x)) markVars(x, badNext, new HashSet<>());
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (dd.getBody() != null && seen.add(dd)) scanNextDom(dd.getBody(), initDom, badNext, seen);
+      }
+    }
+    for (ExprOrOpArgNode x : g) scanNextDom(x, initDom, badNext, seen);
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) scanNextDom(b, initDom, badNext, seen);
+  }
+
+  boolean hasPrime(SemanticNode n) {
+    if (n == null) return false;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (hasPrime(d.getBody())) return true;
+      return hasPrime(l.getBody());
+    }
+    if (!(n instanceof OpApplNode a)) return false;
+    if (a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_prime) return true;
+    for (ExprOrOpArgNode x : a.getArgs()) if (hasPrime(x)) return true;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (hasPrime(b)) return true;
+    return false;
+  }
+
+  void inferInitNextLayouts() {
+    Vect<Action> inits = tool.getInitStateSpec();
+    Action next = tool.getNextStateSpec();
+    if (inits == null || next == null || next.con != Context.Empty) return;
+    Univ[] initDom = new Univ[vars.length];
+    boolean[] badInit = new boolean[vars.length];
+    boolean[] badNext = new boolean[vars.length];
+    Set<OpDefNode> initSeen = new HashSet<>();
+    for (int i = 0; i < inits.size(); i++) {
+      Action ac = inits.elementAt(i);
+      if (ac.con != Context.Empty) return;
+      scanInitDom(ac.pred, initDom, badInit, initSeen);
+    }
+    boolean any = false;
+    for (int i = 0; i < vars.length; i++)
+      if (vty[i] == null && vlay[i] == null && !demoted.contains(i) && initDom[i] != null && !badInit[i]) any = true;
+    if (!any) return;
+    scanNextDom(next.pred, initDom, badNext, new HashSet<>());
+    for (int i = 0; i < vars.length; i++) {
+      if (vty[i] != null || vlay[i] != null || demoted.contains(i)) continue;
+      if (initDom[i] == null || badInit[i] || badNext[i]) continue;
+      Lay leaf = new Lay(LLEAF, null, null, null, null, null, 1, null, true);
+      vlay[i] = new Lay(LFCN, null, initDom[i], leaf, null, null, initDom[i].n, null, true);
+    }
   }
 
   void deriveScalar(int i, ExprOrOpArgNode s, boolean sub) {

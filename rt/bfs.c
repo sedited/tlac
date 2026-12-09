@@ -927,6 +927,11 @@ static void radix_dedup_part(tpool_t *me, uint32_t p) {
         }
       } else {
         for (uint32_t i = 0; i < n; i++) {
+          if (NW > 4 && i + 8 < n) {
+            uint64_t pj = shash(d + (size_t)(i + 8) * REW) & (pt->cap - 1);
+            __builtin_prefetch(pt->fp + pj);
+            __builtin_prefetch((uint32_t *)pt->tab + pj * (uint64_t)NW);
+          }
           const uint32_t *w = d + (size_t)i * REW;
           if (part_insert_one(pt, w, shash(w))) radix_record_new(me, w, w[NW]);
         }
