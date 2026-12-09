@@ -500,6 +500,17 @@ static inline uint32_t *fvals(V f) {
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
 }
 
+static _Noreturn void cmp_fail(V a, V b) {
+  char *t = NULL;
+  size_t n = 0;
+  FILE *f = open_memstream(&t, &n);
+  tl_print(f, a);
+  fputs(" with ", f);
+  tl_print(f, b);
+  fclose(f);
+  tl_fail(75, "Attempted to compare %s", t);
+}
+
 int vcmp(V a, V b) {
   if (a == b) return 0;
   uint32_t ka = VK(a), kb = VK(b);
@@ -508,7 +519,7 @@ int vcmp(V a, V b) {
   if (ka != kb) {
     if (ka == K_MV) return -1;
     if (kb == K_MV) return 1;
-    return ka < kb ? -1 : 1;
+    cmp_fail(a, b);
   }
   switch (ka) {
   case K_MV: { uint32_t x = VD(a)[0], y = VD(b)[0]; return x < y ? -1 : x > y; }
@@ -547,6 +558,12 @@ int veq(V a, V b) {
   if (VK(b) == K_LAZY) b = v_norm(b);
   if (a == b) return 1;
   if ((a | b) & VT) return vcmp(a, b) == 0;
+  uint32_t ka = VK(a), kb = VK(b);
+  if (ka != kb) {
+    if (ka == K_MV || kb == K_MV) return 0;
+    cmp_fail(a, b);
+  }
+  if ((ka == K_SET || ka == K_FCN) && VN(a) == VN(b)) vcmp(a, b);
   return 0;
 }
 
