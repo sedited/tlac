@@ -5652,9 +5652,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return w;
       }
       if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
-        Object o = tool.lookup(d, Context.Empty, false);
-        OpDefNode dd = o instanceof OpDefNode od ? od : d;
-        if (dd.getBody() != null && !dd.getInRecursive() && dd.getArity() == 0 && seen.add(dd)) {
+        if (tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd && dd.getBody() != null && !dd.getInRecursive() && dd.getArity() == 0 && seen.add(dd)) {
           int w = invIncWork(dd.getBody(), allMask, seen);
           seen.remove(dd);
           return w;
@@ -5663,7 +5661,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (oc == OPCODE_bf) {
         ExprNode[] bs = a.getBdedQuantBounds();
         boolean cdom = bs != null && bs.length > 0;
-        if (cdom) for (ExprNode b : bs) if (levelOfNode(b) != 0) { cdom = false; break; }
+        if (cdom) for (ExprNode b : bs) if (levelOfNode(b) != 0 || !stateFree(b, new HashSet<>())) { cdom = false; break; }
         if (cdom && pure(a, new HashSet<>(), SIDE_EFFECTS)) {
           long om = invSlotMask(a);
           int w = invIncWork(g[0], allMask, seen);
@@ -5690,9 +5688,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return sb.append(")").toString();
       }
       if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
-        Object o = tool.lookup(d, Context.Empty, false);
-        OpDefNode dd = o instanceof OpDefNode od ? od : d;
-        if (dd.getBody() != null && !dd.getInRecursive() && dd.getArity() == 0 && seen.add(dd)) {
+        if (tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd && dd.getBody() != null && !dd.getInRecursive() && dd.getArity() == 0 && seen.add(dd)) {
           String r = invIncBo(dd.getBody(), c, allMask, seen);
           seen.remove(dd);
           return r;
@@ -5701,7 +5697,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (oc == OPCODE_bf) {
         ExprNode[] bs = a.getBdedQuantBounds();
         boolean cdom = bs != null && bs.length > 0;
-        if (cdom) for (ExprNode b : bs) if (levelOfNode(b) != 0) { cdom = false; break; }
+        if (cdom) for (ExprNode b : bs) if (levelOfNode(b) != 0 || !stateFree(b, new HashSet<>())) { cdom = false; break; }
         if (cdom && pure(a, new HashSet<>(), SIDE_EFFECTS)) {
           long om = invSlotMask(a);
           FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
