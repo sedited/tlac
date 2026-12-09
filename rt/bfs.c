@@ -30,6 +30,12 @@ static __thread int tid;
 static __thread uint64_t head_ix;
 static __thread uint64_t cur_succ;
 static __thread int in_search;
+static int LIVE, SW, ES;
+static uint64_t ninit, *sbits, *eix;
+typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
+static elog_t *elogs;
+static __thread uint64_t cur_rec;
+#define NONE 0xFFFFFFFFu
 
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
@@ -52,6 +58,19 @@ static void *reserve(size_t bytes) {
   if (p == MAP_FAILED) { perror("mmap"); exit(75); }
   return p;
 }
+
+static void elog_need(elog_t *l, uint64_t k) {
+  if (l->n + k <= l->cap) return;
+  uint64_t nc = l->cap ? l->cap * 2 : 1u << 16;
+  while (nc < l->n + k) nc *= 2;
+  uint32_t *np = realloc(l->p, nc * 4);
+  if (!np) { perror("realloc"); exit(75); }
+  l->p = np;
+  l->cap = nc;
+}
+
+static inline int sbit(uint64_t v, int b) { return (int)((sbits[v * (uint64_t)SW + (uint64_t)(b >> 6)] >> (b & 63)) & 1u); }
+static inline const uint32_t *adj(uint64_t v) { uint64_t x = eix[v]; return elogs[x >> 48].p + (x & 0xFFFFFFFFFFFFull); }
 
 static uint64_t shash(const V *s) {
   uint64_t h = 0x84222325cbf29ce4ull;
@@ -241,7 +260,7 @@ void tl_emit(V *s0, V *s1) {
     s = tmp;
   }
   int isnew;
-  insert(s, (uint32_t)head_ix, &isnew);
+  int64_t idx = insert(s, (uint32_t)head_ix, &isnew);
   uint64_t m = TL_MARK();
   if (isnew) {
     int k = tl_spec.inv(ps);
@@ -249,7 +268,42 @@ void tl_emit(V *s0, V *s1) {
   }
   int k = tl_spec.act(s0, s1);
   if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+  if (LIVE && (uint64_t)idx != head_ix) {
+    elog_t *l = &elogs[tid];
+    elog_need(l, (uint64_t)ES);
+    uint32_t *e = l->p + l->n;
+    e[0] = (uint32_t)idx;
+    for (int w = 1; w < ES; w++) e[w] = 0;
+    for (int f = 0; f < tl_spec.nfair; f++) {
+      uint64_t m2 = TL_MARK();
+      if (tl_spec.fstep[f](s0, s1)) e[1 + (f >> 5)] |= 1u << (f & 31);
+      TL_REL0(m2);
+    }
+    l->n += (uint64_t)ES;
+    l->p[cur_rec]++;
+  }
   TL_REL0(m);
+}
+
+static void live_bits(uint64_t i, V *s) {
+  uint64_t *b = sbits + i * (uint64_t)SW;
+  int nf = tl_spec.nfair;
+  for (int f = 0; f < nf; f++) {
+    uint64_t m = TL_MARK();
+    if (tl_spec.fen[f](s)) b[f >> 6] |= 1ull << (f & 63);
+    TL_REL0(m);
+  }
+  for (int l = 0; l < tl_spec.nlive; l++) {
+    const tl_live *L = &tl_spec.lives[l];
+    int k = nf + 3 * l;
+    uint64_t m = TL_MARK();
+    if (L->p(s)) b[k >> 6] |= 1ull << (k & 63);
+    k++;
+    if (L->q && L->q(s)) b[k >> 6] |= 1ull << (k & 63);
+    k++;
+    if (i < ninit && (!L->init || L->init(s))) b[k >> 6] |= 1ull << (k & 63);
+    TL_REL0(m);
+  }
 }
 
 static void expand(uint64_t i) {
@@ -259,6 +313,13 @@ static void expand(uint64_t i) {
   memcpy(cur, states + i * NV, (size_t)NV * sizeof(V));
   tl_unassigned(s1, NV);
   cur_succ = 0;
+  if (LIVE) {
+    elog_t *l = &elogs[tid];
+    elog_need(l, 1);
+    cur_rec = l->n;
+    l->p[l->n++] = 0;
+    eix[i] = ((uint64_t)tid << 48) | cur_rec;
+  }
   tl_spec.next(cur, s1);
   if (cur_succ == 0 && tl_spec.deadlock) {
     tl_err_lock();
@@ -266,6 +327,7 @@ static void expand(uint64_t i) {
     print_trace((int64_t)i, NULL);
     finish(11);
   }
+  if (LIVE) live_bits(i, cur);
 }
 
 static void *worker(void *arg) {
@@ -306,6 +368,245 @@ static void *worker(void *arg) {
 
 static void on_term(int sig) { (void)sig; term = 1; }
 
+static uint32_t *tag, *idx, *low, *stk, *outb, *sb, *mark, *bpar, *bq;
+static uint8_t *onstk;
+typedef struct { uint32_t v, pos; } frame_t;
+static frame_t *cs;
+
+static uint32_t tarjan(const uint32_t *seg, uint32_t n, uint32_t tg) {
+  for (uint32_t i = 0; i < n; i++) idx[seg[i]] = 0;
+  uint32_t cnt = 0, top = 0, ow = 0, nb = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    uint32_t r = seg[i];
+    if (idx[r]) continue;
+    uint32_t csp = 0;
+    cs[csp++] = (frame_t){r, 0};
+    idx[r] = low[r] = ++cnt;
+    stk[top++] = r;
+    onstk[r] = 1;
+    while (csp) {
+      uint32_t v = cs[csp - 1].v;
+      const uint32_t *rec = adj(v);
+      if (cs[csp - 1].pos < rec[0]) {
+        uint32_t w = rec[1 + (uint64_t)(cs[csp - 1].pos++) * ES];
+        if (tag[w] != tg) continue;
+        if (!idx[w]) {
+          idx[w] = low[w] = ++cnt;
+          stk[top++] = w;
+          onstk[w] = 1;
+          cs[csp++] = (frame_t){w, 0};
+        } else if (onstk[w] && idx[w] < low[v]) low[v] = idx[w];
+        continue;
+      }
+      csp--;
+      if (low[v] == idx[v]) {
+        sb[nb++] = ow;
+        uint32_t w;
+        do { w = stk[--top]; onstk[w] = 0; outb[ow++] = w; } while (w != v);
+      }
+      if (csp && low[v] < low[cs[csp - 1].v]) low[cs[csp - 1].v] = low[v];
+    }
+  }
+  return nb;
+}
+
+static uint32_t mstamp;
+
+static uint32_t *path_to(uint32_t from, uint32_t to, uint32_t tg, uint32_t *out, uint64_t *on) {
+  if (from == to) return out;
+  mstamp++;
+  uint64_t h = 0, t = 0;
+  bq[t++] = from;
+  mark[from] = mstamp;
+  while (h < t) {
+    uint32_t v = bq[h++];
+    const uint32_t *rec = adj(v);
+    for (uint32_t e = 0; e < rec[0]; e++) {
+      uint32_t w = rec[1 + (uint64_t)e * ES];
+      if (tag[w] != tg || mark[w] == mstamp) continue;
+      mark[w] = mstamp;
+      bpar[w] = v;
+      if (w == to) {
+        uint64_t k = 0;
+        for (uint32_t x = to; x != from; x = bpar[x]) k++;
+        uint64_t j = k;
+        for (uint32_t x = to; x != from; x = bpar[x]) out[--j] = x;
+        *on += k;
+        return out + k;
+      }
+      bq[t++] = w;
+    }
+  }
+  tl_fail(75, "liveness: no path inside a strongly connected component");
+}
+
+static void step_labels(uint32_t a, uint32_t b, uint32_t *seen) {
+  const uint32_t *rec = adj(a);
+  for (uint32_t e = 0; e < rec[0]; e++) {
+    const uint32_t *x = rec + 1 + (uint64_t)e * ES;
+    if (x[0] == b) for (int w = 1; w < ES; w++) seen[w - 1] |= x[w];
+  }
+}
+
+static _Noreturn void lasso(int kind, int kb, const uint32_t *scc, uint32_t k, uint32_t tg, const uint32_t *order, uint64_t norder,
+                            const uint32_t *pb, const uint32_t *pa, const uint8_t *en_any, const uint8_t *nen_any) {
+  int nf = tl_spec.nfair;
+  uint32_t e = NONE;
+  for (uint64_t i = 0; i < norder && e == NONE; i++) if (tag[order[i]] == tg) e = order[i];
+  uint64_t np = 0;
+  uint32_t r = e;
+  for (uint32_t x = e; x != NONE; x = pb[x]) { np++; r = x; }
+  for (uint32_t x = pa[r]; x != NONE; x = pa[x]) np++;
+  uint32_t *pre = malloc(np * 4);
+  uint64_t j = np;
+  for (uint32_t x = e; x != NONE; x = pb[x]) pre[--j] = x;
+  for (uint32_t x = pa[r]; x != NONE; x = pa[x]) pre[--j] = x;
+  uint32_t *cyc = malloc(((uint64_t)k + 1) * 4 * (uint64_t)(nf + 3));
+  uint64_t nc = 0;
+  cyc[nc++] = e;
+  uint32_t seen[8] = {0};
+  uint32_t cur = e;
+  for (int f = 0; f <= nf; f++) {
+    int need_node = -1;
+    if (f == nf) { if (kind == 2) need_node = kb; else break; }
+    else if (tl_spec.fstrong[f]) { if (!en_any[f]) continue; }
+    else if (nen_any[f]) need_node = f;
+    if (need_node >= 0) {
+      int done_ = 0;
+      for (uint64_t i = 0; i < nc && !done_; i++) done_ = !sbit(cyc[i], need_node);
+      if (done_) continue;
+      uint32_t t = NONE;
+      for (uint32_t i = 0; i < k && t == NONE; i++) if (!sbit(scc[i], need_node)) t = scc[i];
+      uint64_t before = nc;
+      path_to(cur, t, tg, cyc + nc, &nc);
+      for (uint64_t i = before; i < nc; i++) step_labels(cyc[i - 1], cyc[i], seen);
+      cur = t;
+      continue;
+    }
+    if (seen[f >> 5] >> (f & 31) & 1u) continue;
+    uint32_t ua = NONE, ub = NONE;
+    for (uint32_t i = 0; i < k && ua == NONE; i++) {
+      const uint32_t *rec = adj(scc[i]);
+      for (uint32_t x = 0; x < rec[0]; x++) {
+        const uint32_t *ed = rec + 1 + (uint64_t)x * ES;
+        if (tag[ed[0]] == tg && (ed[1 + (f >> 5)] >> (f & 31) & 1u)) { ua = scc[i]; ub = ed[0]; break; }
+      }
+    }
+    uint64_t before = nc;
+    path_to(cur, ua, tg, cyc + nc, &nc);
+    cyc[nc++] = ub;
+    for (uint64_t i = before; i < nc; i++) step_labels(cyc[i - 1], cyc[i], seen);
+    cur = ub;
+  }
+  path_to(cur, e, tg, cyc + nc, &nc);
+  tl_err_lock();
+  printf("Error: Temporal properties were violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
+  int n = 1;
+  for (uint64_t i = 0; i < np; i++, n++) print_state(n, states + (uint64_t)pre[i] * NV, n == 1);
+  for (uint64_t i = 1; i + 1 < nc; i++, n++) print_state(n, states + (uint64_t)cyc[i] * NV, 0);
+  if (nc == 1) printf("State %d: Stuttering\n\n", n);
+  else printf("Back to state %llu\n\n", (unsigned long long)np);
+  finish(13);
+}
+
+static void live_check(void) {
+  uint64_t N = atomic_load(&nstates);
+  int nf = tl_spec.nfair;
+  if (nf > 256) tl_fail(75, "liveness: more than 256 fairness conditions");
+  printf("Checking temporal properties for the complete state space with %llu total distinct states\n", (unsigned long long)N);
+  fflush(stdout);
+  size_t B = (size_t)N * 4 + 4;
+  uint32_t *pa_own = malloc(B), *pb = malloc(B), *q = malloc(B), *work = malloc(B);
+  tag = malloc(B); idx = malloc(B); low = malloc(B); stk = malloc(B); outb = malloc(B); sb = malloc(B);
+  mark = calloc(N + 1, 4); bpar = malloc(B); bq = malloc(B);
+  onstk = calloc(N + 1, 1);
+  cs = malloc((N + 1) * sizeof(frame_t));
+  uint8_t *reach = malloc(N + 1);
+  typedef struct { uint32_t s, n, tg; } seg_t;
+  uint64_t segcap = 1024, nseg;
+  seg_t *segs = malloc(segcap * sizeof(seg_t));
+  uint8_t en_any[256], nen_any[256], taken[256], bad[256];
+  for (int l = 0; l < tl_spec.nlive; l++) {
+    const tl_live *L = &tl_spec.lives[l];
+    int kind = L->kind, kb = nf + 3 * l;
+    const uint32_t *pa = parent;
+    if (L->init) {
+      memset(reach, 0, N);
+      uint64_t h = 0, t = 0;
+      for (uint64_t v = 0; v < ninit; v++) if (sbit(v, kb + 2)) { reach[v] = 1; pa_own[v] = NONE; q[t++] = (uint32_t)v; }
+      while (h < t) {
+        uint32_t v = q[h++];
+        const uint32_t *rec = adj(v);
+        for (uint32_t e = 0; e < rec[0]; e++) {
+          uint32_t w = rec[1 + (uint64_t)e * ES];
+          if (!reach[w]) { reach[w] = 1; pa_own[w] = v; q[t++] = w; }
+        }
+      }
+      pa = pa_own;
+    } else memset(reach, 1, N);
+#define INR(v) (kind == 0 || kind == 4 ? !sbit(v, kb) : kind == 1 ? !sbit(v, kb + 1) : 1)
+#define INS(v) (kind == 0 || kind == 2 ? sbit(v, kb + 2) && INR(v) : reach[v] && (kind == 1 ? sbit(v, kb) && !sbit(v, kb + 1) : !sbit(v, kb)))
+    memset(tag, 0, B);
+    uint64_t qh = 0, qt = 0;
+    for (uint64_t v = 0; v < N; v++) if (INS(v)) { tag[v] = 1; pb[v] = NONE; q[qt++] = (uint32_t)v; }
+    while (qh < qt) {
+      uint32_t v = q[qh++];
+      const uint32_t *rec = adj(v);
+      for (uint32_t e = 0; e < rec[0]; e++) {
+        uint32_t w = rec[1 + (uint64_t)e * ES];
+        if (!tag[w] && INR(w)) { tag[w] = 1; pb[w] = v; q[qt++] = w; }
+      }
+    }
+    memcpy(work, q, qt * 4);
+    uint32_t tagc = 1;
+    nseg = 0;
+    if (qt) segs[nseg++] = (seg_t){0, (uint32_t)qt, 1};
+    while (nseg) {
+      seg_t sg = segs[--nseg];
+      uint32_t nb = tarjan(work + sg.s, sg.n, sg.tg);
+      memcpy(work + sg.s, outb, (size_t)sg.n * 4);
+      sb[nb] = sg.n;
+      for (uint32_t c = 0; c < nb; c++) {
+        uint32_t *K = work + sg.s + sb[c], kn = sb[c + 1] - sb[c], tn = ++tagc;
+        int acc = kind != 2;
+        memset(en_any, 0, (size_t)nf); memset(nen_any, 0, (size_t)nf); memset(taken, 0, (size_t)nf);
+        for (uint32_t i = 0; i < kn; i++) tag[K[i]] = tn;
+        for (uint32_t i = 0; i < kn; i++) {
+          uint32_t v = K[i];
+          for (int f = 0; f < nf; f++) { if (sbit(v, f)) en_any[f] = 1; else nen_any[f] = 1; }
+          if (kind == 2 && !sbit(v, kb)) acc = 1;
+          const uint32_t *rec = adj(v);
+          for (uint32_t e = 0; e < rec[0]; e++) {
+            const uint32_t *ed = rec + 1 + (uint64_t)e * ES;
+            if (tag[ed[0]] != tn) continue;
+            for (int f = 0; f < nf; f++) if (ed[1 + (f >> 5)] >> (f & 31) & 1u) taken[f] = 1;
+          }
+        }
+        int anybad = 0;
+        for (int f = 0; f < nf; f++) { bad[f] = tl_spec.fstrong[f] && en_any[f] && !taken[f]; anybad |= bad[f]; }
+        if (anybad) {
+          uint32_t w = 0;
+          for (uint32_t i = 0; i < kn; i++) {
+            int rm = 0;
+            for (int f = 0; f < nf && !rm; f++) rm = bad[f] && sbit(K[i], f);
+            if (rm) tag[K[i]] = 0; else K[w++] = K[i];
+          }
+          if (w) {
+            if (nseg == segcap) { segcap *= 2; segs = realloc(segs, segcap * sizeof(seg_t)); if (!segs) { perror("realloc"); exit(75); } }
+            segs[nseg++] = (seg_t){(uint32_t)(K - work), w, tn};
+          }
+          continue;
+        }
+        int ok = acc;
+        for (int f = 0; f < nf && ok; f++) if (!tl_spec.fstrong[f]) ok = nen_any[f] || taken[f];
+        if (ok) lasso(kind, kb, K, kn, tn, q, qt, pb, pa, en_any, nen_any);
+      }
+    }
+#undef INR
+#undef INS
+  }
+}
+
 int main(void) {
   clock_gettime(CLOCK_MONOTONIC, &t0);
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
@@ -318,10 +619,19 @@ int main(void) {
   states = reserve((size_t)1 << 39);
   parent = reserve((size_t)1 << 34);
   tl_error_hook = on_error;
+  LIVE = tl_spec.nlive > 0;
+  if (LIVE) {
+    SW = (tl_spec.nfair + 3 * tl_spec.nlive + 63) / 64;
+    ES = 1 + (tl_spec.nfair + 31) / 32;
+    sbits = reserve((size_t)SW << 35);
+    eix = reserve((size_t)1 << 35);
+    elogs = calloc((size_t)NT, sizeof(elog_t));
+  }
   tl_spec.consts();
   V s0[256];
   tl_unassigned(s0, NV);
   tl_spec.init(s0);
+  ninit = atomic_load(&nstates);
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)atomic_load(&nstates));
   lvl_lo = 0;
   lvl_hi = atomic_load(&nstates);
@@ -332,6 +642,8 @@ int main(void) {
   for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
   worker((void *)(intptr_t)0);
   for (int i = 1; i < NT; i++) pthread_join(th[i], NULL);
+  in_search = 0;
+  if (LIVE) live_check();
   printf("Model checking completed. No error has been found.\n");
   finish(0);
 }

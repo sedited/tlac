@@ -1,6 +1,9 @@
 import tla2sany.semantic.*;
 import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
+import tlc2.tool.EvalControl;
+import tlc2.tool.IContextEnumerator;
+import tlc2.tool.TLCState;
 import tlc2.tool.ToolGlobals;
 import tlc2.tool.impl.FastTool;
 import tlc2.util.Context;
@@ -1143,6 +1146,226 @@ public class Tlac implements ToolGlobals, ASTConstants {
     o.append("}\n");
   }
 
+  record Leaf(ExprNode e, Context c) {}
+  record Fair(boolean strong, Leaf act, Leaf sub) {}
+  record Live(int kind, Leaf p, Leaf q, List<Leaf> init, String name) {}
+  static final int EV = 0, LEADSTO = 1, EVALW = 2, ALW = 3, INFOFTEN = 4;
+  final List<Fair> fairs = new ArrayList<>();
+  final List<Live> lives = new ArrayList<>();
+  int nkl = 0;
+
+  static Object field(Context c, String f) throws ReflectiveOperationException {
+    java.lang.reflect.Field fl = Context.class.getDeclaredField(f);
+    fl.setAccessible(true);
+    return fl.get(c);
+  }
+
+  Env envOf(Context c, SemanticNode where) {
+    Env e = new Env(null);
+    try {
+      for (Context k = c; k != null; k = (Context) field(k, "next")) {
+        SymbolNode s = (SymbolNode) field(k, "name");
+        if (s == null || e.m.containsKey(s)) continue;
+        Object v = field(k, "value");
+        if (!(v instanceof tlc2.value.impl.Value tv)) throw refuse("temporal formula binding " + s.getName() + " to a non-value", where);
+        String kc = "KL" + (nkl++);
+        protos.append("static V ").append(kc).append(";\n");
+        consts.append("  ").append(kc).append(" = ").append(value(tv, where)).append(";\n");
+        e.m.put(s, new BVal(kc));
+      }
+    } catch (ReflectiveOperationException ex) {
+      throw new RuntimeException(ex);
+    }
+    return e;
+  }
+
+  boolean constBool(ExprNode e, Context c) {
+    Object v = tool.eval(e, c, TLCState.Empty);
+    if (!(v instanceof BoolValue b)) throw refuse("constant condition in a temporal formula is not a Boolean", e);
+    return b.val;
+  }
+
+  int opcode(ExprNode n) {
+    return n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d ? BuiltInOPs.getOpCode(d.getName()) : -1;
+  }
+
+  Leaf unfold(ExprNode n, Context c) {
+    for (;;) {
+      if (!(n instanceof OpApplNode a)) {
+        if (n.getLevel() == 3) throw refuse("temporal expression kind " + n.getKind(), n);
+        return new Leaf(n, c);
+      }
+      int oc = opcode(n);
+      if (oc == OPCODE_nop) { n = (ExprNode) a.getArgs()[0]; continue; }
+      if (oc != 0 || n.getLevel() < 3) return new Leaf(n, c);
+      if (!(tool.lookup(a.getOperator(), c, false) instanceof OpDefNode d) || BuiltInOPs.getOpCode(d.getName()) != 0 || d.getKind() != UserDefinedOpKind)
+        throw refuse("temporal operator " + a.getOperator().getName(), n);
+      FormalParamNode[] fs = d.getParams();
+      ExprOrOpArgNode[] g = a.getArgs();
+      Context c1 = c;
+      for (int i = 0; i < fs.length; i++) {
+        if (fs[i].getArity() > 0 || levelOfNode(g[i]) > 0) throw refuse("temporal operator " + d.getName() + " applied to a non-constant argument", n);
+        c1 = c1.cons(fs[i], tool.eval(g[i], c, TLCState.Empty));
+      }
+      n = d.getBody();
+      c = c1;
+    }
+  }
+
+  void each(OpApplNode a, Context c, java.util.function.Consumer<Context> f) {
+    IContextEnumerator en = tool.contexts(a, c, TLCState.Empty, TLCState.Empty, EvalControl.Clear);
+    for (Context k; (k = en.nextElement()) != null;) f.accept(k);
+  }
+
+  void fairness(ExprNode n0, Context c0) {
+    Leaf u = unfold(n0, c0);
+    ExprNode n = u.e();
+    Context c = u.c();
+    if (n.getLevel() == 0) {
+      if (constBool(n, c)) return;
+      throw refuse("fairness conjunct that is FALSE", n);
+    }
+    if (n.getLevel() < 3) throw refuse("fairness conjunct of level " + n.getLevel(), n);
+    OpApplNode a = (OpApplNode) n;
+    ExprOrOpArgNode[] g = a.getArgs();
+    switch (opcode(n)) {
+    case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode x : g) fairness((ExprNode) x, c); return;
+    case OPCODE_bf: each(a, c, k -> fairness((ExprNode) g[0], k)); return;
+    case OPCODE_implies:
+      if (levelOfNode(g[0]) > 0) throw refuse("fairness under a non-constant condition", n);
+      if (constBool((ExprNode) g[0], c)) fairness((ExprNode) g[1], c);
+      return;
+    case OPCODE_dl: case OPCODE_lor: {
+      ExprNode rest = null;
+      for (ExprOrOpArgNode x : g) {
+        if (levelOfNode(x) == 0) { if (constBool((ExprNode) x, c)) return; continue; }
+        if (rest != null) throw refuse("disjunction of fairness conditions", n);
+        rest = (ExprNode) x;
+      }
+      if (rest == null) throw refuse("fairness conjunct that is FALSE", n);
+      fairness(rest, c);
+      return;
+    }
+    case OPCODE_wf: case OPCODE_sf:
+      fairs.add(new Fair(opcode(n) == OPCODE_sf, new Leaf((ExprNode) g[1], c), new Leaf((ExprNode) g[0], c)));
+      return;
+    default:
+      throw refuse("fairness formula " + a.getOperator().getName(), n);
+    }
+  }
+
+  Leaf state(ExprOrOpArgNode n, Context c) {
+    Leaf u = unfold((ExprNode) n, c);
+    return u.e().getLevel() <= 1 ? u : null;
+  }
+
+  void prop(ExprNode n0, Context c0, List<Leaf> init, String name, boolean top) {
+    Leaf u = unfold(n0, c0);
+    ExprNode n = u.e();
+    Context c = u.c();
+    if (n.getLevel() == 0) {
+      if (constBool(n, c)) return;
+      throw refuse("temporal property " + name + " is FALSE", n);
+    }
+    if (n.getLevel() < 3) throw refuse("conjunct of level " + n.getLevel() + " in temporal property " + name, n);
+    OpApplNode a = (OpApplNode) n;
+    ExprOrOpArgNode[] g = a.getArgs();
+    switch (opcode(n)) {
+    case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode x : g) prop((ExprNode) x, c, init, name, top); return;
+    case OPCODE_bf: each(a, c, k -> prop((ExprNode) g[0], k, init, name, top)); return;
+    case OPCODE_implies: {
+      if (levelOfNode(g[0]) == 0) { if (constBool((ExprNode) g[0], c)) prop((ExprNode) g[1], c, init, name, top); return; }
+      Leaf p = state(g[0], c);
+      if (p == null || !top) throw refuse("implication in temporal property " + name, n);
+      List<Leaf> i2 = new ArrayList<>(init);
+      i2.add(p);
+      prop((ExprNode) g[1], c, i2, name, true);
+      return;
+    }
+    case OPCODE_diamond: {
+      Leaf p = state(g[0], c);
+      if (p != null) { lives.add(new Live(EV, p, null, init, name)); return; }
+      Leaf b = unfold((ExprNode) g[0], c);
+      if (opcode(b.e()) == OPCODE_box && (p = state(((OpApplNode) b.e()).getArgs()[0], b.c())) != null) { lives.add(new Live(EVALW, p, null, init, name)); return; }
+      throw refuse("<> over a formula that is neither a state predicate nor []P in temporal property " + name, n);
+    }
+    case OPCODE_leadto: {
+      Leaf p = state(g[0], c), q = state(g[1], c);
+      if (p == null || q == null) throw refuse("~> between temporal formulas in temporal property " + name, n);
+      lives.add(new Live(LEADSTO, p, q, init, name));
+      return;
+    }
+    case OPCODE_box: {
+      Leaf p = state(g[0], c);
+      if (p != null) { lives.add(new Live(ALW, p, null, init, name)); return; }
+      Leaf b = unfold((ExprNode) g[0], c);
+      ExprOrOpArgNode[] h = b.e() instanceof OpApplNode ba ? ba.getArgs() : null;
+      int bo = opcode(b.e());
+      if (bo == OPCODE_diamond) {
+        if ((p = state(h[0], b.c())) == null) throw refuse("[]<> over a formula that is not a state predicate in temporal property " + name, n);
+        lives.add(new Live(INFOFTEN, p, null, init, name));
+        return;
+      }
+      if (bo == OPCODE_leadto) { prop(b.e(), b.c(), init, name, false); return; }
+      if (bo == OPCODE_implies && (p = state(h[0], b.c())) != null) {
+        Leaf d = unfold((ExprNode) h[1], b.c()), q;
+        if (opcode(d.e()) == OPCODE_diamond && (q = state(((OpApplNode) d.e()).getArgs()[0], d.c())) != null) { lives.add(new Live(LEADSTO, p, q, init, name)); return; }
+      }
+      throw refuse("[] over a formula other than a state predicate, <>P, P ~> Q or P => <>Q in temporal property " + name, n);
+    }
+    default:
+      throw refuse("temporal operator " + a.getOperator().getName() + " in temporal property " + name, n);
+    }
+  }
+
+  String statePred(Leaf l) {
+    String f = "lp" + (nk++);
+    Ctx x = new Ctx(envOf(l.c(), l.e()), false, false, null, new ArrayList<>());
+    protos.append("static int ").append(f).append("(V *s0);\n");
+    String b = bo(l.e(), x);
+    bodies.append("static int ").append(f).append("(V *s0) {\n  V *s1 = NULL; (void)s1;\n  return ").append(b).append(";\n}\n");
+    return f;
+  }
+
+  String liveB() {
+    StringBuilder o = new StringBuilder();
+    List<String> fe = new ArrayList<>(), fs = new ArrayList<>(), st = new ArrayList<>();
+    for (Fair f : fairs) {
+      Env e = envOf(f.act().c(), f.act().e());
+      String en = "fe" + (nk++), sp = "fs" + (nk++);
+      StringBuilder b = new StringBuilder();
+      act(f.act().e(), new Ctx(e, false, false, null, new ArrayList<>()), (oo, y) -> {
+        Ctx s0 = new Ctx(e, false, false, null, y.live);
+        oo.append("if (!veq(").append(ev(f.sub().e(), s0.prime())).append(", ").append(ev(f.sub().e(), s0)).append(")) tl_en_flag = 1;\n");
+      }, b);
+      protos.append("static int ").append(en).append("(V *s0);\nstatic int ").append(sp).append("(V *s0, V *s1);\n");
+      bodies.append("static int ").append(en).append("(V *s0) {\n  V s1b[").append(Math.max(1, vars.length)).append("]; V *s1 = s1b; tl_unassigned(s1, ").append(vars.length)
+            .append(");\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
+      Ctx x = new Ctx(e, false, false, null, new ArrayList<>());
+      String chg = "!veq(" + ev(f.sub().e(), x.prime()) + ", " + ev(f.sub().e(), x) + ")", ab = bo(f.act().e(), x);
+      bodies.append("static int ").append(sp).append("(V *s0, V *s1) {\n  return ").append(chg).append(" && ").append(ab).append(";\n}\n");
+      fe.add(en);
+      fs.add(sp);
+      st.add(f.strong() ? "1" : "0");
+    }
+    o.append("static int (*const tl_fen[])(V *) = {").append(String.join(", ", fe)).append(fe.isEmpty() ? "NULL" : "").append("};\n");
+    o.append("static int (*const tl_fstep[])(V *, V *) = {").append(String.join(", ", fs)).append(fs.isEmpty() ? "NULL" : "").append("};\n");
+    o.append("static const unsigned char tl_fstrong[] = {").append(String.join(", ", st)).append(st.isEmpty() ? "0" : "").append("};\n");
+    o.append("static const tl_live tl_lives[] = {");
+    for (Live l : lives) {
+      String p = statePred(l.p()), q = l.q() == null ? "NULL" : statePred(l.q()), in = "NULL";
+      if (!l.init().isEmpty()) {
+        in = "li" + (nk++);
+        StringBuilder b = new StringBuilder();
+        for (Leaf i : l.init()) b.append(b.length() > 0 ? " && " : "").append(statePred(i)).append("(s0)");
+        bodies.append("static int ").append(in).append("(V *s0) {\n  return ").append(b).append(";\n}\n");
+      }
+      o.append("{").append(l.kind()).append(", ").append(p).append(", ").append(q).append(", ").append(in).append("}, ");
+    }
+    o.append(lives.isEmpty() ? "{0, NULL, NULL, NULL}" : "").append("};\n");
+    return o.toString();
+  }
+
   String gen(String specName) {
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
     if (mc.getConstraints().size() > 0 || mc.getActionConstraints().size() > 0) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT in the config");
@@ -1155,7 +1378,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (sd == null || sd.getArity() != 0) throw new Refuse("SYMMETRY " + sym + " is not a definition without arguments");
       symInit = "  tl_sym_init(" + cdef(sd) + "());\n";
     }
-    if (tool.getImpliedTemporals().length > 0) throw new Refuse("temporal (liveness) properties");
+    Action[] its = tool.getImpliedTemporals();
+    if (its.length > 0) {
+      if (!symInit.isEmpty()) throw new Refuse("SYMMETRY with temporal properties");
+      for (Action f : tool.getTemporals()) fairness((ExprNode) f.pred, f.con);
+      String[] names = tool.getImpliedTemporalNames();
+      for (int i = 0; i < its.length; i++) prop((ExprNode) its[i].pred, its[i].con, List.of(), names[i], true);
+      if (lives.isEmpty()) throw new Refuse("temporal properties that are all TRUE");
+    }
 
     StringBuilder initB = new StringBuilder();
     Vect<Action> inits = tool.getInitStateSpec();
@@ -1193,6 +1423,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       ipB.append("  if (!(").append(bo(ips[i].pred, c)).append(")) return ").append(i).append(";\n");
     }
 
+    String liveDefs = liveB();
     List<String> sorted = new ArrayList<>(strings);
     sorted.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
     StringBuilder strInit = new StringBuilder();
@@ -1217,6 +1448,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append("static int tl_inv(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invB).append("  return -1;\n}\n");
     out.append("static int tl_act(V *s0, V *s1) {\n").append(actB).append("  return -1;\n}\n");
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
+    out.append(liveDefs);
     out.append("static const char *const tl_varnames[] = {");
     for (OpDeclNode v : vars) out.append(cstr(v.getName().toString())).append(", ");
     out.append("NULL};\nstatic const char *const tl_invnames[] = {");
@@ -1228,7 +1460,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append("NULL};\n");
     out.append("const tl_model tl_spec = {").append(vars.length).append(", tl_varnames, ").append(invs.length).append(", ").append(acts.length).append(", ")
        .append(ips.length).append(", tl_invnames, tl_actnames, tl_initnames, ").append(mc.getCheckDeadlock() ? 1 : 0)
-       .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : "1, tl_sym_canon").append("};\n");
+       .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : "1, tl_sym_canon").append(", ").append(fairs.size())
+       .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives};\n");
     return out.toString();
   }
 

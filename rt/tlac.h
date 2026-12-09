@@ -141,6 +141,13 @@ void tl_assert(V cond, V msg);
 V tl_merge(V f, V g);
 
 typedef struct {
+  int kind;
+  int (*p)(V *s0);
+  int (*q)(V *s0);
+  int (*init)(V *s0);
+} tl_live;
+
+typedef struct {
   int nvars;
   const char *const *varnames;
   int ninv, nact, ninit;
@@ -154,6 +161,12 @@ typedef struct {
   int (*initprop)(V *s0);
   int nsym;
   void (*canon)(V *s);
+  int nfair;
+  const unsigned char *fstrong;
+  int (*const *fen)(V *s0);
+  int (*const *fstep)(V *s0, V *s1);
+  int nlive;
+  const tl_live *lives;
 } tl_model;
 
 extern const tl_model tl_spec;
