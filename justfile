@@ -9,3 +9,6 @@ test:
 
 mutation *mutants:
     tests/mutation/run.sh {{mutants}}
+
+bench *base:
+    bench/run.sh {{base}}

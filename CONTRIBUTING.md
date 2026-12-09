@@ -7,4 +7,4 @@ Goals, in order:
 2. Faster checking and a smaller memory footprint, never at the expense of 1.
 
 A change must pass `just test`. A new construct or behaviour comes with a spec in `tests/specs` and TLC's result in
-`tests/expect.tsv`. A performance or memory change states its effect, measured with `TLAC_MEMSTATS=1` and wall time.
+`tests/expect.tsv`. A performance or memory change reports `just bench` against master.
