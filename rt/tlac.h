@@ -167,6 +167,7 @@ V set_prod(V *s, size_t n);
 V set_rcds(V *k, V *s, size_t n);
 
 V fcn_apply(V f, V x);
+V fcn_apply_pos(V f, V x, uint32_t *pos);
 V fcn_apply2(V f, V a, V b);
 V fcn_domain(V f);
 V fcn_select(V f, V *path, int plen);
@@ -348,6 +349,7 @@ typedef struct {
   int (*cons)(V *s0);
   int (*acons)(V *s0, V *s1);
   const tl_glive *glive;
+  int (*invc)(V *s0, const V *p0);
 } tl_model;
 
 extern const tl_model tl_spec;

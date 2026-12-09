@@ -219,6 +219,53 @@ static __thread rcur_t *rc_tab;
 static __thread uint32_t rc_cap, rc_cnt;
 typedef struct { uint64_t h; V id; uint32_t pad; } rc_ent;
 static __thread rc_ent rcache[256];
+#define UMEMO_N 4096u
+#define UMEMO_M (UMEMO_N - 1u)
+#define PMEMO_N 32u
+#define PMEMO_M (PMEMO_N - 1u)
+enum { UM_DEL = 1, UM_ADD = 2, UM_APP = 3, UM_STA = 4, UM_TAIL = 5, UM_UPD = 6 };
+typedef struct { uint64_t k0; uint32_t meta; V res; } umemo_t;
+typedef struct { uint64_t k0; uint32_t meta, off, gen, pad; } pmemo_t;
+static __thread umemo_t *umemo;
+static __thread pmemo_t pmemo[PMEMO_N];
+static __thread uint32_t pmemo_n, pmemo_gen;
+
+static inline uint32_t umemo_ix(uint64_t k0, uint32_t meta) {
+  uint64_t h = (k0 ^ ((uint64_t)meta * 0x9e3779b97f4a7c15ull)) * 0xbf58476d1ce4e5b9ull;
+  return (uint32_t)(h >> 52) & UMEMO_M;
+}
+
+static inline V umemo_get(uint64_t k0, uint32_t meta) {
+  if (__builtin_expect(!umemo, 0)) return VNONE;
+  umemo_t *e = &umemo[umemo_ix(k0, meta)];
+  if (e->meta == meta && e->k0 == k0) return e->res;
+  return VNONE;
+}
+
+static inline void umemo_put(uint64_t k0, uint32_t meta, V res) {
+  if (__builtin_expect(!umemo, 0)) {
+    umemo = calloc(UMEMO_N, sizeof(umemo_t));
+    if (!umemo) { perror("calloc"); exit(75); }
+  }
+  umemo_t *e = &umemo[umemo_ix(k0, meta)];
+  e->k0 = k0;
+  e->meta = meta;
+  e->res = res;
+}
+
+#define FWD 0xFFFFFFFFu
+#define PERS 0xFFFFFFFEu
+#define PMEMO 0xFFFFFFFDu
+
+static inline void pmemo_tag(uint32_t *e, V id, uint64_t k0, uint32_t meta) {
+  uint32_t pi = pmemo_n++ & PMEMO_M;
+  pmemo[pi].k0 = k0;
+  pmemo[pi].meta = meta;
+  pmemo[pi].off = id & VIDX;
+  pmemo[pi].gen = pmemo_gen;
+  e[2] = pi;
+  e[3] = PMEMO;
+}
 
 static uint64_t halloc(uint64_t words) {
   if (h_cur + words > h_end) {
@@ -370,10 +417,8 @@ void tl_transient_begin(void) {
   tl_ta_top = 0;
   ta_hw = 0;
   tl_transient = 1;
+  pmemo_gen++;
 }
-
-#define FWD 0xFFFFFFFFu
-#define PERS 0xFFFFFFFEu
 
 static V evac(V v, uint64_t m) {
   if (v == VNONE || !(v & VT)) return v;
@@ -400,13 +445,14 @@ void tl_release_slow(uint64_t m, V *const *roots, int n) {
     V v = *roots[i];
     need = v != VNONE && (v & VT) && ((uint64_t)(v & VIDX) << 2) >= m;
   }
-  if (!need) { tl_ta_top = m; return; }
+  if (!need) { tl_ta_top = m; pmemo_gen++; return; }
   V nv[n];
   ev_top = 0;
   for (int i = 0; i < n; i++) nv[i] = evac(*roots[i], m);
   for (int i = 0; i < n; i++) *roots[i] = nv[i];
   memcpy(tl_ta + m, tl_ev, (size_t)ev_top * 4);
   tl_ta_top = m + ev_top;
+  pmemo_gen++;
 }
 
 V tl_keep_slow(uint64_t m, V r) {
@@ -418,6 +464,8 @@ V tl_keep_slow(uint64_t m, V r) {
 V tl_persist_slow(V v) {
   uint32_t *e = vp(v);
   if (e[3] == PERS) return e[2];
+  int has_pm = e[3] == PMEMO;
+  uint32_t pi = e[2];
   uint32_t w0 = e[0], n = e[1], pl = plen_of(w0, n);
   uint32_t st = w0 == (K_FCN | F_SEQ) ? n : w0 == (K_FCN | F_REC) ? 1u : 0u;
   int any_t = 0;
@@ -441,6 +489,8 @@ V tl_persist_slow(V v) {
     r = intern(w0, n, p);
     tmp_release(m);
   }
+  if (has_pm && pi < PMEMO_N && pmemo[pi].gen == pmemo_gen && pmemo[pi].off == (v & VIDX))
+    umemo_put(pmemo[pi].k0, pmemo[pi].meta, r);
   e[2] = r;
   e[3] = PERS;
   return r;
@@ -679,6 +729,27 @@ static int cmp_idx(const void *x, const void *y) { return vcmp(qs_keys[*(const u
 
 static V mk_rec(V shape, const V *v, size_t n) {
   if (tl_transient) {
+    if (!(shape & VT) && n <= 16) {
+      int any_t = 0;
+      for (size_t i = 0; i < n; i++) if (v[i] & VT) { any_t = 1; break; }
+      if (!any_t) {
+        uint64_t h = hstep(hstep(0x123456789abcdef0ull, ((uint64_t)(K_FCN | F_REC) << 32) | (uint32_t)n), shape);
+        size_t i = 0;
+        for (; i + 1 < n; i += 2) h = hstep(h, (uint64_t)v[i] | ((uint64_t)v[i + 1] << 32));
+        if (i < n) h = hstep(h, v[i]);
+        h = fmix64(h);
+        rc_ent *ce = &rcache[h & 255u];
+        if (ce->id && ce->h == h && VRS(ce->id)) {
+          const tl_rchunk *c = rchunk(ce->id);
+          if (c->n == n && c->shape == shape) {
+            const uint32_t *rv = rs_vals(ce->id);
+            size_t j = 0;
+            while (j < n && rv[j] == v[j]) j++;
+            if (j == n) { TLC(TLC_IHIT); return ce->id; }
+          }
+        }
+      }
+    }
     TLC(TLC_TRANS);
     uint64_t words = (5 + n + 3) & ~3ull;
     if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
@@ -1125,6 +1196,12 @@ V set_add(V s, V x) {
   need_set(s);
   if (VK(s) == K_LAZY) { V e = x; return set_union(s, mk_set(&e, 1)); }
   if (VK(x) == K_LAZY) x = v_norm(x);
+  int can_m = tl_transient && !((s | x) & VT);
+  uint64_t mk = ((uint64_t)s << 32) | x;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_ADD << 28);
+    if (mr != VNONE) return mr;
+  }
   uint32_t n = VN(s), *d = VD(s);
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
@@ -1145,6 +1222,7 @@ V set_add(V s, V x) {
     if (lo < n) memcpy(e + 5 + lo, d + lo, (size_t)(n - lo) * 4);
     V id = VT | (K_SET << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_ADD << 28);
     return id;
   }
   size_t m = tmp_mark();
@@ -1160,6 +1238,12 @@ V set_add(V s, V x) {
 V set_del_at(V s, uint32_t idx) {
   uint32_t n = VN(s);
   if (n == 1) return VEMPTY_SET;
+  int can_m = tl_transient && !(s & VT);
+  uint64_t mk = ((uint64_t)s << 32) | idx;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_DEL << 28);
+    if (mr != VNONE) return mr;
+  }
   TLC(TLC_SETMK);
   uint32_t *d = VD(s);
   if (tl_transient) {
@@ -1172,6 +1256,7 @@ V set_del_at(V s, uint32_t idx) {
     if (idx + 1 < n) memcpy(e + 4 + idx, d + idx + 1, (size_t)(n - 1 - idx) * 4);
     V id = VT | (K_SET << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_DEL << 28);
     return id;
   }
   size_t m = tmp_mark();
@@ -1295,16 +1380,20 @@ static void need_fcn(V f) {
   if (VK(f) != K_FCN) { printf("value: "); tl_print(stdout, f); tl_fail(75, "Attempted to apply a non-function"); }
 }
 
-V fcn_apply(V f, V x) {
+V fcn_apply_pos(V f, V x, uint32_t *pos) {
   TLC(TLC_APPLY);
   need_fcn(f);
-  uint32_t pos;
   if (VK(x) == K_LAZY) x = v_norm(x);
-  if (!fcn_find(f, x, &pos)) {
+  if (!fcn_find(f, x, pos)) {
     printf("function: "); tl_print(stdout, f); printf("\nargument: "); tl_print(stdout, x); printf("\n");
     tl_fail(75, "Attempted to apply function to an argument not in its domain");
   }
-  return fvals(f)[pos];
+  return fvals(f)[*pos];
+}
+
+V fcn_apply(V f, V x) {
+  uint32_t pos;
+  return fcn_apply_pos(f, x, &pos);
 }
 
 V fcn_apply2(V f, V a, V b) {
@@ -1372,6 +1461,13 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
   V *fv = fvals(f);
   V sub = VK(nv) == K_LAZY ? v_norm(nv) : nv;
   if (sub == fv[pos]) return f;
+  int can_m = tl_transient && !((f | sub) & VT) && pos < (1u << 28);
+  uint64_t mk = ((uint64_t)f << 32) | sub;
+  uint32_t mm = ((uint32_t)UM_UPD << 28) | pos;
+  if (can_m) {
+    V mr = umemo_get(mk, mm);
+    if (mr != VNONE) return mr;
+  }
   TLC(TLC_EXCEPT);
   if (is_rec(f)) {
     if (tl_transient) {
@@ -1385,6 +1481,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
       e[5 + pos] = sub;
       V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
       tl_ta_top += words;
+      if (can_m) pmemo_tag(e, id, mk, mm);
       return id;
     }
     size_t m = tmp_mark();
@@ -1406,6 +1503,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
     e[4 + (fv - VD(f)) + pos] = sub;
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, mm);
     return id;
   }
   size_t m = tmp_mark();
@@ -1462,6 +1560,12 @@ V seq_tail(V s) {
   uint32_t n = VN(s);
   if (!n) tl_fail(75, "Attempted to apply Tail to the empty sequence");
   if (n == 1) return VEMPTY_SEQ;
+  int can_m = tl_transient && !(s & VT);
+  uint64_t mk = (uint64_t)s;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_TAIL << 28);
+    if (mr != VNONE) return mr;
+  }
   if (tl_transient) {
     TLC(TLC_FCNMK);
     TLC(TLC_TRANS);
@@ -1475,6 +1579,7 @@ V seq_tail(V s) {
     for (uint32_t i = 0; i < m; i++) e[4 + m + i] = sv[i];
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_TAIL << 28);
     return id;
   }
   return mk_seq(VD(s) + n + 1, n - 1);
@@ -1486,6 +1591,12 @@ V seq_tail_append(V s, V x) {
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   if (!n) return VEMPTY_SEQ;
+  int can_m = tl_transient && !((s | x) & VT);
+  uint64_t mk = ((uint64_t)s << 32) | x;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_STA << 28);
+    if (mr != VNONE) return mr;
+  }
   if (tl_transient) {
     TLC(TLC_FCNMK);
     TLC(TLC_TRANS);
@@ -1499,6 +1610,7 @@ V seq_tail_append(V s, V x) {
     e[4 + 2 * n - 1] = x;
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_STA << 28);
     return id;
   }
   size_t m = tmp_mark();
@@ -1515,6 +1627,12 @@ V seq_append(V s, V x) {
   need_seq(s);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
+  int can_m = tl_transient && !((s | x) & VT);
+  uint64_t mk = ((uint64_t)s << 32) | x;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_APP << 28);
+    if (mr != VNONE) return mr;
+  }
   if (tl_transient) {
     TLC(TLC_FCNMK);
     TLC(TLC_TRANS);
@@ -1529,6 +1647,7 @@ V seq_append(V s, V x) {
     e[4 + m + n] = x;
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_APP << 28);
     return id;
   }
   size_t m = tmp_mark();
@@ -1823,32 +1942,145 @@ static V perm_apply(int p, V v) {
   return r;
 }
 
+static uint64_t sym_ghash(const uint32_t *g, uint32_t n) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (uint32_t i = 0; i < n; i++) { h ^= g[i]; h *= 0x100000001b3ull; }
+  return h ? h : 1;
+}
+
+static int sym_gadd(uint32_t **gbuf, uint32_t *ng, uint32_t *gcap, uint32_t **htab, uint32_t *hcap, uint32_t n, const uint32_t *g) {
+  uint64_t h = sym_ghash(g, n);
+  uint32_t m = *hcap - 1, s = (uint32_t)h & m;
+  while ((*htab)[s]) {
+    uint32_t idx = (*htab)[s] - 1;
+    if (memcmp(*gbuf + (size_t)idx * n, g, (size_t)n * sizeof(uint32_t)) == 0) return 0;
+    s = (s + 1) & m;
+  }
+  if (*ng == *gcap) {
+    *gcap = *gcap ? *gcap * 2 : 64;
+    *gbuf = realloc(*gbuf, (size_t)(*gcap) * n * sizeof(uint32_t));
+    if (!*gbuf) { perror("realloc"); exit(75); }
+  }
+  memcpy(*gbuf + (size_t)(*ng) * n, g, (size_t)n * sizeof(uint32_t));
+  (*ng)++;
+  (*htab)[s] = *ng;
+  if (*ng * 4 > *hcap * 3) {
+    uint32_t nc = *hcap * 2;
+    uint32_t *nt = calloc(nc, sizeof(uint32_t));
+    if (!nt) { perror("calloc"); exit(75); }
+    for (uint32_t i = 0; i < *ng; i++) {
+      uint32_t ns = (uint32_t)sym_ghash(*gbuf + (size_t)i * n, n) & (nc - 1);
+      while (nt[ns]) ns = (ns + 1) & (nc - 1);
+      nt[ns] = i + 1;
+    }
+    free(*htab);
+    *htab = nt;
+    *hcap = nc;
+  }
+  return 1;
+}
+
 void tl_sym_init(V perms) {
   perms = set_force(perms);
-  nperms = (int)VN(perms);
-  if (!nperms) return;
-  V first = VD(perms)[0];
-  perm_n = VN(first);
+  uint32_t nraw = VN(perms);
+  if (!nraw) return;
+  size_t tot = 0;
+  for (uint32_t p = 0; p < nraw; p++) {
+    V f = VD(perms)[p];
+    if (VK(f) != K_FCN) tl_fail(75, "SYMMETRY set is not a set of functions");
+    tot += VN(f);
+  }
+  if (!tot) return;
+  V *dom = malloc(tot * sizeof(V));
+  if (!dom) { perror("malloc"); exit(75); }
+  uint32_t dn = 0;
+  for (uint32_t p = 0; p < nraw; p++) {
+    V f = VD(perms)[p];
+    uint32_t fn = VN(f);
+    const V *fk = fkeys(f);
+    for (uint32_t i = 0; i < fn; i++) {
+      int dup = 0;
+      for (uint32_t j = 0; j < dn; j++) if (veq(dom[j], fk[i])) { dup = 1; break; }
+      if (!dup) dom[dn++] = fk[i];
+    }
+  }
+  perm_n = dn;
   perm_from = malloc(perm_n * sizeof(V));
+  if (!perm_from) { perror("malloc"); exit(75); }
+  memcpy(perm_from, dom, perm_n * sizeof(V));
+  free(dom);
+
+  uint32_t *gbuf = NULL, ng = 0, gcap = 0;
+  uint32_t hcap = 128;
+  uint32_t *htab = calloc(hcap, sizeof(uint32_t));
+  uint32_t *tmp = malloc(perm_n * sizeof(uint32_t));
+  uint32_t *comp = malloc(perm_n * sizeof(uint32_t));
+  uint8_t *seen = malloc(perm_n);
+  if (!htab || !tmp || !comp || !seen) { perror("malloc"); exit(75); }
+
+  for (uint32_t i = 0; i < perm_n; i++) tmp[i] = i;
+  sym_gadd(&gbuf, &ng, &gcap, &htab, &hcap, perm_n, tmp);
+
+  for (uint32_t p = 0; p < nraw; p++) {
+    V f = VD(perms)[p];
+    uint32_t fn = VN(f);
+    const V *fk = fkeys(f), *fv = fvals(f);
+    for (uint32_t i = 0; i < perm_n; i++) tmp[i] = i;
+    for (uint32_t a = 0; a < fn; a++) {
+      uint32_t ki = UINT32_MAX, vi = UINT32_MAX;
+      for (uint32_t j = 0; j < perm_n; j++) {
+        if (ki == UINT32_MAX && veq(perm_from[j], fk[a])) ki = j;
+        if (vi == UINT32_MAX && veq(perm_from[j], fv[a])) vi = j;
+      }
+      if (ki == UINT32_MAX || vi == UINT32_MAX) tl_fail(75, "SYMMETRY function range is not a subset of its domain");
+      tmp[ki] = vi;
+    }
+    memset(seen, 0, perm_n);
+    for (uint32_t i = 0; i < perm_n; i++) {
+      if (seen[tmp[i]]) tl_fail(75, "SYMMETRY set contains a non-permutation");
+      seen[tmp[i]] = 1;
+    }
+    sym_gadd(&gbuf, &ng, &gcap, &htab, &hcap, perm_n, tmp);
+  }
+
+  uint32_t ngens = ng;
+  uint32_t lo = 1;
+  while (lo < ng) {
+    uint32_t hi = ng;
+    for (uint32_t gi = 1; gi < ngens; gi++) {
+      for (uint32_t ci = lo; ci < hi; ci++) {
+        const uint32_t *gen = gbuf + (size_t)gi * perm_n;
+        const uint32_t *cur = gbuf + (size_t)ci * perm_n;
+        for (uint32_t i = 0; i < perm_n; i++) comp[i] = cur[gen[i]];
+        sym_gadd(&gbuf, &ng, &gcap, &htab, &hcap, perm_n, comp);
+      }
+    }
+    lo = hi;
+  }
+
+  nperms = (int)ng;
   ptab = calloc((size_t)nperms, sizeof(*ptab));
   if (nperms <= 128) pcache = calloc((size_t)nperms * 3u * PCACHE_CHUNKS, sizeof(*pcache));
   plk = calloc((size_t)nperms, sizeof(atomic_int));
   pcnt = calloc((size_t)nperms, sizeof(uint64_t));
   perm_to = malloc((uint64_t)nperms * perm_n * sizeof(V));
   perm_id = calloc((size_t)nperms, 1);
-  for (uint32_t i = 0; i < perm_n; i++) perm_from[i] = fkeys(first)[i];
   for (int p = 0; p < nperms; p++) {
-    V f = VD(perms)[p];
-    if (VK(f) != K_FCN || VN(f) != perm_n) tl_fail(75, "SYMMETRY set is not a set of permutations of one set");
+    const uint32_t *gp = gbuf + (size_t)p * perm_n;
     int id = 1;
     for (uint32_t i = 0; i < perm_n; i++) {
-      if (fkeys(f)[i] != perm_from[i]) tl_fail(75, "SYMMETRY permutations differ in domain");
-      V tv = fvals(f)[i];
+      V tv = perm_from[gp[i]];
       perm_to[(uint64_t)p * perm_n + i] = tv;
       if (tv != perm_from[i]) id = 0;
     }
     perm_id[p] = (uint8_t)id;
   }
+  free(gbuf);
+  free(htab);
+  free(tmp);
+  free(comp);
+  free(seen);
+
   uint32_t mr = 0;
   int all_mv = 1;
   for (uint32_t i = 0; i < perm_n; i++) {
@@ -1870,6 +2102,11 @@ int tl_sym_nperms(void) { return nperms; }
 
 V tl_sym_perm_slow(int p, V v) { return perm_apply(p, v); }
 
+#define SPFX_N 512u
+#define SPFX_M (SPFX_N - 1u)
+typedef struct { uint64_t k, mask; V b0, b1; } spfx_t;
+static __thread spfx_t *spfx;
+
 static inline int sym_prio(V v) {
   uint32_t k = VK(v);
   return k == K_SET ? 2 : k == K_FCN ? 1 : 0;
@@ -1889,13 +2126,46 @@ void tl_sym_canon(V *s) {
   int *cands = nperms <= 256 ? cbuf : malloc((size_t)nperms * sizeof(int));
   if (!cands) { perror("malloc"); exit(75); }
   int nc = nperms;
-  for (int p = 0; p < nperms; p++) cands[p] = p;
-  for (int oi = 0; oi < nv; oi++) {
+  int oi = 0;
+  int pfx_a = -1, pfx_b = -1;
+  uint64_t pfx_key = 0;
+  uint32_t pfx_slot = 0;
+  if (nperms <= 64) {
+    while (oi < nv) {
+      int i = ord[oi];
+      uint32_t kd = VK(s[i]);
+      if (kd == K_BOOL || kd == K_INT || kd == K_STR) { best[i] = s[i]; oi++; continue; }
+      if (pfx_a < 0) { pfx_a = oi++; continue; }
+      pfx_b = oi;
+      break;
+    }
+    if (pfx_b >= 0) {
+      int ia = ord[pfx_a], ib = ord[pfx_b];
+      pfx_key = ((uint64_t)s[ia] << 32) | s[ib];
+      pfx_slot = (uint32_t)(((pfx_key * 0x9e3779b97f4a7c15ull) >> 55) & SPFX_M);
+      if (spfx && spfx[pfx_slot].mask && spfx[pfx_slot].k == pfx_key) {
+        best[ia] = spfx[pfx_slot].b0;
+        best[ib] = spfx[pfx_slot].b1;
+        nc = 0;
+        for (uint64_t m = spfx[pfx_slot].mask; m; m &= m - 1) cands[nc++] = __builtin_ctzll(m);
+        oi = pfx_b + 1;
+      } else {
+        for (int p = 0; p < nperms; p++) cands[p] = p;
+        oi = pfx_a;
+      }
+    } else {
+      for (int p = 0; p < nperms; p++) cands[p] = p;
+      oi = pfx_a >= 0 ? pfx_a : nv;
+    }
+  } else {
+    for (int p = 0; p < nperms; p++) cands[p] = p;
+  }
+  for (; oi < nv; oi++) {
     int i = ord[oi];
     V v0 = s[i];
     uint32_t kd = VK(v0);
     if (kd == K_BOOL || kd == K_INT || kd == K_STR) { best[i] = v0; continue; }
-    if (nc == 1) { best[i] = perm_apply(cands[0], v0); continue; }
+    if (nc == 1) { best[i] = perm_apply(cands[0], v0); goto pfx_chk; }
     V mn = UINT32_MAX;
     int n2 = 0;
     for (int k = 0; k < nc; k++) {
@@ -1906,6 +2176,16 @@ void tl_sym_canon(V *s) {
     }
     best[i] = mn;
     nc = n2;
+  pfx_chk:
+    if (oi == pfx_b) {
+      if (!spfx) {
+        spfx = calloc(SPFX_N, sizeof(spfx_t));
+        if (!spfx) { perror("calloc"); exit(75); }
+      }
+      uint64_t mask = 0;
+      for (int k = 0; k < nc; k++) mask |= 1ull << cands[k];
+      spfx[pfx_slot] = (spfx_t){pfx_key, mask, best[ord[pfx_a]], best[ord[pfx_b]]};
+    }
   }
   if (cands != cbuf) free(cands);
   memcpy(s, best, (size_t)nv * sizeof(V));

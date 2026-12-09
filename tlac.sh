@@ -16,8 +16,16 @@ JAR=$TLA2TOOLS
 O=$OUTD/tlac/$NAME/$C
 RT=$HERE/rt
 CC=${CC:-cc}
-CF="-O3 -std=gnu11 -pthread -w"
-MF="-O1 -std=gnu11 -pthread -w"
+ARCHF=
+if [ "$(uname -m)" = x86_64 ] && [ -r /proc/cpuinfo ]; then
+  if grep -qE '\bavx2\b' /proc/cpuinfo && grep -qE '\bbmi2\b' /proc/cpuinfo && grep -qE '\bpopcnt\b' /proc/cpuinfo; then
+    ARCHF="-march=x86-64-v3"
+  elif grep -qE '\bpopcnt\b' /proc/cpuinfo; then
+    ARCHF="-mpopcnt"
+  fi
+fi
+CF="-O3 $ARCHF -std=gnu11 -pthread -w"
+MF="-O1 $ARCHF -std=gnu11 -pthread -w"
 [ -n "$TLAC_LTO" ] && $CC -flto=auto -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1 && { CF="$CF -flto=auto"; MF="$CF"; }
 [ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
 mkdir -p "$O/tmp"

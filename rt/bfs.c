@@ -39,9 +39,18 @@ static __thread uint64_t ch_cur, ch_end;
 static uint64_t CHUNK_IX;
 #define HOLE 0xFFFFFFFEu
 #define BK 64
+#define RFLT_N 2048u
+#define RFLT_M (RFLT_N - 1u)
+#define RFLT4_N 1024u
+#define RFLT4_M (RFLT4_N - 1u)
 static int BATCH;
 static __thread uint32_t *bw, *bpr, bn;
 static __thread uint64_t *bh;
+static __thread uint32_t *rflt1;
+static __thread uint64_t *rflt2;
+static __thread uint32_t *rflt4;
+static __thread uint64_t rflt_v[RFLT_N / 64u];
+static __thread int rflt_on;
 static __thread uint64_t head_ix;
 static __thread uint64_t cur_succ;
 static __thread int in_search;
@@ -119,19 +128,19 @@ static inline uint64_t shash128(uint64_t a, uint64_t b) {
   return h ^ (h >> 33);
 }
 
-static inline uint64_t shash(const uint32_t *s) {
-  if (NW == 2) return mix64((uint64_t)s[0] | ((uint64_t)s[1] << 32));
-  if (NW == 1) return mix64((uint64_t)s[0]);
-  if (NW == 4) return shash128((uint64_t)s[0] | ((uint64_t)s[1] << 32), (uint64_t)s[2] | ((uint64_t)s[3] << 32));
-  if (NW == 3) return shash128((uint64_t)s[0] | ((uint64_t)s[1] << 32), (uint64_t)s[2]);
+static inline uint64_t shash_nw(const uint32_t *s, int nw) {
+  if (nw == 2) return mix64((uint64_t)s[0] | ((uint64_t)s[1] << 32));
+  if (nw == 1) return mix64((uint64_t)s[0]);
+  if (nw == 4) return shash128((uint64_t)s[0] | ((uint64_t)s[1] << 32), (uint64_t)s[2] | ((uint64_t)s[3] << 32));
+  if (nw == 3) return shash128((uint64_t)s[0] | ((uint64_t)s[1] << 32), (uint64_t)s[2]);
   uint64_t h = 0x84222325cbf29ce4ull;
   int i = 0;
-  for (; i + 1 < NW; i += 2) {
+  for (; i + 1 < nw; i += 2) {
     uint64_t w = (uint64_t)s[i] | ((uint64_t)s[i + 1] << 32);
     h = (h ^ w) * 0x9e3779b97f4a7c15ull;
     h ^= h >> 31;
   }
-  if (i < NW) {
+  if (i < nw) {
     h = (h ^ s[i]) * 0x9e3779b97f4a7c15ull;
     h ^= h >> 31;
   }
@@ -142,16 +151,37 @@ static inline uint64_t shash(const uint32_t *s) {
   return h ^ (h >> 33);
 }
 
+static inline uint64_t shash(const uint32_t *s) { return shash_nw(s, NW); }
+
 
 static inline uint64_t vtab_bytes(uint64_t cap) { return sizeof(vtab_t) + cap * (sizeof(uint32_t) + 1); }
 
-static inline int st_eq(const uint32_t *a, const uint32_t *b) {
-  if (NW == 1) return a[0] == b[0];
-  if (NW == 2) return a[0] == b[0] && a[1] == b[1];
-  if (NW == 3) return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
-  if (NW == 4) return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
-  return memcmp(a, b, (size_t)NW * 4) == 0;
+static inline int st_eq_nw(const uint32_t *a, const uint32_t *b, int nw) {
+  if (nw == 1) return a[0] == b[0];
+  if (nw == 2) {
+    uint64_t x, y;
+    memcpy(&x, a, 8);
+    memcpy(&y, b, 8);
+    return x == y;
+  }
+  if (nw == 3) {
+    uint64_t x, y;
+    memcpy(&x, a, 8);
+    memcpy(&y, b, 8);
+    return x == y && a[2] == b[2];
+  }
+  if (nw == 4) {
+    uint64_t x0, y0, x1, y1;
+    memcpy(&x0, a, 8);
+    memcpy(&y0, b, 8);
+    memcpy(&x1, a + 2, 8);
+    memcpy(&y1, b + 2, 8);
+    return ((x0 ^ y0) | (x1 ^ y1)) == 0;
+  }
+  return memcmp(a, b, (size_t)nw * 4) == 0;
 }
+
+static inline int st_eq(const uint32_t *a, const uint32_t *b) { return st_eq_nw(a, b, NW); }
 
 static void shard_grow(uint32_t si) {
   vtab_t *o = atomic_load_explicit(&vtabs[si], memory_order_relaxed);
@@ -178,7 +208,7 @@ static void shard_grow(uint32_t si) {
   if (o) tl_retire(o, vtab_bytes(ocap));
 }
 
-static inline int64_t vprobe(vtab_t *tb, const uint32_t *s, uint64_t h, uint64_t *slot) {
+static inline __attribute__((always_inline)) int64_t vprobe_nw(vtab_t *tb, const uint32_t *s, uint64_t h, uint64_t *slot, int nw) {
   uint64_t mask = tb->cap - 1, j = h & mask;
   uint8_t f = (uint8_t)(0x80u | (h >> 57));
   for (;;) {
@@ -186,10 +216,14 @@ static inline int64_t vprobe(vtab_t *tb, const uint32_t *s, uint64_t h, uint64_t
     if (!x) { *slot = j; return -1; }
     if (x == f) {
       uint32_t e = atomic_load_explicit(&tb->tab[j], memory_order_relaxed);
-      if (st_eq(states + (uint64_t)(e - 1) * NW, s)) return (int64_t)e - 1;
+      if (st_eq_nw(states + (uint64_t)(e - 1) * (uint64_t)nw, s, nw)) return (int64_t)e - 1;
     }
     j = (j + 1) & mask;
   }
+}
+
+static inline int64_t vprobe(vtab_t *tb, const uint32_t *s, uint64_t h, uint64_t *slot) {
+  return vprobe_nw(tb, s, h, slot, NW);
 }
 
 static void alloc_chunk(void) {
@@ -204,7 +238,7 @@ static void alloc_chunk(void) {
   for (uint64_t i = ch_cur; i < ch_end; i += 1024u) parent[i] = 0;
 }
 
-static int64_t insert_locked(const uint32_t *s, uint64_t h, uint32_t par, vtab_t *old_tb, uint64_t old_slot, int *isnew) {
+static inline __attribute__((always_inline)) int64_t insert_locked_nw(const uint32_t *s, uint64_t h, uint32_t par, vtab_t *old_tb, uint64_t old_slot, int *isnew, int nw) {
   uint8_t f = (uint8_t)(0x80u | (h >> 57));
   uint32_t si = (uint32_t)((h >> 40) & (NSHARD - 1));
   shard_t *sh = &shards[si];
@@ -214,21 +248,27 @@ static int64_t insert_locked(const uint32_t *s, uint64_t h, uint32_t par, vtab_t
   if (tb == old_tb && atomic_load_explicit(&tb->fp[old_slot], memory_order_relaxed) == 0) {
     j = old_slot;
   } else {
-    int64_t r = vprobe(tb, s, h, &j);
+    int64_t r = vprobe_nw(tb, s, h, &j, nw);
     if (r >= 0) { *isnew = 0; return r; }
   }
   if (__builtin_expect(ch_cur == ch_end, 0)) alloc_chunk();
   uint64_t idx = ch_cur++;
   tstat[tid].nnew++;
-  if (NW == 2) { states[idx * 2] = s[0]; states[idx * 2 + 1] = s[1]; }
-  else if (NW == 4) memcpy(states + idx * 4, s, 16);
-  else if (NW) memcpy(states + idx * (uint64_t)NW, s, (size_t)NW * 4);
+  if (nw == 2) { memcpy(states + idx * 2, s, 8); }
+  else if (nw == 4) memcpy(states + idx * 4, s, 16);
+  else if (nw == 3) { memcpy(states + idx * 3, s, 8); states[idx * 3 + 2] = s[2]; }
+  else if (nw == 1) states[idx] = s[0];
+  else if (nw) memcpy(states + idx * (uint64_t)nw, s, (size_t)nw * 4);
   parent[idx] = par;
   atomic_store_explicit(&tb->tab[j], (uint32_t)(idx + 1), memory_order_relaxed);
   atomic_store_explicit(&tb->fp[j], f, memory_order_release);
   sh->cnt++;
   *isnew = 1;
   return (int64_t)idx;
+}
+
+static int64_t insert_locked(const uint32_t *s, uint64_t h, uint32_t par, vtab_t *old_tb, uint64_t old_slot, int *isnew) {
+  return insert_locked_nw(s, h, par, old_tb, old_slot, isnew, NW);
 }
 
 static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
@@ -549,7 +589,30 @@ static _Noreturn void outside(const V *s, int init) {
   finish(12);
 }
 
-static void bflush(void) {
+static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, uint32_t nn, int nw) {
+  uint64_t hx = head_ix;
+  for (uint32_t i = 0; i < nn; i++) {
+    V st[2 * NS], pst[2 * NS];
+    uint64_t ix = nw_ix[i];
+    uint32_t par = parent[ix];
+    unpack(states + ix * (uint64_t)nw, st);
+    head_ix = par;
+    uint64_t m = TL_MARK();
+    int k;
+    if (par != 0xFFFFFFFFu && (!tl_spec.nsym || parent[par] != 0xFFFFFFFFu)) {
+      unpack(states + (uint64_t)par * (uint64_t)nw, pst);
+      k = tl_spec.invc(st, pst);
+    } else {
+      k = tl_spec.inv(st);
+    }
+    if (k >= 0) violated_inv(k, (int64_t)par, st);
+    if (NMAX) max_eval(st, (int64_t)ix);
+    TL_REL0(m);
+  }
+  head_ix = hx;
+}
+
+static inline __attribute__((always_inline)) void bflush_nw(int nw) {
   uint32_t n = bn;
   if (!n) return;
   bn = 0;
@@ -567,28 +630,29 @@ static void bflush(void) {
     if (!tb[i]) continue;
     uint64_t h = bh[i], j = h & (tb[i]->cap - 1);
     if (atomic_load_explicit(&tb[i]->fp[j], memory_order_relaxed) == (uint8_t)(0x80u | (h >> 57)))
-      __builtin_prefetch(states + (uint64_t)(atomic_load_explicit(&tb[i]->tab[j], memory_order_relaxed) - 1) * NW);
+      __builtin_prefetch(states + (uint64_t)(atomic_load_explicit(&tb[i]->tab[j], memory_order_relaxed) - 1) * (uint64_t)nw);
   }
-  uint64_t nw[BK];
+  uint64_t nw_ix[BK];
   uint32_t nn = 0;
   for (uint32_t i = 0; i < n; i++) {
-    const uint32_t *w = bw + (size_t)i * NW;
+    const uint32_t *w = bw + (size_t)i * (size_t)nw;
     uint64_t h = bh[i], slot = 0;
-    if (tb[i] && vprobe(tb[i], w, h, &slot) >= 0) continue;
+    if (tb[i] && vprobe_nw(tb[i], w, h, &slot, nw) >= 0) continue;
     if (__builtin_expect(ch_cur == ch_end, 0)) alloc_chunk();
     atomic_int *lk = &shards[(h >> 40) & (NSHARD - 1)].lk;
     int isnew;
     lock(lk);
-    int64_t r = insert_locked(w, h, bpr[i], tb[i], slot, &isnew);
+    int64_t r = insert_locked_nw(w, h, bpr[i], tb[i], slot, &isnew, nw);
     unlock(lk);
-    if (isnew) nw[nn++] = (uint64_t)r;
+    if (isnew) nw_ix[nn++] = (uint64_t)r;
   }
   if (!nn || !(tl_spec.ninv || NMAX)) return;
+  if (tl_spec.invc) { bflush_invc(nw_ix, nn, nw); return; }
   uint64_t hx = head_ix;
   for (uint32_t i = 0; i < nn; i++) {
     V st[2 * NS];
-    uint64_t ix = nw[i];
-    unpack(states + ix * NW, st);
+    uint64_t ix = nw_ix[i];
+    unpack(states + ix * (uint64_t)nw, st);
     head_ix = parent[ix];
     uint64_t m = TL_MARK();
     int k = tl_spec.inv(st);
@@ -598,6 +662,14 @@ static void bflush(void) {
   }
   head_ix = hx;
 }
+
+static void bflush_1(void) { bflush_nw(1); }
+static void bflush_2(void) { bflush_nw(2); }
+static void bflush_3(void) { bflush_nw(3); }
+static void bflush_4(void) { bflush_nw(4); }
+static void bflush_g(void) { bflush_nw(NW); }
+static void (*bflush_fn)(void);
+static inline void bflush(void) { bflush_fn(); }
 
 static void close_chunk(void) {
   for (uint64_t i = ch_cur; i < ch_end; i++) parent[i] = HOLE;
@@ -638,6 +710,49 @@ void tl_emit_init(V *s0) {
   if (NMAX && !out) max_eval(s0, ix);
 }
 
+static inline int rflt_hit(const uint32_t *w, uint64_t h) {
+  if (NW == 1) {
+    uint32_t slot = (uint32_t)h & RFLT_M;
+    uint64_t bit = 1ull << (slot & 63u);
+    uint64_t *vp = &rflt_v[slot >> 6];
+    uint32_t x = w[0];
+    if ((*vp & bit) && rflt1[slot] == x) return 1;
+    rflt1[slot] = x;
+    *vp |= bit;
+    return 0;
+  }
+  if (NW == 2) {
+    uint32_t slot = (uint32_t)h & RFLT_M;
+    uint64_t bit = 1ull << (slot & 63u);
+    uint64_t *vp = &rflt_v[slot >> 6];
+    uint64_t x;
+    memcpy(&x, w, 8);
+    if ((*vp & bit) && rflt2[slot] == x) return 1;
+    rflt2[slot] = x;
+    *vp |= bit;
+    return 0;
+  }
+  uint32_t slot = (uint32_t)h & RFLT4_M;
+  uint64_t bit = 1ull << (slot & 63u);
+  uint64_t *vp = &rflt_v[slot >> 6];
+  uint32_t *p = rflt4 + (size_t)slot * 4u;
+  if (*vp & bit) {
+    if (NW == 4) {
+      uint64_t a0, a1, b0, b1;
+      memcpy(&a0, p, 8); memcpy(&b0, w, 8);
+      memcpy(&a1, p + 2, 8); memcpy(&b1, w + 2, 8);
+      if (((a0 ^ b0) | (a1 ^ b1)) == 0) return 1;
+    } else if (NW == 3) {
+      uint64_t a0, b0;
+      memcpy(&a0, p, 8); memcpy(&b0, w, 8);
+      if (a0 == b0 && p[2] == w[2]) return 1;
+    } else if (p[0] == w[0]) return 1;
+  }
+  memcpy(p, w, (size_t)NW * 4u);
+  *vp |= bit;
+  return 0;
+}
+
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   if (__builtin_expect(ocap, 0)) { oemit(s1); return; }
   TL_ENTER(0);
@@ -668,13 +783,22 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
     TL_SITE(0);
   }
+  int use_rflt = rflt_on;
   if (tl_spec.canon_pack) {
+    if (use_rflt) {
+      if (!pack(ps, w)) outside(s1, 0);
+      if (rflt_hit(w, shash(w))) goto dup;
+    }
     if (!tl_spec.canon_pack(ps, w)) outside(s1, 0);
   } else {
     if (!tl_spec.nsym || tl_spec.pack) {
       if (!pack(ps, w)) outside(s1, 0);
     }
     if (tl_spec.nsym) {
+      if (use_rflt) {
+        const uint32_t *rw = tl_spec.pack ? w : ps;
+        if (rflt_hit(rw, shash(rw))) goto dup;
+      }
       int sv = tl_transient;
       tl_transient = 0;
       memcpy(tmp, ps, (size_t)NS * sizeof(V));
@@ -686,14 +810,45 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   int isnew;
   int64_t idx = 0;
   if (BATCH) {
-    if (NW) memcpy(bw + (size_t)bn * NW, w, (size_t)NW * 4);
+    uint64_t h;
+    if (NW == 1) {
+      uint32_t x = w[0];
+      h = mix64((uint64_t)x);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
+      bw[bn] = x;
+    } else if (NW == 2) {
+      uint64_t x;
+      memcpy(&x, w, 8);
+      h = mix64(x);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
+      memcpy(bw + (size_t)bn * 2, &x, 8);
+    } else if (NW == 4) {
+      uint64_t x0, x1;
+      memcpy(&x0, w, 8);
+      memcpy(&x1, w + 2, 8);
+      h = shash128(x0, x1);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
+      memcpy(bw + (size_t)bn * 4, &x0, 8);
+      memcpy(bw + (size_t)bn * 4 + 2, &x1, 8);
+    } else if (NW == 3) {
+      uint64_t x0;
+      memcpy(&x0, w, 8);
+      h = shash128(x0, w[2]);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
+      memcpy(bw + (size_t)bn * 3, &x0, 8);
+      bw[(size_t)bn * 3 + 2] = w[2];
+    } else {
+      if (NW) memcpy(bw + (size_t)bn * NW, w, (size_t)NW * 4);
+      h = shash(w);
+    }
     bpr[bn] = (uint32_t)head_ix;
-    bh[bn++] = shash(w);
+    bh[bn++] = h;
     if (bn == BK) {
       uint64_t hx = head_ix;
       bflush();
       head_ix = hx;
     }
+  dup:
     if (tl_spec.nact) {
       uint64_t m = TL_MARK();
       int k = tl_spec.act(s0, s1);
@@ -813,6 +968,11 @@ static void *worker(void *arg) {
     bpr = malloc(BK * 4);
     bh = malloc(BK * 8);
     if (!bw || !bpr || !bh) { perror("malloc"); exit(75); }
+    if (tl_spec.nsym || ALL_TYPED) {
+      if (NW == 1) { rflt1 = malloc(RFLT_N * 4); if (!rflt1) { perror("malloc"); exit(75); } rflt_on = 1; }
+      else if (NW == 2) { rflt2 = malloc(RFLT_N * 8); if (!rflt2) { perror("malloc"); exit(75); } rflt_on = 1; }
+      else if (NW >= 1 && NW <= 4) { rflt4 = malloc(RFLT4_N * 16); if (!rflt4) { perror("malloc"); exit(75); } rflt_on = 1; }
+    }
   }
   for (;;) {
     uint64_t ch = lvl_chunk;
@@ -1343,6 +1503,7 @@ int main(void) {
   parent = reserve((size_t)1 << 34);
   tl_error_hook = on_error;
   BATCH = !LIVE;
+  bflush_fn = NW == 2 ? bflush_2 : NW == 4 ? bflush_4 : NW == 3 ? bflush_3 : NW == 1 ? bflush_1 : bflush_g;
   CHUNK_IX = LIVE ? 1 : 64;
   if (LIVE) {
     GB0 = tl_spec.nfair + 3 * tl_spec.nlive;
