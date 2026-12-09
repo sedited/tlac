@@ -107,3 +107,7 @@ s_conslive_L2	s_conslive	Model checking completed. No error has been found.	6	0	
 s_conslive_bL2	s_conslive	Error: Temporal properties were violated	6	4	same
 s_conslive_bL3	s_conslive	Error: Temporal properties were violated	6	3	same
 AsyncTerminationDetection	examples/ewd998/AsyncTerminationDetection	Model checking completed. No error has been found.	4097	0	refused
+k_head	k_head	Model checking completed. No error has been found.	20	0	same
+k_reccache	k_reccache	Model checking completed. No error has been found.	5	0	same
+k_recintern	k_recintern	Model checking completed. No error has been found.	10001	0	same
+k_symcanon	k_symcanon	Model checking completed. No error has been found.	20	0	same
