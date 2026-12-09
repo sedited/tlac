@@ -57,3 +57,19 @@ o_applazy	o_applazy	Model checking completed. No error has been found.	3	0	same
 o_domset	o_domset	Model checking completed. No error has been found.	3	0	same
 p_scope	p_scope	Model checking completed. No error has been found.	30	0	same
 q_letchain	q_letchain	Model checking completed. No error has been found.	65	0	same
+q_filt1	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+q_filt2	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+q_filt3	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+q_filt4	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+q_filt5	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+q_filt6	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+q_filt7	q_filt	Error: TLC threw an unexpected exception.	1	1	same
+q_filt8	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+q_filt9	q_filt	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+q_atom1	q_atom	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+q_atom2	q_atom	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+q_atom3	q_atom	Error: Attempted to compare equality of boolean TRUE with non-boolean:	1	0	same
+q_atom4	q_atom	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+q_atom5	q_atom	Model checking completed. No error has been found.	2	0	same
+q_add1	q_add	Error: TLC threw an unexpected exception.	1	1	same
+q_add2	q_add	Model checking completed. No error has been found.	2	0	same

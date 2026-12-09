@@ -560,14 +560,19 @@ public class Tlac implements ToolGlobals, ASTConstants {
   String smallAtomIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
     List<String> atoms = smallAtomElems(s, x.env, 0);
     if (atoms == null) return null;
-    if (atoms.size() == 1) return "(" + ev(e, x) + " == " + atoms.get(0) + ")";
+    Set<String> ks = new HashSet<>();
+    for (String t : atoms) if (!t.startsWith("M")) ks.add(t.startsWith("S") ? "K_STR" : "K_BOOL");
+    if (ks.size() > 1) return null;
+    if (ks.isEmpty() && atoms.size() == 1) return "(" + ev(e, x) + " == " + atoms.get(0) + ")";
     String v = nm("_mi");
     StringBuilder b = new StringBuilder("({ V " + v + " = " + ev(e, x) + "; ");
+    for (String k : ks) b.append("(").append(v).append(" >> VKSHIFT) != ").append(k).append(" && (").append(v).append(" >> VKSHIFT) != K_MV ? set_mem(").append(ev(s, x)).append(", ").append(v).append(") : ");
+    b.append("(");
     for (int i = 0; i < atoms.size(); i++) {
       if (i > 0) b.append(" || ");
       b.append(v).append(" == ").append(atoms.get(i));
     }
-    return b.append("; })").toString();
+    return b.append("); })").toString();
   }
 
   FilterSpec unwrapFilter(ExprOrOpArgNode e, Ctx x) {
@@ -630,18 +635,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (fs == null) return null;
     String r = nm("_q");
     StringBuilder o = new StringBuilder("({ " + fs.prelude() + "int " + r + " = " + (isEq ? "1" : "0") + "; ");
-    FormalParamNode[][] fps = {{fs.param()}};
-    ExprNode[] fbs = {fs.bound()};
-    boolean[] ftup = {false};
-    Ctx[] cx = {fs.bodyCtx()};
-    inlining++;
-    try {
-      loops(o, fps, fbs, ftup, 0, 0, cx, null, () ->
-          "if (" + bo(fs.pred(), cx[0]) + ") { " + r + " = " + (isEq ? "0" : "1") + "; goto " + r + "_d; } ");
-    } finally {
-      inlining--;
-    }
-    return o.append(r).append("_d: ; ").append(r).append("; })").toString();
+    filterLoop(o, fs, c -> "if (" + bo(fs.pred(), c) + ") " + r + " = " + (isEq ? "0" : "1") + "; ");
+    return o.append(r).append("; })").toString();
   }
 
   String filterCardIv(ExprOrOpArgNode e, Ctx x) {
@@ -649,18 +644,29 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (fs == null) return null;
     String c = nm("_fc");
     StringBuilder o = new StringBuilder("({ " + fs.prelude() + "int64_t " + c + " = 0; ");
+    filterLoop(o, fs, cx -> "if (" + bo(fs.pred(), cx) + ") " + c + "++; ");
+    return o.append("i_chk(").append(c).append("); })").toString();
+  }
+
+  interface FBody { String get(Ctx c); }
+
+  void filterLoop(StringBuilder o, FilterSpec fs, FBody body) {
     FormalParamNode[][] fps = {{fs.param()}};
     ExprNode[] fbs = {fs.bound()};
     boolean[] ftup = {false};
     Ctx[] cx = {fs.bodyCtx()};
     inlining++;
     try {
-      loops(o, fps, fbs, ftup, 0, 0, cx, null, () ->
-          "if (" + bo(fs.pred(), cx[0]) + ") " + c + "++; ");
+      loops(o, fps, fbs, ftup, 0, 0, cx, null, () -> body.get(cx[0]));
     } finally {
       inlining--;
     }
-    return o.append("i_chk(").append(c).append("); })").toString();
+  }
+
+  boolean filterScan(StringBuilder o, FilterSpec fs) {
+    if (!pure(fs.bound(), new HashSet<>(), SIDE_EFFECTS) || !pure(fs.pred(), new HashSet<>(), SIDE_EFFECTS)) return false;
+    filterLoop(o, fs, c -> "(void)(" + bo(fs.pred(), c) + "); ");
+    return true;
   }
 
   void loops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, int gi, int pi, Ctx[] cx, String[] slots, Body body) {
@@ -668,28 +674,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (pi == (tup[gi] ? 1 : ps[gi].length)) { loops(o, ps, bs, tup, gi + 1, 0, cx, slots, body); return; }
     if (slots == null && !tup[gi] && ps[gi].length == 1) {
       FilterSpec fs = unwrapFilter(bs[gi], cx[0]);
-      if (fs != null) {
+      StringBuilder sc = new StringBuilder();
+      if (fs != null && filterScan(sc, fs)) {
         Ctx saved = cx[0];
-        o.append("{ ").append(fs.prelude());
-        FormalParamNode[][] fps = {{fs.param()}};
-        ExprNode[] fbs = {fs.bound()};
-        boolean[] ftup = {false};
-        Ctx[] fcx = {fs.bodyCtx()};
-        inlining++;
-        try {
-          loops(o, fps, fbs, ftup, 0, 0, fcx, null, () -> {
-            Bind fb = fcx[0].env.get(fs.param());
-            StringBuilder t = new StringBuilder();
-            t.append("if (").append(bo(fs.pred(), fcx[0])).append(") { ");
-            cx[0] = saved.env(saved.env.with(ps[gi][0], fb)).merge(fcx[0]);
-            loops(t, ps, bs, tup, gi + 1, 0, cx, null, body);
-            cx[0] = saved;
-            t.append("} ");
-            return t.toString();
-          });
-        } finally {
-          inlining--;
-        }
+        o.append("{ ").append(fs.prelude()).append(sc);
+        filterLoop(o, fs, fc -> {
+          StringBuilder t = new StringBuilder("if (" + bo(fs.pred(), fc) + ") { ");
+          cx[0] = saved.env(saved.env.with(ps[gi][0], fc.env.get(fs.param()))).merge(fc);
+          loops(t, ps, bs, tup, gi + 1, 0, cx, null, body);
+          cx[0] = saved;
+          return t.append("} ").toString();
+        });
         o.append("} ");
         return;
       }
@@ -1526,26 +1521,18 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (ps.length != 1 || (!tup[0] && ps[0].length != 1)) throw refuse("CHOOSE with several bound variables", n);
       if (!tup[0]) {
         FilterSpec fs = unwrapFilter(bs[0], x);
-        if (fs != null) {
+        boolean ct = isConstTrue(g[0]);
+        StringBuilder sc = new StringBuilder();
+        if (fs != null && (ct || filterScan(sc, fs))) {
           String r = nm("_c");
-          StringBuilder o = new StringBuilder("({ " + fs.prelude() + "V " + r + " = VNONE; ");
-          FormalParamNode[][] fps = {{fs.param()}};
-          ExprNode[] fbs = {fs.bound()};
-          boolean[] ftup = {false};
-          Ctx[] fcx = {fs.bodyCtx()};
-          boolean ct = isConstTrue(g[0]);
-          inlining++;
-          try {
-            loops(o, fps, fbs, ftup, 0, 0, fcx, null, () -> {
-              Bind fb = fcx[0].env.get(fs.param());
-              String evar = ((BVal) fb).c();
-              if (ct) return "if (" + bo(fs.pred(), fcx[0]) + ") { " + r + " = " + evar + "; goto " + r + "_d; } ";
-              Ctx qc = x.env(x.env.with(ps[0][0], fb)).merge(fcx[0]);
-              return "if (" + bo(fs.pred(), fcx[0]) + " && " + bo(g[0], qc) + ") { " + r + " = " + evar + "; goto " + r + "_d; } ";
-            });
-          } finally {
-            inlining--;
-          }
+          StringBuilder o = new StringBuilder("({ " + fs.prelude() + "V " + r + " = VNONE; ").append(sc);
+          filterLoop(o, fs, fc -> {
+            Bind fb = fc.env.get(fs.param());
+            String evar = ((BVal) fb).c();
+            if (ct) return "if (" + bo(fs.pred(), fc) + " && " + r + " == VNONE) " + r + " = " + evar + "; ";
+            Ctx qc = x.env(x.env.with(ps[0][0], fb)).merge(fc);
+            return "if (" + bo(fs.pred(), fc) + " && " + bo(g[0], qc) + ") { " + r + " = " + evar + "; goto " + r + "_d; } ";
+          });
           o.append(r).append("_d: if (").append(r).append(" == VNONE) tl_fail(75, \"Attempted to compute the value of an expression of form CHOOSE x \\\\in S: P, but no element of S satisfied P\"); ").append(r).append("; })");
           return o.toString();
         }
