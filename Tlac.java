@@ -26,7 +26,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   interface Bind {}
-  record BVal(String c, Ty t) implements Bind {}
+  record BVal(String c, Ty t, ExprOrOpArgNode domFn, Env domEnv, boolean domPrimed, String domV) implements Bind {
+    BVal(String c, Ty t) { this(c, t, null, null, false, null); }
+  }
   static BVal bv(String c) { return new BVal(c, null); }
   record BLet(OpDefNode def, Env env, String memo) implements Bind {}
   record BLetFn(OpDefNode def, Env env) implements Bind {}
@@ -411,13 +413,57 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return b.append("); ").toString();
   }
 
+  ExprOrOpArgNode domArg(ExprNode b) {
+    if (b instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_domain)
+      return a.getArgs()[0];
+    return null;
+  }
+
+  String boundCard(ExprNode b, Ctx x) {
+    ExprOrOpArgNode da = domArg(b);
+    if (da != null) return "({ V _df = " + ev(da, x) + "; if (VK(_df) != K_FCN) fcn_domain(_df); VN(_df); })";
+    return "VN(set_force(" + ev(b, x) + "))";
+  }
+
+  boolean sameExpr(ExprOrOpArgNode a, ExprOrOpArgNode b, Env ea, Env eb) {
+    if (a == null || b == null) return a == b;
+    if (a instanceof StringNode sa && b instanceof StringNode sb) return sa.getRep().equals(sb.getRep());
+    if (a instanceof NumeralNode na && b instanceof NumeralNode nb) return na.val() == nb.val();
+    if (!(a instanceof OpApplNode aa) || !(b instanceof OpApplNode ba)) return false;
+    SymbolNode oa = aa.getOperator(), ob = ba.getOperator();
+    if (oa != ob) return false;
+    if (oa instanceof FormalParamNode fp && ea.get(fp) != eb.get(fp)) return false;
+    ExprOrOpArgNode[] ga = aa.getArgs(), gb = ba.getArgs();
+    if (ga.length != gb.length) return false;
+    if ((aa.getBdedQuantBounds() != null && aa.getBdedQuantBounds().length > 0) || (ba.getBdedQuantBounds() != null && ba.getBdedQuantBounds().length > 0)) return false;
+    for (int i = 0; i < ga.length; i++) if (!sameExpr(ga[i], gb[i], ea, eb)) return false;
+    return true;
+  }
+
   void loops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, int gi, int pi, Ctx[] cx, String[] slots, Body body) {
     if (gi == ps.length) { o.append(body.get()); return; }
     if (pi == (tup[gi] ? 1 : ps[gi].length)) { loops(o, ps, bs, tup, gi + 1, 0, cx, slots, body); return; }
     String s = nm("_s"), i = nm("_i"), e = nm("_x");
-    String bound = ev(bs[gi], cx[0]);
-    o.append("{ V ").append(s).append(" = set_force(").append(bound).append("); for (uint32_t ").append(i).append(" = 0; ")
-     .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = VD(").append(s).append(")[").append(i).append("]; ");
+    ExprOrOpArgNode da = domArg(bs[gi]);
+    String dv = null;
+    if (da != null) {
+      String dk = nm("_dk");
+      o.append("{ V ").append(s).append(" = ").append(ev(da, cx[0])).append("; if (VK(").append(s).append(") != K_FCN) fcn_domain(").append(s).append("); const V *").append(dk).append(" = tl_fkeys(").append(s).append(")");
+      if (!tup[gi] && pure(da, new HashSet<>(), SIDE_EFFECTS)) {
+        String dva = nm("_dv");
+        dv = nm("_v");
+        o.append(", *").append(dva).append(" = tl_fvals(").append(s).append("); for (uint32_t ").append(i).append(" = 0; ")
+         .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = ").append(dk).append("[").append(i).append("], ")
+         .append(dv).append(" = ").append(dva).append("[").append(i).append("]; ");
+      } else {
+        o.append("; for (uint32_t ").append(i).append(" = 0; ")
+         .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = ").append(dk).append("[").append(i).append("]; ");
+      }
+    } else {
+      String bound = ev(bs[gi], cx[0]);
+      o.append("{ V ").append(s).append(" = set_force(").append(bound).append("); for (uint32_t ").append(i).append(" = 0; ")
+       .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = VD(").append(s).append(")[").append(i).append("]; ");
+    }
     Ctx saved = cx[0];
     if (tup[gi]) {
       FormalParamNode[] t = ps[gi];
@@ -429,6 +475,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
         c = c.bindVal(t[k], tv);
       }
       cx[0] = c;
+    } else if (dv != null) {
+      cx[0] = new Ctx(saved.env.with(ps[gi][pi], new BVal(e, elemTy(bs[gi], saved), da, saved.env, saved.primed, dv)), saved.primed, saved.init, saved.at, saved.live).live(e, dv);
     } else {
       cx[0] = cx[0].bindValT(ps[gi][pi], e, elemTy(bs[gi], saved));
     }
@@ -1057,7 +1105,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case "\\o": case "\\circ": return "seq_concat(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     case "Append": return "seq_append(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     case "Head": return "seq_head(" + ev(g[0], x) + ")";
-    case "Tail": return "seq_tail(" + ev(g[0], x) + ")";
+    case "Tail":
+      if (g[0] instanceof OpApplNode ta && ta.getOperator() instanceof OpDefNode td && isStd(td) && td.getName().toString().equals("Append"))
+        return "seq_tail_append(" + ev(ta.getArgs()[0], x) + ", " + ev(ta.getArgs()[1], x) + ")";
+      return "seq_tail(" + ev(g[0], x) + ")";
     case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", " + iv(g[1], x) + ", " + iv(g[2], x) + ")";
     case "SelectSeq": {
       String sq = nm("_sq"), i = nm("_i"), w = nm("_w"), buf = nm("_b"), mk = nm("_m"), e = nm("_x");
@@ -1151,7 +1202,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); size_t " + cap + " = 1; ");
       for (int i = 0; i < bs.length; i++) {
         int reps = tup[i] ? 1 : ps[i].length;
-        for (int k = 0; k < reps; k++) o.append(cap).append(" *= VN(set_force(").append(ev(bs[i], x)).append(")); ");
+        for (int k = 0; k < reps; k++) o.append(cap).append(" *= ").append(boundCard(bs[i], x)).append("; ");
       }
       o.append("V *").append(buf).append(" = tmp_alloc(").append(cap).append(" + 1); size_t ").append(w).append(" = 0; ");
       Ctx[] cx = {x};
@@ -1165,7 +1216,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       boolean[] tup = n.isBdedQuantATuple();
       if (ps.length != 1 || (!tup[0] && ps[0].length != 1)) throw refuse("set filter with several bound variables", n);
       String buf = nm("_b"), w = nm("_w"), mk = nm("_m");
-      StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(VN(set_force(" + ev(bs[0], x) + ")) + 1); size_t " + w + " = 0; ");
+      StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + boundCard(bs[0], x) + " + 1); size_t " + w + " = 0; ");
       Ctx[] cx = {x};
       String[] elemVar = new String[1];
       loopsCapture(o, ps, bs, tup, cx, elemVar, new String[0], () -> "if (" + bo(g[0], cx[0]) + ") " + buf + "[" + w + "++] = " + elemVar[0] + "; ");
@@ -1234,9 +1285,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return "rec_get_c(" + ev(g[0], x) + ", " + ev(g[1], x) + ", &" + ic + ")";
     }
     case OPCODE_fa: {
+      if (g[1] instanceof OpApplNode ga && ga.getOperator() instanceof FormalParamNode fp && ga.getArgs().length == 0
+          && x.env.get(fp) instanceof BVal bv && bv.domV() != null && bv.domPrimed() == x.primed
+          && sameExpr(g[0], bv.domFn(), x.env, bv.domEnv()))
+        return bv.domV();
       Loc l = loc(n, x);
       if (l != null) return locBox(l);
       String f = ev(g[0], x);
+      if (g[1] instanceof OpApplNode ka && ka.getOperator() instanceof OpDefNode kd
+          && BuiltInOPs.getOpCode(kd.getName()) == OPCODE_tup && ka.getArgs().length == 2)
+        return "fcn_apply2(" + f + ", " + ev(ka.getArgs()[0], x) + ", " + ev(ka.getArgs()[1], x) + ")";
       return "fcn_apply(" + f + ", " + ev(g[1], x) + ")";
     }
     case OPCODE_sof: return "set_fcns(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
@@ -1253,7 +1311,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); size_t " + cap + " = 1; ");
       for (int i = 0; i < bs.length; i++) {
         int reps = tup[i] ? 1 : ps[i].length;
-        for (int k = 0; k < reps; k++) o.append(cap).append(" *= VN(set_force(").append(ev(bs[i], x)).append(")); ");
+        for (int k = 0; k < reps; k++) o.append(cap).append(" *= ").append(boundCard(bs[i], x)).append("; ");
       }
       o.append("V *").append(kb).append(" = tmp_alloc(").append(cap).append(" + 1), *").append(vb).append(" = tmp_alloc(").append(cap).append(" + 1); size_t ").append(w).append(" = 0; ");
       Ctx[] cx = {x};
@@ -1320,8 +1378,25 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   void loopsCapture(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, Ctx[] cx, String[] elemVar, String[] slots, Body body) {
     String s = nm("_s"), i = nm("_i"), e = nm("_x");
-    o.append("{ V ").append(s).append(" = set_force(").append(ev(bs[0], cx[0])).append("); for (uint32_t ").append(i).append(" = 0; ")
-     .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = VD(").append(s).append(")[").append(i).append("]; ");
+    ExprOrOpArgNode da = domArg(bs[0]);
+    String dv = null;
+    if (da != null) {
+      String dk = nm("_dk");
+      o.append("{ V ").append(s).append(" = ").append(ev(da, cx[0])).append("; if (VK(").append(s).append(") != K_FCN) fcn_domain(").append(s).append("); const V *").append(dk).append(" = tl_fkeys(").append(s).append(")");
+      if (!tup[0] && pure(da, new HashSet<>(), SIDE_EFFECTS)) {
+        String dva = nm("_dv");
+        dv = nm("_v");
+        o.append(", *").append(dva).append(" = tl_fvals(").append(s).append("); for (uint32_t ").append(i).append(" = 0; ")
+         .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = ").append(dk).append("[").append(i).append("], ")
+         .append(dv).append(" = ").append(dva).append("[").append(i).append("]; ");
+      } else {
+        o.append("; for (uint32_t ").append(i).append(" = 0; ")
+         .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = ").append(dk).append("[").append(i).append("]; ");
+      }
+    } else {
+      o.append("{ V ").append(s).append(" = set_force(").append(ev(bs[0], cx[0])).append("); for (uint32_t ").append(i).append(" = 0; ")
+       .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = VD(").append(s).append(")[").append(i).append("]; ");
+    }
     Ctx saved = cx[0];
     if (tup[0]) {
       FormalParamNode[] t = ps[0];
@@ -1333,6 +1408,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
         c = c.bindVal(t[k], tv);
       }
       cx[0] = c;
+    } else if (dv != null) {
+      cx[0] = new Ctx(saved.env.with(ps[0][0], new BVal(e, elemTy(bs[0], saved), da, saved.env, saved.primed, dv)), saved.primed, saved.init, saved.at, saved.live).live(e, dv);
     } else {
       cx[0] = cx[0].bindValT(ps[0][0], e, elemTy(bs[0], saved));
     }
@@ -1497,6 +1574,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (v == null) { guard(n, x, k, o); return; }
       int vi = varIndex.get(v);
       if (agg(vi)) { assignAgg(vi, g[1], x, k, o); return; }
+      if (!x.init) writes[vi]++;
       int i = vbase[vi];
       String t = target(x), r = nm("_r"), as = nm("_as");
       if (typed(vi)) {
@@ -1522,6 +1600,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (v == null) { guard(n, x, k, o); return; }
       int vi = varIndex.get(v);
       if (agg(vi)) { inAgg(vi, g[1], x, k, o); return; }
+      if (!x.init) writes[vi]++;
       int i = vbase[vi];
       String t = target(x), S = nm("_S"), as = nm("_as"), e = nm("_e"), cnt = nm("_n"), one = nm("_o"), j = nm("_j");
       o.append("{ V ").append(S).append(" = ").append(ev(g[1], x)).append("; int ").append(as).append(" = ").append(t).append("[").append(i).append("] == VNONE;\n");
@@ -1717,6 +1796,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     final int n;
     List<Univ> comps;
     Univ(int id, boolean ints, long lo, int n, List<String> at) { this.id = id; this.ints = ints; this.lo = lo; this.n = n; this.at = at; }
+    boolean hasMv() {
+      if (ints) return false;
+      if (comps != null) { for (Univ c : comps) if (c.hasMv()) return true; return false; }
+      for (String a : at) if (a.startsWith("M")) return true;
+      return false;
+    }
     boolean has(Univ o) {
       if (comps != null || o.comps != null) return o == this;
       if (o.ints != ints) return false;
@@ -2503,7 +2588,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   boolean symFilterable(int i) {
     if (agg(i) || vty[i] == null) return false;
     Ty t = vty[i];
-    return (t.k == TE && !t.fixed.ints && t.fixed.n <= 64) || (t.k == TS && !t.fixed.ints && t.fixed.n <= 8);
+    return (t.k == TE && t.fixed.hasMv() && t.fixed.n <= 64) || (t.k == TS && t.fixed.hasMv() && t.fixed.n <= 8);
   }
 
   int symFiltCard(int i) {
@@ -2514,7 +2599,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   boolean symInvVar(int i) {
     if (agg(i) || vty[i] == null) return false;
     Ty t = vty[i];
-    return t.k == TB || t.k == TI || (t.k == TS && t.fixed.ints);
+    return t.k == TB || t.k == TI || ((t.k == TE || t.k == TS) && !t.fixed.hasMv());
   }
 
   String symCanon(Ty[] st) {
@@ -2523,8 +2608,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Integer[] ord = new Integer[vars.length];
     for (int i = 0; i < vars.length; i++) ord[i] = i;
     Arrays.sort(ord, (a, b) -> {
-      int pa = symFilterable(a) ? 0 : (agg(a) ? (layHasBoxed(vlay[a]) ? 2 : 1) : (vty[a] == null ? 3 : symInvVar(a) ? 4 : 1));
-      int pb = symFilterable(b) ? 0 : (agg(b) ? (layHasBoxed(vlay[b]) ? 2 : 1) : (vty[b] == null ? 3 : symInvVar(b) ? 4 : 1));
+      int pa = symFilterable(a) ? 0 : (agg(a) ? (layHasBoxed(vlay[a]) ? 2 : 1) : (vty[a] == null ? (writes[a] == 0 ? 3 : 4) : symInvVar(a) ? 5 : 1));
+      int pb = symFilterable(b) ? 0 : (agg(b) ? (layHasBoxed(vlay[b]) ? 2 : 1) : (vty[b] == null ? (writes[b] == 0 ? 3 : 4) : symInvVar(b) ? 5 : 1));
       if (pa != pb) return Integer.compare(pa, pb);
       int na = agg(a) ? vlay[a].n : (symFilterable(a) ? symFiltCard(a) : 1);
       int nb = agg(b) ? vlay[b].n : (symFilterable(b) ? symFiltCard(b) : 1);
@@ -2542,7 +2627,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (t.k == TS) { upUnivs.add(t.fixed); pmUnivs.add(t.fixed); }
     }
     StringBuilder invInit = new StringBuilder();
-    StringBuilder f = new StringBuilder(), fBox = new StringBuilder();
+    StringBuilder f = new StringBuilder(), f0 = new StringBuilder(), fBox = new StringBuilder();
     boolean hasCheap = false, hasBox = false;
     for (int k = nfilt; k < ord.length; k++) {
       int i = ord[k];
@@ -2554,17 +2639,21 @@ public class Tlac implements ToolGlobals, ASTConstants {
       boolean isBareBox = !agg(i) && vty[i] == null;
       if (isBareBox) {
         hasBox = true;
-        permLay(new Lay(LLEAF, null, null, null, null, null, 1, null, true), src, dst, fBox);
+        permLay(new Lay(LLEAF, null, null, null, null, null, 1, null, true), src, dst, fBox, false);
       } else {
         hasCheap = true;
-        if (agg(i)) permLay(vlay[i], src, dst, f);
-        else permLay(new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true), src, dst, f);
+        Lay ly = agg(i) ? vlay[i] : new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true);
+        permLay(ly, src, dst, f, false);
+        permLay(ly, src, dst, f0, true);
       }
     }
     boolean twoPass = hasCheap && hasBox;
-    if (!twoPass) f.append(fBox);
+    if (!twoPass) {
+      f.append(fBox);
+      f0.append(fBox);
+    }
     StringBuilder o = new StringBuilder();
-    o.append("static uint32_t *SPA;\n");
+    o.append("static int SYM_NP;\nstatic uint32_t *SPA;\n");
     for (Univ u : upUnivs) o.append("static int *UP").append(u.id).append(", *UPI").append(u.id).append(";\n");
     for (Univ u : pmUnivs) o.append("static V *UPM").append(u.id).append(";\n");
     if (nfilt > 0) {
@@ -2575,7 +2664,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       o.append("static int *SYM_FLIST;\n");
     }
     o.append("static inline V tl_pmask(const int *up, V m) { V r = 0; while (m) { r |= 1u << up[__builtin_ctz(m)]; m &= m - 1; } return r; }\n");
-    o.append("static void tl_sym_tables(void) {\n  int np = tl_sym_nperms();\n");
+    o.append("static void tl_sym_tables(void) {\n  int np = SYM_NP = tl_sym_nperms();\n");
     o.append("  SPA = malloc((size_t)(np > 0 ? np : 1) * NATOMS * sizeof(uint32_t));\n");
     o.append("  for (int p = 0; p < np; p++) for (uint32_t a = 0; a < NATOMS; a++) { V e = tl_sym_perm(p, AT[a]); uint32_t k = VK(e); SPA[(size_t)p * NATOMS + a] = (k == K_STR || k == K_MV) && AIX(e) < NATOMS && AT[AIX(e)] == e ? AIX(e) : 0xFFFFFFFFu; }\n");
     for (Univ u : upUnivs) {
@@ -2615,7 +2704,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       o.append("    for (int p = 0; p < np; p++) if (").append(img0).append(" == b0 && ").append(img1).append(" == b1) SYM_FLIST[_fw++] = p;\n");
       o.append("    SYM_FLEN[_fk] = _fw - SYM_FOFF[_fk];\n  }\n");
     }
-    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = tl_sym_nperms();\n  if (np <= 0) return;\n  V best[NS], cur[NS];\n");
+    o.append("}\nTL_HOT static void tl_canon_t(V *s) {\n  int np = SYM_NP;\n  if (np <= 0) return;\n  V best[NS], cur[NS];\n");
     if (nfilt > 0) {
       Ty t0 = vty[filt[0]];
       String k0 = t0.k == TE ? "(uint32_t)U" + t0.fixed.id + "p[s[" + vbase[filt[0]] + "]]" : "s[" + vbase[filt[0]] + "]";
@@ -2635,11 +2724,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
       } else if (twoPass) {
         o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
         o.append("  int _cands[np]; uint32_t _nc = 0;\n");
-        o.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = (_fi == 0);\n").append(f);
+        o.append("  if (_flen) { int p = SYM_FLIST[_foff];\n").append(f0).append("    _cands[_nc++] = p; }\n");
+        o.append("  for (uint32_t _fi = 1; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = 0;\n").append(f);
         o.append("    if (lt) { memcpy(best, cur, sizeof best); _nc = 0; }\n    _cands[_nc++] = p;\n  next_p: ;\n  }\n");
         o.append("  memcpy(cur, best, sizeof cur);\n");
         o.append("  for (uint32_t _ci = 0; _ci < _nc; _ci++) {\n    int p = _cands[_ci];\n    int lt = (_ci == 0);\n").append(fBox.toString().replace("next_p", "next_b"));
         o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_b: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+      } else if (!hasBox) {
+        o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
+        o.append("  if (_flen) { int p = SYM_FLIST[_foff];\n").append(f0).append("  }\n");
+        o.append("  for (uint32_t _fi = 1; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = 0;\n").append(f);
+        o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
       } else {
         o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
         o.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = (_fi == 0);\n").append(f);
@@ -2647,7 +2742,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
     } else if (twoPass) {
       o.append("  int _cands[np]; uint32_t _nc = 0;\n").append(invInit);
-      o.append("  for (int p = 0; p < np; p++) {\n    int lt = (p == 0);\n").append(f);
+      o.append("  { int p = 0;\n").append(f0).append("    _cands[_nc++] = 0; }\n");
+      o.append("  for (int p = 1; p < np; p++) {\n    int lt = 0;\n").append(f);
       o.append("    if (lt) { memcpy(best, cur, sizeof best); _nc = 0; }\n    _cands[_nc++] = p;\n  next_p: ;\n  }\n");
       o.append("  memcpy(cur, best, sizeof cur);\n");
       o.append("  for (uint32_t _ci = 0; _ci < _nc; _ci++) {\n    int p = _cands[_ci];\n    int lt = (_ci == 0);\n").append(fBox.toString().replace("next_p", "next_b"));
@@ -2660,13 +2756,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return o.toString();
   }
 
-  void permLay(Lay l, String src, String dst, StringBuilder o) {
+  void permLay(Lay l, String src, String dst, StringBuilder o, boolean first) {
     switch (l.kind) {
     case LLEAF: {
       String expr;
       if (l.t == null) expr = "tl_sym_perm(p, (" + src + ")[0])";
-      else if (l.t.k == TE) expr = "SPA[(size_t)p * NATOMS + (" + src + ")[0]]";
-      else if (l.t.k == TS && !l.t.fixed.ints) {
+      else if (l.t.k == TE && l.t.fixed.hasMv()) expr = "SPA[(size_t)p * NATOMS + (" + src + ")[0]]";
+      else if (l.t.k == TS && l.t.fixed.hasMv()) {
         upUnivs.add(l.t.fixed);
         if (l.t.fixed.n <= 8) {
           pmUnivs.add(l.t.fixed);
@@ -2675,19 +2771,28 @@ public class Tlac implements ToolGlobals, ASTConstants {
           expr = "tl_pmask(UP" + l.t.fixed.id + " + (size_t)p * " + l.t.fixed.n + ", (" + src + ")[0])";
         }
       } else expr = "(" + src + ")[0]";
-      o.append("    { int _di = ").append(dst).append("; V _v = ").append(expr).append("; if (!lt) { if (_v > best[_di]) goto next_p; if (_v < best[_di]) lt = 1; } cur[_di] = _v; }\n");
+      if (first) o.append("    best[").append(dst).append("] = ").append(expr).append(";\n");
+      else o.append("    { int _di = ").append(dst).append("; V _v = ").append(expr).append("; if (!lt) { if (_v > best[_di]) goto next_p; if (_v < best[_di]) lt = 1; } cur[_di] = _v; }\n");
       return;
     }
     case LFCN: {
+      if (l.dom.hasMv()) upUnivs.add(l.dom);
+      if (l.dom.n <= 8) {
+        for (int q = 0; q < l.dom.n; q++) {
+          String k = l.dom.hasMv() ? "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]" : Integer.toString(q);
+          permLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", "(" + dst + " + " + (q * l.el.n) + ")", o, first);
+        }
+        return;
+      }
       String q = nm("_q"), k = q;
-      if (!l.dom.ints) { upUnivs.add(l.dom); k = "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]"; }
+      if (l.dom.hasMv()) k = "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]";
       o.append("    for (uint32_t ").append(q).append(" = 0; ").append(q).append(" < ").append(l.dom.n).append("u; ").append(q).append("++) {\n");
-      permLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", "(" + dst + " + " + q + " * " + l.el.n + ")", o);
+      permLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", "(" + dst + " + " + q + " * " + l.el.n + ")", o, first);
       o.append("    }\n");
       return;
     }
     default:
-      for (int i = 0; i < l.fl.size(); i++) permLay(l.fl.get(i), "(" + src + " + " + l.foff(i) + ")", "(" + dst + " + " + l.foff(i) + ")", o);
+      for (int i = 0; i < l.fl.size(); i++) permLay(l.fl.get(i), "(" + src + " + " + l.foff(i) + ")", "(" + dst + " + " + l.foff(i) + ")", o, first);
     }
   }
 
@@ -2725,8 +2830,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       used += b;
     }
     int nw = any ? w + 1 : nb;
-    StringBuilder pk = new StringBuilder("static int tl_pack(const V *s, uint32_t *w) {\n");
-    StringBuilder up = new StringBuilder("static void tl_unpack(const uint32_t *w, V *s) {\n");
+    StringBuilder pk = new StringBuilder("TL_HOT static int tl_pack(const V *s, uint32_t *w) {\n");
+    StringBuilder up = new StringBuilder("TL_HOT static void tl_unpack(const uint32_t *w, V *s) {\n");
     for (int k = nb; k < nw; k++) pk.append("  w[").append(k).append("] = 0;\n");
     int bw = 0;
     for (int j = 0; j < nslots; j++) {
@@ -3817,6 +3922,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
     StringBuilder out = new StringBuilder();
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
+    out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"variable %s is not assigned\", tl_spec.slotnames[i]); _rv; })\n");
     out.append("#define RVB(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"variable %s is not assigned\", tl_spec.varnames[i]); _rv; })\n");
     out.append("V tl_merge(V f, V g);\nstatic __thread int tl_en_flag;\n");
