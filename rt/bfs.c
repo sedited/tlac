@@ -40,7 +40,8 @@ typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
 static elog_t *elogs;
 static __thread uint64_t cur_rec;
 static int BUF;
-typedef struct { uint32_t n; uint64_t h[GCAP]; uint32_t par[GCAP]; uint32_t *w; } gbuf_t;
+typedef struct { uint32_t n; uint64_t h[GCAP]; uint32_t par[GCAP], dj[GCAP]; uint32_t *w; } gbuf_t;
+__thread int tl_dj;
 static __thread gbuf_t *gb;
 static atomic_int glk[NGRP];
 #define NONE 0xFFFFFFFFu
@@ -420,6 +421,10 @@ static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   finish(13);
 }
 
+static const unsigned char *inv_chk(int dj) {
+  return tl_spec.nsym ? NULL : tl_spec.djinv + (size_t)dj * tl_spec.ninv;
+}
+
 static void gflush(uint32_t g) {
   gbuf_t *b = &gb[g];
   if (!b->n) return;
@@ -440,7 +445,7 @@ static void gflush(uint32_t g) {
     unpack(states + (uint64_t)idx[i] * NW, s);
     head_ix = b->par[i];
     uint64_t m = TL_MARK();
-    int k = tl_spec.inv(s);
+    int k = tl_spec.invm(s, inv_chk(b->dj[i]));
     if (k >= 0) violated_inv(k, (int64_t)b->par[i], s);
     TL_REL0(m);
   }
@@ -535,6 +540,7 @@ void tl_emit(V *s0, V *s1) {
     gbuf_t *b = &gb[g];
     memcpy(b->w + (uint64_t)b->n * NW, w, (size_t)NW * 4);
     b->h[b->n] = h;
+    b->dj[b->n] = (uint32_t)tl_dj;
     b->par[b->n++] = (uint32_t)head_ix;
     uint64_t m = TL_MARK();
     int k = tl_spec.act(s0, s1);
@@ -550,7 +556,7 @@ void tl_emit(V *s0, V *s1) {
   } else idx = insert(w, (uint32_t)head_ix, &isnew);
   uint64_t m = TL_MARK();
   if (isnew) {
-    int k = tl_spec.inv(ps);
+    int k = tl_spec.invm(ps, inv_chk(tl_dj));
     if (k >= 0) violated_inv(k, (int64_t)head_ix, ps);
   }
   int k = tl_spec.act(s0, s1);

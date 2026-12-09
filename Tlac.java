@@ -87,6 +87,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
   int fresh = 0;
   final Map<String, Integer> sites = new LinkedHashMap<>(Map.of("(runtime)", 0));
   int curSite = 0;
+  boolean topAct;
+  final List<BitSet> djMods = new ArrayList<>();
 
   int site(String name) {
     Integer k = sites.get(name);
@@ -1230,6 +1232,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
   String target(Ctx x) { return x.init ? "s0" : "s1"; }
 
   void act(SemanticNode n, Ctx x, K k, StringBuilder o) {
+    if (topAct && !passes(n, x)) {
+      topAct = false;
+      BitSet m = new BitSet();
+      walk(n, true, m, x.env, new HashSet<>(), new HashSet<>());
+      o.append("tl_dj = ").append(djMods.size()).append(";\n");
+      djMods.add(m);
+      act(n, x, k, o);
+      topAct = true;
+      return;
+    }
     if (n.getKind() == LetInKind) {
       LetInNode l = (LetInNode) n;
       Ctx c = x;
@@ -1444,6 +1456,84 @@ public class Tlac implements ToolGlobals, ASTConstants {
     act(d.getBody(), c.env(e), k, o);
     curSite = outer;
     o.append("TL_SITE(").append(outer).append(");\n}\n");
+  }
+
+  boolean passes(SemanticNode n, Ctx x) {
+    if (n.getKind() == LetInKind) return true;
+    if (!(n instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if (op instanceof FormalParamNode fp) return a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr;
+    if (!(op instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_dl || oc == OPCODE_lor || oc == OPCODE_be) return true;
+    if (oc != 0) return false;
+    Bind lb = x.env.get(d);
+    if (lb instanceof BLetFn lf) return levelOf(lf.def()) >= 2;
+    if (lb != null || isStd(d)) return false;
+    Object look = tool.lookup(d, Context.Empty, false);
+    OpDefNode dd = look instanceof OpDefNode od ? od : d;
+    return levelOf(dd) >= 2 && dd.getKind() == UserDefinedOpKind && !dd.getInRecursive();
+  }
+
+  void walk(SemanticNode n, boolean prim, BitSet out, Env env, Set<Object> seen, Set<OpDefNode> stack) {
+    if (n == null) return;
+    if (n instanceof LetInNode l) { walk(l.getBody(), prim, out, env, seen, stack); return; }
+    if (n instanceof LabelNode l) { walk((SemanticNode) l.getBody(), prim, out, env, seen, stack); return; }
+    if (n instanceof OpArgNode oa) {
+      if (oa.getOp() instanceof OpDefNode od && od.getBody() != null) walkDef(od, new ExprOrOpArgNode[0], prim, out, env, null, seen, stack);
+      return;
+    }
+    if (n instanceof SubstInNode || n instanceof APSubstInNode) { out.set(0, vars.length); return; }
+    if (!(n instanceof OpApplNode a)) return;
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) walk(b, prim, out, env, seen, stack);
+    if (op instanceof OpDeclNode d) {
+      if (d.getKind() == VariableDeclKind && !prim) out.set(varIndex.get(d));
+      return;
+    }
+    if (op instanceof FormalParamNode fp) {
+      Bind b = env == null ? null : env.get(fp);
+      if (b instanceof BExpr be) walk(be.e(), prim, out, be.env(), seen, stack);
+      else if (b instanceof BOpArg ba && ba.arg() instanceof OpArgNode oa && oa.getOp() instanceof OpDefNode od && od.getBody() != null) walkDef(od, g, prim, out, ba.env(), env, seen, stack);
+      else if (b instanceof BLet || b instanceof BLetFn || b instanceof BLetRec || (b == null && prim && fp.getArity() > 0) || b instanceof BOpArg) out.set(0, vars.length);
+      for (ExprOrOpArgNode x : g) walk(x, prim, out, env, seen, stack);
+      return;
+    }
+    if (!(op instanceof OpDefNode d)) { out.set(0, vars.length); return; }
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (prim && oc == OPCODE_prime) { walk(g[0], false, out, env, seen, stack); return; }
+    if (prim && oc == OPCODE_unchanged) return;
+    if (prim && oc == OPCODE_sa) { walk(g[0], prim, out, env, seen, stack); return; }
+    if (oc == 0 && !isStd(d)) {
+      Bind b = env == null ? null : env.get(d);
+      if (b instanceof BLet l) { walk(l.def().getBody(), prim, out, l.env(), seen, stack); return; }
+      if (b instanceof BLetFn l) { walkDef(l.def(), g, prim, out, l.env(), env, seen, stack); return; }
+      if (b instanceof BLetRec l) { walkDef(l.def(), g, prim, out, null, env, seen, stack); return; }
+      if (b != null) { out.set(0, vars.length); return; }
+      Object look = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = look instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && dd.getKind() == UserDefinedOpKind) { walkDef(dd, g, prim, out, null, env, seen, stack); return; }
+    }
+    for (ExprOrOpArgNode x : g) walk(x, prim, out, env, seen, stack);
+  }
+
+  void walkDef(OpDefNode d, ExprOrOpArgNode[] g, boolean prim, BitSet out, Env base, Env env, Set<Object> seen, Set<OpDefNode> stack) {
+    FormalParamNode[] ps = d.getParams();
+    if (ps.length == 0 && base == null) {
+      if (seen.add(List.of(prim, d))) walk(d.getBody(), prim, out, null, seen, stack);
+      return;
+    }
+    if (!stack.add(d)) {
+      if (prim) out.set(0, vars.length);
+      for (ExprOrOpArgNode x : g) walk(x, prim, out, env, seen, stack);
+      return;
+    }
+    Env e = new Env(base);
+    for (int i = 0; i < ps.length && i < g.length; i++) e.m.put(ps[i], g[i] instanceof OpArgNode ? new BOpArg(g[i], env) : new BExpr(g[i], env, null));
+    walk(d.getBody(), prim, out, e, seen, stack);
+    stack.remove(d);
   }
 
   void unchanged(ExprOrOpArgNode e, Ctx x, K k, StringBuilder o) {
@@ -3328,16 +3418,24 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Ctx nx = new Ctx(new Env(null), false, false, null, new ArrayList<>());
     if (next.con != Context.Empty) throw refuse("next-state action with a context", next.pred);
     curSite = site("Next");
+    topAct = true;
     act(next.pred, nx, (o, y) -> o.append("tl_emit(s0, s1);\n"), nextB);
+    topAct = false;
 
     StringBuilder invB = new StringBuilder();
     Action[] invs = tool.getInvariants();
     String[] invNames = tool.getInvNames();
+    StringBuilder djB = new StringBuilder();
+    BitSet[] reads = new BitSet[invs.length];
     for (int i = 0; i < invs.length; i++) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
       invB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
-      invB.append("  if (!(").append(bo(invs[i].pred, c)).append(")) return ").append(i).append(";\n");
+      invB.append("  if ((!_ic || _ic[").append(i).append("]) && !(").append(bo(invs[i].pred, c)).append(")) return ").append(i).append(";\n");
+      reads[i] = new BitSet();
+      if (invs[i].con != Context.Empty) reads[i].set(0, vars.length);
+      else walk(invs[i].pred, false, reads[i], null, new HashSet<>(), new HashSet<>());
     }
+    for (BitSet m : djMods) for (BitSet r : reads) djB.append(m.intersects(r) ? "1, " : "0, ");
     StringBuilder actB = new StringBuilder();
     Action[] acts = tool.getImpliedActions();
     String[] actNames = tool.getImpliedActNames();
@@ -3393,7 +3491,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append(bodies);
     out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(initB).append("}\n");
     out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n").append(nextB).append("}\n");
-    out.append("static int tl_inv(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invB).append("  return -1;\n}\n");
+    out.append("static int tl_inv_m(V *s0, const unsigned char *_ic) {\n  V *s1 = NULL; (void)s1; (void)_ic;\n").append(invB).append("  return -1;\n}\n");
+    out.append("static int tl_inv(V *s0) { return tl_inv_m(s0, NULL); }\n");
+    out.append("static const unsigned char tl_djinv[] = {").append(djB).append("0};\n");
     out.append("static int tl_act(V *s0, V *s1) {\n").append(actB).append("  return -1;\n}\n");
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
     out.append(liveDefs);
@@ -3417,7 +3517,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
        .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : anyTyped ? "1, tl_canon_t" : "1, tl_sym_canon").append(", ").append(fairs.size())
        .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives, ")
        .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
-       .append(", ").append(sites.size()).append(", tl_sitenames};\n");
+       .append(", ").append(sites.size()).append(", tl_sitenames, ").append(djMods.size()).append(", tl_djinv, tl_inv_m};\n");
     return out.toString();
   }
 
