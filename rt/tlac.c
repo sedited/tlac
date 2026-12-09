@@ -113,6 +113,14 @@ static void retire(void *p, uint64_t bytes) {
 }
 
 static inline uint8_t ifp(uint64_t h) { return (uint8_t)(0x80u | (h >> 57)); }
+
+static uint64_t rs_hash(V v) {
+  const tl_rchunk *c = rchunk(v);
+  uint32_t *x = rs_vals(v);
+  uint64_t h = mix(mix(mix(0x1234567ull, K_FCN | F_REC), c->n), c->shape);
+  for (uint32_t i = 0; i < c->n; i++) h = mix(h, x[i]);
+  return h;
+}
 static inline uint64_t itab_bytes(uint64_t cap) { return sizeof(itab_t) + cap * (sizeof(uint32_t) + 1); }
 
 static void stripe_grow(stripe_t *s) {
@@ -127,8 +135,7 @@ static void stripe_grow(stripe_t *s) {
     uint8_t f = atomic_load_explicit(&o->fp[i], memory_order_relaxed);
     if (!f) continue;
     uint32_t id = atomic_load_explicit(&o->slot[i], memory_order_relaxed);
-    uint32_t *h = tl_heap + tl_off[id - 1];
-    uint64_t j = h[2] & (ncap - 1);
+    uint64_t j = (VRS(id - 1) ? (uint32_t)rs_hash(id - 1) : tl_heap[tl_off[id - 1] + 2]) & (ncap - 1);
     while (atomic_load_explicit(&n->fp[j], memory_order_relaxed)) j = (j + 1) & (ncap - 1);
     atomic_store_explicit(&n->slot[j], id, memory_order_relaxed);
     atomic_store_explicit(&n->fp[j], f, memory_order_relaxed);
@@ -138,6 +145,10 @@ static void stripe_grow(stripe_t *s) {
 }
 
 static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl) {
+  if (VRS(id - 1)) {
+    const tl_rchunk *c = rchunk(id - 1);
+    return w0 == (K_FCN | F_REC) && c->n == n && c->shape == pay[0] && memcmp(rs_vals(id - 1), pay + 1, (size_t)n * 4) == 0;
+  }
   uint32_t *e = tl_heap + tl_off[id - 1];
   return e[0] == w0 && e[1] == n && e[2] == (uint32_t)h && e[3] == (uint32_t)(h >> 32) && memcmp(e + 4, pay, (size_t)pl * 4) == 0;
 }
@@ -155,6 +166,18 @@ static inline int64_t iprobe(itab_t *tb, uint32_t w0, uint32_t n, uint64_t h, co
     j = (j + 1) & (tb->cap - 1);
   }
 }
+
+#define NTHR 1024
+static _Atomic int nthr;
+static uint64_t thr_cur[NTHR], thr_peak[NTHR];
+static __thread int thr_ix = NTHR;
+static _Atomic uint64_t thr_seen[NTHR];
+static uint64_t rs_cnt[NTHR], rs_words[NTHR];
+static _Atomic uint64_t rs_next;
+tl_rchunk tl_rch[1u << (28 - RSHIFT)];
+typedef struct { V shape; uint32_t cur, end; } rcur_t;
+static __thread rcur_t *rc_tab;
+static __thread uint32_t rc_cap, rc_cnt;
 
 static uint64_t halloc(uint64_t words) {
   if (h_cur + words > h_end) {
@@ -176,6 +199,41 @@ static V idalloc(uint32_t kind) {
   return (V)(kind << VKSHIFT) | (V)id_cur[kind]++;
 }
 
+static rcur_t *rc_get(V shape) {
+  if ((rc_cnt + 1) * 2 > rc_cap) {
+    uint32_t oc = rc_cap, nc = oc ? oc * 2 : 64;
+    rcur_t *t = calloc(nc, sizeof(rcur_t));
+    if (!t) { perror("calloc"); exit(75); }
+    for (uint32_t i = 0; i < oc; i++) {
+      if (!rc_tab[i].shape) continue;
+      uint32_t j = (uint32_t)(((uint64_t)rc_tab[i].shape * 0x9e3779b97f4a7c15ull) >> 32) & (nc - 1);
+      while (t[j].shape) j = (j + 1) & (nc - 1);
+      t[j] = rc_tab[i];
+    }
+    free(rc_tab);
+    rc_tab = t;
+    rc_cap = nc;
+  }
+  uint32_t j = (uint32_t)(((uint64_t)shape * 0x9e3779b97f4a7c15ull) >> 32) & (rc_cap - 1);
+  while (rc_tab[j].shape && rc_tab[j].shape != shape) j = (j + 1) & (rc_cap - 1);
+  if (!rc_tab[j].shape) { rc_tab[j].shape = shape; rc_cnt++; }
+  return &rc_tab[j];
+}
+
+static V rs_alloc(V shape, uint32_t n) {
+  rcur_t *c = rc_get(shape);
+  if (c->cur == c->end) {
+    uint64_t k = atomic_fetch_add_explicit(&rs_next, 1, memory_order_relaxed);
+    if (k >= (1u << (28 - RSHIFT))) return VNONE;
+    uint64_t off = atomic_fetch_add_explicit(&heap_top, (uint64_t)n << RSHIFT, memory_order_relaxed);
+    tl_rch[k] = (tl_rchunk){off, shape, n};
+    c->cur = (uint32_t)(k << RSHIFT);
+    c->end = c->cur + (1u << RSHIFT);
+  }
+  if (thr_ix < NTHR) { rs_cnt[thr_ix]++; rs_words[thr_ix] += n; }
+  return (K_RS << VKSHIFT) | c->cur++;
+}
+
 static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   uint32_t kind = w0 & 0xffu;
   uint32_t pl = plen_of(w0, n);
@@ -193,12 +251,16 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   if (!tb || (s->cnt + 1) * 5 > tb->cap * 4) { stripe_grow(s); tb = atomic_load_explicit(&s->tab, memory_order_relaxed); }
   int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
   if (r >= 0) { spin_unlock(&s->lk); return (V)r; }
-  V id = idalloc(kind);
-  uint64_t off = halloc(4 + pl);
-  uint32_t *e = tl_heap + off;
-  e[0] = w0; e[1] = n; e[2] = (uint32_t)h; e[3] = (uint32_t)(h >> 32);
-  memcpy(e + 4, pay, (size_t)pl * 4);
-  tl_off[id] = off;
+  V id = w0 == (K_FCN | F_REC) && n <= 4096 && !(pay[0] & VT) ? rs_alloc(pay[0], n) : VNONE;
+  if (id != VNONE) memcpy(rs_vals(id), pay + 1, (size_t)n * 4);
+  else {
+    id = idalloc(kind);
+    uint64_t off = halloc(4 + pl);
+    uint32_t *e = tl_heap + off;
+    e[0] = w0; e[1] = n; e[2] = (uint32_t)h; e[3] = (uint32_t)(h >> 32);
+    memcpy(e + 4, pay, (size_t)pl * 4);
+    tl_off[id] = off;
+  }
   atomic_store_explicit(&tb->slot[slot], id + 1, memory_order_relaxed);
   atomic_store_explicit(&tb->fp[slot], ifp(h), memory_order_release);
   s->cnt++;
@@ -218,12 +280,6 @@ static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   tl_ta_top += words;
   return id;
 }
-
-#define NTHR 1024
-static _Atomic int nthr;
-static uint64_t thr_cur[NTHR], thr_peak[NTHR];
-static __thread int thr_ix = NTHR;
-static _Atomic uint64_t thr_seen[NTHR];
 
 void tl_offline(void) { if (thr_ix < NTHR) atomic_store(&thr_seen[thr_ix], UINT64_MAX); }
 
@@ -324,6 +380,8 @@ void tl_thread_init(void) {
   tmp_top = 0;
 }
 
+static int cmp_v32(const void *x, const void *y) { V a = *(const V *)x, b = *(const V *)y; return a < b ? -1 : a > b; }
+
 void tl_mem_stats(tl_mem *m) {
   memset(m, 0, sizeof *m);
   for (uint32_t k = 0; k < 8; k++) {
@@ -339,6 +397,17 @@ void tl_mem_stats(tl_mem *m) {
       m->headers += 16;
     }
   }
+  uint64_t nch = atomic_load(&rs_next), words = 0;
+  if (nch > (1u << (28 - RSHIFT))) nch = 1u << (28 - RSHIFT);
+  for (int i = 0; i < NTHR; i++) { m->slab += rs_cnt[i]; words += rs_words[i]; }
+  m->vals[K_FCN] += m->slab;
+  m->payload += words * 4;
+  V *sh = malloc((nch + 1) * sizeof(V));
+  for (uint64_t k = 0; k < nch; k++) { m->tails += (uint64_t)tl_rch[k].n << (RSHIFT + 2); sh[k] = tl_rch[k].shape; }
+  m->tails -= words * 4;
+  qsort(sh, nch, sizeof(V), cmp_v32);
+  for (uint64_t k = 0; k < nch; k++) m->shapes += !k || sh[k] != sh[k - 1];
+  free(sh);
   m->heap = atomic_load(&heap_top) * 4;
   m->index = sizeof stripes;
   for (uint32_t i = 0; i < NSTRIPE; i++) {
@@ -422,8 +491,14 @@ V v_mv(uint32_t rank, const char *name) {
 }
 
 static int64_t ival(V v) { uint32_t *d = VD(v); return (int64_t)(((uint64_t)d[1] << 32) | d[0]); }
-static inline uint32_t *fkeys(V f) { uint32_t *e = vp(f); return (e[0] & F_REC) ? vp(e[4]) + 4 : e + 4; }
-static inline uint32_t *fvals(V f) { uint32_t *e = vp(f); return (e[0] & F_REC) ? e + 5 : e + 4 + e[1]; }
+static inline int is_rec(V f) { return VRS(f) || (vp(f)[0] & F_REC); }
+static inline V rec_shape(V f) { return VRS(f) ? rchunk(f)->shape : vp(f)[4]; }
+static inline uint32_t *fkeys(V f) { return is_rec(f) ? VD(rec_shape(f)) : vp(f) + 4; }
+static inline uint32_t *fvals(V f) {
+  if (VRS(f)) return rs_vals(f);
+  uint32_t *e = vp(f);
+  return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
+}
 
 int vcmp(V a, V b) {
   if (a == b) return 0;
@@ -449,9 +524,9 @@ int vcmp(V a, V b) {
   case K_FCN: {
     uint32_t na = VN(a), nb = VN(b);
     if (na != nb) return na < nb ? -1 : 1;
-    uint32_t *ea = vp(a), *eb = vp(b);
-    if ((ea[0] & eb[0] & F_REC) && ea[4] == eb[4]) {
-      for (uint32_t i = 0; i < na; i++) { int c = vcmp(ea[5 + i], eb[5 + i]); if (c) return c; }
+    if (is_rec(a) && is_rec(b) && rec_shape(a) == rec_shape(b)) {
+      uint32_t *xa = fvals(a), *xb = fvals(b);
+      for (uint32_t i = 0; i < na; i++) { int c = vcmp(xa[i], xb[i]); if (c) return c; }
       return 0;
     }
     uint32_t *ka = fkeys(a), *kb = fkeys(b), *xa = fvals(a), *xb = fvals(b);
@@ -884,8 +959,7 @@ V rec_get_slow(V r, V field, uint64_t *ic) {
   need_fcn(r);
   uint32_t pos;
   if (VK(field) == K_STR && fcn_find(r, field, &pos)) {
-    uint32_t *e = vp(r);
-    if (e[0] & F_REC) __atomic_store_n(ic, ((uint64_t)e[4] << 32) | pos, __ATOMIC_RELAXED);
+    if (is_rec(r)) __atomic_store_n(ic, ((uint64_t)rec_shape(r) << 32) | pos, __ATOMIC_RELAXED);
     return fvals(r)[pos];
   }
   return fcn_apply(r, field);
@@ -893,7 +967,7 @@ V rec_get_slow(V r, V field, uint64_t *ic) {
 
 V fcn_domain(V f) {
   need_fcn(f);
-  if (vp(f)[0] & F_REC) return VD(f)[0];
+  if (is_rec(f)) return rec_shape(f);
   return mk_set_sorted(VD(f), VN(f));
 }
 
@@ -922,10 +996,20 @@ V fcn_update(V f, V *path, int plen, V nv) {
   need_fcn(f);
   uint32_t pos;
   if (!fcn_find(f, path[0], &pos)) return f;
-  uint32_t n = VN(f), w0 = vp(f)[0], pl = plen_of(w0, n);
+  uint32_t n = VN(f);
   V *fv = fvals(f);
   V sub = fcn_update(fv[pos], path + 1, plen - 1, nv);
   if (sub == fv[pos]) return f;
+  if (is_rec(f)) {
+    size_t m = tmp_mark();
+    V *w = tmp_alloc(n);
+    memcpy(w, fv, (size_t)n * 4);
+    w[pos] = sub;
+    V r = mk_rec(rec_shape(f), w, n);
+    tmp_release(m);
+    return r;
+  }
+  uint32_t w0 = vp(f)[0], pl = plen_of(w0, n);
   size_t m = tmp_mark();
   V *p = tmp_alloc(pl);
   memcpy(p, VD(f), (size_t)pl * 4);
@@ -1020,7 +1104,7 @@ void tl_print(FILE *f, V v) {
       fputs("<<", f);
       for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); tl_print(f, x[i]); }
       fputs(">>", f);
-    } else if (vp(v)[0] & F_REC) {
+    } else if (is_rec(v)) {
       fputc('[', f);
       for (uint32_t i = 0; i < n; i++) {
         if (i) fputs(", ", f);
@@ -1160,7 +1244,7 @@ static V perm_compute(int p, V v) {
       k[i] = perm_apply(p, vk[i]); w[i] = perm_apply(p, vv[i]);
       if (k[i] != vk[i] || w[i] != vv[i]) same = 0;
     }
-    V r = same ? v : (vp(v)[0] & F_REC) ? mk_rec(VD(v)[0], w, n) : mk_fcn(k, w, n);
+    V r = same ? v : is_rec(v) ? mk_rec(rec_shape(v), w, n) : mk_fcn(k, w, n);
     tmp_release(m);
     return r;
   }

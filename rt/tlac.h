@@ -29,12 +29,20 @@ V tl_keep_slow(uint64_t m, V r);
 #define TL_KEEP(m, r) ({ V _kr = (r); if (tl_ta_top != (m)) _kr = tl_keep_slow((m), _kr); _kr; })
 #define TL_REL(m, n, ...) do { if (tl_ta_top != (m)) tl_release_slow((m), (V *[]){__VA_ARGS__}, (n)); } while (0)
 #define TL_REL0(m) do { if (tl_ta_top != (m)) tl_release_slow((m), NULL, 0); } while (0)
+#define K_RS 7u
+#define RSHIFT 12
+#define RMASK ((1u << RSHIFT) - 1)
+typedef struct { uint64_t off; V shape; uint32_t n; } tl_rchunk;
+extern tl_rchunk tl_rch[];
+static inline int VRS(V v) { return (v >> VKSHIFT) == K_RS; }
+static inline const tl_rchunk *rchunk(V v) { return &tl_rch[(v & VIDX) >> RSHIFT]; }
+static inline uint32_t *rs_vals(V v) { const tl_rchunk *c = rchunk(v); return tl_heap + c->off + (uint64_t)(v & RMASK) * c->n; }
 static inline uint32_t *vp(V v) { return (v & VT) ? tl_ta + ((size_t)(v & VIDX) << 2) : tl_heap + tl_off[v]; }
-static inline uint32_t VK(V v) { return (v >> VKSHIFT) & 7u; }
+static inline uint32_t VK(V v) { return VRS(v) ? K_FCN : (v >> VKSHIFT) & 7u; }
 static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }
-static inline uint32_t VN(V v) { return vp(v)[1]; }
+static inline uint32_t VN(V v) { return VRS(v) ? rchunk(v)->n : vp(v)[1]; }
 static inline uint32_t *VD(V v) { return vp(v) + 4; }
-static inline int VSEQ(V v) { return (vp(v)[0] & F_SEQ) != 0; }
+static inline int VSEQ(V v) { return !VRS(v) && (vp(v)[0] & F_SEQ) != 0; }
 
 void tl_rt_init(void);
 void tl_thread_init(void);
@@ -43,7 +51,7 @@ V tl_persist(V v);
 void tl_transient_begin(void);
 void tl_qs(void);
 void tl_offline(void);
-typedef struct { uint64_t vals[8], payload, headers, heap, off, index, retired, ta_cur, ta_max, ta_sum, rss; } tl_mem;
+typedef struct { uint64_t vals[8], slab, shapes, payload, headers, heap, tails, off, index, retired, ta_cur, ta_max, ta_sum, rss; } tl_mem;
 void tl_mem_stats(tl_mem *m);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
@@ -96,7 +104,10 @@ V rec_get(V r, V field);
 V rec_get_slow(V r, V field, uint64_t *ic);
 static inline V rec_get_c(V r, V field, uint64_t *ic) {
   uint64_t c = __atomic_load_n(ic, __ATOMIC_RELAXED);
-  if (VK(r) == K_FCN) {
+  if (VRS(r)) {
+    const tl_rchunk *k = rchunk(r);
+    if (k->shape == (uint32_t)(c >> 32)) return tl_heap[k->off + (uint64_t)(r & RMASK) * k->n + (uint32_t)c];
+  } else if (VK(r) == K_FCN) {
     uint32_t *e = vp(r);
     if ((e[0] & F_REC) && e[4] == (uint32_t)(c >> 32)) return e[5 + (uint32_t)c];
   }

@@ -173,7 +173,7 @@ static void mem_stats(void) {
   for (uint32_t i = 0; i < NSHARD; i++) vis += shards[i].cap * 5;
   double d = ns ? (double)ns : 1.0;
   struct { const char *name; uint64_t b; } r[] = {
-    {"value payload", m.payload}, {"value headers", m.headers}, {"heap chunk slack", m.heap - m.payload - m.headers},
+    {"value payload", m.payload}, {"value headers", m.headers}, {"heap chunk slack", m.heap - m.payload - m.headers - m.tails}, {"slab chunk tails", m.tails},
     {"value offsets", m.off}, {"intern index", m.index}, {"retired intern tables", m.retired}, {"visited index", vis},
     {"states", ns * (uint64_t)NV * 4}, {"parents", ns * 4}, {"arenas last expansion", m.ta_cur}, {"arena peaks summed", m.ta_sum}, {"RSS", m.rss},
   };
@@ -184,7 +184,7 @@ static void mem_stats(void) {
   uint64_t tv = 0;
   printf("Interned values (count, per state):");
   for (int k = 0; k < 7; k++) { printf(" %s %llu %.3f,", kn[k], (unsigned long long)m.vals[k], (double)m.vals[k] / d); tv += m.vals[k]; }
-  printf(" all %llu %.3f\n", (unsigned long long)tv, (double)tv / d);
+  printf(" all %llu %.3f, records in slabs %llu, record shapes %llu\n", (unsigned long long)tv, (double)tv / d, (unsigned long long)m.slab, (unsigned long long)m.shapes);
 }
 
 static void stats_line(void) {
