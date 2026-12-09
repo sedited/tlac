@@ -2423,53 +2423,81 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String layBodies = "";
   final Set<Univ> upUnivs = new LinkedHashSet<>();
-  int[] rowOf;
+  final Set<Univ> pmUnivs = new LinkedHashSet<>();
+
+  boolean layHasBoxed(Lay l) {
+    if (l.kind == LLEAF) return l.t == null;
+    if (l.kind == LFCN) return layHasBoxed(l.el);
+    for (Lay f : l.fl) if (layHasBoxed(f)) return true;
+    return false;
+  }
 
   String symCanon(Ty[] st) {
-    rowOf = new int[nslots];
-    int nb = 0;
-    for (int j = 0; j < nslots; j++) rowOf[j] = st[j] == null ? nb++ : -1;
+    upUnivs.clear();
+    pmUnivs.clear();
+    Integer[] ord = new Integer[vars.length];
+    for (int i = 0; i < vars.length; i++) ord[i] = i;
+    Arrays.sort(ord, (a, b) -> {
+      boolean ba = agg(a) ? layHasBoxed(vlay[a]) : vty[a] == null;
+      boolean bb = agg(b) ? layHasBoxed(vlay[b]) : vty[b] == null;
+      if (ba != bb) return ba ? 1 : -1;
+      int na = agg(a) ? vlay[a].n : 1, nb = agg(b) ? vlay[b].n : 1;
+      return na != nb ? Integer.compare(na, nb) : Integer.compare(a, b);
+    });
     StringBuilder f = new StringBuilder();
-    for (int i = 0; i < vars.length; i++) {
-      String src = "(s + " + vbase[i] + ")", dst = "(cur + " + vbase[i] + ")";
+    for (int i : ord) {
+      String src = "(s + " + vbase[i] + ")", dst = Integer.toString(vbase[i]);
       if (agg(i)) permLay(vlay[i], src, dst, f);
       else permLay(new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true), src, dst, f);
     }
     StringBuilder o = new StringBuilder();
     o.append("static uint32_t *SPA;\n");
-    for (Univ u : upUnivs) o.append("static int *UP").append(u.id).append(";\n");
+    for (Univ u : upUnivs) o.append("static int *UP").append(u.id).append(", *UPI").append(u.id).append(";\n");
+    for (Univ u : pmUnivs) o.append("static V *UPM").append(u.id).append(";\n");
     o.append("static inline V tl_pmask(const int *up, V m) { V r = 0; while (m) { r |= 1u << up[__builtin_ctz(m)]; m &= m - 1; } return r; }\n");
-    o.append("static const int RB[").append(Math.max(1, nslots)).append("] = {");
-    for (int j = 0; j < nslots; j++) o.append(rowOf[j]).append(", ");
-    o.append("};\nstatic void tl_sym_tables(void) {\n  int np = tl_sym_nperms();\n");
+    o.append("static void tl_sym_tables(void) {\n  int np = tl_sym_nperms();\n");
     o.append("  SPA = malloc((size_t)(np > 0 ? np : 1) * NATOMS * sizeof(uint32_t));\n");
     o.append("  for (int p = 0; p < np; p++) for (uint32_t a = 0; a < NATOMS; a++) { V e = tl_sym_perm(p, AT[a]); uint32_t k = VK(e); SPA[(size_t)p * NATOMS + a] = (k == K_STR || k == K_MV) && AIX(e) < NATOMS && AT[AIX(e)] == e ? AIX(e) : 0xFFFFFFFFu; }\n");
     for (Univ u : upUnivs) {
       String id = "U" + u.id;
       o.append("  UP").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(u.n).append(" * sizeof(int));\n");
+      o.append("  UPI").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(u.n).append(" * sizeof(int));\n");
       o.append("  for (int p = 0; p < np; p++) for (uint32_t k = 0; k < ").append(u.n).append("u; k++) { V e = tl_sym_perm(p, ").append(id).append("v[k]); uint32_t q = 0; while (q < ").append(u.n).append("u && !veq(").append(id).append("v[q], e)) q++; if (q == ").append(u.n)
-       .append("u) tl_fail(75, \"a symmetry permutation leaves the type of a state variable\"); UP").append(u.id).append("[(size_t)p * ").append(u.n).append(" + k] = (int)q; }\n");
+       .append("u) tl_fail(75, \"a symmetry permutation leaves the type of a state variable\"); UP").append(u.id).append("[(size_t)p * ").append(u.n).append(" + k] = (int)q; UPI").append(u.id).append("[(size_t)p * ").append(u.n).append(" + q] = (int)k; }\n");
     }
-    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = tl_sym_nperms();\n  V best[NS], cur[NS], R[").append(Math.max(1, nb)).append("][np > 0 ? np : 1];\n");
-    for (int j = 0; j < nslots; j++) if (rowOf[j] >= 0) o.append("  tl_sym_row(s[").append(j).append("], R[").append(rowOf[j]).append("]);\n");
-    o.append("  memcpy(best, s, sizeof best);\n  for (int p = 0; p < np; p++) {\n").append(f);
-    o.append("    if (memcmp(cur, best, sizeof best) < 0) memcpy(best, cur, sizeof best);\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+    for (Univ u : pmUnivs) {
+      o.append("  UPM").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(1 << u.n).append("u * sizeof(V));\n");
+      o.append("  for (int p = 0; p < np; p++) for (uint32_t m = 0; m < ").append(1 << u.n).append("u; m++) UPM").append(u.id).append("[((size_t)p << ").append(u.n).append(") | m] = tl_pmask(UP").append(u.id).append(" + (size_t)p * ").append(u.n).append(", m);\n");
+    }
+    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = tl_sym_nperms();\n  V best[NS], cur[NS];\n");
+    o.append("  memcpy(best, s, sizeof best);\n  for (int p = 0; p < np; p++) {\n    int lt = 0;\n").append(f);
+    o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
     return o.toString();
   }
 
   void permLay(Lay l, String src, String dst, StringBuilder o) {
     switch (l.kind) {
-    case LLEAF:
-      if (l.t == null) o.append("    ").append(dst).append("[0] = R[RB[").append(src).append(" - s]][p];\n");
-      else if (l.t.k == TE) o.append("    ").append(dst).append("[0] = SPA[(size_t)p * NATOMS + ").append(src).append("[0]];\n");
-      else if (l.t.k == TS && !l.t.fixed.ints) { upUnivs.add(l.t.fixed); o.append("    ").append(dst).append("[0] = tl_pmask(UP").append(l.t.fixed.id).append(" + (size_t)p * ").append(l.t.fixed.n).append(", ").append(src).append("[0]);\n"); }
-      else o.append("    ").append(dst).append("[0] = ").append(src).append("[0];\n");
+    case LLEAF: {
+      String expr;
+      if (l.t == null) expr = "tl_sym_perm(p, (" + src + ")[0])";
+      else if (l.t.k == TE) expr = "SPA[(size_t)p * NATOMS + (" + src + ")[0]]";
+      else if (l.t.k == TS && !l.t.fixed.ints) {
+        upUnivs.add(l.t.fixed);
+        if (l.t.fixed.n <= 8) {
+          pmUnivs.add(l.t.fixed);
+          expr = "UPM" + l.t.fixed.id + "[((size_t)p << " + l.t.fixed.n + ") | (" + src + ")[0]]";
+        } else {
+          expr = "tl_pmask(UP" + l.t.fixed.id + " + (size_t)p * " + l.t.fixed.n + ", (" + src + ")[0])";
+        }
+      } else expr = "(" + src + ")[0]";
+      o.append("    { int _di = ").append(dst).append("; V _v = ").append(expr).append("; if (!lt) { if (_v > best[_di]) goto next_p; if (_v < best[_di]) lt = 1; } cur[_di] = _v; }\n");
       return;
+    }
     case LFCN: {
-      String k = nm("_k"), pos = k;
-      if (!l.dom.ints) { upUnivs.add(l.dom); pos = "UP" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + k + "]"; }
-      o.append("    for (uint32_t ").append(k).append(" = 0; ").append(k).append(" < ").append(l.dom.n).append("u; ").append(k).append("++) {\n");
-      permLay(l.el, "(" + src + " + " + k + " * " + l.el.n + ")", "(" + dst + " + (" + pos + ") * " + l.el.n + ")", o);
+      String q = nm("_q"), k = q;
+      if (!l.dom.ints) { upUnivs.add(l.dom); k = "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]"; }
+      o.append("    for (uint32_t ").append(q).append(" = 0; ").append(q).append(" < ").append(l.dom.n).append("u; ").append(q).append("++) {\n");
+      permLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", "(" + dst + " + " + q + " * " + l.el.n + ")", o);
       o.append("    }\n");
       return;
     }

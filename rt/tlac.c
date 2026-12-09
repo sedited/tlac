@@ -1483,14 +1483,16 @@ V tl_permutations(V s) {
 }
 
 static int nperms;
-static V *perm_from, *perm_to;
-static uint32_t perm_n;
+static V *perm_from, *perm_to, *perm_mv;
+static uint32_t perm_n, perm_mv_cap;
 typedef struct { uint64_t cap; _Atomic uint64_t slot[]; } ptab_t;
 static _Atomic(ptab_t *) *ptab;
 static atomic_int *plk;
 static uint64_t *pcnt;
 
-static V perm_lookup_mv(int p, V v) {
+static inline V perm_lookup_mv(int p, V v) {
+  uint32_t r = v & VIDX;
+  if (__builtin_expect(r < perm_mv_cap, 1)) return perm_mv[(uint64_t)p * perm_mv_cap + r];
   for (uint32_t i = 0; i < perm_n; i++) if (perm_from[i] == v) return perm_to[(uint64_t)p * perm_n + i];
   return v;
 }
@@ -1501,7 +1503,7 @@ static inline uint64_t phash(V v) { return ((uint64_t)v * 0x9e3779b97f4a7c15ull)
 
 static void ptab_grow(int p) {
   ptab_t *o = atomic_load_explicit(&ptab[p], memory_order_relaxed);
-  uint64_t ocap = o ? o->cap : 0, ncap = ocap ? ocap * 2 : 4096;
+  uint64_t ocap = o ? o->cap : 0, ncap = ocap ? ocap * 2 : 256;
   ptab_t *n = calloc(1, sizeof(ptab_t) + ncap * sizeof(uint64_t));
   if (!n) { perror("calloc"); exit(75); }
   n->cap = ncap;
@@ -1571,7 +1573,7 @@ static V perm_apply(int p, V v) {
   ptab_t *tb = atomic_load_explicit(&ptab[p], memory_order_relaxed);
   V q;
   if (!ptab_find(tb, v, &q)) {
-    if (!tb || (pcnt[p] + 1) * 2 > tb->cap) { ptab_grow(p); tb = atomic_load_explicit(&ptab[p], memory_order_relaxed); }
+    if (!tb || (pcnt[p] + 1) * 4 > tb->cap * 3) { ptab_grow(p); tb = atomic_load_explicit(&ptab[p], memory_order_relaxed); }
     uint64_t j = phash(v) & (tb->cap - 1);
     while (atomic_load_explicit(&tb->slot[j], memory_order_relaxed)) j = (j + 1) & (tb->cap - 1);
     atomic_store_explicit(&tb->slot[j], (((uint64_t)v + 1) << 32) | r, memory_order_release);
@@ -1601,6 +1603,21 @@ void tl_sym_init(V perms) {
       perm_to[(uint64_t)p * perm_n + i] = fvals(f)[i];
     }
   }
+  uint32_t mr = 0;
+  int all_mv = 1;
+  for (uint32_t i = 0; i < perm_n; i++) {
+    if (VK(perm_from[i]) != K_MV) { all_mv = 0; break; }
+    uint32_t r = perm_from[i] & VIDX;
+    if (r + 1 > mr) mr = r + 1;
+  }
+  if (all_mv && mr > 0 && mr <= 4096) {
+    perm_mv_cap = mr;
+    perm_mv = malloc((uint64_t)nperms * perm_mv_cap * sizeof(V));
+    for (int p = 0; p < nperms; p++) {
+      for (uint32_t r = 0; r < perm_mv_cap; r++) perm_mv[(uint64_t)p * perm_mv_cap + r] = (K_MV << VKSHIFT) | r;
+      for (uint32_t i = 0; i < perm_n; i++) perm_mv[(uint64_t)p * perm_mv_cap + (perm_from[i] & VIDX)] = perm_to[(uint64_t)p * perm_n + i];
+    }
+  }
 }
 
 int tl_sym_nperms(void) { return nperms; }
@@ -1626,13 +1643,34 @@ void tl_sym_row(V v, V *out) {
   memcpy(out, e + 1, (size_t)nperms * sizeof(V));
 }
 
+static inline int sym_prio(V v) {
+  uint32_t k = VK(v);
+  return k == K_SET ? 2 : k == K_FCN ? 1 : 0;
+}
+
 void tl_sym_canon(V *s) {
   int nv = tl_spec.nvars;
+  int ord[256], pr[256];
+  for (int i = 0; i < nv; i++) {
+    int p = sym_prio(s[i]), j = i;
+    while (j > 0 && pr[j - 1] > p) { ord[j] = ord[j - 1]; pr[j] = pr[j - 1]; j--; }
+    ord[j] = i; pr[j] = p;
+  }
   V best[256], cur[256];
   memcpy(best, s, (size_t)nv * sizeof(V));
   for (int p = 0; p < nperms; p++) {
-    for (int i = 0; i < nv; i++) cur[i] = perm_apply(p, s[i]);
-    if (memcmp(cur, best, (size_t)nv * sizeof(V)) < 0) memcpy(best, cur, (size_t)nv * sizeof(V));
+    int lt = 0;
+    for (int oi = 0; oi < nv; oi++) {
+      int i = ord[oi];
+      V v = perm_apply(p, s[i]);
+      if (!lt) {
+        if (v > best[i]) goto next_p;
+        if (v < best[i]) lt = 1;
+      }
+      cur[i] = v;
+    }
+    if (lt) memcpy(best, cur, (size_t)nv * sizeof(V));
+  next_p: ;
   }
   memcpy(s, best, (size_t)nv * sizeof(V));
 }
