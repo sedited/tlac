@@ -166,6 +166,7 @@ V set_prod(V *s, size_t n);
 V set_rcds(V *k, V *s, size_t n);
 
 V fcn_apply(V f, V x);
+V fcn_apply_pos(V f, V x, uint32_t *pos);
 V fcn_apply2(V f, V a, V b);
 V fcn_domain(V f);
 V fcn_select(V f, V *path, int plen);
