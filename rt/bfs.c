@@ -472,6 +472,29 @@ static _Noreturn void outside(const V *s, int init) {
   finish(12);
 }
 
+static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, uint32_t nn, int nw) {
+  uint64_t hx = head_ix;
+  for (uint32_t i = 0; i < nn; i++) {
+    V st[2 * NS], pst[2 * NS];
+    uint64_t ix = nw_ix[i];
+    uint32_t par = parent[ix];
+    unpack(states + ix * (uint64_t)nw, st);
+    head_ix = par;
+    uint64_t m = TL_MARK();
+    int k;
+    if (par != 0xFFFFFFFFu && (!tl_spec.nsym || parent[par] != 0xFFFFFFFFu)) {
+      unpack(states + (uint64_t)par * (uint64_t)nw, pst);
+      k = tl_spec.invc(st, pst);
+    } else {
+      k = tl_spec.inv(st);
+    }
+    if (k >= 0) violated_inv(k, (int64_t)par, st);
+    if (NMAX) max_eval(st, (int64_t)ix);
+    TL_REL0(m);
+  }
+  head_ix = hx;
+}
+
 static inline __attribute__((always_inline)) void bflush_nw(int nw) {
   uint32_t n = bn;
   if (!n) return;
@@ -507,6 +530,7 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     if (isnew) nw_ix[nn++] = (uint64_t)r;
   }
   if (!nn || !(tl_spec.ninv || NMAX)) return;
+  if (tl_spec.invc) { bflush_invc(nw_ix, nn, nw); return; }
   uint64_t hx = head_ix;
   for (uint32_t i = 0; i < nn; i++) {
     V st[2 * NS];

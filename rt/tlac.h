@@ -337,6 +337,7 @@ typedef struct {
   const char *const *maxnames;
   void (*maxv)(V *s0, int64_t *r);
   int (*canon_pack)(const V *s, uint32_t *w);
+  int (*invc)(V *s0, const V *p0);
 } tl_model;
 
 extern const tl_model tl_spec;
