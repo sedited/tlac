@@ -1351,6 +1351,7 @@ V seq_tail(V s) {
 V seq_append(V s, V x) {
   TLC(TLC_SEQ);
   need_seq(s);
+  if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   if (tl_transient) {
     TLC(TLC_FCNMK);
