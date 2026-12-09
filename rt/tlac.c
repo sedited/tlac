@@ -1380,16 +1380,20 @@ static void need_fcn(V f) {
   if (VK(f) != K_FCN) { printf("value: "); tl_print(stdout, f); tl_fail(75, "Attempted to apply a non-function"); }
 }
 
-V fcn_apply(V f, V x) {
+V fcn_apply_pos(V f, V x, uint32_t *pos) {
   TLC(TLC_APPLY);
   need_fcn(f);
-  uint32_t pos;
   if (VK(x) == K_LAZY) x = v_norm(x);
-  if (!fcn_find(f, x, &pos)) {
+  if (!fcn_find(f, x, pos)) {
     printf("function: "); tl_print(stdout, f); printf("\nargument: "); tl_print(stdout, x); printf("\n");
     tl_fail(75, "Attempted to apply function to an argument not in its domain");
   }
-  return fvals(f)[pos];
+  return fvals(f)[*pos];
+}
+
+V fcn_apply(V f, V x) {
+  uint32_t pos;
+  return fcn_apply_pos(f, x, &pos);
 }
 
 V fcn_apply2(V f, V a, V b) {

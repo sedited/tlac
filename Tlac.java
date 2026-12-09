@@ -69,38 +69,58 @@ public class Tlac implements ToolGlobals, ASTConstants {
     final long mustAssign;
     final int scope;
     final boolean s0Known;
+    final Map<String, String[]> fcnCse;
+    final Map<String, String> recCse;
     Ctx(Env env, boolean primed, boolean init, String at, List<String> live) {
-      this(env, primed, init, at, live, -1L, 0L, 0, false);
+      this(env, primed, init, at, live, -1L, 0L, 0, false, Map.of(), Map.of());
     }
     Ctx(Env env, boolean primed, boolean init, String at, List<String> live, long mayAssign, long mustAssign) {
-      this(env, primed, init, at, live, mayAssign, mustAssign, 0, false);
+      this(env, primed, init, at, live, mayAssign, mustAssign, 0, false, Map.of(), Map.of());
     }
     Ctx(Env env, boolean primed, boolean init, String at, List<String> live, long mayAssign, long mustAssign, int scope) {
-      this(env, primed, init, at, live, mayAssign, mustAssign, scope, false);
+      this(env, primed, init, at, live, mayAssign, mustAssign, scope, false, Map.of(), Map.of());
     }
     Ctx(Env env, boolean primed, boolean init, String at, List<String> live, long mayAssign, long mustAssign, int scope, boolean s0Known) {
+      this(env, primed, init, at, live, mayAssign, mustAssign, scope, s0Known, Map.of(), Map.of());
+    }
+    Ctx(Env env, boolean primed, boolean init, String at, List<String> live, long mayAssign, long mustAssign, int scope, boolean s0Known,
+        Map<String, String[]> fcnCse, Map<String, String> recCse) {
       this.env = env; this.primed = primed; this.init = init; this.at = at; this.live = live;
       this.mayAssign = mayAssign; this.mustAssign = mustAssign; this.scope = scope; this.s0Known = s0Known;
+      this.fcnCse = fcnCse; this.recCse = recCse;
     }
-    Ctx env(Env e) { return new Ctx(e, primed, init, at, live, mayAssign, mustAssign, scope, s0Known); }
-    Ctx prime() { return new Ctx(env, true, init, at, live, mayAssign, mustAssign, scope, s0Known); }
-    Ctx at(String a) { return new Ctx(env, primed, init, a, live, mayAssign, mustAssign, scope, s0Known); }
+    Ctx env(Env e) { return new Ctx(e, primed, init, at, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse); }
+    Ctx prime() { return new Ctx(env, true, init, at, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse); }
+    Ctx at(String a) { return new Ctx(env, primed, init, a, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse); }
     Ctx live(String... vs) {
       List<String> l = new ArrayList<>(live);
       l.addAll(Arrays.asList(vs));
-      return new Ctx(env, primed, init, at, l, mayAssign, mustAssign, scope, s0Known);
+      return new Ctx(env, primed, init, at, l, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse);
     }
     Ctx bindVal(SymbolNode s, String c) { return bindValT(s, c, null); }
-    Ctx bindValT(SymbolNode s, String c, Ty t) { return new Ctx(env.with(s, new BVal(c, t)), primed, init, at, live, mayAssign, mustAssign, scope, s0Known).live(c); }
+    Ctx bindValT(SymbolNode s, String c, Ty t) { return new Ctx(env.with(s, new BVal(c, t)), primed, init, at, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse).live(c); }
     Ctx assign(int vi) {
       if (vi < 0 || vi >= 63) return this;
       long b = 1L << vi;
-      return new Ctx(env, primed, init, at, live, mayAssign | b, mustAssign | b, scope, s0Known);
+      return new Ctx(env, primed, init, at, live, mayAssign | b, mustAssign | b, scope, s0Known, fcnCse, recCse);
     }
-    Ctx withScope(int sc) { return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, sc, s0Known); }
-    Ctx unknownAssign(int sc) { return new Ctx(env, primed, init, at, live, -1L, mustAssign, sc, s0Known); }
-    Ctx merge(Ctx y) { return new Ctx(env, primed, init, at, y.live, y.mayAssign, y.mustAssign, y.scope, s0Known); }
-    Ctx knownS0() { return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, scope, true); }
+    Ctx withScope(int sc) { return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, sc, s0Known, sc == scope ? fcnCse : Map.of(), sc == scope ? recCse : Map.of()); }
+    Ctx unknownAssign(int sc) { return new Ctx(env, primed, init, at, live, -1L, mustAssign, sc, s0Known, Map.of(), Map.of()); }
+    Ctx merge(Ctx y) {
+      boolean same = y.scope == scope;
+      return new Ctx(env, primed, init, at, y.live, y.mayAssign, y.mustAssign, y.scope, s0Known, same ? fcnCse : Map.of(), same ? recCse : Map.of());
+    }
+    Ctx knownS0() { return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, scope, true, fcnCse, recCse); }
+    Ctx withFcnCse(String key, String val, String pos) {
+      Map<String, String[]> m = new HashMap<>(fcnCse);
+      m.put(key, new String[] {val, pos});
+      return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, scope, s0Known, m, recCse);
+    }
+    Ctx withRecCse(String key, String val) {
+      Map<String, String> m = new HashMap<>(recCse);
+      m.put(key, val);
+      return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, scope, s0Known, fcnCse, m);
+    }
   }
 
   interface K {
@@ -786,6 +806,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Bind lb = x.env.get(d);
     if (lb != null) {
       if (lb instanceof BLoc l && g.length == 0) return locBox(l.l());
+      if (lb instanceof BVal v && g.length == 0) return useBind(v, x, n);
       if (lb instanceof BLet l && g.length == 0) return useBind(l, x, n);
       if (lb instanceof BLetFn lf) return inlineCall(lf.def(), lf.env(), g, x, n);
       if (lb instanceof BLetRec lr) {
@@ -1639,6 +1660,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case OPCODE_rs: {
       Loc l = loc(n, x);
       if (l != null) return locBox(l);
+      String rhit = recCseHit(g[0], g[1], x);
+      if (rhit != null) return rhit;
       String ic = "_ic" + (icCount++);
       protos.append("static uint64_t ").append(ic).append(";\n");
       return "rec_get_c(" + ev(g[0], x) + ", " + ev(g[1], x) + ", &" + ic + ")";
@@ -1650,6 +1673,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return bv.domV();
       Loc l = loc(n, x);
       if (l != null) return locBox(l);
+      String[] fhit = fcnCseHit(g[0], g[1], x);
+      if (fhit != null) return fhit[0];
       String f = ev(g[0], x);
       if (g[1] instanceof OpApplNode ka && ka.getOperator() instanceof OpDefNode kd
           && BuiltInOPs.getOpCode(kd.getName()) == OPCODE_tup && ka.getArgs().length == 2)
@@ -1703,9 +1728,15 @@ public class Tlac implements ToolGlobals, ASTConstants {
         String at = nm("_at");
         Ctx ax = x.at(at).live(at, r);
         if (path.length == 1) {
-          String pos = nm("_pos");
-          o.append("{ uint32_t ").append(pos).append("; V ").append(at).append(" = fcn_select1_pos(").append(r).append(", ").append(ev(path[0], x)).append(", &").append(pos).append("); ");
-          o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : r + " != " + r + "_0").append(" ? fcn_update1_own_pos : fcn_update1_pos)(").append(r).append(", ").append(pos).append(", ").append(ev(pa[1], ax)).append("); } ");
+          String[] ce = i == 1 ? fcnCseHit(g[0], path[0], x) : null;
+          if (ce != null) {
+            o.append("{ V ").append(at).append(" = ").append(ce[0]).append("; ");
+            o.append(r).append(" = fcn_update1_pos(").append(r).append(", ").append(ce[1]).append(", ").append(ev(pa[1], ax)).append("); } ");
+          } else {
+            String pos = nm("_pos");
+            o.append("{ uint32_t ").append(pos).append("; V ").append(at).append(" = fcn_select1_pos(").append(r).append(", ").append(ev(path[0], x)).append(", &").append(pos).append("); ");
+            o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : r + " != " + r + "_0").append(" ? fcn_update1_own_pos : fcn_update1_pos)(").append(r).append(", ").append(pos).append(", ").append(ev(pa[1], ax)).append("); } ");
+          }
         } else {
           String p = nm("_p");
           o.append("{ V ").append(p).append("[").append(path.length).append("]; ").append(list(path, x, p));
@@ -1864,6 +1895,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       LetInNode l = (LetInNode) n;
       Ctx c = x;
       o.append("{\n");
+      Set<SymbolNode> stLets = !x.init ? strict(l.getBody()) : Set.of();
       for (OpDefNode d : l.getLets()) {
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
         String t;
@@ -1874,10 +1906,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
           c = c.env(e).live(t + "->memo");
         } else if (d.getArity() == 0) {
           String m = nm("_L");
-          o.append("V ").append(m).append(" = VNONE;\n");
-          Env e = c.env.with(d, null);
-          e.m.put(d, new BLet(d, e, m));
-          c = c.env(e).live(m);
+          if (stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
+            o.append("V ").append(m).append(" = ").append(ev(d.getBody(), c)).append(";\n");
+            Env e = c.env.with(d, null);
+            e.m.put(d, bv(m));
+            c = c.env(e).live(m);
+          } else {
+            o.append("V ").append(m).append(" = VNONE;\n");
+            Env e = c.env.with(d, null);
+            e.m.put(d, new BLet(d, e, m));
+            c = c.env(e).live(m);
+          }
         } else {
           Env e = c.env.with(d, null);
           e.m.put(d, new BLetFn(d, e));
@@ -2123,10 +2162,151 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return true;
   }
 
+  int boxedS0Var(SemanticNode n, Ctx x) {
+    if (x.primed || x.init || boxedMode || !(n instanceof OpApplNode a) || a.getArgs().length != 0) return -1;
+    if (!(a.getOperator() instanceof OpDeclNode d) || d.getKind() != VariableDeclKind) return -1;
+    Integer vi = varIndex.get(d);
+    if (vi == null || typed(vi) || agg(vi)) return -1;
+    return vi;
+  }
+
+  String localBValC(SemanticNode n, Ctx x) {
+    if (!(n instanceof OpApplNode a) || a.getArgs().length != 0) return null;
+    SymbolNode op = a.getOperator();
+    if (op instanceof FormalParamNode fp && x.env.get(fp) instanceof BVal bv) return bv.c();
+    if (op instanceof OpDefNode od && x.env.get(od) instanceof BVal bv) return bv.c();
+    return null;
+  }
+
+  String[] fcnCseHit(SemanticNode fn, SemanticNode key, Ctx x) {
+    if (x.fcnCse.isEmpty()) return null;
+    int vi = boxedS0Var(fn, x);
+    if (vi < 0) return null;
+    String kc = localBValC(key, x);
+    return kc != null ? x.fcnCse.get(vi + ":" + kc) : null;
+  }
+
+  String recCseHit(SemanticNode rec, SemanticNode fld, Ctx x) {
+    if (x.recCse.isEmpty() || !(fld instanceof StringNode sn)) return null;
+    String rc = localBValC(rec, x);
+    return rc != null ? x.recCse.get(rc + ":" + sn.getRep().toString()) : null;
+  }
+
+  void collectStrictReads(SemanticNode n, Ctx x, List<int[]> fcnIdx, List<String[]> fcnKeys, List<String[]> recKeys) {
+    if (!(n instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (oc == OPCODE_fa && g.length == 2) {
+      int vi = boxedS0Var(g[0], x);
+      String kc = vi >= 0 ? localBValC(g[1], x) : null;
+      if (kc != null && !x.fcnCse.containsKey(vi + ":" + kc)) {
+        fcnIdx.add(new int[] {vi});
+        fcnKeys.add(new String[] {vi + ":" + kc, kc});
+      }
+      collectStrictReads(g[0], x, fcnIdx, fcnKeys, recKeys);
+      collectStrictReads(g[1], x, fcnIdx, fcnKeys, recKeys);
+      return;
+    }
+    if (oc == OPCODE_rs && g.length == 2 && g[1] instanceof StringNode sn) {
+      String rc = localBValC(g[0], x);
+      if (rc != null && !x.recCse.containsKey(rc + ":" + sn.getRep().toString()))
+        recKeys.add(new String[] {rc + ":" + sn.getRep().toString(), rc, sn.getRep().toString()});
+      collectStrictReads(g[0], x, fcnIdx, fcnKeys, recKeys);
+      return;
+    }
+    if (oc == OPCODE_exc && g.length >= 2) {
+      collectStrictReads(g[0], x, fcnIdx, fcnKeys, recKeys);
+      ExprOrOpArgNode[] pa = ((OpApplNode) g[1]).getArgs();
+      ExprOrOpArgNode[] path = ((OpApplNode) pa[0]).getArgs();
+      for (ExprOrOpArgNode p : path) collectStrictReads(p, x, fcnIdx, fcnKeys, recKeys);
+      return;
+    }
+    if (oc == OPCODE_cl || oc == OPCODE_land || oc == OPCODE_dl || oc == OPCODE_lor || oc == OPCODE_ite || oc == OPCODE_implies) {
+      if (g.length > 0) collectStrictReads(g[0], x, fcnIdx, fcnKeys, recKeys);
+      return;
+    }
+    if (oc == OPCODE_eq || oc == OPCODE_noteq || oc == OPCODE_in || oc == OPCODE_notin || oc == OPCODE_subseteq
+        || oc == OPCODE_lnot || oc == OPCODE_cup || oc == OPCODE_cap || oc == OPCODE_setdiff || oc == OPCODE_se || oc == OPCODE_tup) {
+      for (ExprOrOpArgNode b : g) collectStrictReads(b, x, fcnIdx, fcnKeys, recKeys);
+      return;
+    }
+    if (oc == OPCODE_be || oc == OPCODE_bf || oc == OPCODE_fc || oc == OPCODE_soa || oc == OPCODE_sso || oc == OPCODE_bc) {
+      ExprNode[] bs = a.getBdedQuantBounds();
+      if (bs != null) for (ExprNode b : bs) collectStrictReads(b, x, fcnIdx, fcnKeys, recKeys);
+      return;
+    }
+    if (oc == 0 && isStd(d)) {
+      String sn = d.getName().toString();
+      if (IARITH.contains(sn) || sn.equals("<") || sn.equals(">") || sn.equals("\\leq") || sn.equals("\\geq") || sn.equals("=<") || sn.equals("<=") || sn.equals(">=")
+          || sn.equals("Len") || sn.equals("Cardinality") || sn.equals("Head") || sn.equals("Tail") || sn.equals("Append"))
+        for (ExprOrOpArgNode b : g) collectStrictReads(b, x, fcnIdx, fcnKeys, recKeys);
+    }
+  }
+
+  int countReadUses(SemanticNode n, Ctx x, int targetVi, String targetKc, String targetRc, String targetFld, int depth) {
+    if (depth > 24 || n == null) return 0;
+    if (n instanceof LetInNode l) {
+      int c = countReadUses(l.getBody(), x, targetVi, targetKc, targetRc, targetFld, depth + 1);
+      for (OpDefNode d : l.getLets()) c += countReadUses(d.getBody(), x, targetVi, targetKc, targetRc, targetFld, depth + 1);
+      return c;
+    }
+    if (!(n instanceof OpApplNode a)) return 0;
+    int c = 0;
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (targetVi >= 0 && oc == OPCODE_fa && g.length == 2 && boxedS0Var(g[0], x) == targetVi && targetKc.equals(localBValC(g[1], x))) c++;
+      if (targetVi >= 0 && oc == OPCODE_exc && g.length >= 2 && boxedS0Var(g[0], x) == targetVi) {
+        ExprOrOpArgNode[] pa = ((OpApplNode) g[1]).getArgs();
+        ExprOrOpArgNode[] path = ((OpApplNode) pa[0]).getArgs();
+        if (path.length == 1 && targetKc.equals(localBValC(path[0], x))) c++;
+      }
+      if (targetRc != null && oc == OPCODE_rs && g.length == 2 && g[1] instanceof StringNode sn
+          && targetRc.equals(localBValC(g[0], x)) && targetFld.equals(sn.getRep().toString())) c++;
+    }
+    for (ExprOrOpArgNode b : g) c += countReadUses(b, x, targetVi, targetKc, targetRc, targetFld, depth + 1);
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) c += countReadUses(b, x, targetVi, targetKc, targetRc, targetFld, depth + 1);
+    return c;
+  }
+
   void conj(ExprOrOpArgNode[] g, int i, Ctx x, K k, StringBuilder o) {
     if (i == g.length) { k.emit(o, x); return; }
     if (i + 1 < g.length && tryFuseNotInAdd(g[i], g[i + 1], x, (oo, y) -> conj(g, i + 2, x.merge(y), k, oo), o)) return;
-    act(g[i], x, (oo, y) -> conj(g, i + 1, x.merge(y), k, oo), o);
+    Ctx cx = x;
+    if (!x.primed && !x.init && !boxedMode && i + 1 < g.length) {
+      List<int[]> fi = new ArrayList<>();
+      List<String[]> fk = new ArrayList<>(), rk = new ArrayList<>();
+      collectStrictReads(g[i], cx, fi, fk, rk);
+      Set<String> doneF = new HashSet<>(), doneR = new HashSet<>();
+      for (int t = 0; t < fk.size(); t++) {
+        String key = fk.get(t)[0], kc = fk.get(t)[1];
+        int vi = fi.get(t)[0];
+        if (!doneF.add(key)) continue;
+        int uses = 0;
+        for (int j = i; j < g.length && uses < 2; j++) uses += countReadUses(g[j], cx, vi, kc, null, null, 0);
+        if (uses >= 2) {
+          String fv = nm("_fv"), fp = nm("_fp");
+          o.append("uint32_t ").append(fp).append(" = 0; V ").append(fv).append(" = fcn_apply_pos(s0[").append(vbase[vi]).append("], ").append(kc).append(", &").append(fp).append(");\n");
+          cx = cx.withFcnCse(key, fv, fp);
+        }
+      }
+      for (int t = 0; t < rk.size(); t++) {
+        String key = rk.get(t)[0], rc = rk.get(t)[1], fld = rk.get(t)[2];
+        if (!doneR.add(key)) continue;
+        int uses = 0;
+        for (int j = i; j < g.length && uses < 2; j++) uses += countReadUses(g[j], cx, -1, null, rc, fld, 0);
+        if (uses >= 2) {
+          String rv = nm("_rv"), ic = "_ic" + (icCount++);
+          protos.append("static uint64_t ").append(ic).append(";\n");
+          o.append("V ").append(rv).append(" = rec_get_c(").append(rc).append(", ").append(str(UniqueString.uniqueStringOf(fld))).append(", &").append(ic).append(");\n");
+          cx = cx.withRecCse(key, rv).live(rv);
+        }
+      }
+    }
+    Ctx fx = cx;
+    act(g[i], fx, (oo, y) -> conj(g, i + 1, fx.merge(y), k, oo), o);
   }
 
   void inlineAct(OpDefNode d, Env base, ExprOrOpArgNode[] g, Ctx x, K k0, StringBuilder o, SemanticNode n) {
@@ -2147,8 +2327,21 @@ public class Tlac implements ToolGlobals, ASTConstants {
     };
     o.append("{\nTL_SITE(").append(id).append(");\n");
     curSite = id;
+    Set<SymbolNode> stParams = !x.init ? strict(d.getBody()) : Set.of();
     for (int i = 0; i < ps.length; i++) {
       if (ps[i].getArity() > 0) { e.m.put(ps[i], new BOpArg(g[i], x.env)); continue; }
+      if (g[i] instanceof OpApplNode ga && ga.getArgs().length == 0 && ga.getOperator() instanceof FormalParamNode fp && x.env.get(fp) instanceof BVal bv) {
+        e.m.put(ps[i], bv);
+        continue;
+      }
+      if (!x.init && levelOfNode(g[i]) < 2 && stParams.contains(ps[i]) && loc(g[i], x) == null && shapeOf(g[i], x, 0) == null) {
+        String memo = nm("_A");
+        o.append("V ").append(memo).append(" = ").append(ev(g[i], x)).append(";\n");
+        TX tg = tv(g[i], x);
+        e.m.put(ps[i], new BVal(memo, tg != null && tg.t.k != TS ? tg.t : null));
+        c = c.live(memo);
+        continue;
+      }
       String memo = null;
       if (levelOfNode(g[i]) < 2) {
         memo = nm("_A");
