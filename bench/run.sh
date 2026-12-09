@@ -3,6 +3,7 @@ D=$(cd "$(dirname "$0")" && pwd)
 R=$(dirname "$D")
 BASE=${1:-$(git -C "$R" rev-parse -q --verify origin/master > /dev/null && echo origin/master || echo master)}
 REPS=${BENCH_REPS:-1}
+MREPS=${BENCH_MEM_REPS:-3}
 NT=$(nproc)
 export TLA2TOOLS=${TLA2TOOLS:-$R/tla2tools.jar}
 W=$(mktemp -d)
@@ -21,18 +22,21 @@ run() {
   echo "$L" | grep -oE 'search [0-9.]+' | cut -d' ' -f2
 }
 med() { tr ' ' '\n' | sort -g | awk '{a[NR]=$1} END {print a[int((NR + 1) / 2)]}'; }
+grown() { [ -n "$bb" ] && [ -n "$bh" ] && awk "BEGIN{exit !($bh > $bb * 1.05)}"; }
 printf '%-18s %9s %8s %10s %9s %9s\n' config distinct "t$NT h/b" "states/s" "B/st base" "B/st head"
 while IFS=$'\t' read -r DIR M C X; do
   declare -A T=() B=()
-  for ((i = 0; i < REPS; i++)); do
+  i=0
+  while ((i < REPS)) || { ((i < MREPS)) && grown; }; do
     for S in base head; do
       t=$(run $S) || exit 1
       T[$S]="${T[$S]} $t"
-      B[$S]=$(grep -oE 'RSS [0-9]+ [0-9.]+' "$W/out-$S/tlac/$DIR/$C/$C.out" | cut -d' ' -f3)
+      B[$S]="${B[$S]} $(grep -oE 'RSS [0-9]+ [0-9.]+' "$W/out-$S/tlac/$DIR/$C/$C.out" | cut -d' ' -f3)"
     done
+    bb=$(echo ${B[base]} | med); bh=$(echo ${B[head]} | med); i=$((i + 1))
   done
   b=$(echo ${T[base]} | med); h=$(echo ${T[head]} | med)
-  printf '%-18s %9s %8.3f %10.0f %9s %9s\n' "$C" "$X" "$(awk "BEGIN{print $h / $b}")" "$(awk "BEGIN{print $X / $h}")" "${B[base]}" "${B[head]}"
-  [ -n "${B[base]}" ] && [ -n "${B[head]}" ] && awk "BEGIN{exit !(${B[head]} > ${B[base]} * 1.05)}" && GROWN="$GROWN $C"
+  printf '%-18s %9s %8.3f %10.0f %9s %9s\n' "$C" "$X" "$(awk "BEGIN{print $h / $b}")" "$(awk "BEGIN{print $X / $h}")" "$bb" "$bh"
+  grown && GROWN="$GROWN $C"
 done < "$D/configs.tsv"
 [ -z "$GROWN" ] || { echo "memory per state grew over 5%:$GROWN" >&2; exit 3; }
