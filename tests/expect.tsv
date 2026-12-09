@@ -49,7 +49,7 @@ Prisoners	examples/Prisoners/Prisoners	Model checking completed. No error has be
 CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	refused
 MCMajority	examples/Majority/MCMajority	Model checking completed. No error has been found	2733	0	same
 MCMajorityDeadlock	examples/Majority/MCMajority	Error: Deadlock reached	1092	1	same
-MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSubstring	Model checking completed. No error has been found	8554	0	refused
+MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSubstring	Model checking completed. No error has been found	8554	0	same
 MCChangRoberts	examples/chang_roberts/MCChangRoberts	Model checking completed. No error has been found	137	0	same
 CigaretteSmokers	examples/CigaretteSmokers/CigaretteSmokers	Model checking completed. No error has been found	6	0	same
 MCWriteThroughCache	examples/SpecifyingSystems/CachingMemory/MCWriteThroughCache	Model checking completed. No error has been found	5196	0	refused
@@ -91,3 +91,5 @@ s_recfn	s_recfn	Model checking completed. No error has been found.	4	0	same
 s_recfn2	s_recfn	Error: Evaluating invariant Bad failed	3	3	same
 s_inst1	s_inst	Model checking completed. No error has been found.	15	0	same
 s_inst2	s_inst	Error: Invariant Inv is violated	10	4	same
+s_mod1	s_mod	Model checking completed. No error has been found.	5	0	same
+s_mod2	s_mod	Error: Invariant Inv is violated	6	6	same

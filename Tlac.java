@@ -4895,7 +4895,6 @@ public class Tlac implements ToolGlobals, ASTConstants {
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
     if (mc.getConstraints().size() > 0 || mc.getActionConstraints().size() > 0) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT in the config");
     if (mc.getView() != null && !mc.getView().isEmpty()) throw new Refuse("VIEW in the config");
-    if (!mc.getModOverrides().isEmpty() || !mc.getModConstants().isEmpty()) throw new Refuse("module-scoped [M] substitution in the config");
     deriveTypes();
     String sym = mc.getSymmetry();
     String symInit = "";
