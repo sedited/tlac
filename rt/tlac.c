@@ -841,10 +841,44 @@ static int fcn_find(V f, V x, uint32_t *pos) {
   return 0;
 }
 
+#define MCAP 4096u
+#define MWIN 16384u
+
+V *tl_memo_slot(tl_mc *c, int n, const V *k) {
+  if (c->off) return NULL;
+  uint64_t h = 0x51ed27ull;
+  for (int i = 0; i < n; i++) {
+    if ((k[i] & VT) || k[i] == VNONE) return NULL;
+    h = mix(h, k[i]);
+  }
+  if (!c->t && !(c->t = calloc((size_t)MCAP * (n + 1), sizeof(V)))) { perror("calloc"); exit(75); }
+  if (++c->look == MWIN) {
+    if (c->hit * 8 < MWIN) { c->off = 1; return NULL; }
+    c->look = c->hit = 0;
+  }
+  return c->t + (size_t)(h & (MCAP - 1)) * (n + 1);
+}
+
+static int set_mem_e(V s, V x);
+static __thread tl_mc sm_mc;
+
 int set_mem(V s, V x) {
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  uint32_t k = VK(s), kx = VK(x);
+  if ((k == K_LAZY && (VSUB(s) <= L_SUBSET || VSUB(s) == L_PROD || VSUB(s) == L_CUP)) || (k == K_SET && (kx == K_FCN || kx == K_SET))) {
+    V key[2] = {s, x}, *e;
+    V r = tl_memo_get(&sm_mc, 2, key, &e);
+    if (r != VNONE) return (int)r;
+    int b = set_mem_e(s, x);
+    if (e) { TLC(TLC_MMISS); e[0] = s; e[1] = x; e[2] = (V)b + 1; }
+    return b;
+  }
+  return set_mem_e(s, x);
+}
+
+static int set_mem_e(V s, V x) {
   TLC(TLC_SETMEM);
   need_set(s);
-  if (VK(x) == K_LAZY) x = v_norm(x);
   if (VK(s) == K_SET) {
     uint32_t lo = 0, hi = VN(s);
     uint32_t *d = VD(s);
@@ -1396,7 +1430,7 @@ int tl_lpos(V k, const V *u, uint32_t n) {
 }
 
 #ifdef TLAC_COUNT
-static const char *const cnt_kind[TLC_NK] = {"box", "unbox", "intern hit", "intern new", "transient", "fcn_apply", "rec_get", "set build", "set_mem", "seq op", "EXCEPT copy", "fcn build"};
+static const char *const cnt_kind[TLC_NK] = {"box", "unbox", "intern hit", "intern new", "transient", "fcn_apply", "rec_get", "set build", "set_mem", "seq op", "EXCEPT copy", "fcn build", "memo hit", "memo miss"};
 typedef struct { const char *pre, *name; int kind; uint64_t n; } cnt_row;
 static int cnt_cmp(const void *x, const void *y) {
   const cnt_row *a = x, *b = y;

@@ -30,7 +30,7 @@ V tl_keep_slow(uint64_t m, V r);
 #define TL_KEEP(m, r) ({ V _kr = (r); if (tl_ta_top != (m)) _kr = tl_keep_slow((m), _kr); _kr; })
 #define TL_REL(m, n, ...) do { if (tl_ta_top != (m)) tl_release_slow((m), (V *[]){__VA_ARGS__}, (n)); } while (0)
 #define TL_REL0(m) do { if (tl_ta_top != (m)) tl_release_slow((m), NULL, 0); } while (0)
-enum { TLC_BOX, TLC_UNBOX, TLC_IHIT, TLC_INEW, TLC_TRANS, TLC_APPLY, TLC_RECGET, TLC_SETMK, TLC_SETMEM, TLC_SEQ, TLC_EXCEPT, TLC_FCNMK, TLC_NK };
+enum { TLC_BOX, TLC_UNBOX, TLC_IHIT, TLC_INEW, TLC_TRANS, TLC_APPLY, TLC_RECGET, TLC_SETMK, TLC_SETMEM, TLC_SEQ, TLC_EXCEPT, TLC_FCNMK, TLC_MHIT, TLC_MMISS, TLC_NK };
 #ifdef TLAC_COUNT
 extern __thread uint64_t *tl_cnt;
 extern __thread int tl_site;
@@ -133,6 +133,25 @@ static inline V rec_get_c(V r, V field, uint64_t *ic) {
     if ((e[0] & F_REC) && e[4] == (uint32_t)(c >> 32)) return e[5 + (uint32_t)c];
   }
   return rec_get_slow(r, field, ic);
+}
+
+typedef struct { V *t; uint32_t look, hit; int off; } tl_mc;
+V *tl_memo_slot(tl_mc *c, int n, const V *k);
+static inline V tl_memo_get(tl_mc *c, int n, const V *k, V **slot) {
+  V *e = *slot = tl_memo_slot(c, n, k);
+  if (!e || !e[n]) return VNONE;
+  for (int i = 0; i < n; i++) if (e[i] != k[i]) return VNONE;
+  c->hit++;
+  TLC(TLC_MHIT);
+  return e[n] - 1;
+}
+static inline V tl_memo_put(V *e, int n, const V *k, V r) {
+  if (!e) return r;
+  TLC(TLC_MMISS);
+  r = tl_persist(r);
+  for (int i = 0; i < n; i++) e[i] = k[i];
+  e[n] = r + 1;
+  return r;
 }
 
 int64_t seq_len(V s);

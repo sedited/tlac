@@ -916,8 +916,91 @@ public class Tlac implements ToolGlobals, ASTConstants {
     protos.append(sig).append(";\n");
     Ctx x = new Ctx(e, false, false, null, lv);
     String body = ev(d.getBody(), x);
-    bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  TL_ENTER(").append(site("operator " + d.getName())).append(");\n  return TL_RET(").append(body).append(");\n}\n");
+    bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  TL_ENTER(").append(site("operator " + d.getName())).append(");\n");
+    List<String> mk = memoKey(d, lz);
+    if (mk != null) {
+      String mc = "mc" + f;
+      protos.append("static __thread tl_mc ").append(mc).append(";\n");
+      bodies.append("  V _mk[] = {").append(String.join(", ", mk)).append("}, *_me, _mr = tl_memo_get(&").append(mc).append(", ").append(mk.size()).append(", _mk, &_me);\n  if (_mr != VNONE) return TL_RET(_mr);\n");
+      bodies.append("  return TL_RET(tl_memo_put(_me, ").append(mk.size()).append(", _mk, ").append(body).append("));\n}\n");
+    } else bodies.append("  return TL_RET(").append(body).append(");\n}\n");
     return f;
+  }
+
+  List<String> memoKey(OpDefNode d, boolean[] lz) {
+    if (d.getArity() == 0 || d.getBody() == null || !pure(d.getBody(), new HashSet<>())) return null;
+    Set<Integer> rv = new TreeSet<>();
+    if (!readVars(d.getBody(), new HashSet<>(), rv) || work(d.getBody(), new HashSet<>(), 0) < 4) return null;
+    List<String> k = new ArrayList<>();
+    for (int i = 0; i < lz.length; i++) k.add(lz[i] ? "_Ap" + i + "->memo" : "p" + i);
+    for (int v : rv) {
+      if (boxedMode) { k.add("s0[" + v + "]"); continue; }
+      int n = agg(v) ? vlay[v].n : 1;
+      for (int j = 0; j < n; j++) k.add("s0[" + (vbase[v] + j) + "]");
+    }
+    return k.size() <= 8 ? k : null;
+  }
+
+  boolean readVars(SemanticNode n, Set<OpDefNode> seen, Set<Integer> out) {
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (d.getBody() != null && !readVars(d.getBody(), seen, out)) return false;
+      return readVars(l.getBody(), seen, out);
+    }
+    if (!(n instanceof OpApplNode a)) return true;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDeclNode d && d.getKind() == VariableDeclKind) { Integer i = varIndex.get(d); if (i == null) return false; out.add(i); }
+    else if (op instanceof OpDeclNode d && d.getKind() != ConstantDeclKind) return false;
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_prime || oc == OPCODE_enabled || oc == OPCODE_unchanged || oc == OPCODE_sa || oc == OPCODE_aa) return false;
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (dd.getBody() != null && seen.add(dd) && !readVars(dd.getBody(), seen, out)) return false;
+      }
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && !(g instanceof OpArgNode) && !readVars(g, seen, out)) return false;
+    for (ExprOrOpArgNode g : a.getArgs()) if (g instanceof OpArgNode oa && oa.getOp() instanceof OpDefNode od && od.getBody() != null && seen.add(od) && !readVars(od.getBody(), seen, out)) return false;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (!readVars(b, seen, out)) return false;
+    return true;
+  }
+
+  int work(SemanticNode n, Set<OpDefNode> seen, int depth) {
+    if (depth > 40) return 100;
+    if (n instanceof LetInNode l) {
+      int w = work(l.getBody(), seen, depth + 1);
+      for (OpDefNode d : l.getLets()) if (d.getBody() != null) w += work(d.getBody(), seen, depth + 1);
+      return w;
+    }
+    if (!(n instanceof OpApplNode a)) return 0;
+    int w = 0;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      switch (oc) {
+      case OPCODE_fa: case OPCODE_rs: case OPCODE_domain: w += 1; break;
+      case OPCODE_se: case OPCODE_tup: case OPCODE_rc: w += a.getArgs().length > 0 ? 1 : 0; break;
+      case 0:
+        if (d.getKind() == UserDefinedOpKind && !isStd(d)) {
+          Object o = tool.lookup(d, Context.Empty, false);
+          OpDefNode dd = o instanceof OpDefNode od ? od : d;
+          if (dd.getBody() != null && (dd.getInRecursive() || !seen.add(dd))) w += 4;
+          else if (dd.getBody() != null) w += 1 + work(dd.getBody(), seen, depth + 1);
+        } else if (isStd(d)) {
+          String sn = d.getName().toString();
+          w += sn.equals("Len") || sn.equals("Head") ? 1 : IARITH.contains(sn) || sn.equals("<") || sn.equals(">") || sn.equals("\\leq") || sn.equals("\\geq") || sn.equals("..") ? 0 : 3;
+        }
+        break;
+      case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor: case OPCODE_lnot: case OPCODE_implies: case OPCODE_equiv:
+      case OPCODE_eq: case OPCODE_noteq: case OPCODE_ite: case OPCODE_case: case OPCODE_nop: case OPCODE_in: case OPCODE_notin: break;
+      default: w += 4;
+      }
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null) w += work(g, seen, depth + 1);
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) w += work(b, seen, depth + 1);
+    return w;
   }
 
   String list(ExprOrOpArgNode[] g, Ctx x, String arr) {
