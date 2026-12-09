@@ -261,12 +261,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       case OPCODE_eq: {
         String t = tvEq(g[0], g[1], x);
         if (t != null) return t;
+        String ag = aggEq(g[0], g[1], x);
+        if (ag != null) return ag;
         if (isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " == " + iv(g[1], x) + ")";
         return "veq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
       }
       case OPCODE_noteq: {
         String t = tvEq(g[0], g[1], x);
         if (t != null) return "(!" + t + ")";
+        String ag = aggEq(g[0], g[1], x);
+        if (ag != null) return "(!" + ag + ")";
         if (isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " != " + iv(g[1], x) + ")";
         return "(!veq(" + ev(g[0], x) + ", " + ev(g[1], x) + "))";
       }
@@ -1629,6 +1633,31 @@ public class Tlac implements ToolGlobals, ASTConstants {
     o.append("}\n");
   }
 
+  String aggEq1(ExprOrOpArgNode a, ExprOrOpArgNode b, Ctx x) {
+    if (boxedMode) return null;
+    Loc la = loc(a, x);
+    if (la == null || la.lay.kind == LLEAF || la.var < 0) return null;
+    Lay sb = shapeOf(b, x, 0);
+    if (sb == null || !sb.shapeKey().equals(la.lay.shapeKey())) return null;
+    int vi = la.var, n = la.lay.n;
+    String g = nm("_g"), f = g + "f", gs = g + "s";
+    StringBuilder o = new StringBuilder("({ V " + g + "[" + n + "]; int " + f + " = 0; V " + gs + " = VNONE; ");
+    assignInto(la.lay, g, b, x, o, f);
+    failDepth++;
+    try {
+      o.append("if (").append(f).append(") { ").append(gs).append(" = ").append(evNorm(b, x)).append("; for (int _j = 0; _j < ").append(n).append("; _j++) ").append(g).append("[_j] = VOOT; } ");
+    } finally {
+      failDepth--;
+    }
+    o.append("GQ").append(vi).append("(").append(la.arr).append(" + ").append(la.off).append(", ").append(la.arr).append("[NS + ").append(la.off).append("], ").append(g).append(", ").append(gs).append("); })");
+    return o.toString();
+  }
+
+  String aggEq(ExprOrOpArgNode a, ExprOrOpArgNode b, Ctx x) {
+    String r = aggEq1(a, b, x);
+    return r != null ? r : aggEq1(b, a, x);
+  }
+
   String unchangedBo(ExprOrOpArgNode e, Ctx x, int depth) {
     if (x.primed) throw refuse("double prime", e);
     if (x.init) throw refuse("prime in initial predicate", e);
@@ -2696,28 +2725,80 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return false;
   }
 
+  boolean symFilterable(int i) {
+    if (agg(i) || vty[i] == null) return false;
+    Ty t = vty[i];
+    return (t.k == TE && !t.fixed.ints && t.fixed.n <= 64) || (t.k == TS && !t.fixed.ints && t.fixed.n <= 8);
+  }
+
+  int symFiltCard(int i) {
+    Ty t = vty[i];
+    return t.k == TE ? t.fixed.n : (1 << t.fixed.n);
+  }
+
+  boolean symInvVar(int i) {
+    if (agg(i) || vty[i] == null) return false;
+    Ty t = vty[i];
+    return t.k == TB || t.k == TI || (t.k == TS && t.fixed.ints);
+  }
+
   String symCanon(Ty[] st) {
     upUnivs.clear();
     pmUnivs.clear();
     Integer[] ord = new Integer[vars.length];
     for (int i = 0; i < vars.length; i++) ord[i] = i;
     Arrays.sort(ord, (a, b) -> {
-      boolean ba = agg(a) ? layHasBoxed(vlay[a]) : vty[a] == null;
-      boolean bb = agg(b) ? layHasBoxed(vlay[b]) : vty[b] == null;
-      if (ba != bb) return ba ? 1 : -1;
-      int na = agg(a) ? vlay[a].n : 1, nb = agg(b) ? vlay[b].n : 1;
+      int pa = symFilterable(a) ? 0 : (agg(a) ? (layHasBoxed(vlay[a]) ? 2 : 1) : (vty[a] == null ? 3 : symInvVar(a) ? 4 : 1));
+      int pb = symFilterable(b) ? 0 : (agg(b) ? (layHasBoxed(vlay[b]) ? 2 : 1) : (vty[b] == null ? 3 : symInvVar(b) ? 4 : 1));
+      if (pa != pb) return Integer.compare(pa, pb);
+      int na = agg(a) ? vlay[a].n : (symFilterable(a) ? symFiltCard(a) : 1);
+      int nb = agg(b) ? vlay[b].n : (symFilterable(b) ? symFiltCard(b) : 1);
       return na != nb ? Integer.compare(na, nb) : Integer.compare(a, b);
     });
-    StringBuilder f = new StringBuilder();
-    for (int i : ord) {
-      String src = "(s + " + vbase[i] + ")", dst = Integer.toString(vbase[i]);
-      if (agg(i)) permLay(vlay[i], src, dst, f);
-      else permLay(new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true), src, dst, f);
+    int[] filt = new int[2];
+    int nfilt = 0;
+    if (ord.length > 0 && symFilterable(ord[0])) {
+      filt[nfilt++] = ord[0];
+      if (ord.length > 1 && symFilterable(ord[1]) && symFiltCard(ord[0]) * symFiltCard(ord[1]) <= 4096)
+        filt[nfilt++] = ord[1];
     }
+    for (int k = 0; k < nfilt; k++) {
+      Ty t = vty[filt[k]];
+      if (t.k == TS) { upUnivs.add(t.fixed); pmUnivs.add(t.fixed); }
+    }
+    StringBuilder invInit = new StringBuilder();
+    StringBuilder f = new StringBuilder(), fBox = new StringBuilder();
+    boolean hasCheap = false, hasBox = false;
+    for (int k = nfilt; k < ord.length; k++) {
+      int i = ord[k];
+      if (symInvVar(i)) {
+        invInit.append("  best[").append(vbase[i]).append("] = cur[").append(vbase[i]).append("] = s[").append(vbase[i]).append("];\n");
+        continue;
+      }
+      String src = "(s + " + vbase[i] + ")", dst = Integer.toString(vbase[i]);
+      boolean isBareBox = !agg(i) && vty[i] == null;
+      if (isBareBox) {
+        hasBox = true;
+        permLay(new Lay(LLEAF, null, null, null, null, null, 1, null, true), src, dst, fBox);
+      } else {
+        hasCheap = true;
+        if (agg(i)) permLay(vlay[i], src, dst, f);
+        else permLay(new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true), src, dst, f);
+      }
+    }
+    boolean twoPass = hasCheap && hasBox;
+    if (!twoPass) f.append(fBox);
     StringBuilder o = new StringBuilder();
     o.append("static uint32_t *SPA;\n");
     for (Univ u : upUnivs) o.append("static int *UP").append(u.id).append(", *UPI").append(u.id).append(";\n");
     for (Univ u : pmUnivs) o.append("static V *UPM").append(u.id).append(";\n");
+    if (nfilt > 0) {
+      int nc = nfilt == 1 ? symFiltCard(filt[0]) : symFiltCard(filt[0]) * symFiltCard(filt[1]);
+      o.append("static uint32_t SYM_FOFF[").append(nc).append("], SYM_FLEN[").append(nc).append("];\n");
+      o.append("static V SYM_FB0[").append(nc).append("];\n");
+      if (nfilt == 2) o.append("static V SYM_FB1[").append(nc).append("];\n");
+      o.append("static int *SYM_FLIST;\n");
+    }
     o.append("static inline V tl_pmask(const int *up, V m) { V r = 0; while (m) { r |= 1u << up[__builtin_ctz(m)]; m &= m - 1; } return r; }\n");
     o.append("static void tl_sym_tables(void) {\n  int np = tl_sym_nperms();\n");
     o.append("  SPA = malloc((size_t)(np > 0 ? np : 1) * NATOMS * sizeof(uint32_t));\n");
@@ -2733,9 +2814,74 @@ public class Tlac implements ToolGlobals, ASTConstants {
       o.append("  UPM").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(1 << u.n).append("u * sizeof(V));\n");
       o.append("  for (int p = 0; p < np; p++) for (uint32_t m = 0; m < ").append(1 << u.n).append("u; m++) UPM").append(u.id).append("[((size_t)p << ").append(u.n).append(") | m] = tl_pmask(UP").append(u.id).append(" + (size_t)p * ").append(u.n).append(", m);\n");
     }
-    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = tl_sym_nperms();\n  V best[NS], cur[NS];\n");
-    o.append("  memcpy(best, s, sizeof best);\n  for (int p = 0; p < np; p++) {\n    int lt = 0;\n").append(f);
-    o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+    if (nfilt == 1) {
+      Ty t0 = vty[filt[0]];
+      int c0 = symFiltCard(filt[0]);
+      String img0 = t0.k == TE ? "SPA[(size_t)p * NATOMS + U" + t0.fixed.id + "a[x0]]" : "UPM" + t0.fixed.id + "[((size_t)p << " + t0.fixed.n + ") | x0]";
+      o.append("  SYM_FLIST = malloc((size_t)(np > 0 ? np : 1) * ").append(c0).append(" * sizeof(int));\n");
+      o.append("  uint32_t _fw = 0;\n");
+      o.append("  for (uint32_t x0 = 0; x0 < ").append(c0).append("u; x0++) {\n");
+      o.append("    V b0 = 0xFFFFFFFFu; for (int p = 0; p < np; p++) { V v0 = ").append(img0).append("; if (v0 < b0) b0 = v0; }\n");
+      o.append("    SYM_FB0[x0] = b0; SYM_FOFF[x0] = _fw;\n");
+      o.append("    for (int p = 0; p < np; p++) if (").append(img0).append(" == b0) SYM_FLIST[_fw++] = p;\n");
+      o.append("    SYM_FLEN[x0] = _fw - SYM_FOFF[x0];\n  }\n");
+    } else if (nfilt == 2) {
+      Ty t0 = vty[filt[0]], t1 = vty[filt[1]];
+      int c0 = symFiltCard(filt[0]), c1 = symFiltCard(filt[1]);
+      String img0 = t0.k == TE ? "SPA[(size_t)p * NATOMS + U" + t0.fixed.id + "a[x0]]" : "UPM" + t0.fixed.id + "[((size_t)p << " + t0.fixed.n + ") | x0]";
+      String img1 = t1.k == TE ? "SPA[(size_t)p * NATOMS + U" + t1.fixed.id + "a[x1]]" : "UPM" + t1.fixed.id + "[((size_t)p << " + t1.fixed.n + ") | x1]";
+      o.append("  SYM_FLIST = malloc((size_t)(np > 0 ? np : 1) * ").append(c0 * c1).append(" * sizeof(int));\n");
+      o.append("  uint32_t _fw = 0;\n");
+      o.append("  for (uint32_t x0 = 0; x0 < ").append(c0).append("u; x0++) for (uint32_t x1 = 0; x1 < ").append(c1).append("u; x1++) {\n");
+      o.append("    uint32_t _fk = x0 * ").append(c1).append("u + x1;\n");
+      o.append("    V b0 = 0xFFFFFFFFu, b1 = 0xFFFFFFFFu;\n");
+      o.append("    for (int p = 0; p < np; p++) { V v0 = ").append(img0).append(", v1 = ").append(img1).append("; if (v0 < b0 || (v0 == b0 && v1 < b1)) { b0 = v0; b1 = v1; } }\n");
+      o.append("    SYM_FB0[_fk] = b0; SYM_FB1[_fk] = b1; SYM_FOFF[_fk] = _fw;\n");
+      o.append("    for (int p = 0; p < np; p++) if (").append(img0).append(" == b0 && ").append(img1).append(" == b1) SYM_FLIST[_fw++] = p;\n");
+      o.append("    SYM_FLEN[_fk] = _fw - SYM_FOFF[_fk];\n  }\n");
+    }
+    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = tl_sym_nperms();\n  if (np <= 0) return;\n  V best[NS], cur[NS];\n");
+    if (nfilt > 0) {
+      Ty t0 = vty[filt[0]];
+      String k0 = t0.k == TE ? "(uint32_t)U" + t0.fixed.id + "p[s[" + vbase[filt[0]] + "]]" : "s[" + vbase[filt[0]] + "]";
+      if (nfilt == 1) {
+        o.append("  uint32_t _fk = ").append(k0).append(";\n");
+        o.append("  best[").append(vbase[filt[0]]).append("] = cur[").append(vbase[filt[0]]).append("] = SYM_FB0[_fk];\n");
+      } else {
+        Ty t1 = vty[filt[1]];
+        String k1 = t1.k == TE ? "(uint32_t)U" + t1.fixed.id + "p[s[" + vbase[filt[1]] + "]]" : "s[" + vbase[filt[1]] + "]";
+        o.append("  uint32_t _fk = ").append(k0).append(" * ").append(symFiltCard(filt[1])).append("u + ").append(k1).append(";\n");
+        o.append("  best[").append(vbase[filt[0]]).append("] = cur[").append(vbase[filt[0]]).append("] = SYM_FB0[_fk];\n");
+        o.append("  best[").append(vbase[filt[1]]).append("] = cur[").append(vbase[filt[1]]).append("] = SYM_FB1[_fk];\n");
+      }
+      o.append(invInit);
+      if (f.length() == 0 && !twoPass) {
+        o.append("  memcpy(s, best, sizeof best);\n}\n");
+      } else if (twoPass) {
+        o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
+        o.append("  int _cands[np]; uint32_t _nc = 0;\n");
+        o.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = (_fi == 0);\n").append(f);
+        o.append("    if (lt) { memcpy(best, cur, sizeof best); _nc = 0; }\n    _cands[_nc++] = p;\n  next_p: ;\n  }\n");
+        o.append("  memcpy(cur, best, sizeof cur);\n");
+        o.append("  for (uint32_t _ci = 0; _ci < _nc; _ci++) {\n    int p = _cands[_ci];\n    int lt = (_ci == 0);\n").append(fBox.toString().replace("next_p", "next_b"));
+        o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_b: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+      } else {
+        o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
+        o.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = (_fi == 0);\n").append(f);
+        o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+      }
+    } else if (twoPass) {
+      o.append("  int _cands[np]; uint32_t _nc = 0;\n").append(invInit);
+      o.append("  for (int p = 0; p < np; p++) {\n    int lt = (p == 0);\n").append(f);
+      o.append("    if (lt) { memcpy(best, cur, sizeof best); _nc = 0; }\n    _cands[_nc++] = p;\n  next_p: ;\n  }\n");
+      o.append("  memcpy(cur, best, sizeof cur);\n");
+      o.append("  for (uint32_t _ci = 0; _ci < _nc; _ci++) {\n    int p = _cands[_ci];\n    int lt = (_ci == 0);\n").append(fBox.toString().replace("next_p", "next_b"));
+      o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_b: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+    } else {
+      o.append("  memcpy(best, s, sizeof best);\n").append(invInit);
+      o.append("  for (int p = 0; p < np; p++) {\n    int lt = 0;\n").append(f);
+      o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+    }
     return o.toString();
   }
 
@@ -3179,6 +3325,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (!(op instanceof OpDefNode d)) return null;
     if (g.length == 0 && x.env.get(d) instanceof BLoc bl) return bl.l();
     int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_prime) return !x.primed && !x.init ? loc(g[0], x.prime()) : null;
     if (oc == OPCODE_fa) {
       Loc b = loc(g[0], x);
       if (b == null || b.lay.kind != LFCN) return null;

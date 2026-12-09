@@ -109,8 +109,12 @@ V tl_permutations(V s);
 void tl_sym_init(V perms);
 void tl_sym_canon(V *s);
 int tl_sym_nperms(void);
-V tl_sym_perm(int p, V v);
-void tl_sym_row(V v, V *out);
+V tl_sym_perm_slow(int p, V v);
+static inline V tl_sym_perm(int p, V v) {
+  uint32_t kd = VK(v);
+  if (kd == K_BOOL || kd == K_INT || kd == K_STR) return v;
+  return tl_sym_perm_slow(p, v);
+}
 
 int vcmp(V a, V b);
 V set_force_slow(V s);
