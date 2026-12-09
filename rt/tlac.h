@@ -148,6 +148,12 @@ static inline int64_t i_pow(int64_t x, int64_t y) {
   return r;
 }
 
+typedef struct tl_th { V (*f)(struct tl_th *); V *s0, *s1; V memo; V *c; void **p; } tl_th;
+#define tl_val(v) (&(tl_th){NULL, NULL, NULL, (v), NULL, NULL})
+#define TL_TH(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, NULL}; tl_th *n = &n##s;
+#define TL_THP(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, n##p}; tl_th *n = &n##s;
+static inline V tl_force(tl_th *t) { if (t->memo == VNONE) t->memo = t->f(t); return t->memo; }
+
 void tl_assert(V cond, V msg);
 V tl_merge(V f, V g);
 
