@@ -26,8 +26,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   interface Bind {}
-  record BVal(String c, Ty t, ExprOrOpArgNode domFn, Env domEnv, boolean domPrimed, String domV) implements Bind {
-    BVal(String c, Ty t) { this(c, t, null, null, false, null); }
+  record BVal(String c, Ty t, ExprOrOpArgNode domFn, Env domEnv, boolean domPrimed, String domV,
+      ExprOrOpArgNode setExpr, Env setEnv, boolean setPrimed, String setV, String setIdx, int setScope) implements Bind {
+    BVal(String c, Ty t) { this(c, t, null, null, false, null, null, null, false, null, null, -1); }
+    BVal(String c, Ty t, ExprOrOpArgNode domFn, Env domEnv, boolean domPrimed, String domV) {
+      this(c, t, domFn, domEnv, domPrimed, domV, null, null, false, null, null, -1);
+    }
   }
   static BVal bv(String c) { return new BVal(c, null); }
   record BLet(OpDefNode def, Env env, String memo) implements Bind {}
@@ -59,29 +63,35 @@ public class Tlac implements ToolGlobals, ASTConstants {
     final List<String> live;
     final long mayAssign;
     final long mustAssign;
+    final int scope;
     Ctx(Env env, boolean primed, boolean init, String at, List<String> live) {
-      this(env, primed, init, at, live, -1L, 0L);
+      this(env, primed, init, at, live, -1L, 0L, 0);
     }
     Ctx(Env env, boolean primed, boolean init, String at, List<String> live, long mayAssign, long mustAssign) {
-      this.env = env; this.primed = primed; this.init = init; this.at = at; this.live = live;
-      this.mayAssign = mayAssign; this.mustAssign = mustAssign;
+      this(env, primed, init, at, live, mayAssign, mustAssign, 0);
     }
-    Ctx env(Env e) { return new Ctx(e, primed, init, at, live, mayAssign, mustAssign); }
-    Ctx prime() { return new Ctx(env, true, init, at, live, mayAssign, mustAssign); }
-    Ctx at(String a) { return new Ctx(env, primed, init, a, live, mayAssign, mustAssign); }
+    Ctx(Env env, boolean primed, boolean init, String at, List<String> live, long mayAssign, long mustAssign, int scope) {
+      this.env = env; this.primed = primed; this.init = init; this.at = at; this.live = live;
+      this.mayAssign = mayAssign; this.mustAssign = mustAssign; this.scope = scope;
+    }
+    Ctx env(Env e) { return new Ctx(e, primed, init, at, live, mayAssign, mustAssign, scope); }
+    Ctx prime() { return new Ctx(env, true, init, at, live, mayAssign, mustAssign, scope); }
+    Ctx at(String a) { return new Ctx(env, primed, init, a, live, mayAssign, mustAssign, scope); }
     Ctx live(String... vs) {
       List<String> l = new ArrayList<>(live);
       l.addAll(Arrays.asList(vs));
-      return new Ctx(env, primed, init, at, l, mayAssign, mustAssign);
+      return new Ctx(env, primed, init, at, l, mayAssign, mustAssign, scope);
     }
     Ctx bindVal(SymbolNode s, String c) { return bindValT(s, c, null); }
-    Ctx bindValT(SymbolNode s, String c, Ty t) { return new Ctx(env.with(s, new BVal(c, t)), primed, init, at, live, mayAssign, mustAssign).live(c); }
+    Ctx bindValT(SymbolNode s, String c, Ty t) { return new Ctx(env.with(s, new BVal(c, t)), primed, init, at, live, mayAssign, mustAssign, scope).live(c); }
     Ctx assign(int vi) {
       if (vi < 0 || vi >= 63) return this;
       long b = 1L << vi;
-      return new Ctx(env, primed, init, at, live, mayAssign | b, mustAssign | b);
+      return new Ctx(env, primed, init, at, live, mayAssign | b, mustAssign | b, scope);
     }
-    Ctx unknownAssign() { return new Ctx(env, primed, init, at, live, -1L, mustAssign); }
+    Ctx withScope(int sc) { return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, sc); }
+    Ctx unknownAssign(int sc) { return new Ctx(env, primed, init, at, live, -1L, mustAssign, sc); }
+    Ctx merge(Ctx y) { return new Ctx(env, primed, init, at, y.live, y.mayAssign, y.mustAssign, scope); }
   }
 
   interface K {
@@ -500,7 +510,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
       cx[0] = c;
     } else if (dv != null) {
-      cx[0] = new Ctx(saved.env.with(ps[gi][pi], new BVal(e, elemTy(bs[gi], saved), da, saved.env, saved.primed, dv)), saved.primed, saved.init, saved.at, saved.live, saved.mayAssign, saved.mustAssign).live(e, dv);
+      cx[0] = saved.env(saved.env.with(ps[gi][pi], new BVal(e, elemTy(bs[gi], saved), da, saved.env, saved.primed, dv))).live(e, dv);
+    } else if (da == null && !saved.init && levelOfNode(bs[gi]) <= 1 && pure(bs[gi], new HashSet<>(), SIDE_EFFECTS)) {
+      cx[0] = saved.env(saved.env.with(ps[gi][pi], new BVal(e, elemTy(bs[gi], saved), null, null, false, null, bs[gi], saved.env, saved.primed, s, i, saved.scope))).live(e);
     } else {
       cx[0] = cx[0].bindValT(ps[gi][pi], e, elemTy(bs[gi], saved));
     }
@@ -1179,8 +1191,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
           return "({ V " + sv + " = " + ev(se.getArgs()[0], x) + "; set_add(" + ev(g[1], x) + ", " + sv + "); })";
         }
       }
-      if (oc == OPCODE_setdiff && g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1)
+      if (oc == OPCODE_setdiff && g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
+        BVal sbv = resolveBVal(se.getArgs()[0], x.env, 0);
+        if (sbv != null && sbv.setIdx() != null && sbv.setScope() == x.scope && sbv.setPrimed() == x.primed
+            && sameExpr(g[0], sbv.setExpr(), x.env, sbv.setEnv()))
+          return "set_del_at(" + sbv.setV() + ", " + sbv.setIdx() + ")";
         return "set_del(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
+      }
       return (oc == OPCODE_cup ? "set_union(" : oc == OPCODE_cap ? "set_inter(" : "set_diff(") + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     }
     case OPCODE_subset: return "set_subset(" + ev(g[0], x) + ")";
@@ -1365,12 +1382,19 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (int i = 1; i < g.length; i++) {
         ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
         ExprOrOpArgNode[] path = ((OpApplNode) pa[0]).getArgs();
-        String p = nm("_p"), at = nm("_at");
-        o.append("{ V ").append(p).append("[").append(path.length).append("]; ").append(list(path, x, p));
-        o.append("V ").append(at).append(" = fcn_select(").append(r).append(", ").append(p).append(", ").append(path.length).append("); ");
+        String at = nm("_at");
         Ctx ax = x.at(at).live(at, r);
-        o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : r + " != " + r + "_0").append(" ? fcn_update_own : fcn_update)(").append(r).append(", ").append(p).append(", ")
-         .append(path.length).append(", ").append(ev(pa[1], ax)).append("); } ");
+        if (path.length == 1) {
+          String pos = nm("_pos");
+          o.append("{ uint32_t ").append(pos).append("; V ").append(at).append(" = fcn_select1_pos(").append(r).append(", ").append(ev(path[0], x)).append(", &").append(pos).append("); ");
+          o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : r + " != " + r + "_0").append(" ? fcn_update1_own_pos : fcn_update1_pos)(").append(r).append(", ").append(pos).append(", ").append(ev(pa[1], ax)).append("); } ");
+        } else {
+          String p = nm("_p");
+          o.append("{ V ").append(p).append("[").append(path.length).append("]; ").append(list(path, x, p));
+          o.append("V ").append(at).append(" = fcn_select(").append(r).append(", ").append(p).append(", ").append(path.length).append("); ");
+          o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : r + " != " + r + "_0").append(" ? fcn_update_own : fcn_update)(").append(r).append(", ").append(p).append(", ")
+           .append(path.length).append(", ").append(ev(pa[1], ax)).append("); } ");
+        }
       }
       return o.append(r).append("; })").toString();
     }
@@ -1389,7 +1413,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       sig.append(")");
       protos.append(sig).append(";\n");
       StringBuilder b = new StringBuilder();
-      act(g[0], new Ctx(x.env, false, false, null, lv, 0L, 0L), simpleK((o, y) -> o.append("tl_en_flag = 1;\n")), b);
+      act(g[0], new Ctx(x.env, false, false, null, lv, 0L, 0L, ++fnScope), simpleK((o, y) -> o.append("tl_en_flag = 1;\n")), b);
       bodies.append(sig).append(" {\n  V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
       StringBuilder c = new StringBuilder("v_bool(" + f + "(s0");
       for (String v : lv) c.append(", ").append(v);
@@ -1433,7 +1457,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
       cx[0] = c;
     } else if (dv != null) {
-      cx[0] = new Ctx(saved.env.with(ps[0][0], new BVal(e, elemTy(bs[0], saved), da, saved.env, saved.primed, dv)), saved.primed, saved.init, saved.at, saved.live, saved.mayAssign, saved.mustAssign).live(e, dv);
+      cx[0] = saved.env(saved.env.with(ps[0][0], new BVal(e, elemTy(bs[0], saved), da, saved.env, saved.primed, dv))).live(e, dv);
+    } else if (da == null && !saved.init && levelOfNode(bs[0]) <= 1 && pure(bs[0], new HashSet<>(), SIDE_EFFECTS)) {
+      cx[0] = saved.env(saved.env.with(ps[0][0], new BVal(e, elemTy(bs[0], saved), null, null, false, null, bs[0], saved.env, saved.primed, s, i, saved.scope))).live(e);
     } else {
       cx[0] = cx[0].bindValT(ps[0][0], e, elemTy(bs[0], saved));
     }
@@ -1449,6 +1475,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   int nk = 0;
   int nen = 0;
+  int fnScope = 0;
+
+  BVal resolveBVal(ExprOrOpArgNode e, Env env, int depth) {
+    if (depth > 8 || !(e instanceof OpApplNode a) || a.getArgs().length != 0) return null;
+    if (!(a.getOperator() instanceof FormalParamNode fp)) return null;
+    Bind b = env.get(fp);
+    if (b instanceof BVal bv) return bv;
+    if (b instanceof BExpr be) return resolveBVal(be.e(), be.env(), depth + 1);
+    return null;
+  }
 
   K lift(K k, Ctx x) {
     if (k.isSimple()) return k;
@@ -1458,7 +1494,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     sig.append(")");
     protos.append(sig).append(";\n");
     StringBuilder b = new StringBuilder();
-    k.emit(b, x.unknownAssign());
+    k.emit(b, x.unknownAssign(++fnScope));
     bodies.append(sig).append(" {\n").append(b).append("}\n");
     final List<String> captured = new ArrayList<>(x.live);
     return simpleK((o, y) -> {
@@ -1495,7 +1531,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
           o.append("V ").append(m).append(" = VNONE;\n");
           Env e = c.env.with(d, null);
           e.m.put(d, new BLet(d, e, m));
-          c = new Ctx(e, c.primed, c.init, c.at, c.live, c.mayAssign, c.mustAssign).live(m);
+          c = c.env(e).live(m);
         } else {
           Env e = c.env.with(d, null);
           e.m.put(d, new BLetFn(d, e));
@@ -1697,7 +1733,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   void conj(ExprOrOpArgNode[] g, int i, Ctx x, K k, StringBuilder o) {
     if (i == g.length) { k.emit(o, x); return; }
-    act(g[i], x, (oo, y) -> conj(g, i + 1, new Ctx(x.env, x.primed, x.init, x.at, y.live, y.mayAssign, y.mustAssign), k, oo), o);
+    act(g[i], x, (oo, y) -> conj(g, i + 1, x.merge(y), k, oo), o);
   }
 
   void inlineAct(OpDefNode d, Env base, ExprOrOpArgNode[] g, Ctx x, K k0, StringBuilder o, SemanticNode n) {
@@ -1845,7 +1881,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   void unchangedList(ExprOrOpArgNode[] g, int i, Ctx x, K k, StringBuilder o) {
     if (i == g.length) { k.emit(o, x); return; }
-    unchanged(g[i], x, (oo, y) -> unchangedList(g, i + 1, new Ctx(x.env, x.primed, x.init, x.at, y.live, y.mayAssign, y.mustAssign), k, oo), o);
+    unchanged(g[i], x, (oo, y) -> unchangedList(g, i + 1, x.merge(y), k, oo), o);
   }
 
   void guard(SemanticNode n, Ctx x, K k, StringBuilder o) {
@@ -3665,7 +3701,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     if (L.t != null) return;
     int k = path.length - pi;
-    String pv = nm("_pv"), at = nm("_at");
+    String at = nm("_at");
+    if (k == 1) {
+      String pos = nm("_pos");
+      o.append("{ uint32_t ").append(pos).append("; V ").append(at).append(" = fcn_select1_pos(").append(p).append("[0], ").append(ev(path[pi], x)).append(", &").append(pos).append(");\n");
+      o.append("if (").append(at).append(" != VNONE) ").append(p).append("[0] = fcn_update1_pos(").append(p).append("[0], ").append(pos).append(", ").append(ev(val, x.at(at).live(at))).append("); }\n");
+      return;
+    }
+    String pv = nm("_pv");
     o.append("{ V ").append(pv).append("[").append(k).append("]; ");
     for (int i = pi; i < path.length; i++) o.append(pv).append("[").append(i - pi).append("] = ").append(ev(path[i], x)).append("; ");
     o.append("V ").append(at).append(" = fcn_select(").append(p).append("[0], ").append(pv).append(", ").append(k).append(");\n");
