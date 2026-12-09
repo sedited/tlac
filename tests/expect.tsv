@@ -36,3 +36,14 @@ i_rec	i_rec	Model checking completed. No error has been found.	1	0	same
 i_rec2	i_rec	Error: Invariant Inv2 is violated by the initial state:	0	0	same
 j_live	j_live	Error: Temporal properties were violated	1	2	same
 j_live2	j_live	Model checking completed. No error has been found.	3	0	same
+DieHard	examples/DieHard/DieHard	Error: Invariant NotSolved is violated	14	7	same
+MissionariesAndCannibals	examples/MissionariesAndCannibals/MissionariesAndCannibals	Error: Invariant Solution is violated	61	12	same
+DiningPhilosophers	examples/DiningPhilosophers/DiningPhilosophers	Model checking completed. No error has been found.	58	0	same
+SpanTree	examples/SpanningTree/SpanTree	Model checking completed. No error has been found.	1236	0	same
+TwoPhase	examples/transaction_commit/TwoPhase	Model checking completed. No error has been found.	288	0	same
+TCommit	examples/transaction_commit/TCommit	Model checking completed. No error has been found.	34	0	same
+2PCwithBTM	examples/transaction_commit/2PCwithBTM	Model checking completed. No error has been found.	1245	0	same
+MC	examples/N-Queens/MC	Error: Invariant NoSolutions is violated	40	5	same
+Chameneos	examples/Chameneos/Chameneos	Model checking completed. No error has been found.	34534	0	refused
+Prisoners	examples/Prisoners/Prisoners	Model checking completed. No error has been found.	214	0	refused
+CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	refused

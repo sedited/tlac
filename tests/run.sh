@@ -16,10 +16,12 @@ class() {
     *) echo "other: $1" ;;
   esac
 }
-tail -n +2 "$E" | awk -F'\t' '$6 != "refused" {print $2, $1}' | xargs -P "$J" -n 2 env TLAC_BUILD_ONLY=1 "$T" "$D/specs" > /dev/null
+sp() { case "$1" in */*) echo "$D/specs/${1%/*} ${1##*/}" ;; *) echo "$D/specs $1" ;; esac; }
+tail -n +2 "$E" | awk -F'\t' '$6 != "refused" {print $2, $1}' | while read -r M C; do echo $(sp "$M") "$C"; done | xargs -P "$J" -n 3 env TLAC_BUILD_ONLY=1 "$T" > /dev/null
 P=0; F=0
 while IFS=$'\t' read -r C M V N R W; do
-  L=$("$T" "$D/specs" "$M" "$C" "$CAP" < /dev/null)
+  read -r SD MM <<< "$(sp "$M")"
+  L=$("$T" "$SD" "$MM" "$C" "$CAP" < /dev/null)
   RC=$?
   IFS='|' read -r _ A GV GS GT _ <<< "$L"
   A=$(echo $A); GV=$(echo $GV)
