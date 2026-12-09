@@ -22,7 +22,7 @@ static struct timespec t0;
 static double last_progress;
 #define NSHARD 2048u
 #define CHUNK 32u
-typedef struct { atomic_int lk; uint32_t *tab; uint64_t cap, cnt; } __attribute__((aligned(64))) shard_t;
+typedef struct { atomic_int lk; uint32_t *tab; uint8_t *fp; uint64_t cap, cnt; } __attribute__((aligned(64))) shard_t;
 static shard_t shards[NSHARD];
 typedef struct { uint64_t gen; } __attribute__((aligned(64))) tstat_t;
 static tstat_t *tstat;
@@ -81,30 +81,37 @@ static uint64_t shash(const V *s) {
 
 static void shard_grow(shard_t *sh) {
   uint64_t ncap = sh->cap ? sh->cap * 2 : 1024;
-  uint32_t *nt = calloc(ncap, sizeof(uint32_t));
+  uint32_t *nt = calloc(ncap, sizeof(uint32_t) + 1);
   if (!nt) { perror("calloc"); exit(75); }
+  uint8_t *nf = (uint8_t *)(nt + ncap);
   for (uint64_t i = 0; i < sh->cap; i++) {
+    if (!sh->fp[i]) continue;
     uint32_t e = sh->tab[i];
-    if (!e) continue;
-    uint64_t j = shash(states + (uint64_t)(e - 1) * NV) & (ncap - 1);
-    while (nt[j]) j = (j + 1) & (ncap - 1);
+    uint64_t h = shash(states + (uint64_t)(e - 1) * NV), j = h & (ncap - 1);
+    while (nf[j]) j = (j + 1) & (ncap - 1);
     nt[j] = e;
+    nf[j] = sh->fp[i];
   }
   free(sh->tab);
   sh->tab = nt;
+  sh->fp = nf;
   sh->cap = ncap;
 }
 
 static int64_t insert(const V *s, uint32_t par, int *isnew) {
   uint64_t h = shash(s);
+  uint8_t f = (uint8_t)(0x80u | (h >> 57));
   shard_t *sh = &shards[(h >> 40) & (NSHARD - 1)];
   lock(&sh->lk);
-  if ((sh->cnt + 1) * 2 > sh->cap) shard_grow(sh);
+  if ((sh->cnt + 1) * 5 > sh->cap * 4) shard_grow(sh);
   uint64_t j = h & (sh->cap - 1);
   for (;;) {
-    uint32_t e = sh->tab[j];
-    if (!e) break;
-    if (memcmp(states + (uint64_t)(e - 1) * NV, s, (size_t)NV * sizeof(V)) == 0) { unlock(&sh->lk); *isnew = 0; return e - 1; }
+    uint8_t x = sh->fp[j];
+    if (!x) break;
+    if (x == f) {
+      uint32_t e = sh->tab[j];
+      if (memcmp(states + (uint64_t)(e - 1) * NV, s, (size_t)NV * sizeof(V)) == 0) { unlock(&sh->lk); *isnew = 0; return e - 1; }
+    }
     j = (j + 1) & (sh->cap - 1);
   }
   uint64_t idx = atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed);
@@ -112,6 +119,7 @@ static int64_t insert(const V *s, uint32_t par, int *isnew) {
   memcpy(states + idx * NV, s, (size_t)NV * sizeof(V));
   parent[idx] = par;
   sh->tab[j] = (uint32_t)(idx + 1);
+  sh->fp[j] = f;
   sh->cnt++;
   unlock(&sh->lk);
   *isnew = 1;
@@ -162,7 +170,7 @@ static void mem_stats(void) {
   tl_mem m;
   tl_mem_stats(&m);
   uint64_t ns = atomic_load(&nstates), vis = sizeof shards;
-  for (uint32_t i = 0; i < NSHARD; i++) vis += shards[i].cap * 4;
+  for (uint32_t i = 0; i < NSHARD; i++) vis += shards[i].cap * 5;
   double d = ns ? (double)ns : 1.0;
   struct { const char *name; uint64_t b; } r[] = {
     {"value payload", m.payload}, {"value headers", m.headers}, {"heap chunk slack", m.heap - m.payload - m.headers},

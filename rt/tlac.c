@@ -15,7 +15,7 @@ static __thread uint64_t h_cur, h_end, id_cur[8], id_end[8];
 #define HCHUNK (1u << 18)
 #define IDCHUNK 4096u
 #define NSTRIPE 4096u
-typedef struct { uint64_t cap; _Atomic uint32_t slot[]; } itab_t;
+typedef struct { uint64_t cap; _Atomic uint8_t *fp; _Atomic uint32_t slot[]; } itab_t;
 typedef struct { atomic_int lk; _Atomic(itab_t *) tab; uint64_t cnt; } __attribute__((aligned(64))) stripe_t;
 static stripe_t stripes[NSTRIPE];
 typedef struct { void *p; uint64_t bytes, tag; } ret_t;
@@ -112,23 +112,29 @@ static void retire(void *p, uint64_t bytes) {
   spin_unlock(&ret_lk);
 }
 
+static inline uint8_t ifp(uint64_t h) { return (uint8_t)(0x80u | (h >> 57)); }
+static inline uint64_t itab_bytes(uint64_t cap) { return sizeof(itab_t) + cap * (sizeof(uint32_t) + 1); }
+
 static void stripe_grow(stripe_t *s) {
   itab_t *o = atomic_load_explicit(&s->tab, memory_order_relaxed);
   uint64_t ocap = o ? o->cap : 0;
   uint64_t ncap = ocap ? ocap * 2 : 256;
-  itab_t *n = calloc(1, sizeof(itab_t) + ncap * sizeof(uint32_t));
+  itab_t *n = calloc(1, itab_bytes(ncap));
   if (!n) { perror("calloc"); exit(75); }
   n->cap = ncap;
+  n->fp = (_Atomic uint8_t *)(n->slot + ncap);
   for (uint64_t i = 0; i < ocap; i++) {
+    uint8_t f = atomic_load_explicit(&o->fp[i], memory_order_relaxed);
+    if (!f) continue;
     uint32_t id = atomic_load_explicit(&o->slot[i], memory_order_relaxed);
-    if (!id) continue;
     uint32_t *h = tl_heap + tl_off[id - 1];
     uint64_t j = h[2] & (ncap - 1);
-    while (atomic_load_explicit(&n->slot[j], memory_order_relaxed)) j = (j + 1) & (ncap - 1);
+    while (atomic_load_explicit(&n->fp[j], memory_order_relaxed)) j = (j + 1) & (ncap - 1);
     atomic_store_explicit(&n->slot[j], id, memory_order_relaxed);
+    atomic_store_explicit(&n->fp[j], f, memory_order_relaxed);
   }
   atomic_store_explicit(&s->tab, n, memory_order_release);
-  if (o) retire(o, sizeof(itab_t) + ocap * sizeof(uint32_t));
+  if (o) retire(o, itab_bytes(ocap));
 }
 
 static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl) {
@@ -138,10 +144,14 @@ static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, cons
 
 static inline int64_t iprobe(itab_t *tb, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl, uint64_t *slot) {
   uint64_t j = (uint32_t)h & (tb->cap - 1);
+  uint8_t f = ifp(h);
   for (;;) {
-    uint32_t id = atomic_load_explicit(&tb->slot[j], memory_order_acquire);
-    if (!id) { *slot = j; return -1; }
-    if (ient_eq(id, w0, n, h, pay, pl)) return (int64_t)id - 1;
+    uint8_t x = atomic_load_explicit(&tb->fp[j], memory_order_acquire);
+    if (!x) { *slot = j; return -1; }
+    if (x == f) {
+      uint32_t id = atomic_load_explicit(&tb->slot[j], memory_order_acquire);
+      if (ient_eq(id, w0, n, h, pay, pl)) return (int64_t)id - 1;
+    }
     j = (j + 1) & (tb->cap - 1);
   }
 }
@@ -180,7 +190,7 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   }
   spin_lock(&s->lk);
   tb = atomic_load_explicit(&s->tab, memory_order_relaxed);
-  if (!tb || (s->cnt + 1) * 2 > tb->cap) { stripe_grow(s); tb = atomic_load_explicit(&s->tab, memory_order_relaxed); }
+  if (!tb || (s->cnt + 1) * 5 > tb->cap * 4) { stripe_grow(s); tb = atomic_load_explicit(&s->tab, memory_order_relaxed); }
   int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
   if (r >= 0) { spin_unlock(&s->lk); return (V)r; }
   V id = idalloc(kind);
@@ -189,7 +199,8 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   e[0] = w0; e[1] = n; e[2] = (uint32_t)h; e[3] = (uint32_t)(h >> 32);
   memcpy(e + 4, pay, (size_t)pl * 4);
   tl_off[id] = off;
-  atomic_store_explicit(&tb->slot[slot], id + 1, memory_order_release);
+  atomic_store_explicit(&tb->slot[slot], id + 1, memory_order_relaxed);
+  atomic_store_explicit(&tb->fp[slot], ifp(h), memory_order_release);
   s->cnt++;
   spin_unlock(&s->lk);
   return id;
@@ -333,7 +344,7 @@ void tl_mem_stats(tl_mem *m) {
   for (uint32_t i = 0; i < NSTRIPE; i++) {
     itab_t *tb = atomic_load(&stripes[i].tab);
     if (!tb) continue;
-    m->index += sizeof(itab_t) + tb->cap * 4;
+    m->index += itab_bytes(tb->cap);
   }
   m->retired = ret_bytes;
   int nt = atomic_load(&nthr);
