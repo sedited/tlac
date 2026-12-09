@@ -53,7 +53,7 @@ MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSub
 MCChangRoberts	examples/chang_roberts/MCChangRoberts	Model checking completed. No error has been found	137	0	same
 CigaretteSmokers	examples/CigaretteSmokers/CigaretteSmokers	Model checking completed. No error has been found	6	0	same
 MCWriteThroughCache	examples/SpecifyingSystems/CachingMemory/MCWriteThroughCache	Model checking completed. No error has been found	5196	0	same
-MCFlashWithMutex	examples/FlashProtocol/MCFlashWithMutex	Model checking completed. No error has been found	2024	0	refused
+MCFlashWithMutex	examples/FlashProtocol/MCFlashWithMutex	Model checking completed. No error has been found	2024	0	same
 CatEvenBoxes	examples/Moving_Cat_Puzzle/Cat	Model checking completed. No error has been found	48	0	same
 ACP_NB_WRONG_TLC	examples/acp/ACP_NB_WRONG_TLC	Error: Invariant AC1 is violated	11852	13	same
 ABCorrectness	examples/SpecifyingSystems/TLC/ABCorrectness	Model checking completed. No error has been found	20	0	same
