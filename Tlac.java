@@ -790,6 +790,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   boolean isStd(OpDefNode d) {
+    Object o = tool.lookup(d, Context.Empty, false);
+    if (o instanceof OpDefNode od && od != d) {
+      ModuleNode om = od.getOriginallyDefinedInModuleNode();
+      if (om == null || !STD.contains(om.getName().toString())) return false;
+    }
     ModuleNode m = d.getOriginallyDefinedInModuleNode();
     return m != null && STD.contains(m.getName().toString());
   }
@@ -1121,8 +1126,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return r;
     }
     if (d.getKind() == UserDefinedOpKind && g.length == 0) r.add(d);
-    if (d.getKind() != UserDefinedOpKind || d.getParams().length != g.length) return r;
-    boolean[] st = strictParams(d);
+    Object lo = tool.lookup(d, Context.Empty, false);
+    OpDefNode dd = lo instanceof OpDefNode od ? od : d;
+    if (dd.getKind() != UserDefinedOpKind || dd.getParams().length != g.length) return r;
+    boolean[] st = strictParams(dd);
     for (int i = 0; i < g.length; i++) if (st[i]) r.addAll(strict(g[i]));
     return r;
   }
