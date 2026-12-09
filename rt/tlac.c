@@ -219,6 +219,53 @@ static __thread rcur_t *rc_tab;
 static __thread uint32_t rc_cap, rc_cnt;
 typedef struct { uint64_t h; V id; uint32_t pad; } rc_ent;
 static __thread rc_ent rcache[256];
+#define UMEMO_N 4096u
+#define UMEMO_M (UMEMO_N - 1u)
+#define PMEMO_N 32u
+#define PMEMO_M (PMEMO_N - 1u)
+enum { UM_DEL = 1, UM_ADD = 2, UM_APP = 3, UM_STA = 4, UM_TAIL = 5, UM_UPD = 6 };
+typedef struct { uint64_t k0; uint32_t meta; V res; } umemo_t;
+typedef struct { uint64_t k0; uint32_t meta, off, gen, pad; } pmemo_t;
+static __thread umemo_t *umemo;
+static __thread pmemo_t pmemo[PMEMO_N];
+static __thread uint32_t pmemo_n, pmemo_gen;
+
+static inline uint32_t umemo_ix(uint64_t k0, uint32_t meta) {
+  uint64_t h = (k0 ^ ((uint64_t)meta * 0x9e3779b97f4a7c15ull)) * 0xbf58476d1ce4e5b9ull;
+  return (uint32_t)(h >> 52) & UMEMO_M;
+}
+
+static inline V umemo_get(uint64_t k0, uint32_t meta) {
+  if (__builtin_expect(!umemo, 0)) return VNONE;
+  umemo_t *e = &umemo[umemo_ix(k0, meta)];
+  if (e->meta == meta && e->k0 == k0) return e->res;
+  return VNONE;
+}
+
+static inline void umemo_put(uint64_t k0, uint32_t meta, V res) {
+  if (__builtin_expect(!umemo, 0)) {
+    umemo = calloc(UMEMO_N, sizeof(umemo_t));
+    if (!umemo) { perror("calloc"); exit(75); }
+  }
+  umemo_t *e = &umemo[umemo_ix(k0, meta)];
+  e->k0 = k0;
+  e->meta = meta;
+  e->res = res;
+}
+
+#define FWD 0xFFFFFFFFu
+#define PERS 0xFFFFFFFEu
+#define PMEMO 0xFFFFFFFDu
+
+static inline void pmemo_tag(uint32_t *e, V id, uint64_t k0, uint32_t meta) {
+  uint32_t pi = pmemo_n++ & PMEMO_M;
+  pmemo[pi].k0 = k0;
+  pmemo[pi].meta = meta;
+  pmemo[pi].off = id & VIDX;
+  pmemo[pi].gen = pmemo_gen;
+  e[2] = pi;
+  e[3] = PMEMO;
+}
 
 static uint64_t halloc(uint64_t words) {
   if (h_cur + words > h_end) {
@@ -370,10 +417,8 @@ void tl_transient_begin(void) {
   tl_ta_top = 0;
   ta_hw = 0;
   tl_transient = 1;
+  pmemo_gen++;
 }
-
-#define FWD 0xFFFFFFFFu
-#define PERS 0xFFFFFFFEu
 
 static V evac(V v, uint64_t m) {
   if (v == VNONE || !(v & VT)) return v;
@@ -400,13 +445,14 @@ void tl_release_slow(uint64_t m, V *const *roots, int n) {
     V v = *roots[i];
     need = v != VNONE && (v & VT) && ((uint64_t)(v & VIDX) << 2) >= m;
   }
-  if (!need) { tl_ta_top = m; return; }
+  if (!need) { tl_ta_top = m; pmemo_gen++; return; }
   V nv[n];
   ev_top = 0;
   for (int i = 0; i < n; i++) nv[i] = evac(*roots[i], m);
   for (int i = 0; i < n; i++) *roots[i] = nv[i];
   memcpy(tl_ta + m, tl_ev, (size_t)ev_top * 4);
   tl_ta_top = m + ev_top;
+  pmemo_gen++;
 }
 
 V tl_keep_slow(uint64_t m, V r) {
@@ -418,6 +464,8 @@ V tl_keep_slow(uint64_t m, V r) {
 V tl_persist_slow(V v) {
   uint32_t *e = vp(v);
   if (e[3] == PERS) return e[2];
+  int has_pm = e[3] == PMEMO;
+  uint32_t pi = e[2];
   uint32_t w0 = e[0], n = e[1], pl = plen_of(w0, n);
   uint32_t st = w0 == (K_FCN | F_SEQ) ? n : w0 == (K_FCN | F_REC) ? 1u : 0u;
   int any_t = 0;
@@ -441,6 +489,8 @@ V tl_persist_slow(V v) {
     r = intern(w0, n, p);
     tmp_release(m);
   }
+  if (has_pm && pi < PMEMO_N && pmemo[pi].gen == pmemo_gen && pmemo[pi].off == (v & VIDX))
+    umemo_put(pmemo[pi].k0, pmemo[pi].meta, r);
   e[2] = r;
   e[3] = PERS;
   return r;
@@ -679,6 +729,27 @@ static int cmp_idx(const void *x, const void *y) { return vcmp(qs_keys[*(const u
 
 static V mk_rec(V shape, const V *v, size_t n) {
   if (tl_transient) {
+    if (!(shape & VT) && n <= 16) {
+      int any_t = 0;
+      for (size_t i = 0; i < n; i++) if (v[i] & VT) { any_t = 1; break; }
+      if (!any_t) {
+        uint64_t h = hstep(hstep(0x123456789abcdef0ull, ((uint64_t)(K_FCN | F_REC) << 32) | (uint32_t)n), shape);
+        size_t i = 0;
+        for (; i + 1 < n; i += 2) h = hstep(h, (uint64_t)v[i] | ((uint64_t)v[i + 1] << 32));
+        if (i < n) h = hstep(h, v[i]);
+        h = fmix64(h);
+        rc_ent *ce = &rcache[h & 255u];
+        if (ce->id && ce->h == h && VRS(ce->id)) {
+          const tl_rchunk *c = rchunk(ce->id);
+          if (c->n == n && c->shape == shape) {
+            const uint32_t *rv = rs_vals(ce->id);
+            size_t j = 0;
+            while (j < n && rv[j] == v[j]) j++;
+            if (j == n) { TLC(TLC_IHIT); return ce->id; }
+          }
+        }
+      }
+    }
     TLC(TLC_TRANS);
     uint64_t words = (5 + n + 3) & ~3ull;
     if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
@@ -1125,6 +1196,12 @@ V set_add(V s, V x) {
   need_set(s);
   if (VK(s) == K_LAZY) { V e = x; return set_union(s, mk_set(&e, 1)); }
   if (VK(x) == K_LAZY) x = v_norm(x);
+  int can_m = tl_transient && !((s | x) & VT);
+  uint64_t mk = ((uint64_t)s << 32) | x;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_ADD << 28);
+    if (mr != VNONE) return mr;
+  }
   uint32_t n = VN(s), *d = VD(s);
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
@@ -1145,6 +1222,7 @@ V set_add(V s, V x) {
     if (lo < n) memcpy(e + 5 + lo, d + lo, (size_t)(n - lo) * 4);
     V id = VT | (K_SET << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_ADD << 28);
     return id;
   }
   size_t m = tmp_mark();
@@ -1160,6 +1238,12 @@ V set_add(V s, V x) {
 V set_del_at(V s, uint32_t idx) {
   uint32_t n = VN(s);
   if (n == 1) return VEMPTY_SET;
+  int can_m = tl_transient && !(s & VT);
+  uint64_t mk = ((uint64_t)s << 32) | idx;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_DEL << 28);
+    if (mr != VNONE) return mr;
+  }
   TLC(TLC_SETMK);
   uint32_t *d = VD(s);
   if (tl_transient) {
@@ -1172,6 +1256,7 @@ V set_del_at(V s, uint32_t idx) {
     if (idx + 1 < n) memcpy(e + 4 + idx, d + idx + 1, (size_t)(n - 1 - idx) * 4);
     V id = VT | (K_SET << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_DEL << 28);
     return id;
   }
   size_t m = tmp_mark();
@@ -1372,6 +1457,13 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
   V *fv = fvals(f);
   V sub = VK(nv) == K_LAZY ? v_norm(nv) : nv;
   if (sub == fv[pos]) return f;
+  int can_m = tl_transient && !((f | sub) & VT) && pos < (1u << 28);
+  uint64_t mk = ((uint64_t)f << 32) | sub;
+  uint32_t mm = ((uint32_t)UM_UPD << 28) | pos;
+  if (can_m) {
+    V mr = umemo_get(mk, mm);
+    if (mr != VNONE) return mr;
+  }
   TLC(TLC_EXCEPT);
   if (is_rec(f)) {
     if (tl_transient) {
@@ -1385,6 +1477,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
       e[5 + pos] = sub;
       V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
       tl_ta_top += words;
+      if (can_m) pmemo_tag(e, id, mk, mm);
       return id;
     }
     size_t m = tmp_mark();
@@ -1406,6 +1499,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
     e[4 + (fv - VD(f)) + pos] = sub;
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, mm);
     return id;
   }
   size_t m = tmp_mark();
@@ -1462,6 +1556,12 @@ V seq_tail(V s) {
   uint32_t n = VN(s);
   if (!n) tl_fail(75, "Attempted to apply Tail to the empty sequence");
   if (n == 1) return VEMPTY_SEQ;
+  int can_m = tl_transient && !(s & VT);
+  uint64_t mk = (uint64_t)s;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_TAIL << 28);
+    if (mr != VNONE) return mr;
+  }
   if (tl_transient) {
     TLC(TLC_FCNMK);
     TLC(TLC_TRANS);
@@ -1475,6 +1575,7 @@ V seq_tail(V s) {
     for (uint32_t i = 0; i < m; i++) e[4 + m + i] = sv[i];
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_TAIL << 28);
     return id;
   }
   return mk_seq(VD(s) + n + 1, n - 1);
@@ -1486,6 +1587,12 @@ V seq_tail_append(V s, V x) {
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   if (!n) return VEMPTY_SEQ;
+  int can_m = tl_transient && !((s | x) & VT);
+  uint64_t mk = ((uint64_t)s << 32) | x;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_STA << 28);
+    if (mr != VNONE) return mr;
+  }
   if (tl_transient) {
     TLC(TLC_FCNMK);
     TLC(TLC_TRANS);
@@ -1499,6 +1606,7 @@ V seq_tail_append(V s, V x) {
     e[4 + 2 * n - 1] = x;
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_STA << 28);
     return id;
   }
   size_t m = tmp_mark();
@@ -1515,6 +1623,12 @@ V seq_append(V s, V x) {
   need_seq(s);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
+  int can_m = tl_transient && !((s | x) & VT);
+  uint64_t mk = ((uint64_t)s << 32) | x;
+  if (can_m) {
+    V mr = umemo_get(mk, (uint32_t)UM_APP << 28);
+    if (mr != VNONE) return mr;
+  }
   if (tl_transient) {
     TLC(TLC_FCNMK);
     TLC(TLC_TRANS);
@@ -1529,6 +1643,7 @@ V seq_append(V s, V x) {
     e[4 + m + n] = x;
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
     tl_ta_top += words;
+    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_APP << 28);
     return id;
   }
   size_t m = tmp_mark();
