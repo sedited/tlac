@@ -37,7 +37,7 @@ static const char **strnames;
 static uint32_t nstrnames;
 static const char **mvnames;
 static uint32_t nmvnames;
-V VEMPTY_SET, VEMPTY_SEQ;
+V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 void (*tl_error_hook)(void);
 #define ENUM_LIMIT (1ull << 28)
 
@@ -217,6 +217,8 @@ tl_rchunk tl_rch[1u << (28 - RSHIFT)];
 typedef struct { V shape; uint32_t cur, end; } rcur_t;
 static __thread rcur_t *rc_tab;
 static __thread uint32_t rc_cap, rc_cnt;
+typedef struct { uint64_t h; V id; uint32_t pad; } rc_ent;
+static __thread rc_ent rcache[256];
 
 static uint64_t halloc(uint64_t words) {
   if (h_cur + words > h_end) {
@@ -277,18 +279,32 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   uint32_t kind = w0 & 0xffu;
   uint32_t pl = plen_of(w0, n);
   uint64_t h = ihash(w0, n, pay, pl);
+  rc_ent *ce = w0 == (K_FCN | F_REC) ? &rcache[h & 255u] : NULL;
+  if (ce && ce->id && ce->h == h && ient_eq(ce->id + 1, w0, n, h, pay, pl)) {
+    TLC(TLC_IHIT);
+    return ce->id;
+  }
   stripe_t *s = &stripes[(h >> 44) & (NSTRIPE - 1)];
   uint64_t slot;
   itab_t *tb = atomic_load_explicit(&s->tab, memory_order_acquire);
   if (tb) {
     int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
-    if (r >= 0) { TLC(TLC_IHIT); return (V)r; }
+    if (r >= 0) {
+      if (ce) { ce->h = h; ce->id = (V)r; }
+      TLC(TLC_IHIT);
+      return (V)r;
+    }
   }
   spin_lock(&s->lk);
   tb = atomic_load_explicit(&s->tab, memory_order_relaxed);
   if (!tb || (s->cnt + 1) * 5 > tb->cap * 4) { stripe_grow(s); tb = atomic_load_explicit(&s->tab, memory_order_relaxed); }
   int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
-  if (r >= 0) { spin_unlock(&s->lk); TLC(TLC_IHIT); return (V)r; }
+  if (r >= 0) {
+    spin_unlock(&s->lk);
+    if (ce) { ce->h = h; ce->id = (V)r; }
+    TLC(TLC_IHIT);
+    return (V)r;
+  }
   V id = w0 == (K_FCN | F_REC) && n <= 4096 && !(pay[0] & VT) ? rs_alloc(pay[0], n) : VNONE;
   if (id != VNONE) memcpy(rs_vals(id), pay + 1, (size_t)n * 4);
   else {
@@ -303,6 +319,7 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   atomic_store_explicit(&tb->fp[slot], ifp(h), memory_order_release);
   s->cnt++;
   spin_unlock(&s->lk);
+  if (ce) { ce->h = h; ce->id = id; }
   TLC(TLC_INEW);
   return id;
 }
@@ -511,6 +528,8 @@ void tl_rt_init(void) {
   intern(K_BOOL, 0, &t);
   VEMPTY_SET = intern(K_SET, 0, NULL);
   VEMPTY_SEQ = intern(K_FCN | F_SEQ, 0, NULL);
+  V bb[2] = {VFALSE, VTRUE};
+  VBOOL_SET = intern(K_SET, 2, bb);
 }
 
 V v_int_slow(int64_t x) {
@@ -950,6 +969,10 @@ static int fcn_find(V f, V x, uint32_t *pos) {
     return 0;
   }
   uint32_t *d = e + 4;
+  if (n <= 8 && (kx == K_MV || kx == K_STR || kx == K_BOOL)) {
+    for (uint32_t i = 0; i < n; i++) if (d[i] == x) { *pos = i; return 1; }
+    return 0;
+  }
   if (kx == K_MV) {
     uint32_t lo = 0, hi = n;
     while (lo < hi) {
@@ -1134,38 +1157,53 @@ V set_add(V s, V x) {
   return r;
 }
 
-V set_del(V s, V x) {
-  s = set_force(s);
-  if (VK(x) == K_LAZY) x = v_norm(x);
+V set_del_at(V s, uint32_t idx) {
   uint32_t n = VN(s);
-  if (n == 0) return s;
-  uint32_t *d = VD(s), lo = 0, hi = n;
+  if (n == 1) return VEMPTY_SET;
+  TLC(TLC_SETMK);
+  uint32_t *d = VD(s);
+  if (tl_transient) {
+    TLC(TLC_TRANS);
+    uint64_t words = (4 + (uint64_t)(n - 1) + 3) & ~3ull;
+    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    uint32_t *e = tl_ta + tl_ta_top;
+    e[0] = K_SET; e[1] = n - 1; e[2] = 0; e[3] = 0;
+    if (idx) memcpy(e + 4, d, (size_t)idx * 4);
+    if (idx + 1 < n) memcpy(e + 4 + idx, d + idx + 1, (size_t)(n - 1 - idx) * 4);
+    V id = VT | (K_SET << VKSHIFT) | (V)(tl_ta_top >> 2);
+    tl_ta_top += words;
+    return id;
+  }
+  size_t m = tmp_mark();
+  V *o = tmp_alloc(n - 1);
+  if (idx) memcpy(o, d, (size_t)idx * 4);
+  if (idx + 1 < n) memcpy(o + idx, d + idx + 1, (size_t)(n - 1 - idx) * 4);
+  V r = intern(K_SET, n - 1, o);
+  tmp_release(m);
+  return r;
+}
+
+V set_first(V s) {
+  s = set_force(s);
+  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form CHOOSE x \\in S: P, but no element of S satisfied P");
+  return VD(s)[0];
+}
+
+V set_del_first(V s) {
+  s = set_force(s);
+  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form CHOOSE x \\in S: P, but no element of S satisfied P");
+  return set_del_at(s, 0);
+}
+
+V set_del(V s, V x) {
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  s = set_force(s);
+  uint32_t n = VN(s), *d = VD(s);
+  uint32_t lo = 0, hi = n;
   while (lo < hi) {
-    uint32_t mid = (lo + hi) / 2;
+    uint32_t mid = (lo + hi) >> 1;
     int c = vcmp(d[mid], x);
-    if (c == 0) {
-      if (n == 1) return VEMPTY_SET;
-      TLC(TLC_SETMK);
-      if (tl_transient) {
-        TLC(TLC_TRANS);
-        uint64_t words = (4 + (uint64_t)(n - 1) + 3) & ~3ull;
-        if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
-        uint32_t *e = tl_ta + tl_ta_top;
-        e[0] = K_SET; e[1] = n - 1; e[2] = 0; e[3] = 0;
-        if (mid) memcpy(e + 4, d, (size_t)mid * 4);
-        if (mid + 1 < n) memcpy(e + 4 + mid, d + mid + 1, (size_t)(n - 1 - mid) * 4);
-        V id = VT | (K_SET << VKSHIFT) | (V)(tl_ta_top >> 2);
-        tl_ta_top += words;
-        return id;
-      }
-      size_t m = tmp_mark();
-      V *o = tmp_alloc(n - 1);
-      if (mid) memcpy(o, d, (size_t)mid * 4);
-      if (mid + 1 < n) memcpy(o + mid, d + mid + 1, (size_t)(n - 1 - mid) * 4);
-      V r = intern(K_SET, n - 1, o);
-      tmp_release(m);
-      return r;
-    }
+    if (c == 0) return set_del_at(s, mid);
     if (c < 0) lo = mid + 1; else hi = mid;
   }
   return s;
@@ -1322,25 +1360,17 @@ V fcn_select(V f, V *path, int plen) {
   return f;
 }
 
-V fcn_update_own(V f, V *path, int plen, V nv) {
-  if (plen == 0 || !(f & VT)) return fcn_update(f, path, plen, nv);
-  need_fcn(f);
-  uint32_t pos;
-  if (!fcn_find(f, path[0], &pos)) return f;
-  vp(f)[3] = 0;
-  V *fv = fvals(f);
-  fv[pos] = fcn_update(fv[pos], path + 1, plen - 1, nv);
-  return f;
+V fcn_select1_pos(V f, V k, uint32_t *pos) {
+  if (VK(f) != K_FCN) return VNONE;
+  if (VK(k) == K_LAZY) k = v_norm(k);
+  if (!fcn_find(f, k, pos)) return VNONE;
+  return fvals(f)[*pos];
 }
 
-V fcn_update(V f, V *path, int plen, V nv) {
-  if (plen == 0) return VK(nv) == K_LAZY ? v_norm(nv) : nv;
-  need_fcn(f);
-  uint32_t pos;
-  if (!fcn_find(f, path[0], &pos)) return f;
+V fcn_update1_pos(V f, uint32_t pos, V nv) {
   uint32_t n = VN(f);
   V *fv = fvals(f);
-  V sub = plen == 1 ? (VK(nv) == K_LAZY ? v_norm(nv) : nv) : fcn_update(fv[pos], path + 1, plen - 1, nv);
+  V sub = VK(nv) == K_LAZY ? v_norm(nv) : nv;
   if (sub == fv[pos]) return f;
   TLC(TLC_EXCEPT);
   if (is_rec(f)) {
@@ -1385,6 +1415,38 @@ V fcn_update(V f, V *path, int plen, V nv) {
   V r = mkv(w0 & 0xffffu, n, p);
   tmp_release(m);
   return r;
+}
+
+V fcn_update1_own_pos(V f, uint32_t pos, V nv) {
+  if (!(f & VT)) return fcn_update1_pos(f, pos, nv);
+  V *fv = fvals(f);
+  V sub = VK(nv) == K_LAZY ? v_norm(nv) : nv;
+  if (sub == fv[pos]) return f;
+  vp(f)[3] = 0;
+  fv[pos] = sub;
+  return f;
+}
+
+V fcn_update_own(V f, V *path, int plen, V nv) {
+  if (plen == 0 || !(f & VT)) return fcn_update(f, path, plen, nv);
+  need_fcn(f);
+  uint32_t pos;
+  if (!fcn_find(f, path[0], &pos)) return f;
+  vp(f)[3] = 0;
+  V *fv = fvals(f);
+  fv[pos] = fcn_update(fv[pos], path + 1, plen - 1, nv);
+  return f;
+}
+
+V fcn_update(V f, V *path, int plen, V nv) {
+  if (plen == 0) return VK(nv) == K_LAZY ? v_norm(nv) : nv;
+  need_fcn(f);
+  uint32_t pos;
+  if (!fcn_find(f, path[0], &pos)) return f;
+  if (plen == 1) return fcn_update1_pos(f, pos, nv);
+  V *fv = fvals(f);
+  V sub = fcn_update(fv[pos], path + 1, plen - 1, nv);
+  return fcn_update1_pos(f, pos, sub);
 }
 
 static void need_seq(V s) {
@@ -1557,7 +1619,7 @@ void tl_print(FILE *f, V v) {
 }
 
 void tl_unassigned(V *s, int nvars) {
-  for (int i = 0; i < nvars; i++) s[i] = VNONE;
+  memset(s, 0xFF, (size_t)(2 * nvars) * sizeof(V));
 }
 
 V tl_merge(V f, V g) {
@@ -1790,28 +1852,37 @@ static inline int sym_prio(V v) {
 
 void tl_sym_canon(V *s) {
   int nv = tl_spec.nvars;
+  if (nperms <= 0) return;
   int ord[256], pr[256];
   for (int i = 0; i < nv; i++) {
     int p = sym_prio(s[i]), j = i;
     while (j > 0 && pr[j - 1] > p) { ord[j] = ord[j - 1]; pr[j] = pr[j - 1]; j--; }
     ord[j] = i; pr[j] = p;
   }
-  V best[256], cur[256];
-  memcpy(best, s, (size_t)nv * sizeof(V));
-  for (int p = 0; p < nperms; p++) {
-    int lt = 0;
-    for (int oi = 0; oi < nv; oi++) {
-      int i = ord[oi];
-      V v = perm_apply(p, s[i]);
-      if (!lt) {
-        if (v > best[i]) goto next_p;
-        if (v < best[i]) lt = 1;
-      }
-      cur[i] = v;
+  V best[256];
+  int cbuf[256];
+  int *cands = nperms <= 256 ? cbuf : malloc((size_t)nperms * sizeof(int));
+  if (!cands) { perror("malloc"); exit(75); }
+  int nc = nperms;
+  for (int p = 0; p < nperms; p++) cands[p] = p;
+  for (int oi = 0; oi < nv; oi++) {
+    int i = ord[oi];
+    V v0 = s[i];
+    uint32_t kd = VK(v0);
+    if (kd == K_BOOL || kd == K_INT || kd == K_STR) { best[i] = v0; continue; }
+    if (nc == 1) { best[i] = perm_apply(cands[0], v0); continue; }
+    V mn = UINT32_MAX;
+    int n2 = 0;
+    for (int k = 0; k < nc; k++) {
+      int p = cands[k];
+      V v = perm_apply(p, v0);
+      if (v < mn) { mn = v; cands[0] = p; n2 = 1; }
+      else if (v == mn) cands[n2++] = p;
     }
-    if (lt) memcpy(best, cur, (size_t)nv * sizeof(V));
-  next_p: ;
+    best[i] = mn;
+    nc = n2;
   }
+  if (cands != cbuf) free(cands);
   memcpy(s, best, (size_t)nv * sizeof(V));
 }
 
@@ -1829,11 +1900,20 @@ V tl_munbox(V v, const V *u, uint32_t n) {
   for (uint32_t i = 0; i < VN(v); i++) {
     V x = VD(v)[i];
     uint32_t j = 0;
-    while (j < n && u[j] != x) j++;
+    while (j < n && !veq(u[j], x)) j++;
     if (j == n) return VOOT;
     m |= 1ull << j;
   }
   return (V)m;
+}
+
+void tl_sort_univ(V *u, uint32_t n) {
+  for (uint32_t i = 1; i < n; i++) {
+    V x = u[i];
+    uint32_t j = i;
+    while (j > 0 && vcmp(u[j - 1], x) > 0) { u[j] = u[j - 1]; j--; }
+    u[j] = x;
+  }
 }
 
 _Noreturn void tl_oot(const char *var) {

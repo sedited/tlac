@@ -81,7 +81,7 @@ void tl_mem_stats(tl_mem *m);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 
-extern V VEMPTY_SET, VEMPTY_SEQ;
+extern V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 #define VINT_HEAP 0x08000000u
 #define VINT_MIN (-67108864ll)
 #define VINT_MAX (67108863ll)
@@ -151,6 +151,9 @@ int set_mem(V s, V x);
 V set_union(V a, V b);
 V set_add(V s, V x);
 V set_del(V s, V x);
+V set_del_at(V s, uint32_t idx);
+V set_first(V s);
+V set_del_first(V s);
 V set_inter(V a, V b);
 V set_diff(V a, V b);
 int set_subseteq(V a, V b);
@@ -166,8 +169,11 @@ V fcn_apply(V f, V x);
 V fcn_apply2(V f, V a, V b);
 V fcn_domain(V f);
 V fcn_select(V f, V *path, int plen);
+V fcn_select1_pos(V f, V k, uint32_t *pos);
 V fcn_update(V f, V *path, int plen, V nv);
 V fcn_update_own(V f, V *path, int plen, V nv);
+V fcn_update1_pos(V f, uint32_t pos, V nv);
+V fcn_update1_own_pos(V f, uint32_t pos, V nv);
 V rec_get(V r, V field);
 V rec_get_slow(V r, V field, uint64_t *ic);
 static inline V rec_get_c(V r, V field, uint64_t *ic) {
@@ -330,14 +336,17 @@ typedef struct {
   int nmax;
   const char *const *maxnames;
   void (*maxv)(V *s0, int64_t *r);
+  int (*canon_pack)(const V *s, uint32_t *w);
 } tl_model;
 
 extern const tl_model tl_spec;
 void tl_emit_init(V *s0);
 void tl_emit(V *s0, V *s1);
+void tl_emit_full(V *s0, V *s1);
 void tl_unassigned(V *s, int nvars);
 V tl_mbox(uint64_t m, const V *u, uint32_t n);
 V tl_munbox(V v, const V *u, uint32_t n);
+void tl_sort_univ(V *u, uint32_t n);
 _Noreturn void tl_oot(const char *var);
 static inline uint32_t *tl_fkeys(V f) {
   if (VRS(f)) return VD(rchunk(f)->shape);
