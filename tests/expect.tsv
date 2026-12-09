@@ -106,3 +106,4 @@ s_cons5	s_cons	Error: Action property Prop2 is violated	10	4	same
 s_conslive_L2	s_conslive	Model checking completed. No error has been found.	6	0	same
 s_conslive_bL2	s_conslive	Error: Temporal properties were violated	6	4	same
 s_conslive_bL3	s_conslive	Error: Temporal properties were violated	6	3	same
+AsyncTerminationDetection	examples/ewd998/AsyncTerminationDetection	Model checking completed. No error has been found.	4097	0	refused
