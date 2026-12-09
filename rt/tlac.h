@@ -67,7 +67,11 @@ static inline int VSEQ(V v) { return !VRS(v) && (vp(v)[0] & F_SEQ) != 0; }
 void tl_rt_init(void);
 void tl_thread_init(void);
 void tl_err_lock(void);
-V tl_persist(V v);
+V tl_persist_slow(V v);
+static inline V tl_persist(V v) {
+  if (__builtin_expect(!(v & VT) || v == VNONE, 1)) return v;
+  return tl_persist_slow(v);
+}
 void tl_transient_begin(void);
 void tl_qs(void);
 void tl_offline(void);
@@ -94,7 +98,11 @@ static inline int64_t int_of(V v) {
   return int_of_slow(v);
 }
 static inline V v_bool(int b) { return b ? VTRUE : VFALSE; }
-int truth(V v);
+int truth_slow(V v);
+static inline int truth(V v) {
+  if (__builtin_expect(v <= VTRUE, 1)) return (int)v;
+  return truth_slow(v);
+}
 V v_str(uint32_t rank, const char *name);
 V v_mv(uint32_t rank, const char *name);
 V tl_permutations(V s);
@@ -105,8 +113,22 @@ V tl_sym_perm(int p, V v);
 void tl_sym_row(V v, V *out);
 
 int vcmp(V a, V b);
-V v_norm(V v);
-int veq(V a, V b);
+V set_force_slow(V s);
+static inline V set_force(V s) {
+  if (__builtin_expect(VK(s) == K_SET, 1)) return s;
+  return set_force_slow(s);
+}
+static inline V v_norm(V v) {
+  if (__builtin_expect(VK(v) != K_LAZY, 1)) return v;
+  return set_force_slow(v);
+}
+int veq_slow(V a, V b);
+static inline int veq(V a, V b) {
+  if (a == b) return 1;
+  uint32_t ka = VK(a);
+  if (ka == VK(b) && (ka == K_STR || ka == K_MV || ka == K_BOOL || (ka == K_INT && !((a | b) & VINT_HEAP)))) return 0;
+  return veq_slow(a, b);
+}
 
 size_t tmp_mark(void);
 void tmp_release(size_t m);
@@ -121,7 +143,6 @@ V mk_seq(V *v, size_t n);
 V mk_lazy(uint32_t sub, V *a, size_t n);
 V v_interval(int64_t lo, int64_t hi);
 
-V set_force(V s);
 int set_mem(V s, V x);
 V set_union(V a, V b);
 V set_add(V s, V x);
@@ -129,7 +150,7 @@ V set_del(V s, V x);
 V set_inter(V a, V b);
 V set_diff(V a, V b);
 int set_subseteq(V a, V b);
-int64_t set_card(V s);
+static inline int64_t set_card(V s) { return (int64_t)VN(set_force(s)); }
 V set_bigunion(V s);
 V set_subset(V s);
 V set_fcns(V d, V r);
@@ -180,8 +201,18 @@ static inline V tl_memo_put(V *e, int n, const V *k, V r) {
   return r;
 }
 
-int64_t seq_len(V s);
-V seq_head(V s);
+int64_t seq_len_slow(V s);
+V seq_head_slow(V s);
+static inline int64_t seq_len(V s) {
+  TLC(TLC_SEQ);
+  if (__builtin_expect(VK(s) == K_FCN && (VSEQ(s) || VN(s) == 0), 1)) return (int64_t)VN(s);
+  return seq_len_slow(s);
+}
+static inline V seq_head(V s) {
+  TLC(TLC_SEQ);
+  if (__builtin_expect(VK(s) == K_FCN && VSEQ(s) && VN(s) > 0, 1)) return VD(s)[VN(s)];
+  return seq_head_slow(s);
+}
 V seq_tail(V s);
 V seq_append(V s, V x);
 V seq_concat(V a, V b);

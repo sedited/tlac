@@ -391,8 +391,7 @@ V tl_keep_slow(uint64_t m, V r) {
   return r;
 }
 
-V tl_persist(V v) {
-  if (!(v & VT) || v == VNONE) return v;
+V tl_persist_slow(V v) {
   uint32_t *e = vp(v);
   if (e[3] == PERS) return e[2];
   uint32_t n = e[1], pl = plen_of(e[0], n);
@@ -516,7 +515,7 @@ int64_t int_of_slow(V v) {
   return (int64_t)(((uint64_t)d[1] << 32) | d[0]);
 }
 
-int truth(V v) {
+int truth_slow(V v) {
   if (v == VTRUE) return 1;
   if (v == VFALSE) return 0;
   printf("non-boolean: "); tl_print(stdout, v);
@@ -611,7 +610,7 @@ int vcmp(V a, V b) {
   return 0;
 }
 
-int veq(V a, V b) {
+int veq_slow(V a, V b) {
   if (a == b) return 1;
   if (a == VNONE || b == VNONE) return 0;
   if (VK(a) == K_LAZY) a = v_norm(a);
@@ -844,7 +843,7 @@ static void ftab_put(V v, V r) {
 
 static V set_force_raw(V s);
 
-V set_force(V s) {
+V set_force_slow(V s) {
   need_set(s);
   if (VK(s) == K_SET) return s;
   if (s & VT) return set_force_raw(s);
@@ -904,8 +903,6 @@ static V set_force_raw(V s) {
   default: tl_fail(75, "Attempted to enumerate an infinite set (Seq, Nat, Int or STRING)");
   }
 }
-
-V v_norm(V v) { return VK(v) == K_LAZY ? set_force(v) : v; }
 
 static int fcn_find(V f, V x, uint32_t *pos) {
   uint32_t n = VN(f);
@@ -1206,8 +1203,6 @@ int set_subseteq(V a, V b) {
   return 1;
 }
 
-int64_t set_card(V s) { return VN(set_force(s)); }
-
 V set_bigunion(V s) {
   s = set_force(s);
   V r = mk_set_sorted(NULL, 0);
@@ -1323,8 +1318,8 @@ static void need_seq(V s) {
   if (VK(s) != K_FCN || !(VSEQ(s) || VN(s) == 0)) { printf("value: "); tl_print(stdout, s); tl_fail(75, "Attempted to use a non-sequence as a sequence"); }
 }
 
-int64_t seq_len(V s) { TLC(TLC_SEQ); need_seq(s); return VN(s); }
-V seq_head(V s) { TLC(TLC_SEQ); need_seq(s); if (!VN(s)) tl_fail(75, "Attempted to apply Head to the empty sequence"); return VD(s)[VN(s)]; }
+int64_t seq_len_slow(V s) { need_seq(s); return VN(s); }
+V seq_head_slow(V s) { need_seq(s); if (!VN(s)) tl_fail(75, "Attempted to apply Head to the empty sequence"); return VD(s)[VN(s)]; }
 
 V seq_tail(V s) {
   TLC(TLC_SEQ);
