@@ -153,6 +153,10 @@ static void shard_grow(shard_t *sh) {
   n->cap = ncap;
   n->fp = (_Atomic uint8_t *)(n->tab + ncap);
   for (uint64_t i = 0; i < ocap; i++) {
+    if (i + 8 < ocap && atomic_load_explicit(&o->fp[i + 8], memory_order_relaxed)) {
+      uint32_t pe = atomic_load_explicit(&o->tab[i + 8], memory_order_relaxed);
+      __builtin_prefetch(states + (uint64_t)(pe - 1) * NW);
+    }
     uint8_t f = atomic_load_explicit(&o->fp[i], memory_order_relaxed);
     if (!f) continue;
     uint32_t e = atomic_load_explicit(&o->tab[i], memory_order_relaxed);
@@ -179,22 +183,36 @@ static inline int64_t vprobe(vtab_t *tb, const uint32_t *s, uint64_t h, uint64_t
   }
 }
 
-static int64_t insert_locked(const uint32_t *s, uint64_t h, uint32_t par, int *isnew) {
+static void alloc_chunk(void) {
+  ch_cur = atomic_fetch_add_explicit(&nalloc, CHUNK_IX, memory_order_relaxed);
+  ch_end = ch_cur + CHUNK_IX;
+  if (ch_end >= HOLE) tl_fail(75, "state table full");
+  if (NW) {
+    size_t step = 4096u / ((size_t)NW * 4u);
+    if (!step) step = 1;
+    for (uint64_t i = ch_cur; i < ch_end; i += step) states[i * (uint64_t)NW] = 0;
+  }
+  for (uint64_t i = ch_cur; i < ch_end; i += 1024u) parent[i] = 0;
+}
+
+static int64_t insert_locked(const uint32_t *s, uint64_t h, uint32_t par, vtab_t *old_tb, uint64_t old_slot, int *isnew) {
   uint8_t f = (uint8_t)(0x80u | (h >> 57));
   shard_t *sh = &shards[(h >> 40) & (NSHARD - 1)];
   vtab_t *tb = atomic_load_explicit(&sh->vt, memory_order_relaxed);
   if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { shard_grow(sh); tb = atomic_load_explicit(&sh->vt, memory_order_relaxed); }
   uint64_t j;
-  int64_t r = vprobe(tb, s, h, &j);
-  if (r >= 0) { *isnew = 0; return r; }
-  if (ch_cur == ch_end) {
-    ch_cur = atomic_fetch_add_explicit(&nalloc, CHUNK_IX, memory_order_relaxed);
-    ch_end = ch_cur + CHUNK_IX;
-    if (ch_end >= HOLE) tl_fail(75, "state table full");
+  if (tb == old_tb && atomic_load_explicit(&tb->fp[old_slot], memory_order_relaxed) == 0) {
+    j = old_slot;
+  } else {
+    int64_t r = vprobe(tb, s, h, &j);
+    if (r >= 0) { *isnew = 0; return r; }
   }
+  if (__builtin_expect(ch_cur == ch_end, 0)) alloc_chunk();
   uint64_t idx = ch_cur++;
   tstat[tid].nnew++;
-  memcpy(states + idx * NW, s, (size_t)NW * 4);
+  if (NW == 2) { states[idx * 2] = s[0]; states[idx * 2 + 1] = s[1]; }
+  else if (NW == 4) memcpy(states + idx * 4, s, 16);
+  else if (NW) memcpy(states + idx * (uint64_t)NW, s, (size_t)NW * 4);
   parent[idx] = par;
   atomic_store_explicit(&tb->tab[j], (uint32_t)(idx + 1), memory_order_relaxed);
   atomic_store_explicit(&tb->fp[j], f, memory_order_release);
@@ -207,13 +225,13 @@ static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
   uint64_t h = shash(s);
   uint32_t k = (uint32_t)((h >> 40) & (NSHARD - 1));
   vtab_t *tb = atomic_load_explicit(&shards[k].vt, memory_order_acquire);
+  uint64_t slot = 0;
   if (tb) {
-    uint64_t slot;
     int64_t r = vprobe(tb, s, h, &slot);
     if (r >= 0) { *isnew = 0; return r; }
   }
   lock(&shards[k].lk);
-  int64_t r = insert_locked(s, h, par, isnew);
+  int64_t r = insert_locked(s, h, par, tb, slot, isnew);
   unlock(&shards[k].lk);
   return r;
 }
@@ -437,12 +455,13 @@ static void bflush(void) {
   uint32_t nn = 0;
   for (uint32_t i = 0; i < n; i++) {
     const uint32_t *w = bw + (size_t)i * NW;
-    uint64_t h = bh[i], slot;
+    uint64_t h = bh[i], slot = 0;
     if (tb[i] && vprobe(tb[i], w, h, &slot) >= 0) continue;
+    if (__builtin_expect(ch_cur == ch_end, 0)) alloc_chunk();
     atomic_int *lk = &shards[(h >> 40) & (NSHARD - 1)].lk;
     int isnew;
     lock(lk);
-    int64_t r = insert_locked(w, h, bpr[i], &isnew);
+    int64_t r = insert_locked(w, h, bpr[i], tb[i], slot, &isnew);
     unlock(lk);
     if (isnew) nw[nn++] = (uint64_t)r;
   }
