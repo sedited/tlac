@@ -1,0 +1,257 @@
+#ifndef TLAC_H
+#define TLAC_H
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+
+typedef uint32_t V;
+#define VNONE 0xFFFFFFFFu
+#define VOOT 0xFFFFFFFEu
+#define VFALSE 0u
+#define VTRUE 1u
+
+enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY, K_MV };
+enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING };
+#define F_SEQ 0x100u
+#define F_REC 0x200u
+
+extern uint32_t *tl_heap;
+extern uint64_t *tl_off;
+
+#define VKSHIFT 28
+#define VIDX 0x0FFFFFFFu
+#define VT 0x80000000u
+extern __thread uint32_t *tl_ta;
+extern __thread int tl_transient;
+extern __thread uint64_t tl_ta_top;
+void tl_release_slow(uint64_t m, V *const *roots, int n);
+V tl_keep_slow(uint64_t m, V r);
+#define TL_MARK() tl_ta_top
+#define TL_KEEP(m, r) ({ V _kr = (r); if (tl_ta_top != (m)) _kr = tl_keep_slow((m), _kr); _kr; })
+#define TL_REL(m, n, ...) do { if (tl_ta_top != (m)) tl_release_slow((m), (V *[]){__VA_ARGS__}, (n)); } while (0)
+#define TL_REL0(m) do { if (tl_ta_top != (m)) tl_release_slow((m), NULL, 0); } while (0)
+enum { TLC_BOX, TLC_UNBOX, TLC_IHIT, TLC_INEW, TLC_TRANS, TLC_APPLY, TLC_RECGET, TLC_SETMK, TLC_SETMEM, TLC_SEQ, TLC_EXCEPT, TLC_FCNMK, TLC_MHIT, TLC_MMISS, TLC_NK };
+#ifdef TLAC_COUNT
+extern __thread uint64_t *tl_cnt;
+extern __thread int tl_site;
+void tl_cnt_report(uint64_t nstates);
+#define TLC(k) (tl_cnt[(size_t)tl_site * TLC_NK + (k)]++)
+#define TL_SITE(n) (tl_site = (n))
+#define TL_ENTER(n) int _tps = tl_site; tl_site = (n)
+#define TL_LEAVE() (tl_site = _tps)
+#define TL_RET(e) ({ V _tr = (e); tl_site = _tps; _tr; })
+#define TLBX(e) ({ TLC(TLC_BOX); (e); })
+#else
+#define TLC(k) ((void)0)
+#define TL_SITE(n) ((void)0)
+#define TL_ENTER(n) ((void)0)
+#define TL_LEAVE() ((void)0)
+#define TL_RET(e) (e)
+#define TLBX(e) (e)
+#endif
+#define K_RS 7u
+#define RSHIFT 12
+#define RMASK ((1u << RSHIFT) - 1)
+typedef struct { uint64_t off; V shape; uint32_t n; } tl_rchunk;
+extern tl_rchunk tl_rch[];
+static inline int VRS(V v) { return (v >> VKSHIFT) == K_RS; }
+static inline const tl_rchunk *rchunk(V v) { return &tl_rch[(v & VIDX) >> RSHIFT]; }
+static inline uint32_t *rs_vals(V v) { const tl_rchunk *c = rchunk(v); return tl_heap + c->off + (uint64_t)(v & RMASK) * c->n; }
+static inline uint32_t *vp(V v) { return (v & VT) ? tl_ta + ((size_t)(v & VIDX) << 2) : tl_heap + tl_off[v]; }
+static inline uint32_t VK(V v) { return VRS(v) ? K_FCN : (v >> VKSHIFT) & 7u; }
+static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }
+static inline uint32_t VN(V v) { return VRS(v) ? rchunk(v)->n : vp(v)[1]; }
+static inline uint32_t *VD(V v) { return vp(v) + 4; }
+static inline int VSEQ(V v) { return !VRS(v) && (vp(v)[0] & F_SEQ) != 0; }
+
+void tl_rt_init(void);
+void tl_thread_init(void);
+void tl_err_lock(void);
+V tl_persist(V v);
+void tl_transient_begin(void);
+void tl_qs(void);
+void tl_offline(void);
+typedef struct { uint64_t vals[8], slab, shapes, payload, headers, heap, tails, off, index, retired, ta_cur, ta_max, ta_sum, rss; } tl_mem;
+void tl_mem_stats(tl_mem *m);
+_Noreturn void tl_fail(int code, const char *fmt, ...);
+void tl_print(FILE *f, V v);
+
+V v_int(int64_t x);
+int64_t int_of(V v);
+static inline V v_bool(int b) { return b ? VTRUE : VFALSE; }
+int truth(V v);
+V v_str(uint32_t rank, const char *name);
+V v_mv(uint32_t rank, const char *name);
+V tl_permutations(V s);
+void tl_sym_init(V perms);
+void tl_sym_canon(V *s);
+int tl_sym_nperms(void);
+V tl_sym_perm(int p, V v);
+void tl_sym_row(V v, V *out);
+
+int vcmp(V a, V b);
+V v_norm(V v);
+int veq(V a, V b);
+
+size_t tmp_mark(void);
+void tmp_release(size_t m);
+V *tmp_alloc(size_t n);
+
+V mk_set(V *e, size_t n);
+V mk_set_sorted(V *e, size_t n);
+V mk_fcn(V *k, V *v, size_t n);
+V mk_seq(V *v, size_t n);
+V mk_lazy(uint32_t sub, V *a, size_t n);
+V v_interval(int64_t lo, int64_t hi);
+
+V set_force(V s);
+int set_mem(V s, V x);
+V set_union(V a, V b);
+V set_inter(V a, V b);
+V set_diff(V a, V b);
+int set_subseteq(V a, V b);
+int64_t set_card(V s);
+V set_bigunion(V s);
+V set_subset(V s);
+V set_fcns(V d, V r);
+V set_seqs(V s);
+V set_prod(V *s, size_t n);
+V set_rcds(V *k, V *s, size_t n);
+
+V fcn_apply(V f, V x);
+V fcn_domain(V f);
+V fcn_select(V f, V *path, int plen);
+V fcn_update(V f, V *path, int plen, V nv);
+V fcn_update_own(V f, V *path, int plen, V nv);
+V rec_get(V r, V field);
+V rec_get_slow(V r, V field, uint64_t *ic);
+static inline V rec_get_c(V r, V field, uint64_t *ic) {
+  TLC(TLC_RECGET);
+  uint64_t c = __atomic_load_n(ic, __ATOMIC_RELAXED);
+  if (VRS(r)) {
+    const tl_rchunk *k = rchunk(r);
+    if (k->shape == (uint32_t)(c >> 32)) return tl_heap[k->off + (uint64_t)(r & RMASK) * k->n + (uint32_t)c];
+  } else if (VK(r) == K_FCN) {
+    uint32_t *e = vp(r);
+    if ((e[0] & F_REC) && e[4] == (uint32_t)(c >> 32)) return e[5 + (uint32_t)c];
+  }
+  return rec_get_slow(r, field, ic);
+}
+
+typedef struct { V *t; uint32_t look, hit; int off, keep; } tl_mc;
+V *tl_memo_slot(tl_mc *c, int n, const V *k);
+static inline V tl_memo_get(tl_mc *c, int n, const V *k, V **slot) {
+  V *e = *slot = tl_memo_slot(c, n, k);
+  if (!e || !e[n]) return VNONE;
+  for (int i = 0; i < n; i++) if (e[i] != k[i]) return VNONE;
+  c->hit++;
+  TLC(TLC_MHIT);
+  return e[n] - 1;
+}
+static inline V tl_memo_getp(tl_mc *c, int n, int np, V *k, V **slot) {
+  if (!c->off && !c->keep) for (int i = 0; i < np; i++) if ((k[i] & VT) && k[i] != VNONE) k[i] = tl_persist(k[i]);
+  return tl_memo_get(c, n, k, slot);
+}
+static inline V tl_memo_put(V *e, int n, const V *k, V r) {
+  if (!e) return r;
+  TLC(TLC_MMISS);
+  r = tl_persist(r);
+  for (int i = 0; i < n; i++) e[i] = k[i];
+  e[n] = r + 1;
+  return r;
+}
+
+int64_t seq_len(V s);
+V seq_head(V s);
+V seq_tail(V s);
+V seq_append(V s, V x);
+V seq_concat(V a, V b);
+V seq_subseq(V s, int64_t m, int64_t n);
+
+static inline int64_t i_chk(int64_t x) {
+  if (__builtin_expect(x > 2147483647ll || x < -2147483648ll, 0)) tl_fail(75, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
+  return x;
+}
+static inline int64_t i_add(int64_t a, int64_t b) { return i_chk(a + b); }
+static inline int64_t i_sub(int64_t a, int64_t b) { return i_chk(a - b); }
+static inline int64_t i_mul(int64_t a, int64_t b) { return i_chk(a * b); }
+static inline int64_t i_neg(int64_t a) { return i_chk(-a); }
+static inline int64_t i_div(int64_t x, int64_t y) {
+  if (y == 0) tl_fail(75, "The second argument of \\div is 0");
+  int64_t q = x / y;
+  if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
+  return i_chk(q);
+}
+static inline int64_t i_mod(int64_t x, int64_t y) {
+  if (y <= 0) tl_fail(75, "The second argument of %% should be a positive number");
+  int64_t r = x % y;
+  if (r < 0) r += y;
+  return r;
+}
+static inline int64_t i_pow(int64_t x, int64_t y) {
+  int64_t r = 1;
+  if (y < 0) tl_fail(75, "Negative exponent");
+  while (y--) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_fail(75, "Overflow in ^"); }
+  return r;
+}
+
+typedef struct tl_th { V (*f)(struct tl_th *); V *s0, *s1; V memo; V *c; void **p; } tl_th;
+#define tl_val(v) (&(tl_th){NULL, NULL, NULL, (v), NULL, NULL})
+#define TL_TH(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, NULL}; tl_th *n = &n##s;
+#define TL_THP(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, n##p}; tl_th *n = &n##s;
+static inline V tl_force(tl_th *t) { if (t->memo == VNONE) t->memo = t->f(t); return t->memo; }
+
+void tl_assert(V cond, V msg);
+V tl_merge(V f, V g);
+
+typedef struct {
+  int kind;
+  int (*p)(V *s0);
+  int (*q)(V *s0);
+  int (*init)(V *s0);
+} tl_live;
+
+typedef struct {
+  int nvars;
+  const char *const *varnames;
+  int ninv, nact, ninit;
+  const char *const *invnames, *const *actnames, *const *initnames;
+  int deadlock;
+  void (*consts)(void);
+  void (*init)(V *s0);
+  void (*next)(V *s0, V *s1);
+  int (*inv)(V *s0);
+  int (*act)(V *s0, V *s1);
+  int (*initprop)(V *s0);
+  int nsym;
+  void (*canon)(V *s);
+  int nfair;
+  const unsigned char *fstrong;
+  int (*const *fen)(V *s0);
+  int (*const *fstep)(V *s0, V *s1);
+  int nlive;
+  const tl_live *lives;
+  int nslots, nwords;
+  const char *const *slotnames;
+  const unsigned char *typed;
+  int (*pack)(const V *s, uint32_t *w);
+  void (*unpack)(const uint32_t *w, V *s);
+  void (*boxall)(const V *s, V *b);
+  int (*invb)(V *b);
+  int nsites;
+  const char *const *sitenames;
+} tl_model;
+
+extern const tl_model tl_spec;
+void tl_emit_init(V *s0);
+void tl_emit(V *s0, V *s1);
+void tl_unassigned(V *s, int nvars);
+V tl_mbox(uint64_t m, const V *u, uint32_t n);
+V tl_munbox(V v, const V *u, uint32_t n);
+_Noreturn void tl_oot(const char *var);
+uint32_t *tl_fkeys(V f);
+uint32_t *tl_fvals(V f);
+_Noreturn void tl_dfail(V f, V k);
+int tl_lpos(V k, const V *u, uint32_t n);
+extern void (*tl_error_hook)(void);
+#endif
