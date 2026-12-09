@@ -1,0 +1,8 @@
+name	module	config	distinct	env
+B_Typed	B_Typed	B_Typed	8519142	
+B_Typed_fp	B_Typed	B_Typed	8519142	TLAC_FP=1
+B_Sym	B_Sym	B_Sym	2313832	
+B_Boxed	B_Boxed	B_Boxed	15898339	
+B_SymBoxed	B_SymBoxed	B_SymBoxed	687315	
+B_Intern	B_Intern	B_Intern	3262858	
+B_Live	B_Live	B_Live	108045	
