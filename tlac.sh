@@ -3,7 +3,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 3 ] || { echo "usage: tlac.sh <specdir|model> <Module> <config> [cap s]"; exit 2; }
 NAME=$1; M=$2; C=$(basename "${3%.cfg}"); CAP=${4:-300}
 if [ -n "$TLAC_SPECS" ]; then SPECS=$TLAC_SPECS
-elif [ -f "$NAME/$C.cfg" ]; then SPECS=$NAME; NAME=$(basename "$(realpath "$NAME")")
+elif [ -d "$NAME" ] && compgen -G "$NAME/*.tla" > /dev/null; then SPECS=$NAME; NAME=$(realpath "$NAME"); [ "$(basename "$NAME")" = specs ] && NAME=$(dirname "$NAME"); NAME=$(basename "$NAME")
 else SPECS=$HERE/../../models/$NAME/specs
 fi
 SPECS=$(realpath -m "$SPECS")
