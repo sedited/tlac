@@ -171,6 +171,11 @@ static inline int64_t iprobe(itab_t *tb, uint32_t w0, uint32_t n, uint64_t h, co
 static _Atomic int nthr;
 static uint64_t thr_cur[NTHR], thr_peak[NTHR];
 static __thread int thr_ix = NTHR;
+#ifdef TLAC_COUNT
+__thread uint64_t *tl_cnt;
+__thread int tl_site;
+static uint64_t *cnt_thr[NTHR];
+#endif
 static _Atomic uint64_t thr_seen[NTHR];
 static uint64_t rs_cnt[NTHR], rs_words[NTHR];
 static _Atomic uint64_t rs_next;
@@ -244,13 +249,13 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   itab_t *tb = atomic_load_explicit(&s->tab, memory_order_acquire);
   if (tb) {
     int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
-    if (r >= 0) return (V)r;
+    if (r >= 0) { TLC(TLC_IHIT); return (V)r; }
   }
   spin_lock(&s->lk);
   tb = atomic_load_explicit(&s->tab, memory_order_relaxed);
   if (!tb || (s->cnt + 1) * 5 > tb->cap * 4) { stripe_grow(s); tb = atomic_load_explicit(&s->tab, memory_order_relaxed); }
   int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
-  if (r >= 0) { spin_unlock(&s->lk); return (V)r; }
+  if (r >= 0) { spin_unlock(&s->lk); TLC(TLC_IHIT); return (V)r; }
   V id = w0 == (K_FCN | F_REC) && n <= 4096 && !(pay[0] & VT) ? rs_alloc(pay[0], n) : VNONE;
   if (id != VNONE) memcpy(rs_vals(id), pay + 1, (size_t)n * 4);
   else {
@@ -265,11 +270,13 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   atomic_store_explicit(&tb->fp[slot], ifp(h), memory_order_release);
   s->cnt++;
   spin_unlock(&s->lk);
+  TLC(TLC_INEW);
   return id;
 }
 
 static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   if (!tl_transient) return intern(w0, n, pay);
+  TLC(TLC_TRANS);
   uint32_t kind = w0 & 0xffu, pl = plen_of(w0, n);
   uint64_t words = (4 + pl + 3) & ~3ull;
   if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
@@ -374,6 +381,11 @@ void tl_thread_init(void) {
     tl_ta = reserve((size_t)TA_WORDS * 4);
     int k = atomic_fetch_add(&nthr, 1);
     if (k < NTHR) thr_ix = k;
+#ifdef TLAC_COUNT
+    tl_cnt = calloc((size_t)(tl_spec.nsites + tl_spec.nslots) * TLC_NK, sizeof(uint64_t));
+    if (!tl_cnt) { perror("calloc"); exit(75); }
+    if (k < NTHR) cnt_thr[k] = tl_cnt;
+#endif
   }
   if (!tl_ev) tl_ev = reserve((size_t)TA_WORDS * 4);
   if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
@@ -569,9 +581,10 @@ int veq(V a, V b) {
 
 static int cmp_qs(const void *x, const void *y) { return vcmp(*(const V *)x, *(const V *)y); }
 
-V mk_set_sorted(V *e, size_t n) { return mkv(K_SET, (uint32_t)n, e); }
+V mk_set_sorted(V *e, size_t n) { TLC(TLC_SETMK); return mkv(K_SET, (uint32_t)n, e); }
 
 V mk_set(V *e, size_t n) {
+  TLC(TLC_SETMK);
   for (size_t i = 0; i < n; i++) if (VK(e[i]) == K_LAZY) e[i] = v_norm(e[i]);
   int sorted = 1;
   for (size_t i = 1; i < n; i++) if (vcmp(e[i - 1], e[i]) >= 0) { sorted = 0; break; }
@@ -598,6 +611,7 @@ static V mk_rec(V shape, const V *v, size_t n) {
 }
 
 static V mk_fcn_sorted(V *k, V *v, size_t n) {
+  TLC(TLC_FCNMK);
   int rec = n > 0;
   for (size_t i = 0; i < n && rec; i++) rec = VK(k[i]) == K_STR;
   if (rec) return mk_rec(intern(K_SET, (uint32_t)n, k), v, n);
@@ -650,6 +664,7 @@ V mk_seq(V *v, size_t n) {
 }
 
 V mk_lazy(uint32_t sub, V *a, size_t n) {
+  TLC(TLC_SETMK);
   for (size_t i = 0; i < n; i++) if (a[i] & VT) return mkv(K_LAZY | (sub << 16), (uint32_t)n, a);
   return intern(K_LAZY | (sub << 16), (uint32_t)n, a);
 }
@@ -657,6 +672,7 @@ V mk_lazy(uint32_t sub, V *a, size_t n) {
 V v_interval(int64_t lo, int64_t hi) {
   if (hi < lo) return mk_set_sorted(NULL, 0);
   if ((uint64_t)(hi - lo) >= ENUM_LIMIT) { V a[2] = {v_int(lo), v_int(hi)}; return mk_lazy(L_INTV, a, 2); }
+  TLC(TLC_SETMK);
   size_t n = (size_t)(hi - lo + 1), m = tmp_mark();
   V *e = tmp_alloc(n);
   for (size_t i = 0; i < n; i++) e[i] = v_int(lo + (int64_t)i);
@@ -826,6 +842,7 @@ static int fcn_find(V f, V x, uint32_t *pos) {
 }
 
 int set_mem(V s, V x) {
+  TLC(TLC_SETMEM);
   need_set(s);
   if (VK(x) == K_LAZY) x = v_norm(x);
   if (VK(s) == K_SET) {
@@ -960,6 +977,7 @@ static void need_fcn(V f) {
 }
 
 V fcn_apply(V f, V x) {
+  TLC(TLC_APPLY);
   need_fcn(f);
   uint32_t pos;
   if (VK(x) == K_LAZY) x = v_norm(x);
@@ -1017,6 +1035,7 @@ V fcn_update(V f, V *path, int plen, V nv) {
   V *fv = fvals(f);
   V sub = fcn_update(fv[pos], path + 1, plen - 1, nv);
   if (sub == fv[pos]) return f;
+  TLC(TLC_EXCEPT);
   if (is_rec(f)) {
     size_t m = tmp_mark();
     V *w = tmp_alloc(n);
@@ -1040,10 +1059,11 @@ static void need_seq(V s) {
   if (VK(s) != K_FCN || !(VSEQ(s) || VN(s) == 0)) { printf("value: "); tl_print(stdout, s); tl_fail(75, "Attempted to use a non-sequence as a sequence"); }
 }
 
-int64_t seq_len(V s) { need_seq(s); return VN(s); }
-V seq_head(V s) { need_seq(s); if (!VN(s)) tl_fail(75, "Attempted to apply Head to the empty sequence"); return VD(s)[VN(s)]; }
+int64_t seq_len(V s) { TLC(TLC_SEQ); need_seq(s); return VN(s); }
+V seq_head(V s) { TLC(TLC_SEQ); need_seq(s); if (!VN(s)) tl_fail(75, "Attempted to apply Head to the empty sequence"); return VD(s)[VN(s)]; }
 
 V seq_tail(V s) {
+  TLC(TLC_SEQ);
   need_seq(s);
   uint32_t n = VN(s);
   if (!n) tl_fail(75, "Attempted to apply Tail to the empty sequence");
@@ -1056,6 +1076,7 @@ V seq_tail(V s) {
 }
 
 V seq_append(V s, V x) {
+  TLC(TLC_SEQ);
   need_seq(s);
   uint32_t n = VN(s);
   size_t m = tmp_mark();
@@ -1068,6 +1089,7 @@ V seq_append(V s, V x) {
 }
 
 V seq_concat(V a, V b) {
+  TLC(TLC_SEQ);
   need_seq(a); need_seq(b);
   uint32_t na = VN(a), nb = VN(b);
   size_t m = tmp_mark();
@@ -1080,6 +1102,7 @@ V seq_concat(V a, V b) {
 }
 
 V seq_subseq(V s, int64_t lo, int64_t hi) {
+  TLC(TLC_SEQ);
   need_seq(s);
   int64_t n = VN(s);
   if (lo > hi) return mk_seq(NULL, 0);
@@ -1371,3 +1394,43 @@ int tl_lpos(V k, const V *u, uint32_t n) {
   }
   return -1;
 }
+
+#ifdef TLAC_COUNT
+static const char *const cnt_kind[TLC_NK] = {"box", "unbox", "intern hit", "intern new", "transient", "fcn_apply", "rec_get", "set build", "set_mem", "seq op", "EXCEPT copy", "fcn build"};
+typedef struct { const char *pre, *name; int kind; uint64_t n; } cnt_row;
+static int cnt_cmp(const void *x, const void *y) {
+  const cnt_row *a = x, *b = y;
+  return a->n < b->n ? 1 : a->n > b->n ? -1 : 0;
+}
+
+void tl_cnt_report(uint64_t ns) {
+  int nsite = tl_spec.nsites + tl_spec.nslots;
+  size_t nc = (size_t)nsite * TLC_NK;
+  uint64_t *t = calloc(nc, sizeof(uint64_t)), tot[TLC_NK] = {0};
+  cnt_row *r = calloc(nc, sizeof(cnt_row));
+  if (!t || !r) { perror("calloc"); exit(75); }
+  for (int i = 0; i < NTHR; i++) if (cnt_thr[i]) for (size_t j = 0; j < nc; j++) t[j] += cnt_thr[i][j];
+  size_t nr = 0;
+  for (int st = 0; st < nsite; st++) {
+    const char *pre = st < tl_spec.nsites ? "" : "var ", *name = st < tl_spec.nsites ? tl_spec.sitenames[st] : tl_spec.slotnames[st - tl_spec.nsites];
+    for (int k = 0; k < TLC_NK; k++) {
+      uint64_t n = t[(size_t)st * TLC_NK + k];
+      if (!n) continue;
+      tot[k] += n;
+      size_t j = 0;
+      while (j < nr && !(r[j].kind == k && r[j].pre == pre && !strcmp(r[j].name, name))) j++;
+      if (j == nr) r[nr++] = (cnt_row){pre, name, k, 0};
+      r[j].n += n;
+    }
+  }
+  double d = ns ? (double)ns : 1.0;
+  printf("Work counters (total, per distinct state):\n");
+  for (int k = 0; k < TLC_NK; k++) printf("  %-12s %14llu %10.2f\n", cnt_kind[k], (unsigned long long)tot[k], (double)tot[k] / d);
+  qsort(r, nr, sizeof(cnt_row), cnt_cmp);
+  printf("Top sites (count, per distinct state, kind, site):\n");
+  for (size_t j = 0; j < nr && j < 15; j++)
+    printf("  %14llu %10.2f  %-12s %s%s\n", (unsigned long long)r[j].n, (double)r[j].n / d, cnt_kind[r[j].kind], r[j].pre, r[j].name);
+  free(t);
+  free(r);
+}
+#endif

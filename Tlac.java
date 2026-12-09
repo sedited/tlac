@@ -85,6 +85,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
   final Set<String> strings = new TreeSet<>();
   final Map<String, String> mvVars = new LinkedHashMap<>();
   int fresh = 0;
+  final Map<String, Integer> sites = new LinkedHashMap<>(Map.of("(runtime)", 0));
+  int curSite = 0;
+
+  int site(String name) {
+    Integer k = sites.get(name);
+    if (k == null) { k = sites.size(); sites.put(name, k); }
+    return k;
+  }
 
   static final Set<String> STD = Set.of("Naturals", "Integers", "Sequences", "FiniteSets", "TLC");
 
@@ -868,7 +876,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     protos.append("static V ").append(c).append("(void);\n");
     Ctx x = new Ctx(new Env(null), false, false, null, new ArrayList<>());
     String body = ev(d.getBody(), x);
-    bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { m = tl_persist(").append(body).append("); __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
+    bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(").append(site("constant " + d.getName())).append("); m = tl_persist(").append(body).append("); TL_LEAVE(); __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
     return c;
   }
 
@@ -908,7 +916,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     protos.append(sig).append(";\n");
     Ctx x = new Ctx(e, false, false, null, lv);
     String body = ev(d.getBody(), x);
-    bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  return ").append(body).append(";\n}\n");
+    bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  TL_ENTER(").append(site("operator " + d.getName())).append(");\n  return TL_RET(").append(body).append(");\n}\n");
     return f;
   }
 
@@ -1408,11 +1416,21 @@ public class Tlac implements ToolGlobals, ASTConstants {
     act(g[i], x, (oo, y) -> conj(g, i + 1, new Ctx(x.env, x.primed, x.init, x.at, y.live), k, oo), o);
   }
 
-  void inlineAct(OpDefNode d, Env base, ExprOrOpArgNode[] g, Ctx x, K k, StringBuilder o, SemanticNode n) {
+  void inlineAct(OpDefNode d, Env base, ExprOrOpArgNode[] g, Ctx x, K k0, StringBuilder o, SemanticNode n) {
     FormalParamNode[] ps = d.getParams();
     Env e = new Env(base);
     Ctx c = x;
-    o.append("{\n");
+    int outer = curSite, id = site("action " + d.getName());
+    K k = (oo, y) -> {
+      int in = curSite;
+      oo.append("TL_SITE(").append(outer).append(");\n");
+      curSite = outer;
+      k0.emit(oo, y);
+      curSite = in;
+      oo.append("TL_SITE(").append(in).append(");\n");
+    };
+    o.append("{\nTL_SITE(").append(id).append(");\n");
+    curSite = id;
     for (int i = 0; i < ps.length; i++) {
       if (ps[i].getArity() > 0) { e.m.put(ps[i], new BOpArg(g[i], x.env)); continue; }
       String memo = null;
@@ -1424,7 +1442,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       e.m.put(ps[i], new BExpr(g[i], x.env, memo));
     }
     act(d.getBody(), c.env(e), k, o);
-    o.append("}\n");
+    curSite = outer;
+    o.append("TL_SITE(").append(outer).append(");\n}\n");
   }
 
   void unchanged(ExprOrOpArgNode e, Ctx x, K k, StringBuilder o) {
@@ -1706,15 +1725,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
   }
 
-  String boxRaw(int i, String r) {
-    Ty t = vty[i];
-    switch (t.k) {
-    case TB: return r;
-    case TI: return "v_int((int64_t)" + r + " + " + t.lo + "ll)";
-    case TE: return "AT[" + r + "]";
-    default: return mbox(t.fixed, r);
-    }
-  }
+  String boxRaw(int i, String r) { return boxRawT(vty[i], r); }
 
   String mbox(Univ u, String m) {
     return u.n <= 8 ? "U" + u.id + "b[" + m + "]" : "tl_mbox(" + m + ", U" + u.id + "v, " + u.n + ")";
@@ -2206,11 +2217,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
     o.append("#define TRI(s, i, lo) ({ V _tv = RV(s, i); _tv == VOOT ? int_of((s)[NS + (i)]) : (int64_t)_tv + (lo); })\n");
     o.append("#define TRC(s, i) ({ V _tv = RV(s, i); if (_tv == VOOT) tl_oot(tl_spec.slotnames[i]); _tv; })\n");
     o.append("#define BXV(s, i, e) ({ V _v = RV(s, i); _v == VOOT ? (s)[NS + (i)] : (e); })\n");
-    o.append("static inline V tl_ubb(V v, V *sd) { if (v == VTRUE || v == VFALSE) return v; *sd = v; return VOOT; }\n");
+    o.append("static inline V tl_ubb(V v, V *sd) { TLC(TLC_UNBOX); if (v == VTRUE || v == VFALSE) return v; *sd = v; return VOOT; }\n");
     o.append("static inline V tl_rawi(int64_t x, int64_t lo, V *sd) { int64_t d = x - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; *sd = v_int(x); return VOOT; }\n");
-    o.append("static inline V tl_ubi(V v, int64_t lo, V *sd) { if (VK(v) == K_INT) { int64_t d = int_of(v) - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; } *sd = v; return VOOT; }\n");
-    o.append("static inline V tl_ube(V v, V *sd) { uint32_t k = VK(v); if (k == K_STR || k == K_MV) return AIX(v); *sd = v; return VOOT; }\n");
-    o.append("static inline V tl_ubm(V v, const V *u, uint32_t n, V *sd) { V r = tl_munbox(v, u, n); if (r == VOOT) *sd = v; return r; }\n");
+    o.append("static inline V tl_ubi(V v, int64_t lo, V *sd) { TLC(TLC_UNBOX); if (VK(v) == K_INT) { int64_t d = int_of(v) - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; } *sd = v; return VOOT; }\n");
+    o.append("static inline V tl_ube(V v, V *sd) { TLC(TLC_UNBOX); uint32_t k = VK(v); if (k == K_STR || k == K_MV) return AIX(v); *sd = v; return VOOT; }\n");
+    o.append("static inline V tl_ubm(V v, const V *u, uint32_t n, V *sd) { TLC(TLC_UNBOX); V r = tl_munbox(v, u, n); if (r == VOOT) *sd = v; return r; }\n");
     for (Map.Entry<String, Integer> e : ax.entrySet()) tc.append("  AT[AT_").append(e.getKey()).append("] = ").append(e.getKey()).append(";\n");
     if (!mvs.isEmpty()) tc.append("  AT_mv0 = AT[0] & VIDX;\n");
     if (!sorted.isEmpty()) tc.append("  AT_str0 = AT[NMV] & VIDX;\n");
@@ -2578,9 +2589,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
   String boxRawT(Ty t, String r) {
     switch (t.k) {
     case TB: return r;
-    case TI: return "v_int((int64_t)" + r + " + " + t.lo + "ll)";
-    case TE: return "AT[" + r + "]";
-    default: return mbox(t.fixed, r);
+    case TI: return "TLBX(v_int((int64_t)" + r + " + " + t.lo + "ll))";
+    case TE: return "TLBX(AT[" + r + "])";
+    default: return "TLBX(" + mbox(t.fixed, r) + ")";
     }
   }
 
@@ -3309,24 +3320,30 @@ public class Tlac implements ToolGlobals, ASTConstants {
       ig[i] = (ExprOrOpArgNode) ac.pred;
     }
     Ctx ix = new Ctx(new Env(null), false, true, null, new ArrayList<>());
+    curSite = site("Init");
     conj(ig, 0, ix, (o, y) -> o.append("tl_emit_init(s0);\n"), initB);
 
     Action next = tool.getNextStateSpec();
     StringBuilder nextB = new StringBuilder();
     Ctx nx = new Ctx(new Env(null), false, false, null, new ArrayList<>());
     if (next.con != Context.Empty) throw refuse("next-state action with a context", next.pred);
+    curSite = site("Next");
     act(next.pred, nx, (o, y) -> o.append("tl_emit(s0, s1);\n"), nextB);
 
     StringBuilder invB = new StringBuilder();
     Action[] invs = tool.getInvariants();
+    String[] invNames = tool.getInvNames();
     for (int i = 0; i < invs.length; i++) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
+      invB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
       invB.append("  if (!(").append(bo(invs[i].pred, c)).append(")) return ").append(i).append(";\n");
     }
     StringBuilder actB = new StringBuilder();
     Action[] acts = tool.getImpliedActions();
+    String[] actNames = tool.getImpliedActNames();
     for (int i = 0; i < acts.length; i++) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
+      actB.append("  TL_SITE(").append(site("property " + actNames[i])).append(");\n");
       actB.append("  if (!(").append(bo(acts[i].pred, c)).append(")) return ").append(i).append(";\n");
     }
     StringBuilder ipB = new StringBuilder();
@@ -3374,8 +3391,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append(protos);
     out.append("static void tl_consts(void) {\n").append(strInit).append(tcon).append(consts).append(symInit).append("}\n");
     out.append(bodies);
-    out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(initB).append("}\n");
-    out.append("static void tl_next(V *s0, V *s1) {\n").append(nextB).append("}\n");
+    out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(initB).append("}\n");
+    out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n").append(nextB).append("}\n");
     out.append("static int tl_inv(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invB).append("  return -1;\n}\n");
     out.append("static int tl_act(V *s0, V *s1) {\n").append(actB).append("  return -1;\n}\n");
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
@@ -3392,12 +3409,15 @@ public class Tlac implements ToolGlobals, ASTConstants {
     for (String s : tool.getImpliedActNames()) out.append(cstr(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_initnames[] = {");
     for (String s : tool.getImpliedInitNames()) out.append(cstr(s)).append(", ");
+    out.append("NULL};\nstatic const char *const tl_sitenames[] = {");
+    for (String s : sites.keySet()) out.append(cstr(s)).append(", ");
     out.append("NULL};\n");
     out.append("const tl_model tl_spec = {").append(vars.length).append(", tl_varnames, ").append(invs.length).append(", ").append(acts.length).append(", ")
        .append(ips.length).append(", tl_invnames, tl_actnames, tl_initnames, ").append(mc.getCheckDeadlock() ? 1 : 0)
        .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : anyTyped ? "1, tl_canon_t" : "1, tl_sym_canon").append(", ").append(fairs.size())
        .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives, ")
-       .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv").append("};\n");
+       .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
+       .append(", ").append(sites.size()).append(", tl_sitenames};\n");
     return out.toString();
   }
 

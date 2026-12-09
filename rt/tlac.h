@@ -30,6 +30,25 @@ V tl_keep_slow(uint64_t m, V r);
 #define TL_KEEP(m, r) ({ V _kr = (r); if (tl_ta_top != (m)) _kr = tl_keep_slow((m), _kr); _kr; })
 #define TL_REL(m, n, ...) do { if (tl_ta_top != (m)) tl_release_slow((m), (V *[]){__VA_ARGS__}, (n)); } while (0)
 #define TL_REL0(m) do { if (tl_ta_top != (m)) tl_release_slow((m), NULL, 0); } while (0)
+enum { TLC_BOX, TLC_UNBOX, TLC_IHIT, TLC_INEW, TLC_TRANS, TLC_APPLY, TLC_RECGET, TLC_SETMK, TLC_SETMEM, TLC_SEQ, TLC_EXCEPT, TLC_FCNMK, TLC_NK };
+#ifdef TLAC_COUNT
+extern __thread uint64_t *tl_cnt;
+extern __thread int tl_site;
+void tl_cnt_report(uint64_t nstates);
+#define TLC(k) (tl_cnt[(size_t)tl_site * TLC_NK + (k)]++)
+#define TL_SITE(n) (tl_site = (n))
+#define TL_ENTER(n) int _tps = tl_site; tl_site = (n)
+#define TL_LEAVE() (tl_site = _tps)
+#define TL_RET(e) ({ V _tr = (e); tl_site = _tps; _tr; })
+#define TLBX(e) ({ TLC(TLC_BOX); (e); })
+#else
+#define TLC(k) ((void)0)
+#define TL_SITE(n) ((void)0)
+#define TL_ENTER(n) ((void)0)
+#define TL_LEAVE() ((void)0)
+#define TL_RET(e) (e)
+#define TLBX(e) (e)
+#endif
 #define K_RS 7u
 #define RSHIFT 12
 #define RMASK ((1u << RSHIFT) - 1)
@@ -104,6 +123,7 @@ V fcn_update_own(V f, V *path, int plen, V nv);
 V rec_get(V r, V field);
 V rec_get_slow(V r, V field, uint64_t *ic);
 static inline V rec_get_c(V r, V field, uint64_t *ic) {
+  TLC(TLC_RECGET);
   uint64_t c = __atomic_load_n(ic, __ATOMIC_RELAXED);
   if (VRS(r)) {
     const tl_rchunk *k = rchunk(r);
@@ -192,6 +212,8 @@ typedef struct {
   void (*unpack)(const uint32_t *w, V *s);
   void (*boxall)(const V *s, V *b);
   int (*invb)(V *b);
+  int nsites;
+  const char *const *sitenames;
 } tl_model;
 
 extern const tl_model tl_spec;

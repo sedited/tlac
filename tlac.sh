@@ -8,6 +8,7 @@ RT=$ROOT/tools/tlac/rt
 CC=${CC:-cc}
 CF="-O3 -std=gnu11 -pthread -w"
 MF="-O1 -std=gnu11 -pthread -w"
+[ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
 mkdir -p "$O/tmp"
 LK=$( (echo "$CC $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
 LIB=$(realpath -m "${TLA_OUT:-$ROOT/out}")/tlac/.rt-$LK

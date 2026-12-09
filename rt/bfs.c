@@ -380,6 +380,9 @@ static void stats_line(void) {
 
 static _Noreturn void finish(int code) {
   stats_line();
+#ifdef TLAC_COUNT
+  tl_cnt_report(atomic_load(&nstates));
+#endif
   if (FP) {
     double n = (double)atomic_load(&nstates);
     printf("Fingerprint collision probability at most %.1e (n^2 / 2^129), key %016llx%016llx, %llu MB of frontier and trace files\n",
@@ -500,14 +503,16 @@ void tl_emit_init(V *s0) {
 }
 
 void tl_emit(V *s0, V *s1) {
+  TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
   for (int i = 0; i < NS; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]);
   V ps[NS], tmp[NS];
   uint32_t w[NW];
   const unsigned char *ty = tl_spec.typed;
-  if (ty) for (int i = 0; i < NS; i++) ps[i] = ty[i] || s1[i] == VOOT ? s1[i] : tl_persist(s1[i]);
-  else for (int i = 0; i < NS; i++) ps[i] = tl_persist(s1[i]);
+  if (ty) for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = ty[i] || s1[i] == VOOT ? s1[i] : tl_persist(s1[i]); }
+  else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
+  TL_SITE(0);
   if (!pack(ps, w)) outside(s1, 0);
   if (tl_spec.nsym) {
     int sv = tl_transient;
@@ -536,6 +541,7 @@ void tl_emit(V *s0, V *s1) {
     if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
     TL_REL0(m);
     if (b->n == GCAP) gflush(g);
+    TL_LEAVE();
     return;
   }
   if (FP) {
@@ -564,6 +570,7 @@ void tl_emit(V *s0, V *s1) {
     l->p[cur_rec]++;
   }
   TL_REL0(m);
+  TL_LEAVE();
 }
 
 static void live_bits(uint64_t i, V *s) {
