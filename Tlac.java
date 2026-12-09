@@ -4911,6 +4911,138 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   boolean symTables;
+  tlc2.tool.liveness.OrderOfSolution[] gOss;
+
+  static Object rf(Object o, String f) {
+    for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) {
+      try {
+        java.lang.reflect.Field fl = c.getDeclaredField(f);
+        fl.setAccessible(true);
+        return fl.get(o);
+      } catch (NoSuchFieldException e) {
+      } catch (IllegalAccessException e) {
+        throw new RuntimeException(e);
+      }
+    }
+    throw new RuntimeException("no field " + f);
+  }
+
+  static Object rm(Object o, String m, Object... a) {
+    for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) {
+      for (java.lang.reflect.Method mt : c.getDeclaredMethods()) {
+        if (!mt.getName().equals(m) || mt.getParameterCount() != a.length) continue;
+        try {
+          mt.setAccessible(true);
+          return mt.invoke(o, a);
+        } catch (ReflectiveOperationException e) {
+          throw new RuntimeException(e);
+        }
+      }
+    }
+    throw new RuntimeException("no method " + m);
+  }
+
+  String lx(tlc2.tool.liveness.LiveExprNode ln) {
+    String k = ln.getClass().getSimpleName();
+    switch (k) {
+    case "LNBool": return (Boolean) rf(ln, "b") ? "1" : "0";
+    case "LNNeg": return "!(" + lx((tlc2.tool.liveness.LiveExprNode) rm(ln, "getBody")) + ")";
+    case "LNConj": case "LNDisj": {
+      int n = (Integer) rm(ln, "getCount");
+      if (n == 0) return k.equals("LNConj") ? "1" : "0";
+      StringBuilder b = new StringBuilder("(");
+      for (int i = 0; i < n; i++) b.append(i > 0 ? (k.equals("LNConj") ? " && " : " || ") : "").append(lx((tlc2.tool.liveness.LiveExprNode) rm(ln, "getBody", i)));
+      return b.append(")").toString();
+    }
+    case "LNStateAST": return statePred(new Leaf((ExprNode) rf(ln, "body"), (Context) rf(ln, "con"))) + "(s0)";
+    case "LNStateEnabled": {
+      ExprNode pred = (ExprNode) rf(ln, "pred"), sub = (ExprNode) rf(ln, "subscript");
+      if ((Boolean) rf(ln, "isBox") && sub != null) return "1";
+      Env e = envOf((Context) rf(ln, "con"), pred);
+      String en = "ge" + (nk++);
+      StringBuilder b = new StringBuilder();
+      act(pred, new Ctx(e, false, false, null, new ArrayList<>(), 0L, 0L), (oo, y) -> {
+        if (sub == null) { oo.append("tl_en_flag = 1;\n"); return; }
+        Ctx s0 = new Ctx(e, false, false, null, y.live);
+        oo.append("if (!(").append(unchangedBo(sub, s0, 0)).append(")) tl_en_flag = 1;\n");
+      }, b);
+      protos.append("static int ").append(en).append("(V *s0);\n");
+      bodies.append("static int ").append(en).append("(V *s0) {\n  V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
+      return en + "(s0)";
+    }
+    case "LNAction": {
+      ExprNode body = (ExprNode) rf(ln, "body"), sub = (ExprNode) rf(ln, "subscript");
+      Env e = envOf((Context) rf(ln, "con"), body);
+      Ctx x = new Ctx(e, false, false, null, new ArrayList<>());
+      String f = "gx" + (nk++), r = bo(body, x);
+      if (sub != null) {
+        String chg = "!(" + unchangedBo(sub, x, 0) + ")";
+        r = (Boolean) rf(ln, "isBox") ? "!" + chg + " || " + r : chg + " && " + r;
+      }
+      protos.append("static int ").append(f).append("(V *s0, V *s1);\n");
+      bodies.append("static int ").append(f).append("(V *s0, V *s1) {\n  return ").append(r).append(";\n}\n");
+      return f + "(s0, s1)";
+    }
+    default: throw new Refuse("liveness formula node " + k);
+    }
+  }
+
+  String gFn(String b, boolean action, List<String> to) {
+    String f = (action ? "ga" : "gs") + (nk++);
+    if (action) bodies.append("static int ").append(f).append("(V *s0, V *s1) {\n  return ").append(b).append(";\n}\n");
+    else bodies.append("static int ").append(f).append("(V *s0) {\n  V *s1 = NULL; (void)s1;\n  return ").append(b).append(";\n}\n");
+    protos.append(action ? "static int " + f + "(V *s0, V *s1);\n" : "static int " + f + "(V *s0);\n");
+    to.add(f);
+    return f;
+  }
+
+  String gLive(tlc2.tool.liveness.OrderOfSolution[] oss) {
+    List<String> sp = new ArrayList<>(), ap = new ArrayList<>();
+    List<Integer> en = new ArrayList<>();
+    en.add(oss.length);
+    for (tlc2.tool.liveness.OrderOfSolution os : oss) {
+      tlc2.tool.liveness.LiveExprNode[] cs = os.getCheckState(), ca = os.getCheckAction();
+      int[] csi = new int[cs.length], cai = new int[ca.length];
+      for (int i = 0; i < cs.length; i++) { gFn(lx(cs[i]), false, sp); csi[i] = sp.size() - 1; }
+      for (int i = 0; i < ca.length; i++) { gFn(lx(ca[i]), true, ap); cai[i] = ap.size() - 1; }
+      tlc2.tool.liveness.TBGraph tb = os.getTableau();
+      Object[] pr = (Object[]) rm(os, "getPromises");
+      int nt = tb == null ? 0 : tb.size();
+      en.add(tb == null ? -1 : nt);
+      en.add(tb == null ? 0 : tb.getInitCnt());
+      en.add(pr.length);
+      for (int t = 0; t < nt; t++) {
+        tlc2.tool.liveness.LiveExprNode[] ps = (tlc2.tool.liveness.LiveExprNode[]) rf(tb.getNode(t), "statePreds");
+        if (ps.length == 0) { en.add(-1); continue; }
+        StringBuilder b = new StringBuilder();
+        for (tlc2.tool.liveness.LiveExprNode q : ps) b.append(b.length() > 0 ? " && " : "").append(lx(q));
+        gFn(b.toString(), false, sp);
+        en.add(sp.size() - 1);
+      }
+      for (int t = 0; t < nt; t++) {
+        tlc2.tool.liveness.TBGraphNode n = tb.getNode(t);
+        en.add(n.nextSize());
+        for (int j = 0; j < n.nextSize(); j++) en.add(n.nextAt(j).getIndex());
+      }
+      for (int t = 0; t < nt; t++) for (Object p : pr) en.add((Boolean) rm(tb.getNode(t).getPar(), "isFulfilling", p) ? 1 : 0);
+      tlc2.tool.liveness.PossibleErrorModel[] pems = os.getPems();
+      en.add(pems.length);
+      for (tlc2.tool.liveness.PossibleErrorModel pm : pems) {
+        for (String f : new String[] {"AEState", "AEAction", "EAAction"}) {
+          int[] a = (int[]) rf(pm, f);
+          en.add(a.length);
+          for (int v : a) en.add(f.equals("AEState") ? csi[v] : cai[v]);
+        }
+      }
+    }
+    StringBuilder o = new StringBuilder();
+    o.append("static int (*const tl_gsp[])(V *) = {").append(String.join(", ", sp)).append(sp.isEmpty() ? "NULL" : "").append("};\n");
+    o.append("static int (*const tl_gap[])(V *, V *) = {").append(String.join(", ", ap)).append(ap.isEmpty() ? "NULL" : "").append("};\n");
+    o.append("static const int tl_gos[] = {");
+    for (int v : en) o.append(v).append(", ");
+    o.append("0};\nstatic const tl_glive tl_gl = {").append(sp.size()).append(", ").append(ap.size()).append(", tl_gsp, tl_gap, tl_gos};\n");
+    return o.toString();
+  }
 
   String gen(String specName) {
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
@@ -4937,10 +5069,20 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Action[] its = tool.getImpliedTemporals();
     if (its.length > 0) {
       if (!symInit.isEmpty()) throw new Refuse("SYMMETRY with temporal properties");
-      for (Action f : tool.getTemporals()) fairness(unsub(f.pred), f.con);
-      String[] names = tool.getImpliedTemporalNames();
-      for (int i = 0; i < its.length; i++) prop(unsub(its[i].pred), its[i].con, List.of(), names[i], true);
-      if (lives.isEmpty()) throw new Refuse("temporal properties that are all TRUE");
+      try {
+        for (Action f : tool.getTemporals()) fairness(unsub(f.pred), f.con);
+        String[] names = tool.getImpliedTemporalNames();
+        for (int i = 0; i < its.length; i++) prop(unsub(its[i].pred), its[i].con, List.of(), names[i], true);
+        if (lives.isEmpty()) throw new Refuse("temporal properties that are all TRUE");
+      } catch (Refuse r) {
+        fairs.clear();
+        lives.clear();
+        try {
+          gOss = tlc2.tool.liveness.Liveness.processLiveness(tool);
+        } catch (RuntimeException e) {
+          throw new Refuse("temporal formula TLC cannot check: " + e.getMessage());
+        }
+      }
     }
 
     StringBuilder initB = new StringBuilder();
@@ -5013,7 +5155,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       ipB.append("  if (!(").append(bo(unsub(ips[i].pred), c)).append(")) return ").append(i).append(";\n");
     }
 
-    String liveDefs = liveB();
+    String liveDefs = liveB() + (gOss != null ? gLive(gOss) : "");
     boolean anyTyped = false;
     for (int i = 0; i < vars.length; i++) anyTyped |= typed(i) || agg(i);
     StringBuilder invbB = new StringBuilder();
@@ -5083,7 +5225,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
        .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives, ")
        .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
        .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
-       .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons};\n" : "};\n");
+       .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons" : gOss != null ? ", NULL, NULL" : "").append(gOss != null ? ", &tl_gl};\n" : "};\n");
     return out.toString();
   }
 

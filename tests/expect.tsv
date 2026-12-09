@@ -1,14 +1,14 @@
 config	module	verdict	distinct	trace	tlac
-R_F1_P1	R	Error: Temporal properties were violated	6	5	refused
-R_F1_P2	R	Error: Temporal properties were violated	6	4	refused
-R_F1_P3	R	Error: Temporal properties were violated	6	4	refused
+R_F1_P1	R	Error: Temporal properties were violated	6	5	same
+R_F1_P2	R	Error: Temporal properties were violated	6	4	same
+R_F1_P3	R	Error: Temporal properties were violated	6	4	same
 R_F1_P4	R	Model checking completed. No error has been found.	6	0	same
 R_F1_P5	R	Error: Temporal properties were violated	6	4	same
 R_F1_P6	R	Model checking completed. No error has been found.	6	0	same
 R_F1_P7	R	Model checking completed. No error has been found.	6	0	same
-R_F1_P8	R	Error: Temporal properties were violated	6	4	refused
-R_F2_P4	R	Model checking completed. No error has been found.	6	0	refused
-R_F3_P4	R	Error: Temporal properties were violated	6	4	refused
+R_F1_P8	R	Error: Temporal properties were violated	6	4	same
+R_F2_P4	R	Model checking completed. No error has been found.	6	0	same
+R_F3_P4	R	Error: Temporal properties were violated	6	4	same
 R_Spec_P4	R	Error: Temporal properties were violated	6	4	same
 Rng	Rng	Error: Invariant TypeOK is violated	5	5	same
 SymT	SymT	Model checking completed. No error has been found.	13839	0	same
@@ -46,7 +46,7 @@ TCommit	examples/transaction_commit/TCommit	Model checking completed. No error h
 MC	examples/N-Queens/MC	Error: Invariant NoSolutions is violated	40	5	same
 Chameneos	examples/Chameneos/Chameneos	Model checking completed. No error has been found.	34534	0	same
 Prisoners	examples/Prisoners/Prisoners	Model checking completed. No error has been found.	214	0	same
-CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	refused
+CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	same
 MCMajority	examples/Majority/MCMajority	Model checking completed. No error has been found	2733	0	same
 MCMajorityDeadlock	examples/Majority/MCMajority	Error: Deadlock reached	1092	1	same
 MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSubstring	Model checking completed. No error has been found	8554	0	same
@@ -60,6 +60,9 @@ ABCorrectness	examples/SpecifyingSystems/TLC/ABCorrectness	Model checking comple
 VoucherLifeCycle	examples/byihive/VoucherLifeCycle	Model checking completed. No error has been found	64	0	same
 VoucherLifeCycleDeadlock	examples/byihive/VoucherLifeCycle	Error: Deadlock reached	64	7	same
 MCEcho	examples/echo/MCEcho	Model checking completed. No error has been found	75	0	same
+LiveHourClock	examples/SpecifyingSystems/Liveness/LiveHourClock	Model checking completed. No error has been found.	12	0	same
+MCLiveInternalMemory	examples/SpecifyingSystems/Liveness/MCLiveInternalMemory	Model checking completed. No error has been found.	4408	0	same
+MCRealTimeHourClock	examples/SpecifyingSystems/RealTime/MCRealTimeHourClock	Error: Temporal properties were violated	216	4	same
 m_flight_le	m_flight	Model checking completed. No error has been found.	33	0	same
 m_flight_lt	m_flight	Error: Invariant FlightLt is violated	4	3	same
 m_max_le	m_max	Model checking completed. No error has been found.	35	0	same
@@ -106,8 +109,14 @@ s_cons5	s_cons	Error: Action property Prop2 is violated	10	4	same
 s_conslive_L2	s_conslive	Model checking completed. No error has been found.	6	0	same
 s_conslive_bL2	s_conslive	Error: Temporal properties were violated	6	4	same
 s_conslive_bL3	s_conslive	Error: Temporal properties were violated	6	3	same
-AsyncTerminationDetection	examples/ewd998/AsyncTerminationDetection	Model checking completed. No error has been found.	4097	0	refused
 k_head	k_head	Model checking completed. No error has been found.	20	0	same
 k_reccache	k_reccache	Model checking completed. No error has been found.	5	0	same
 k_recintern	k_recintern	Model checking completed. No error has been found.	10001	0	same
 k_symcanon	k_symcanon	Model checking completed. No error has been found.	20	0	same
+AsyncTerminationDetection	examples/ewd998/AsyncTerminationDetection	Model checking completed. No error has been found.	4097	0	same
+s_live1	s_live	Error: Temporal properties were violated	6	4	same
+s_live2	s_live	Error: Temporal properties were violated	6	4	same
+s_live3	s_live	Model checking completed. No error has been found.	6	0	same
+s_live4	s_live	Error: Temporal properties were violated	6	4	same
+s_live5	s_live	Model checking completed. No error has been found.	6	0	same
+s_live6	s_live	Error: Temporal properties were violated	6	4	same

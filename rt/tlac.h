@@ -306,6 +306,13 @@ typedef struct {
 } tl_live;
 
 typedef struct {
+  int nsp, nap;
+  int (*const *sp)(V *s0);
+  int (*const *ap)(V *s0, V *s1);
+  const int *os;
+} tl_glive;
+
+typedef struct {
   int nvars;
   const char *const *varnames;
   int ninv, nact, ninit;
@@ -340,6 +347,7 @@ typedef struct {
   int (*canon_pack)(const V *s, uint32_t *w);
   int (*cons)(V *s0);
   int (*acons)(V *s0, V *s1);
+  const tl_glive *glive;
 } tl_model;
 
 extern const tl_model tl_spec;
