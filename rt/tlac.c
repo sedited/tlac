@@ -1964,6 +1964,11 @@ int tl_sym_nperms(void) { return nperms; }
 
 V tl_sym_perm_slow(int p, V v) { return perm_apply(p, v); }
 
+#define SPFX_N 512u
+#define SPFX_M (SPFX_N - 1u)
+typedef struct { uint64_t k, mask; V b0, b1; } spfx_t;
+static __thread spfx_t *spfx;
+
 static inline int sym_prio(V v) {
   uint32_t k = VK(v);
   return k == K_SET ? 2 : k == K_FCN ? 1 : 0;
@@ -1983,13 +1988,46 @@ void tl_sym_canon(V *s) {
   int *cands = nperms <= 256 ? cbuf : malloc((size_t)nperms * sizeof(int));
   if (!cands) { perror("malloc"); exit(75); }
   int nc = nperms;
-  for (int p = 0; p < nperms; p++) cands[p] = p;
-  for (int oi = 0; oi < nv; oi++) {
+  int oi = 0;
+  int pfx_a = -1, pfx_b = -1;
+  uint64_t pfx_key = 0;
+  uint32_t pfx_slot = 0;
+  if (nperms <= 64) {
+    while (oi < nv) {
+      int i = ord[oi];
+      uint32_t kd = VK(s[i]);
+      if (kd == K_BOOL || kd == K_INT || kd == K_STR) { best[i] = s[i]; oi++; continue; }
+      if (pfx_a < 0) { pfx_a = oi++; continue; }
+      pfx_b = oi;
+      break;
+    }
+    if (pfx_b >= 0) {
+      int ia = ord[pfx_a], ib = ord[pfx_b];
+      pfx_key = ((uint64_t)s[ia] << 32) | s[ib];
+      pfx_slot = (uint32_t)(((pfx_key * 0x9e3779b97f4a7c15ull) >> 55) & SPFX_M);
+      if (spfx && spfx[pfx_slot].mask && spfx[pfx_slot].k == pfx_key) {
+        best[ia] = spfx[pfx_slot].b0;
+        best[ib] = spfx[pfx_slot].b1;
+        nc = 0;
+        for (uint64_t m = spfx[pfx_slot].mask; m; m &= m - 1) cands[nc++] = __builtin_ctzll(m);
+        oi = pfx_b + 1;
+      } else {
+        for (int p = 0; p < nperms; p++) cands[p] = p;
+        oi = pfx_a;
+      }
+    } else {
+      for (int p = 0; p < nperms; p++) cands[p] = p;
+      oi = pfx_a >= 0 ? pfx_a : nv;
+    }
+  } else {
+    for (int p = 0; p < nperms; p++) cands[p] = p;
+  }
+  for (; oi < nv; oi++) {
     int i = ord[oi];
     V v0 = s[i];
     uint32_t kd = VK(v0);
     if (kd == K_BOOL || kd == K_INT || kd == K_STR) { best[i] = v0; continue; }
-    if (nc == 1) { best[i] = perm_apply(cands[0], v0); continue; }
+    if (nc == 1) { best[i] = perm_apply(cands[0], v0); goto pfx_chk; }
     V mn = UINT32_MAX;
     int n2 = 0;
     for (int k = 0; k < nc; k++) {
@@ -2000,6 +2038,16 @@ void tl_sym_canon(V *s) {
     }
     best[i] = mn;
     nc = n2;
+  pfx_chk:
+    if (oi == pfx_b) {
+      if (!spfx) {
+        spfx = calloc(SPFX_N, sizeof(spfx_t));
+        if (!spfx) { perror("calloc"); exit(75); }
+      }
+      uint64_t mask = 0;
+      for (int k = 0; k < nc; k++) mask |= 1ull << cands[k];
+      spfx[pfx_slot] = (spfx_t){pfx_key, mask, best[ord[pfx_a]], best[ord[pfx_b]]};
+    }
   }
   if (cands != cbuf) free(cands);
   memcpy(s, best, (size_t)nv * sizeof(V));
