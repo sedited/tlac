@@ -1798,6 +1798,68 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   boolean typed(int i) { return vty != null && vty[i] != null; }
 
+  String invCode(SemanticNode n, Ctx c, Set<OpDefNode> seen) {
+    if (n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      ExprOrOpArgNode[] g = a.getArgs();
+      if ((oc == OPCODE_cl || oc == OPCODE_land) && Arrays.stream(g).anyMatch(this::implied)) {
+        StringBuilder b = new StringBuilder("(1");
+        for (ExprOrOpArgNode x : g) if (!implied(x)) b.append(" && (").append(invCode(x, c, seen)).append(")");
+        return b.append(")").toString();
+      }
+      if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && c.env.get(d) == null) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (dd.getBody() != null && dd.getArity() == 0 && seen.add(dd)) {
+          String r = invCode(dd.getBody(), c, seen);
+          seen.remove(dd);
+          return r;
+        }
+      }
+    }
+    return bo(n, c);
+  }
+
+  boolean implied(ExprOrOpArgNode n) {
+    if (vty == null || !(n instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc != OPCODE_in && oc != OPCODE_subseteq) return false;
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (!(g[0] instanceof OpApplNode l) || !(l.getOperator() instanceof OpDeclNode v) || v.getKind() != VariableDeclKind || l.getArgs().length > 0) return false;
+    int i = varIndex.get(v);
+    if (agg(i)) return oc == OPCODE_in && g[1] == vsrc[i] && exactLay(vlay[i]);
+    Ty t = vty[i];
+    ExprOrOpArgNode s = g[1];
+    boolean sub = oc == OPCODE_subseteq;
+    if (t == null || levelOfNode(s) != 0 || !stateFree(s, new HashSet<>())) return false;
+    if (!sub && s instanceof OpApplNode sa && sa.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_subset) { sub = true; s = sa.getArgs()[0]; }
+    if (sub != (t.k == TS)) return false;
+    Set<String> want = new HashSet<>();
+    switch (t.k) {
+    case TB: want.add("btrue"); want.add("bfalse"); break;
+    case TI: for (long k = t.lo; k <= t.hi; k++) want.add("i" + k); break;
+    default:
+      if (t.fixed.ints) for (long k = 0; k < t.fixed.n; k++) want.add("i" + (t.fixed.lo + k));
+      else for (String x : t.fixed.at) want.add("a" + x);
+    }
+    if (!(constEval(s) instanceof Enumerable en)) return false;
+    if (en instanceof SetEnumValue se) se.normalize();
+    if (en.size() != want.size()) return false;
+    ValueEnumeration it = en.elements();
+    for (tlc2.value.impl.Value e; (e = it.nextElement()) != null;) {
+      String k = e instanceof IntValue x ? "i" + x.val : e instanceof BoolValue x ? "b" + x.val : atomOf(e) == null ? null : "a" + atomOf(e);
+      if (k == null || !want.contains(k)) return false;
+    }
+    return true;
+  }
+
+  boolean exactLay(Lay l) {
+    if (l.kind == LLEAF) return l.t != null && l.exact;
+    if (l.kind == LFCN) return exactLay(l.el);
+    for (Lay f : l.fl) if (!exactLay(f)) return false;
+    return true;
+  }
+
   String rawType(int i) {
     Ty t = vty[i];
     return t.k == TS ? "uint64_t" : t.k == TI ? "int64_t" : t.k == TB ? "int" : "uint32_t";
@@ -3430,7 +3492,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     for (int i = 0; i < invs.length; i++) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
       invB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
-      invB.append("  if ((!_ic || _ic[").append(i).append("]) && !(").append(bo(invs[i].pred, c)).append(")) return ").append(i).append(";\n");
+      invB.append("  if ((!_ic || _ic[").append(i).append("]) && !(").append(invs[i].con == Context.Empty ? invCode(invs[i].pred, c, new HashSet<>()) : bo(invs[i].pred, c)).append(")) return ").append(i).append(";\n");
       reads[i] = new BitSet();
       if (invs[i].con != Context.Empty) reads[i].set(0, vars.length);
       else walk(invs[i].pred, false, reads[i], null, new HashSet<>(), new HashSet<>());
