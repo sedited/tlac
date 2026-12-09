@@ -43,6 +43,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   record BOpArg(ExprOrOpArgNode arg, Env env) implements Bind {}
   record BExpr(ExprOrOpArgNode e, Env env, String memo) implements Bind {}
   record BLetRec(OpDefNode def, String fn, List<String> live) implements Bind {}
+  record BRecFn(OpDefNode def, String fn, List<String> live, int np) implements Bind {}
   record BThunk(String p) implements Bind {}
 
   static final class Env {
@@ -793,10 +794,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
         for (String v : lr.live()) pre.add(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
         return recCall(lr.fn(), pre, g, x);
       }
+      if (lb instanceof BRecFn) throw refuse("recursive function " + d.getName() + " used other than in an application", n);
       throw refuse("LET binding use", n);
     }
     if (isStd(d)) return std(d, g, x, n);
     Object o = tool.lookup(d, Context.Empty, false);
+    if ((!(o instanceof tlc2.value.impl.Value) || o instanceof FcnLambdaValue) && rfsBody(o instanceof OpDefNode od ? od : d) != null) throw refuse("recursive function " + d.getName() + " used other than in an application", n);
     if (o instanceof OpDefNode od && od != d) return evApplDef(od, g, x, n);
     return evApplDef(d, g, x, n);
   }
@@ -1176,11 +1179,84 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return c.env(e);
   }
 
+  static OpApplNode rfsBody(OpDefNode d) {
+    return d.getArity() == 0 && d.getBody() instanceof OpApplNode b && b.getOperator() instanceof OpDefNode bd && BuiltInOPs.getOpCode(bd.getName()) == OPCODE_rfs ? b : null;
+  }
+
+  final Map<OpDefNode, BRecFn> topRecFns = new HashMap<>();
+
+  BRecFn recFn(OpDefNode d, Ctx c) {
+    OpApplNode r = rfsBody(d);
+    FormalParamNode[][] ps = r.getBdedQuantSymbolLists();
+    ExprNode[] bs = r.getBdedQuantBounds();
+    boolean[] tup = r.isBdedQuantATuple();
+    int np = 0;
+    for (int i = 0; i < ps.length; i++) {
+      if (tup[i]) throw refuse("recursive function " + d.getName() + " with a tuple parameter pattern", d);
+      np += ps[i].length;
+    }
+    String fn = "rf" + (nrec++) + "_" + safe(d.getName().toString());
+    List<String> lv = new ArrayList<>(c.live);
+    BRecFn rb = new BRecFn(d, fn, lv, np);
+    Env e = c.env.with(d, rb);
+    for (SymbolNode u : r.getUnbdedQuantSymbols()) e.m.put(u, rb);
+    StringBuilder sig = new StringBuilder("static V " + fn + "(V *s0, V *s1");
+    for (String v : lv) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
+    Env be = new Env(e);
+    List<String> blv = new ArrayList<>(lv);
+    StringBuilder chk = new StringBuilder();
+    int scope = ++fnScope;
+    String where = safe(d.getName().toString());
+    for (int i = 0; i < ps.length; i++) {
+      String dm = nm("_rd");
+      chk.append("  V ").append(dm).append(" = ").append(ev(bs[i], new Ctx(new Env(e), false, false, null, lv, -1L, 0L, scope))).append(";\n");
+      for (FormalParamNode p : ps[i]) {
+        String pn = "_rp" + (fresh++);
+        sig.append(", V ").append(pn);
+        be.m.put(p, bv(pn));
+        blv.add(pn);
+        chk.append("  if (!set_mem(").append(dm).append(", ").append(pn).append(")) tl_fail(75, \"In applying the function ").append(where).append(", an argument is not in its domain\");\n");
+      }
+    }
+    sig.append(")");
+    protos.append(sig).append(";\n");
+    String body = ev(r.getArgs()[0], new Ctx(be, false, false, null, blv, -1L, 0L, scope));
+    bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n").append(chk).append("  return ").append(body).append(";\n}\n");
+    return rb;
+  }
+
+  String recFnApply(OpApplNode n, Ctx x) {
+    ExprOrOpArgNode[] g = n.getArgs();
+    if (!(g[0] instanceof OpApplNode fa) || fa.getArgs().length != 0) return null;
+    SymbolNode s = fa.getOperator();
+    Bind b = x.env.get(s);
+    BRecFn r;
+    if (b instanceof BRecFn br) r = br;
+    else if (b == null && s instanceof OpDefNode d && d.getKind() == UserDefinedOpKind && BuiltInOPs.getOpCode(d.getName()) == 0 && !isStd(d)) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : o instanceof tlc2.value.impl.Value && !(o instanceof FcnLambdaValue) ? null : d;
+      if (dd == null || rfsBody(dd) == null) return null;
+      r = topRecFns.get(dd);
+      if (r == null) {
+        r = recFn(dd, new Ctx(new Env(null), false, false, null, new ArrayList<>()));
+        topRecFns.put(dd, r);
+      }
+    } else return null;
+    ExprOrOpArgNode[] av;
+    if (r.np() == 1) av = new ExprOrOpArgNode[] {g[1]};
+    else if (g[1] instanceof OpApplNode ta && ta.getOperator() instanceof OpDefNode td && BuiltInOPs.getOpCode(td.getName()) == OPCODE_tup && ta.getArgs().length == r.np()) av = ta.getArgs();
+    else throw refuse("recursive function " + r.def().getName() + " applied to an argument that is not a tuple of its arity", n);
+    List<String> pre = new ArrayList<>(List.of(x.primed ? "s1" : "s0", x.primed ? "NULL" : "s1"));
+    for (String v : r.live()) pre.add(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
+    return recCall(r.fn(), pre, av, x);
+  }
+
   String letIn(LetInNode n, Ctx x, boolean asInt) {
     StringBuilder o = new StringBuilder("({ ");
     Ctx c = x;
     for (OpDefNode d : n.getLets()) {
       if (d.getInRecursive()) { c = letRec(d, c); continue; }
+      if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
       Lay sk = d.getArity() == 0 && strict(n.getBody()).contains(d) ? shapeOf(d.getBody(), c, 0) : null;
       if (sk != null) {
         String m = nm("_Lg"), f = m + "f";
@@ -1644,6 +1720,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return "rec_get_c(" + ev(g[0], x) + ", " + ev(g[1], x) + ", &" + ic + ")";
     }
     case OPCODE_fa: {
+      String rfa = recFnApply(n, x);
+      if (rfa != null) return rfa;
       if (g[1] instanceof OpApplNode ga && ga.getOperator() instanceof FormalParamNode fp && ga.getArgs().length == 0
           && x.env.get(fp) instanceof BVal bv && bv.domV() != null && bv.domPrimed() == x.primed
           && sameExpr(g[0], bv.domFn(), x.env, bv.domEnv()))
@@ -1866,6 +1944,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       o.append("{\n");
       for (OpDefNode d : l.getLets()) {
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
+      if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
+        if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
         String t;
         if (d.getArity() == 0 && (t = thunk(d.getBody(), c, o, LETMIN)) != null) {
           o.append("\n");
