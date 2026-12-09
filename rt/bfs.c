@@ -25,7 +25,6 @@ static double last_progress;
 #define NSHARD 2048u
 #define CHUNK 256u
 #define FPCHUNK 256u
-#define FBCAP 64u
 #define NPART 512u
 #define PMASK (NPART - 1u)
 #define PMWORDS (NPART / 64u)
@@ -40,6 +39,7 @@ typedef struct {
   rslab_t *slabs, *cur_slab;
   size_t slab_off;
   uint32_t *out_w, *out_par;
+  uint64_t *out_par64;
   uint32_t out_n, out_cap;
 } __attribute__((aligned(64))) tpool_t;
 static tpool_t *tpools;
@@ -48,8 +48,7 @@ static _Atomic uint32_t next_part;
 static uint32_t RBLK_BYTES, RBLK_CAP, REW;
 static int RADIX;
 typedef struct { uint64_t cap; _Atomic uint8_t *fp; _Atomic uint32_t tab[]; } vtab_t;
-typedef struct { uint64_t cap; _Atomic uint64_t ft[]; } fptab_t;
-typedef struct { atomic_int lk; _Atomic(vtab_t *) vt; _Atomic(fptab_t *) ft; uint64_t cnt; } __attribute__((aligned(64))) shard_t;
+typedef struct { atomic_int lk; _Atomic(vtab_t *) vt; uint64_t cnt; } __attribute__((aligned(64))) shard_t;
 static shard_t shards[NSHARD];
 typedef struct { uint64_t gen; } __attribute__((aligned(64))) tstat_t;
 static tstat_t *tstat;
@@ -62,18 +61,18 @@ static uint64_t ninit, *sbits, *eix;
 typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
 static elog_t *elogs;
 static __thread uint64_t cur_rec;
-static int FPBUF, ALL_TYPED;
-typedef struct { uint32_t n; uint64_t h0[FBCAP], h1[FBCAP], par[FBCAP]; uint32_t *w; } fpbuf_t;
-static __thread fpbuf_t fpb;
+static int ALL_TYPED;
 #define NONE 0xFFFFFFFFu
 static int FP;
-static uint64_t fpk0, fpk1, obcap, *lcnt;
+static uint64_t fpk0, fpk1, *lcnt, *lbase;
+static uint8_t *linram;
 static int *lsf, *ltf;
 static uint32_t lvl, wl, lvcap;
 static _Atomic uint64_t nnext;
 static const char *fpdir;
-typedef struct { uint32_t *st; uint64_t *par; uint64_t n; } obuf_t;
-static __thread obuf_t ob;
+static uint32_t *fp_ram_st;
+static uint64_t *fp_ram_par;
+static uint64_t fp_ram_cnt, fp_ram_used, fp_ram_lim;
 static __thread uint32_t *rbuf;
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -342,9 +341,7 @@ static inline void radix_push(tpool_t *tp, const uint32_t *w, uint32_t par) {
   else { if (NW) memcpy(dst, w, (size_t)NW * 4); dst[NW] = par; }
 }
 
-static inline uint64_t fslot(uint64_t x, uint64_t cap) { return (uint64_t)(((unsigned __int128)x * cap) >> 64); }
 static inline uint64_t vtab_bytes(uint64_t cap) { return sizeof(vtab_t) + cap * (sizeof(uint32_t) + 1); }
-static inline uint64_t fptab_bytes(uint64_t cap) { return sizeof(fptab_t) + cap * 16; }
 
 static inline int st_eq(const uint32_t *a, const uint32_t *b) {
   if (NW == 1) return a[0] == b[0];
@@ -423,90 +420,111 @@ static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
   return r;
 }
 
-#define ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
-#define SIPROUND do { v0 += v1; v1 = ROTL(v1, 13); v1 ^= v0; v0 = ROTL(v0, 32); v2 += v3; v3 = ROTL(v3, 16); v3 ^= v2; \
-                      v0 += v3; v3 = ROTL(v3, 21); v3 ^= v0; v2 += v1; v1 = ROTL(v1, 17); v1 ^= v2; v2 = ROTL(v2, 32); } while (0)
-#define SIPC 2
-#define SIPD 4
-
-static void siphash128(const uint8_t *p, size_t len, uint64_t k0, uint64_t k1, uint64_t out[2]) {
-  uint64_t v0 = k0 ^ 0x736f6d6570736575ull, v1 = k1 ^ 0x646f72616e646f6dull ^ 0xee, v2 = k0 ^ 0x6c7967656e657261ull, v3 = k1 ^ 0x7465646279746573ull;
-  size_t i = 0;
-  for (; i + 8 <= len; i += 8) {
-    uint64_t m = 0;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    memcpy(&m, p + i, 8);
-#else
-    for (int j = 0; j < 8; j++) m |= (uint64_t)p[i + j] << (8 * j);
-#endif
-    v3 ^= m;
-    for (int r = 0; r < SIPC; r++) SIPROUND;
-    v0 ^= m;
-  }
-  uint64_t b = (uint64_t)len << 56;
-  for (size_t j = 0; i + j < len; j++) b |= (uint64_t)p[i + j] << (8 * j);
-  v3 ^= b;
-  for (int r = 0; r < SIPC; r++) SIPROUND;
-  v0 ^= b;
-  v2 ^= 0xee;
-  for (int r = 0; r < SIPD; r++) SIPROUND;
-  out[0] = v0 ^ v1 ^ v2 ^ v3;
-  v1 ^= 0xdd;
-  for (int r = 0; r < SIPD; r++) SIPROUND;
-  out[1] = v0 ^ v1 ^ v2 ^ v3;
+static inline void wymum(uint64_t *a, uint64_t *b) {
+  unsigned __int128 r = (unsigned __int128)(*a) * (*b);
+  *a = (uint64_t)r;
+  *b = (uint64_t)(r >> 64);
 }
 
-static void fp_grow(shard_t *sh) {
-  fptab_t *o = atomic_load_explicit(&sh->ft, memory_order_relaxed);
-  uint64_t ocap = o ? o->cap : 0;
-  uint64_t ncap = ocap ? (ocap + ocap / 4 + 63) & ~63ull : 128;
-  fptab_t *n = calloc(1, fptab_bytes(ncap));
-  if (!n) { perror("calloc"); exit(75); }
-  n->cap = ncap;
+static inline void fp_hash128(const uint32_t *s, uint64_t out[2]) {
+  uint64_t a = fpk0 ^ 0xa0761d6478bd642full;
+  uint64_t b = fpk1 ^ 0xe7037ed1a0b428dbull;
+  if (NW == 2) {
+    uint64_t w0 = (uint64_t)s[0] | ((uint64_t)s[1] << 32);
+    a ^= w0;
+    b ^= w0 * 0x9e3779b97f4a7c15ull;
+    wymum(&a, &b);
+  } else if (NW == 4) {
+    uint64_t w0 = (uint64_t)s[0] | ((uint64_t)s[1] << 32);
+    uint64_t w1 = (uint64_t)s[2] | ((uint64_t)s[3] << 32);
+    a ^= w0;
+    b ^= w1;
+    wymum(&a, &b);
+  } else if (NW == 1) {
+    uint64_t w0 = s[0];
+    a ^= w0;
+    b ^= w0 * 0x9e3779b97f4a7c15ull;
+    wymum(&a, &b);
+  } else if (NW == 3) {
+    uint64_t w0 = (uint64_t)s[0] | ((uint64_t)s[1] << 32);
+    uint64_t w1 = s[2];
+    a ^= w0;
+    b ^= w1;
+    wymum(&a, &b);
+  } else {
+    int i = 0;
+    for (; i + 3 < NW; i += 4) {
+      uint64_t w0 = (uint64_t)s[i] | ((uint64_t)s[i + 1] << 32);
+      uint64_t w1 = (uint64_t)s[i + 2] | ((uint64_t)s[i + 3] << 32);
+      a ^= w0;
+      b ^= w1;
+      wymum(&a, &b);
+    }
+    uint64_t t0 = 0, t1 = 0;
+    if (i < NW) t0 |= (uint64_t)s[i++];
+    if (i < NW) t0 |= (uint64_t)s[i++] << 32;
+    if (i < NW) t1 |= (uint64_t)s[i++];
+    a ^= t0 ^ ((uint64_t)NW * 0x517cc1b727220a95ull);
+    b ^= t1 ^ 0x8ebc6af09c88c6e3ull;
+    wymum(&a, &b);
+  }
+  a ^= fpk0 ^ 0x589965cc75374cc3ull;
+  b ^= fpk1 ^ 0x1d8e4e27c47d124full;
+  wymum(&a, &b);
+  out[0] = a ? a : 1;
+  out[1] = b;
+}
+
+static void fppart_grow(part_t *pt) {
+  uint64_t ocap = pt->cap, ncap = ocap ? ocap * 2 : 64;
+  uint64_t nmask = ncap - 1;
+  uint8_t nmm = 0;
+  k128_t *nt = (k128_t *)alloc_zero((size_t)ncap * 16, &nmm);
+  k128_t *ot = (k128_t *)pt->tab;
   for (uint64_t i = 0; i < ocap; i++) {
-    uint64_t e0 = atomic_load_explicit(&o->ft[2 * i], memory_order_relaxed);
-    if (!e0) continue;
-    uint64_t e1 = atomic_load_explicit(&o->ft[2 * i + 1], memory_order_relaxed);
-    uint64_t j = fslot(e0, ncap);
-    while (atomic_load_explicit(&n->ft[2 * j], memory_order_relaxed)) if (++j == ncap) j = 0;
-    atomic_store_explicit(&n->ft[2 * j + 1], e1, memory_order_relaxed);
-    atomic_store_explicit(&n->ft[2 * j], e0, memory_order_relaxed);
+    k128_t e = ot[i];
+    if (!e.a) continue;
+    uint64_t j = e.a & nmask;
+    while (nt[j].a) j = (j + 1) & nmask;
+    nt[j] = e;
   }
-  atomic_store_explicit(&sh->ft, n, memory_order_release);
-  if (o) tl_retire(o, fptab_bytes(ocap));
+  free_zero(ot, (size_t)ocap * 16, pt->is_mmap);
+  pt->tab = nt;
+  pt->cap = ncap;
+  pt->is_mmap = nmm;
 }
 
-static inline int fp_probe(fptab_t *tb, uint64_t h0, uint64_t h1, uint64_t *slot) {
-  uint64_t cap = tb->cap, j = fslot(h0, cap);
+static inline int fppart_insert(part_t *pt, uint64_t h0, uint64_t h1) {
+  if (__builtin_expect((pt->cnt + 1) * 4 > pt->cap * 3, 0)) fppart_grow(pt);
+  uint64_t mask = pt->cap - 1, j = h0 & mask;
+  k128_t *tab = (k128_t *)pt->tab;
   for (;;) {
-    uint64_t e0 = atomic_load_explicit(&tb->ft[2 * j], memory_order_acquire);
-    if (!e0) { *slot = j; return 0; }
-    if (e0 == h0 && atomic_load_explicit(&tb->ft[2 * j + 1], memory_order_relaxed) == h1) return 1;
-    if (++j == cap) j = 0;
+    k128_t e = tab[j];
+    if (!e.a) { tab[j] = (k128_t){h0, h1}; pt->cnt++; return 1; }
+    if (e.a == h0 && e.b == h1) return 0;
+    j = (j + 1) & mask;
   }
 }
 
-static int fp_insert_h(uint64_t h0, uint64_t h1) {
-  shard_t *sh = &shards[h1 >> 53];
-  uint64_t j;
-  fptab_t *tb = atomic_load_explicit(&sh->ft, memory_order_acquire);
-  if (tb && fp_probe(tb, h0, h1, &j)) return 0;
-  lock(&sh->lk);
-  tb = atomic_load_explicit(&sh->ft, memory_order_relaxed);
-  if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { fp_grow(sh); tb = atomic_load_explicit(&sh->ft, memory_order_relaxed); }
-  if (fp_probe(tb, h0, h1, &j)) { unlock(&sh->lk); return 0; }
-  atomic_store_explicit(&tb->ft[2 * j + 1], h1, memory_order_relaxed);
-  atomic_store_explicit(&tb->ft[2 * j], h0, memory_order_release);
-  sh->cnt++;
-  unlock(&sh->lk);
-  return 1;
-}
-
-static int fp_insert(const uint32_t *s) {
+static inline void fp_radix_push(tpool_t *tp, const uint32_t *w, uint64_t par) {
   uint64_t h[2];
-  siphash128((const uint8_t *)s, (size_t)NW * 4, fpk0, fpk1, h);
-  if (!h[0]) h[0] = 1;
-  return fp_insert_h(h[0], h[1]);
+  fp_hash128(w, h);
+  uint32_t p = (uint32_t)(h[1] >> 55) & PMASK;
+  rblk_t *b = tp->tail[p];
+  if (__builtin_expect(!b || b->n == RBLK_CAP, 0)) {
+    rblk_t *nb = tpool_alloc_blk(tp);
+    if (b) b->next = nb;
+    else { tp->head[p] = nb; tp->mask[p >> 6] |= 1ull << (p & 63); }
+    tp->tail[p] = b = nb;
+  }
+  uint32_t *dst = b->data + (size_t)b->n++ * REW;
+  if (NW == 2) { dst[0] = w[0]; dst[1] = w[1]; }
+  else if (NW == 4) { dst[0] = w[0]; dst[1] = w[1]; dst[2] = w[2]; dst[3] = w[3]; }
+  else if (NW == 1) { dst[0] = w[0]; }
+  else if (NW == 3) { dst[0] = w[0]; dst[1] = w[1]; dst[2] = w[2]; }
+  else if (NW) memcpy(dst, w, (size_t)NW * 4);
+  dst[NW] = (uint32_t)par;
+  dst[NW + 1] = (uint32_t)(par >> 32);
 }
 
 static void fp_io(int w, int fd, void *buf, uint64_t n, uint64_t off) {
@@ -530,36 +548,44 @@ static int fp_file(void) {
 static void fp_level_open(uint32_t l) {
   if (l >= lvcap) {
     lvcap = lvcap ? lvcap * 2 : 64;
-    lsf = realloc(lsf, lvcap * sizeof(int)); ltf = realloc(ltf, lvcap * sizeof(int)); lcnt = realloc(lcnt, lvcap * sizeof(uint64_t));
-    if (!lsf || !ltf || !lcnt) { perror("realloc"); exit(75); }
+    lsf = realloc(lsf, lvcap * sizeof(int));
+    ltf = realloc(ltf, lvcap * sizeof(int));
+    lcnt = realloc(lcnt, lvcap * sizeof(uint64_t));
+    lbase = realloc(lbase, lvcap * sizeof(uint64_t));
+    linram = realloc(linram, lvcap * sizeof(uint8_t));
+    if (!lsf || !ltf || !lcnt || !lbase || !linram) { perror("realloc"); exit(75); }
   }
-  lsf[l] = fp_file();
-  ltf[l] = fp_file();
   lcnt[l] = 0;
-}
-
-static void fp_flush(void) {
-  if (!ob.n) return;
-  uint64_t b = atomic_fetch_add_explicit(&nnext, ob.n, memory_order_relaxed);
-  fp_io(1, lsf[wl], ob.st, ob.n * (uint64_t)NW * 4, b * (uint64_t)NW * 4);
-  fp_io(1, ltf[wl], ob.par, ob.n * 8, b * 8);
-  ob.n = 0;
-}
-
-static void fp_put(const uint32_t *s, uint64_t par) {
-  if (!ob.st) {
-    ob.st = malloc(obcap * (uint64_t)NW * 4);
-    ob.par = malloc(obcap * 8);
-    if (!ob.st || !ob.par) { perror("malloc"); exit(75); }
+  if (fp_ram_used < fp_ram_lim) {
+    linram[l] = 1;
+    lbase[l] = fp_ram_cnt;
+    lsf[l] = -1;
+    ltf[l] = -1;
+  } else {
+    linram[l] = 0;
+    lbase[l] = 0;
+    lsf[l] = fp_file();
+    ltf[l] = fp_file();
   }
-  if (ob.n == obcap) fp_flush();
-  memcpy(ob.st + ob.n * (uint64_t)NW, s, (size_t)NW * 4);
-  ob.par[ob.n++] = par;
+}
+
+static void fp_commit_batch(const uint32_t *w, const uint64_t *par, uint32_t nn) {
+  if (!nn) return;
+  uint64_t b = atomic_fetch_add_explicit(&nnext, nn, memory_order_relaxed);
+  atomic_fetch_add_explicit(&nstates, nn, memory_order_relaxed);
+  if (linram[wl]) {
+    uint64_t pos = lbase[wl] + b;
+    if (NW) memcpy(fp_ram_st + pos * (uint64_t)NW, w, (size_t)nn * (size_t)NW * 4);
+    memcpy(fp_ram_par + pos, par, (size_t)nn * 8);
+  } else {
+    if (NW) fp_io(1, lsf[wl], (void *)w, (uint64_t)nn * (uint64_t)NW * 4, b * (uint64_t)NW * 4);
+    fp_io(1, ltf[wl], (void *)par, (uint64_t)nn * 8, b * 8);
+  }
 }
 
 static uint64_t fp_disk(void) {
-  uint64_t n = atomic_load(&nnext);
-  for (uint32_t l = 0; l < wl; l++) n += lcnt[l];
+  uint64_t n = !linram[wl] ? atomic_load(&nnext) : 0;
+  for (uint32_t l = 0; l < wl; l++) if (!linram[l]) n += lcnt[l];
   return n * ((uint64_t)NW * 4 + 8);
 }
 
@@ -620,11 +646,17 @@ static void print_packed(int k, const uint32_t *w, int init) {
 }
 
 static void fp_trace(uint64_t pos, const V *extra) {
-  uint32_t *buf = malloc((size_t)(lvl + 1) * (size_t)NW * 4);
+  uint32_t *buf = malloc((size_t)(lvl + 1) * (size_t)(NW ? NW : 1) * 4);
   if (!buf) { perror("malloc"); exit(75); }
   for (int64_t l = lvl; l >= 0; l--) {
-    fp_io(0, lsf[l], buf + (uint64_t)l * NW, (uint64_t)NW * 4, pos * (uint64_t)NW * 4);
-    if (l) fp_io(0, ltf[l], &pos, 8, pos * 8);
+    if (linram[l]) {
+      uint64_t p = lbase[l] + pos;
+      if (NW) memcpy(buf + (uint64_t)l * NW, fp_ram_st + p * (uint64_t)NW, (size_t)NW * 4);
+      if (l) pos = fp_ram_par[p];
+    } else {
+      if (NW) fp_io(0, lsf[l], buf + (uint64_t)l * NW, (uint64_t)NW * 4, pos * (uint64_t)NW * 4);
+      if (l) fp_io(0, ltf[l], &pos, 8, pos * 8);
+    }
   }
   for (uint32_t l = 0; l <= lvl; l++) print_packed((int)l + 1, buf + (uint64_t)l * NW, l == 0);
   if (extra) print_state((int)lvl + 2, extra, 0);
@@ -647,16 +679,17 @@ static void print_trace(int64_t last, const V *extra) {
 static void mem_stats(void) {
   tl_mem m;
   tl_mem_stats(&m);
-  uint64_t ns = atomic_load(&nstates), vis = RADIX ? sizeof parts : sizeof shards;
+  uint64_t ns = atomic_load(&nstates), vis = (RADIX || FP) ? sizeof parts : sizeof shards;
   if (RADIX) {
     for (uint32_t i = 0; i < NPART; i++) vis += part_bytes_for(parts[i].cap);
+  } else if (FP) {
+    for (uint32_t i = 0; i < NPART; i++) vis += parts[i].cap * 16;
   } else {
     for (uint32_t i = 0; i < NSHARD; i++) {
-      if (FP) { fptab_t *t = atomic_load(&shards[i].ft); if (t) vis += fptab_bytes(t->cap); }
-      else { vtab_t *t = atomic_load(&shards[i].vt); if (t) vis += vtab_bytes(t->cap); }
+      vtab_t *t = atomic_load(&shards[i].vt); if (t) vis += vtab_bytes(t->cap);
     }
   }
-  uint64_t fb = (uint64_t)NT * (obcap * ((uint64_t)NW * 4 + 8) + (uint64_t)FPCHUNK * NW * 4);
+  uint64_t fb = fp_ram_used + (uint64_t)NT * (uint64_t)FPCHUNK * NW * 4;
   double d = ns ? (double)ns : 1.0;
   struct { const char *name; uint64_t b; } r[] = {
     {"value payload", m.payload}, {"value headers", m.headers}, {"heap chunk slack", m.heap - m.payload - m.headers - m.tails}, {"slab chunk tails", m.tails},
@@ -722,39 +755,61 @@ static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   finish(13);
 }
 
-static void fpb_flush(void) {
-  if (!fpb.n) return;
-  uint32_t nn = fpb.n;
-  uint8_t isn[FBCAP];
-  uint64_t nnew = 0;
-  for (uint32_t i = 0; i < nn; i++) {
-    if (i + 4 < nn) {
-      fptab_t *nt = atomic_load_explicit(&shards[fpb.h1[i + 4] >> 53].ft, memory_order_relaxed);
-      if (nt) __builtin_prefetch(&nt->ft[2 * fslot(fpb.h0[i + 4], nt->cap)]);
-    }
-    int is = fp_insert_h(fpb.h0[i], fpb.h1[i]);
-    isn[i] = (uint8_t)is;
-    nnew += (uint64_t)is;
-  }
-  fpb.n = 0;
-  if (!nnew) return;
-  atomic_fetch_add_explicit(&nstates, nnew, memory_order_relaxed);
-  uint64_t hx = head_ix;
-  for (uint32_t i = 0; i < nn; i++) {
-    if (!isn[i]) continue;
-    const uint32_t *w = fpb.w + (uint64_t)i * NW;
-    if (tl_spec.ninv) {
+static void fp_flush_out(tpool_t *tp) {
+  uint32_t nn = tp->out_n;
+  if (!nn) return;
+  fp_commit_batch(tp->out_w, tp->out_par64, nn);
+  if (tl_spec.ninv) {
+    uint64_t hx = head_ix;
+    tl_transient_begin();
+    for (uint32_t i = 0; i < nn; i++) {
       V s[2 * NS];
-      unpack(w, s);
-      head_ix = fpb.par[i];
+      unpack(tp->out_w + (size_t)i * NW, s);
+      head_ix = tp->out_par64[i];
       uint64_t m = TL_MARK();
       int k = tl_spec.inv(s);
-      if (k >= 0) violated_inv(k, (int64_t)fpb.par[i], s);
+      if (k >= 0) violated_inv(k, (int64_t)tp->out_par64[i], s);
       TL_REL0(m);
     }
-    fp_put(w, fpb.par[i]);
+    head_ix = hx;
   }
-  head_ix = hx;
+  tp->out_n = 0;
+}
+
+static inline void fp_record_new(tpool_t *tp, const uint32_t *w, uint64_t par) {
+  if (__builtin_expect(tp->out_n == tp->out_cap, 0)) fp_flush_out(tp);
+  uint32_t idx = tp->out_n++;
+  if (NW == 2) { tp->out_w[idx * 2] = w[0]; tp->out_w[idx * 2 + 1] = w[1]; }
+  else if (NW == 4) memcpy(tp->out_w + (size_t)idx * 4, w, 16);
+  else if (NW == 1) tp->out_w[idx] = w[0];
+  else if (NW) memcpy(tp->out_w + (size_t)idx * NW, w, (size_t)NW * 4);
+  tp->out_par64[idx] = par;
+}
+
+static void fp_dedup_part(tpool_t *me, uint32_t p) {
+  part_t *pt = &parts[p];
+  if (!pt->cap) fppart_grow(pt);
+  for (int t = 0; t < NT; t++) {
+    for (rblk_t *b = tpools[t].head[p]; b; b = b->next) {
+      uint32_t n = b->n;
+      const uint32_t *d = b->data;
+      for (uint32_t i = 0; i < n; i++) {
+        if (i + 8 < n) {
+          uint64_t ph[2];
+          fp_hash128(d + (size_t)(i + 8) * REW, ph);
+          __builtin_prefetch((k128_t *)pt->tab + (ph[0] & (pt->cap - 1)));
+        }
+        const uint32_t *w = d + (size_t)i * REW;
+        uint64_t h[2];
+        fp_hash128(w, h);
+        if (fppart_insert(pt, h[0], h[1])) {
+          uint64_t par = (uint64_t)w[NW] | ((uint64_t)w[NW + 1] << 32);
+          fp_record_new(me, w, par);
+        }
+      }
+    }
+  }
+  fp_flush_out(me);
 }
 
 static void radix_flush_out(tpool_t *tp) {
@@ -926,8 +981,10 @@ void tl_emit_init(V *s0) {
   if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
   int isnew;
   if (FP) {
-    isnew = fp_insert(w);
-    if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(w, UINT64_MAX); }
+    uint64_t h[2];
+    fp_hash128(w, h);
+    isnew = fppart_insert(&parts[(h[1] >> 55) & PMASK], h[0], h[1]);
+    if (isnew) { uint64_t par = UINT64_MAX; fp_commit_batch(w, &par, 1); }
   } else if (RADIX) {
     uint64_t h = shash(w);
     isnew = part_insert_one(&parts[(h >> 55) & PMASK], w, h);
@@ -994,29 +1051,18 @@ void tl_emit(V *s0, V *s1) {
     TL_LEAVE();
     return;
   }
-  if (FPBUF) {
-    if (!fpb.w && !(fpb.w = malloc((size_t)FBCAP * NW * 4))) { perror("malloc"); exit(75); }
-    uint64_t h[2];
-    siphash128((const uint8_t *)w, (size_t)NW * 4, fpk0, fpk1, h);
-    if (!h[0]) h[0] = 1;
-    memcpy(fpb.w + (uint64_t)fpb.n * NW, w, (size_t)NW * 4);
-    fpb.h0[fpb.n] = h[0];
-    fpb.h1[fpb.n] = h[1];
-    fpb.par[fpb.n++] = head_ix;
+  if (FP) {
+    fp_radix_push(&tpools[tid], w, head_ix);
     if (tl_spec.nact) {
       uint64_t m = TL_MARK();
       int k = tl_spec.act(s0, s1);
       if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
       TL_REL0(m);
     }
-    if (fpb.n == FBCAP) fpb_flush();
     TL_LEAVE();
     return;
   }
-  if (FP) {
-    isnew = fp_insert(w);
-    if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(w, head_ix); }
-  } else idx = insert(w, (uint32_t)head_ix, &isnew);
+  idx = insert(w, (uint32_t)head_ix, &isnew);
   uint64_t m = TL_MARK();
   if (isnew && tl_spec.ninv) {
     int k = tl_spec.inv(ps);
@@ -1173,17 +1219,27 @@ static void *fp_worker(void *arg) {
   tid = (int)(intptr_t)arg;
   tl_thread_init();
   in_search = 1;
-  rbuf = malloc((size_t)FPCHUNK * NW * 4);
-  if (!rbuf) { perror("malloc"); exit(75); }
+  tpool_t *tp = &tpools[tid];
+  tp->out_cap = 4096;
+  tp->out_w = malloc((size_t)tp->out_cap * (size_t)(NW ? NW : 1) * 4);
+  tp->out_par64 = malloc((size_t)tp->out_cap * 8);
+  rbuf = malloc((size_t)FPCHUNK * (size_t)(NW ? NW : 1) * 4);
+  if (!tp->out_w || !tp->out_par64 || !rbuf) { perror("malloc"); exit(75); }
   for (;;) {
     uint64_t hi = lcnt[lvl];
+    int inr = linram[lvl];
+    uint64_t lb = lbase[lvl];
     for (;;) {
       uint64_t c = atomic_fetch_add_explicit(&next_ix, FPCHUNK, memory_order_relaxed);
       if (c >= hi) break;
       tl_qs();
       uint64_t e = c + FPCHUNK < hi ? c + FPCHUNK : hi;
-      fp_io(0, lsf[lvl], rbuf, (e - c) * (uint64_t)NW * 4, c * (uint64_t)NW * 4);
-      for (uint64_t i = c; i < e; i++) expand(i, rbuf + (i - c) * NW);
+      if (inr) {
+        for (uint64_t i = c; i < e; i++) expand(i, fp_ram_st + (lb + i) * (uint64_t)NW);
+      } else {
+        if (NW) fp_io(0, lsf[lvl], rbuf, (e - c) * (uint64_t)NW * 4, c * (uint64_t)NW * 4);
+        for (uint64_t i = c; i < e; i++) expand(i, rbuf + (i - c) * NW);
+      }
       if (tid == 0) {
         if (term) { printf("Terminated.\n"); finish(143); }
         double t = elapsed();
@@ -1195,14 +1251,42 @@ static void *fp_worker(void *arg) {
         }
       }
     }
-    if (FPBUF) fpb_flush();
-    fp_flush();
     tl_offline();
-    int r = pthread_barrier_wait(&bar);
-    if (r == PTHREAD_BARRIER_SERIAL_THREAD) {
+    int r1 = pthread_barrier_wait(&bar);
+    if (r1 == PTHREAD_BARRIER_SERIAL_THREAD) {
+      uint32_t na = 0;
+      for (uint32_t wi = 0; wi < PMWORDS; wi++) {
+        uint64_t m = 0;
+        for (int t = 0; t < NT; t++) m |= tpools[t].mask[wi];
+        while (m) {
+          uint32_t b = (uint32_t)__builtin_ctzll(m);
+          act_parts[na++] = wi * 64u + b;
+          m &= m - 1;
+        }
+      }
+      nact_parts = na;
+      atomic_store_explicit(&next_part, 0, memory_order_relaxed);
+    }
+    pthread_barrier_wait(&bar);
+    tl_qs();
+    for (;;) {
+      uint32_t k = atomic_fetch_add_explicit(&next_part, 1, memory_order_relaxed);
+      if (k >= nact_parts) break;
+      fp_dedup_part(tp, act_parts[k]);
+    }
+    tl_offline();
+    int r2 = pthread_barrier_wait(&bar);
+    tpool_reset(tp);
+    if (r2 == PTHREAD_BARRIER_SERIAL_THREAD) {
       lcnt[wl] = atomic_load(&nnext);
-      posix_fadvise(lsf[lvl], 0, 0, POSIX_FADV_DONTNEED);
-      posix_fadvise(ltf[lvl], 0, 0, POSIX_FADV_DONTNEED);
+      if (linram[wl]) {
+        fp_ram_cnt += lcnt[wl];
+        fp_ram_used = fp_ram_cnt * ((uint64_t)NW * 4 + 8);
+      }
+      if (!linram[lvl]) {
+        posix_fadvise(lsf[lvl], 0, 0, POSIX_FADV_DONTNEED);
+        posix_fadvise(ltf[lvl], 0, 0, POSIX_FADV_DONTNEED);
+      }
       lvl = wl;
       done = lcnt[lvl] == 0;
       if (!done) {
@@ -1241,9 +1325,16 @@ static void fp_setup(void) {
   fpdir = getenv("TLAC_FP_DIR");
   if (!fpdir || !*fpdir) fpdir = getenv("TMPDIR");
   if (!fpdir || !*fpdir) fpdir = "/tmp";
-  obcap = ((uint64_t)1 << 20) / ((uint64_t)NW * 4 + 8) + 1;
+  const char *rm = getenv("TLAC_FP_RAM_MB");
+  uint64_t mb = rm ? strtoull(rm, NULL, 10) : 2048ull;
+  fp_ram_lim = mb << 20;
+  if (fp_ram_lim) {
+    fp_ram_st = reserve((size_t)1 << 39);
+    fp_ram_par = reserve((size_t)1 << 35);
+  }
   fp_level_open(0);
-  printf("Fingerprints: SipHash-%d-%d-128, key %016llx%016llx, frontier in %s\n", SIPC, SIPD, (unsigned long long)fpk0, (unsigned long long)fpk1, fpdir);
+  printf("Fingerprints: keyed-128, key %016llx%016llx, frontier %s (%llu MB RAM budget)\n",
+         (unsigned long long)fpk0, (unsigned long long)fpk1, fpdir, (unsigned long long)mb);
 }
 
 static void on_term(int sig) { (void)sig; term = 1; }
@@ -1508,8 +1599,8 @@ int main(void) {
   tl_error_hook = on_error;
   LIVE = tl_spec.nlive > 0;
   RADIX = !LIVE && !FP;
-  if (RADIX) {
-    REW = (uint32_t)NW + 1u;
+  if (RADIX || FP) {
+    REW = (uint32_t)NW + (FP ? 2u : 1u);
     RBLK_BYTES = 2048u;
     while ((RBLK_BYTES - sizeof(rblk_t)) / 4u < (uint64_t)REW * 4u) RBLK_BYTES *= 2u;
     RBLK_CAP = (uint32_t)((RBLK_BYTES - sizeof(rblk_t)) / (4u * REW));
@@ -1533,8 +1624,11 @@ int main(void) {
   lvl_hi = atomic_load(&nstates);
   atomic_store(&next_ix, 0);
   if (FP) {
-    fp_flush();
     lcnt[0] = atomic_load(&nnext);
+    if (linram[0]) {
+      fp_ram_cnt += lcnt[0];
+      fp_ram_used = fp_ram_cnt * ((uint64_t)NW * 4 + 8);
+    }
     atomic_store(&nnext, 0);
     fp_level_open(wl = 1);
   }
@@ -1542,7 +1636,6 @@ int main(void) {
     ALL_TYPED = 1;
     for (int i = 0; i < NS; i++) if (!tl_spec.typed[i]) { ALL_TYPED = 0; break; }
   }
-  FPBUF = FP && !tl_spec.nsym;
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
   if (FP || getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
