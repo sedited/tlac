@@ -4563,6 +4563,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   Leaf unfold(ExprNode n, Context c) {
     for (;;) {
+      if (n instanceof SubstInNode) throw refuse("INSTANCE substitution in a temporal formula", n);
       if (!(n instanceof OpApplNode a)) {
         if (n.getLevel() == 3) throw refuse("temporal expression kind " + n.getKind(), n);
         return new Leaf(n, c);
