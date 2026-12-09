@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 D=$(cd "$(dirname "$0")" && pwd)
 T=$D/../tlac.sh
 CAP=${CAP:-60}

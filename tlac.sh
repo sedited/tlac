@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 3 ] || { echo "usage: tlac.sh <specdir|model> <Module> <config> [cap s]"; exit 2; }
 NAME=$1; M=$2; C=$(basename "${3%.cfg}"); CAP=${4:-300}
