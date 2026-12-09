@@ -1088,6 +1088,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       TX t = tv(n, x);
       String b = t == null || t.t.fixed == null ? null : boxTx(t);
       if (b != null) return b;
+      if (oc == OPCODE_cup) {
+        if (g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1)
+          return "set_add(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
+        if (g[0] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
+          String sv = nm("_se");
+          return "({ V " + sv + " = " + ev(se.getArgs()[0], x) + "; set_add(" + ev(g[1], x) + ", " + sv + "); })";
+        }
+      }
+      if (oc == OPCODE_setdiff && g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1)
+        return "set_del(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
       return (oc == OPCODE_cup ? "set_union(" : oc == OPCODE_cap ? "set_inter(" : "set_diff(") + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     }
     case OPCODE_subset: return "set_subset(" + ev(g[0], x) + ")";

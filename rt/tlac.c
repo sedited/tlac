@@ -975,37 +975,141 @@ V set_union(V a, V b) {
   need_set(a); need_set(b);
   if (VK(a) == K_LAZY || VK(b) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_CUP, x, 2); }
   uint32_t na = VN(a), nb = VN(b), i = 0, j = 0;
+  if (na == 0) return b;
+  if (nb == 0) return a;
   size_t m = tmp_mark(), w = 0;
   V *o = tmp_alloc(na + nb);
+  uint32_t *da = VD(a), *db = VD(b);
   while (i < na && j < nb) {
-    int c = vcmp(VD(a)[i], VD(b)[j]);
-    if (c < 0) o[w++] = VD(a)[i++];
-    else if (c > 0) o[w++] = VD(b)[j++];
-    else { o[w++] = VD(a)[i++]; j++; }
+    int c = vcmp(da[i], db[j]);
+    if (c < 0) o[w++] = da[i++];
+    else if (c > 0) o[w++] = db[j++];
+    else { o[w++] = da[i++]; j++; }
   }
-  while (i < na) o[w++] = VD(a)[i++];
-  while (j < nb) o[w++] = VD(b)[j++];
+  while (i < na) o[w++] = da[i++];
+  while (j < nb) o[w++] = db[j++];
   V r = mk_set_sorted(o, w);
   tmp_release(m);
   return r;
 }
 
+V set_add(V s, V x) {
+  need_set(s);
+  if (VK(s) == K_LAZY) { V e = x; return set_union(s, mk_set(&e, 1)); }
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  uint32_t n = VN(s), *d = VD(s);
+  uint32_t lo = 0, hi = n;
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) / 2;
+    int c = vcmp(d[mid], x);
+    if (c == 0) return s;
+    if (c < 0) lo = mid + 1; else hi = mid;
+  }
+  TLC(TLC_SETMK);
+  if (tl_transient) {
+    TLC(TLC_TRANS);
+    uint64_t words = (4 + (uint64_t)(n + 1) + 3) & ~3ull;
+    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    uint32_t *e = tl_ta + tl_ta_top;
+    e[0] = K_SET; e[1] = n + 1; e[2] = 0; e[3] = 0;
+    if (lo) memcpy(e + 4, d, (size_t)lo * 4);
+    e[4 + lo] = x;
+    if (lo < n) memcpy(e + 5 + lo, d + lo, (size_t)(n - lo) * 4);
+    V id = VT | (K_SET << VKSHIFT) | (V)(tl_ta_top >> 2);
+    tl_ta_top += words;
+    return id;
+  }
+  size_t m = tmp_mark();
+  V *o = tmp_alloc(n + 1);
+  if (lo) memcpy(o, d, (size_t)lo * 4);
+  o[lo] = x;
+  if (lo < n) memcpy(o + lo + 1, d + lo, (size_t)(n - lo) * 4);
+  V r = intern(K_SET, n + 1, o);
+  tmp_release(m);
+  return r;
+}
+
+V set_del(V s, V x) {
+  s = set_force(s);
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  uint32_t n = VN(s);
+  if (n == 0) return s;
+  uint32_t *d = VD(s), lo = 0, hi = n;
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) / 2;
+    int c = vcmp(d[mid], x);
+    if (c == 0) {
+      if (n == 1) return VEMPTY_SET;
+      TLC(TLC_SETMK);
+      if (tl_transient) {
+        TLC(TLC_TRANS);
+        uint64_t words = (4 + (uint64_t)(n - 1) + 3) & ~3ull;
+        if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+        uint32_t *e = tl_ta + tl_ta_top;
+        e[0] = K_SET; e[1] = n - 1; e[2] = 0; e[3] = 0;
+        if (mid) memcpy(e + 4, d, (size_t)mid * 4);
+        if (mid + 1 < n) memcpy(e + 4 + mid, d + mid + 1, (size_t)(n - 1 - mid) * 4);
+        V id = VT | (K_SET << VKSHIFT) | (V)(tl_ta_top >> 2);
+        tl_ta_top += words;
+        return id;
+      }
+      size_t m = tmp_mark();
+      V *o = tmp_alloc(n - 1);
+      if (mid) memcpy(o, d, (size_t)mid * 4);
+      if (mid + 1 < n) memcpy(o + mid, d + mid + 1, (size_t)(n - 1 - mid) * 4);
+      V r = intern(K_SET, n - 1, o);
+      tmp_release(m);
+      return r;
+    }
+    if (c < 0) lo = mid + 1; else hi = mid;
+  }
+  return s;
+}
+
 V set_inter(V a, V b) {
   a = set_force(a); need_set(b);
+  uint32_t na = VN(a);
+  if (na == 0) return VEMPTY_SET;
   size_t m = tmp_mark(), w = 0;
-  V *o = tmp_alloc(VN(a));
-  for (uint32_t i = 0; i < VN(a); i++) if (set_mem(b, VD(a)[i])) o[w++] = VD(a)[i];
-  V r = mk_set_sorted(o, w);
+  V *o = tmp_alloc(na);
+  uint32_t *da = VD(a);
+  if (VK(b) == K_SET) {
+    uint32_t nb = VN(b), *db = VD(b), i = 0, j = 0;
+    while (i < na && j < nb) {
+      int c = vcmp(da[i], db[j]);
+      if (c < 0) i++;
+      else if (c > 0) j++;
+      else { o[w++] = da[i++]; j++; }
+    }
+  } else {
+    for (uint32_t i = 0; i < na; i++) if (set_mem(b, da[i])) o[w++] = da[i];
+  }
+  V r = w == na ? a : mk_set_sorted(o, w);
   tmp_release(m);
   return r;
 }
 
 V set_diff(V a, V b) {
   a = set_force(a); need_set(b);
+  uint32_t na = VN(a);
+  if (na == 0) return VEMPTY_SET;
   size_t m = tmp_mark(), w = 0;
-  V *o = tmp_alloc(VN(a));
-  for (uint32_t i = 0; i < VN(a); i++) if (!set_mem(b, VD(a)[i])) o[w++] = VD(a)[i];
-  V r = mk_set_sorted(o, w);
+  V *o = tmp_alloc(na);
+  uint32_t *da = VD(a);
+  if (VK(b) == K_SET) {
+    uint32_t nb = VN(b), *db = VD(b), i = 0, j = 0;
+    if (nb == 0) { tmp_release(m); return a; }
+    while (i < na && j < nb) {
+      int c = vcmp(da[i], db[j]);
+      if (c < 0) o[w++] = da[i++];
+      else if (c > 0) j++;
+      else { i++; j++; }
+    }
+    while (i < na) o[w++] = da[i++];
+  } else {
+    for (uint32_t i = 0; i < na; i++) if (!set_mem(b, da[i])) o[w++] = da[i];
+  }
+  V r = w == na ? a : mk_set_sorted(o, w);
   tmp_release(m);
   return r;
 }

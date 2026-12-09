@@ -123,6 +123,8 @@ V v_interval(int64_t lo, int64_t hi);
 V set_force(V s);
 int set_mem(V s, V x);
 V set_union(V a, V b);
+V set_add(V s, V x);
+V set_del(V s, V x);
 V set_inter(V a, V b);
 V set_diff(V a, V b);
 int set_subseteq(V a, V b);
