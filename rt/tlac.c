@@ -1942,32 +1942,145 @@ static V perm_apply(int p, V v) {
   return r;
 }
 
+static uint64_t sym_ghash(const uint32_t *g, uint32_t n) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (uint32_t i = 0; i < n; i++) { h ^= g[i]; h *= 0x100000001b3ull; }
+  return h ? h : 1;
+}
+
+static int sym_gadd(uint32_t **gbuf, uint32_t *ng, uint32_t *gcap, uint32_t **htab, uint32_t *hcap, uint32_t n, const uint32_t *g) {
+  uint64_t h = sym_ghash(g, n);
+  uint32_t m = *hcap - 1, s = (uint32_t)h & m;
+  while ((*htab)[s]) {
+    uint32_t idx = (*htab)[s] - 1;
+    if (memcmp(*gbuf + (size_t)idx * n, g, (size_t)n * sizeof(uint32_t)) == 0) return 0;
+    s = (s + 1) & m;
+  }
+  if (*ng == *gcap) {
+    *gcap = *gcap ? *gcap * 2 : 64;
+    *gbuf = realloc(*gbuf, (size_t)(*gcap) * n * sizeof(uint32_t));
+    if (!*gbuf) { perror("realloc"); exit(75); }
+  }
+  memcpy(*gbuf + (size_t)(*ng) * n, g, (size_t)n * sizeof(uint32_t));
+  (*ng)++;
+  (*htab)[s] = *ng;
+  if (*ng * 4 > *hcap * 3) {
+    uint32_t nc = *hcap * 2;
+    uint32_t *nt = calloc(nc, sizeof(uint32_t));
+    if (!nt) { perror("calloc"); exit(75); }
+    for (uint32_t i = 0; i < *ng; i++) {
+      uint32_t ns = (uint32_t)sym_ghash(*gbuf + (size_t)i * n, n) & (nc - 1);
+      while (nt[ns]) ns = (ns + 1) & (nc - 1);
+      nt[ns] = i + 1;
+    }
+    free(*htab);
+    *htab = nt;
+    *hcap = nc;
+  }
+  return 1;
+}
+
 void tl_sym_init(V perms) {
   perms = set_force(perms);
-  nperms = (int)VN(perms);
-  if (!nperms) return;
-  V first = VD(perms)[0];
-  perm_n = VN(first);
+  uint32_t nraw = VN(perms);
+  if (!nraw) return;
+  size_t tot = 0;
+  for (uint32_t p = 0; p < nraw; p++) {
+    V f = VD(perms)[p];
+    if (VK(f) != K_FCN) tl_fail(75, "SYMMETRY set is not a set of functions");
+    tot += VN(f);
+  }
+  if (!tot) return;
+  V *dom = malloc(tot * sizeof(V));
+  if (!dom) { perror("malloc"); exit(75); }
+  uint32_t dn = 0;
+  for (uint32_t p = 0; p < nraw; p++) {
+    V f = VD(perms)[p];
+    uint32_t fn = VN(f);
+    const V *fk = fkeys(f);
+    for (uint32_t i = 0; i < fn; i++) {
+      int dup = 0;
+      for (uint32_t j = 0; j < dn; j++) if (veq(dom[j], fk[i])) { dup = 1; break; }
+      if (!dup) dom[dn++] = fk[i];
+    }
+  }
+  perm_n = dn;
   perm_from = malloc(perm_n * sizeof(V));
+  if (!perm_from) { perror("malloc"); exit(75); }
+  memcpy(perm_from, dom, perm_n * sizeof(V));
+  free(dom);
+
+  uint32_t *gbuf = NULL, ng = 0, gcap = 0;
+  uint32_t hcap = 128;
+  uint32_t *htab = calloc(hcap, sizeof(uint32_t));
+  uint32_t *tmp = malloc(perm_n * sizeof(uint32_t));
+  uint32_t *comp = malloc(perm_n * sizeof(uint32_t));
+  uint8_t *seen = malloc(perm_n);
+  if (!htab || !tmp || !comp || !seen) { perror("malloc"); exit(75); }
+
+  for (uint32_t i = 0; i < perm_n; i++) tmp[i] = i;
+  sym_gadd(&gbuf, &ng, &gcap, &htab, &hcap, perm_n, tmp);
+
+  for (uint32_t p = 0; p < nraw; p++) {
+    V f = VD(perms)[p];
+    uint32_t fn = VN(f);
+    const V *fk = fkeys(f), *fv = fvals(f);
+    for (uint32_t i = 0; i < perm_n; i++) tmp[i] = i;
+    for (uint32_t a = 0; a < fn; a++) {
+      uint32_t ki = UINT32_MAX, vi = UINT32_MAX;
+      for (uint32_t j = 0; j < perm_n; j++) {
+        if (ki == UINT32_MAX && veq(perm_from[j], fk[a])) ki = j;
+        if (vi == UINT32_MAX && veq(perm_from[j], fv[a])) vi = j;
+      }
+      if (ki == UINT32_MAX || vi == UINT32_MAX) tl_fail(75, "SYMMETRY function range is not a subset of its domain");
+      tmp[ki] = vi;
+    }
+    memset(seen, 0, perm_n);
+    for (uint32_t i = 0; i < perm_n; i++) {
+      if (seen[tmp[i]]) tl_fail(75, "SYMMETRY set contains a non-permutation");
+      seen[tmp[i]] = 1;
+    }
+    sym_gadd(&gbuf, &ng, &gcap, &htab, &hcap, perm_n, tmp);
+  }
+
+  uint32_t ngens = ng;
+  uint32_t lo = 1;
+  while (lo < ng) {
+    uint32_t hi = ng;
+    for (uint32_t gi = 1; gi < ngens; gi++) {
+      for (uint32_t ci = lo; ci < hi; ci++) {
+        const uint32_t *gen = gbuf + (size_t)gi * perm_n;
+        const uint32_t *cur = gbuf + (size_t)ci * perm_n;
+        for (uint32_t i = 0; i < perm_n; i++) comp[i] = cur[gen[i]];
+        sym_gadd(&gbuf, &ng, &gcap, &htab, &hcap, perm_n, comp);
+      }
+    }
+    lo = hi;
+  }
+
+  nperms = (int)ng;
   ptab = calloc((size_t)nperms, sizeof(*ptab));
   if (nperms <= 128) pcache = calloc((size_t)nperms * 3u * PCACHE_CHUNKS, sizeof(*pcache));
   plk = calloc((size_t)nperms, sizeof(atomic_int));
   pcnt = calloc((size_t)nperms, sizeof(uint64_t));
   perm_to = malloc((uint64_t)nperms * perm_n * sizeof(V));
   perm_id = calloc((size_t)nperms, 1);
-  for (uint32_t i = 0; i < perm_n; i++) perm_from[i] = fkeys(first)[i];
   for (int p = 0; p < nperms; p++) {
-    V f = VD(perms)[p];
-    if (VK(f) != K_FCN || VN(f) != perm_n) tl_fail(75, "SYMMETRY set is not a set of permutations of one set");
+    const uint32_t *gp = gbuf + (size_t)p * perm_n;
     int id = 1;
     for (uint32_t i = 0; i < perm_n; i++) {
-      if (fkeys(f)[i] != perm_from[i]) tl_fail(75, "SYMMETRY permutations differ in domain");
-      V tv = fvals(f)[i];
+      V tv = perm_from[gp[i]];
       perm_to[(uint64_t)p * perm_n + i] = tv;
       if (tv != perm_from[i]) id = 0;
     }
     perm_id[p] = (uint8_t)id;
   }
+  free(gbuf);
+  free(htab);
+  free(tmp);
+  free(comp);
+  free(seen);
+
   uint32_t mr = 0;
   int all_mv = 1;
   for (uint32_t i = 0; i < perm_n; i++) {

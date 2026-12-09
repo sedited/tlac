@@ -5430,14 +5430,6 @@ public class Tlac implements ToolGlobals, ASTConstants {
       OpDefNode sd = null;
       for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs()) if (od.getName().toString().equals(sym)) sd = od;
       if (sd == null || sd.getArity() != 0) throw new Refuse("SYMMETRY " + sym + " is not a definition without arguments");
-      Value pv = ((Value) tool.eval(sd.getBody(), Context.Empty, TLCState.Empty)).toSetEnum();
-      Value d0 = null;
-      if (pv instanceof SetEnumValue se) for (int i = 0; i < se.elems.size(); i++) {
-        Value d = se.elems.elementAt(i).toFcnRcd() instanceof FcnRcdValue f ? f.getDomain() : null;
-        if (d == null) continue;
-        if (d0 == null) d0 = d;
-        else if (!d.equals(d0)) throw new Refuse("SYMMETRY permutations over different sets");
-      }
       symInit = "  tl_sym_init(" + cdef(sd) + "());\n";
       for (int i = 0; i < vars.length && !symTables; i++) symTables = typed(i) || agg(i);
       if (symTables) { symInit += "  tl_sym_tables();\n"; protos.append("static void tl_sym_tables(void);\n"); }
