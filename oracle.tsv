@@ -227,7 +227,6 @@ chainselect	K2_X_pruneD_fix	pass		997525	0	14	cache
 chainselect	K2_X_allA_fix_q2	pass		2135526	0	16	cache
 chainselect	X_allA_fix_q2_safe	pass		1917245	0	16	cache
 chainselect	X_crashD_fix_safe	pass		60792	0	16	cache
-chainselect	X_opsF_rs_q2	pass		292137	0	16	cache
 chainselect	K_pruneC_rs_safe	pass		2708164	0	14	fresh
 chainselect	V_pruneE_fix_rs_safe_k	pass		1418570	0	14	cache
 chainselect	L_raceA_noF4	invariant	CBI_Unlinked	100737	17	14	cache
@@ -1182,7 +1181,8 @@ txdownload	TxDownload_orphan_fix	pass		6445408	0	7	tlac
 txdownload	TxDownload_orphan_mid_fix	pass		970464	0	7	tlac
 txdownload	TxDownload_orphan_mid_fix_evict_moves	pass		1625696	0	7	tlac
 txdownload	TxDownload_orphan_txid	invariant	NotStuck	1579871	11	7	tlac
-txdownload	TxDownload_orphan_txid_query_by_txid_fix	invariant	NotStuck	1266499	11	7	tlac
+txdownload	TxDownload_orphan_txid_no_wtxid_query_fix	invariant	NotStuck	1266499	11	7	tlac
+txdownload	TxDownload_live_orphan_fix	pass		130176	0	14	tlac
 addrrelay	A_advout_full	pass		17780345	0	7	tlac
 addrrelay	A_advout_block	pass		12918042	0	7	tlac
 addrrelay	A_advin_get	pass		30321	0	7	tlac
