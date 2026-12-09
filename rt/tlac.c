@@ -98,7 +98,7 @@ static uint32_t plen_of(uint32_t w0, uint32_t n) {
   }
 }
 
-static void retire(void *p, uint64_t bytes) {
+void tl_retire(void *p, uint64_t bytes) {
   spin_lock(&ret_lk);
   if (ret_n == ret_cap) {
     ret_cap = ret_cap ? ret_cap * 2 : 1024;
@@ -168,7 +168,7 @@ static void stripe_grow(stripe_t *s) {
     atomic_store_explicit(&n->fp[j], f, memory_order_relaxed);
   }
   atomic_store_explicit(&s->tab, n, memory_order_release);
-  if (o) retire(o, itab_bytes(ocap));
+  if (o) tl_retire(o, itab_bytes(ocap));
 }
 
 static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl) {
@@ -831,7 +831,7 @@ static void ftab_put(V v, V r) {
         atomic_store_explicit(&n->slot[j], x, memory_order_relaxed);
       }
       atomic_store_explicit(&ftab, n, memory_order_release);
-      if (tb) retire(tb, sizeof(ftab_t) + ocap * sizeof(uint64_t));
+      if (tb) tl_retire(tb, sizeof(ftab_t) + ocap * sizeof(uint64_t));
       tb = n;
     }
     uint64_t j = fhash(v) & (tb->cap - 1);
@@ -1513,7 +1513,7 @@ static void ptab_grow(int p) {
     atomic_store_explicit(&n->slot[j], x, memory_order_relaxed);
   }
   atomic_store_explicit(&ptab[p], n, memory_order_release);
-  if (o) retire(o, sizeof(ptab_t) + ocap * sizeof(uint64_t));
+  if (o) tl_retire(o, sizeof(ptab_t) + ocap * sizeof(uint64_t));
 }
 
 static inline int ptab_find(ptab_t *tb, V v, V *r) {
