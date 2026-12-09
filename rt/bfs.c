@@ -10,11 +10,16 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <errno.h>
-#ifdef __AES__
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <wmmintrin.h>
+#define HAVE_X86_AES 1
 #endif
 
-static int NV, NS, NW, NT;
+#define NV (tl_spec.nvars)
+#define NS (tl_spec.nslots)
+#define NW (tl_spec.nwords)
+#define LIVE (tl_spec.nlive > 0)
+static int NT;
 static uint32_t *states;
 static uint32_t *parent;
 static _Atomic uint64_t nstates;
@@ -60,7 +65,7 @@ static __thread int tid;
 static __thread uint64_t head_ix;
 static __thread uint64_t cur_succ;
 static __thread int in_search;
-static int LIVE, SW, ES;
+static int SW, ES;
 static uint64_t ninit, *sbits, *eix;
 typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
 static elog_t *elogs;
@@ -432,9 +437,11 @@ static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
   return r;
 }
 
-#ifdef __AES__
+#ifdef HAVE_X86_AES
+static int fp_use_aes;
 static __m128i aes_rk[11];
 
+__attribute__((target("aes")))
 static inline __m128i aes_exp(__m128i k, __m128i kg) {
   kg = _mm_shuffle_epi32(kg, 0xFF);
   k = _mm_xor_si128(k, _mm_slli_si128(k, 4));
@@ -443,7 +450,8 @@ static inline __m128i aes_exp(__m128i k, __m128i kg) {
   return _mm_xor_si128(k, kg);
 }
 
-static void fp_hash_init(void) {
+__attribute__((target("aes")))
+static void aes128_init(void) {
   __m128i k = _mm_set_epi64x((long long)fpk1, (long long)fpk0);
   aes_rk[0] = k;
   aes_rk[1] = k = aes_exp(k, _mm_aeskeygenassist_si128(k, 0x01));
@@ -458,6 +466,7 @@ static void fp_hash_init(void) {
   aes_rk[10] = aes_exp(k, _mm_aeskeygenassist_si128(k, 0x36));
 }
 
+__attribute__((target("aes")))
 static inline __m128i aes128_enc(__m128i x) {
   x = _mm_xor_si128(x, aes_rk[0]);
   x = _mm_aesenc_si128(x, aes_rk[1]);
@@ -472,7 +481,8 @@ static inline __m128i aes128_enc(__m128i x) {
   return _mm_aesenclast_si128(x, aes_rk[10]);
 }
 
-static inline void fp_hash128(const uint32_t *s, uint64_t out[2]) {
+__attribute__((target("aes")))
+static void fp_hash128_aes(const uint32_t *s, uint64_t out[2]) {
   __m128i st;
   if (NW <= 4) {
     uint64_t w0 = 0, w1 = 0;
@@ -499,13 +509,13 @@ static inline void fp_hash128(const uint32_t *s, uint64_t out[2]) {
   out[0] = h0 ? h0 : 1;
   out[1] = h1;
 }
-#else
+#endif
+
 #define ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
 #define SIPROUND do { v0 += v1; v1 = ROTL(v1, 13); v1 ^= v0; v0 = ROTL(v0, 32); v2 += v3; v3 = ROTL(v3, 16); v3 ^= v2; \
                       v0 += v3; v3 = ROTL(v3, 21); v3 ^= v0; v2 += v1; v1 = ROTL(v1, 17); v1 ^= v2; v2 = ROTL(v2, 32); } while (0)
-static void fp_hash_init(void) {}
 
-static inline void fp_hash128(const uint32_t *s, uint64_t out[2]) {
+static void fp_hash128_sip(const uint32_t *s, uint64_t out[2]) {
   const uint8_t *p = (const uint8_t *)s;
   size_t len = (size_t)NW * 4;
   uint64_t v0 = fpk0 ^ 0x736f6d6570736575ull, v1 = fpk1 ^ 0x646f72616e646f6dull ^ 0xee;
@@ -535,7 +545,21 @@ static inline void fp_hash128(const uint32_t *s, uint64_t out[2]) {
   out[0] = h0 ? h0 : 1;
   out[1] = v0 ^ v1 ^ v2 ^ v3;
 }
+
+static void fp_hash_init(void) {
+#ifdef HAVE_X86_AES
+  __builtin_cpu_init();
+  fp_use_aes = __builtin_cpu_supports("aes") != 0;
+  if (fp_use_aes) aes128_init();
 #endif
+}
+
+static inline void fp_hash128(const uint32_t *s, uint64_t out[2]) {
+#ifdef HAVE_X86_AES
+  if (__builtin_expect(fp_use_aes, 1)) { fp_hash128_aes(s, out); return; }
+#endif
+  fp_hash128_sip(s, out);
+}
 
 static void fppart_grow(part_t *pt) {
   uint64_t ocap = pt->cap, ncap = ocap ? ocap * 2 : 64;
@@ -1490,8 +1514,8 @@ static void fp_setup(void) {
   uint64_t mb = rm ? strtoull(rm, NULL, 10) : 2048ull;
   fp_ram_lim = mb << 20;
   fp_level_open(0);
-#ifdef __AES__
-  const char *hname = "AES-128";
+#ifdef HAVE_X86_AES
+  const char *hname = fp_use_aes ? "AES-128" : "SipHash-2-4-128";
 #else
   const char *hname = "SipHash-2-4-128";
 #endif
@@ -1748,9 +1772,6 @@ int main(void) {
   if (NT < 1) NT = 1;
   tstat = calloc((size_t)NT, sizeof(tstat_t));
   tl_rt_init();
-  NV = tl_spec.nvars;
-  NS = tl_spec.nslots;
-  NW = tl_spec.nwords;
   const char *fe = getenv("TLAC_FP");
   FP = fe && *fe && strcmp(fe, "0");
   if (FP) fp_setup();
@@ -1759,7 +1780,6 @@ int main(void) {
     parent = reserve((size_t)1 << 34);
   }
   tl_error_hook = on_error;
-  LIVE = tl_spec.nlive > 0;
   RADIX = !LIVE && !FP && !(NT == 1 && tl_spec.nact);
   if (RADIX || FP) {
     uint32_t np = 512u;
