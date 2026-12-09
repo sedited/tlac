@@ -47,6 +47,19 @@ MC	examples/N-Queens/MC	Error: Invariant NoSolutions is violated	40	5	same
 Chameneos	examples/Chameneos/Chameneos	Model checking completed. No error has been found.	34534	0	refused
 Prisoners	examples/Prisoners/Prisoners	Model checking completed. No error has been found.	214	0	refused
 CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	refused
+MCMajority	examples/Majority/MCMajority	Model checking completed. No error has been found	2733	0	refused
+MCMajorityDeadlock	examples/Majority/MCMajority	Error: Deadlock reached	1092	1	refused
+MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSubstring	Model checking completed. No error has been found	8554	0	refused
+MCChangRoberts	examples/chang_roberts/MCChangRoberts	Model checking completed. No error has been found	137	0	refused
+CigaretteSmokers	examples/CigaretteSmokers/CigaretteSmokers	Model checking completed. No error has been found	6	0	same
+MCWriteThroughCache	examples/SpecifyingSystems/CachingMemory/MCWriteThroughCache	Model checking completed. No error has been found	5196	0	refused
+MCFlashWithMutex	examples/FlashProtocol/MCFlashWithMutex	Model checking completed. No error has been found	2024	0	refused
+CatEvenBoxes	examples/Moving_Cat_Puzzle/Cat	Model checking completed. No error has been found	48	0	same
+ACP_NB_WRONG_TLC	examples/acp/ACP_NB_WRONG_TLC	Error: Invariant AC1 is violated	11852	13	same
+ABCorrectness	examples/SpecifyingSystems/TLC/ABCorrectness	Model checking completed. No error has been found	20	0	same
+VoucherLifeCycle	examples/byihive/VoucherLifeCycle	Model checking completed. No error has been found	64	0	same
+VoucherLifeCycleDeadlock	examples/byihive/VoucherLifeCycle	Error: Deadlock reached	64	7	same
+MCEcho	examples/echo/MCEcho	Model checking completed. No error has been found	75	0	refused
 m_flight_le	m_flight	Model checking completed. No error has been found.	33	0	same
 m_flight_lt	m_flight	Error: Invariant FlightLt is violated	4	3	same
 m_max_le	m_max	Model checking completed. No error has been found.	35	0	same

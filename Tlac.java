@@ -4737,6 +4737,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
     if (mc.getConstraints().size() > 0 || mc.getActionConstraints().size() > 0) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT in the config");
     if (mc.getView() != null && !mc.getView().isEmpty()) throw new Refuse("VIEW in the config");
+    if (!mc.getModOverrides().isEmpty() || !mc.getModConstants().isEmpty()) throw new Refuse("module-scoped [M] substitution in the config");
     deriveTypes();
     String sym = mc.getSymmetry();
     String symInit = "";
@@ -4744,6 +4745,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       OpDefNode sd = null;
       for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs()) if (od.getName().toString().equals(sym)) sd = od;
       if (sd == null || sd.getArity() != 0) throw new Refuse("SYMMETRY " + sym + " is not a definition without arguments");
+      Value pv = ((Value) tool.eval(sd.getBody(), Context.Empty, TLCState.Empty)).toSetEnum();
+      Value d0 = null;
+      if (pv instanceof SetEnumValue se) for (int i = 0; i < se.elems.size(); i++) {
+        Value d = se.elems.elementAt(i).toFcnRcd() instanceof FcnRcdValue f ? f.getDomain() : null;
+        if (d == null) continue;
+        if (d0 == null) d0 = d;
+        else if (!d.equals(d0)) throw new Refuse("SYMMETRY permutations over different sets");
+      }
       symInit = "  tl_sym_init(" + cdef(sd) + "());\n";
       for (int i = 0; i < vars.length && !symTables; i++) symTables = typed(i) || agg(i);
       if (symTables) { symInit += "  tl_sym_tables();\n"; protos.append("static void tl_sym_tables(void);\n"); }
@@ -4920,6 +4929,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       try (Writer w = new FileWriter(a[3])) { w.write(c); }
     } catch (Refuse r) {
       System.err.println("tlac: refused: " + r.getMessage());
+      if (System.getenv("TLAC_DEBUG") != null) r.printStackTrace();
+      System.exit(4);
+    } catch (RuntimeException r) {
+      System.err.println("tlac: refused: front end error: " + r);
       if (System.getenv("TLAC_DEBUG") != null) r.printStackTrace();
       System.exit(4);
     }
