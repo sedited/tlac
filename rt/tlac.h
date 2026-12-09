@@ -152,6 +152,8 @@ V set_union(V a, V b);
 V set_add(V s, V x);
 V set_del(V s, V x);
 V set_del_at(V s, uint32_t idx);
+V set_first(V s);
+V set_del_first(V s);
 V set_inter(V a, V b);
 V set_diff(V a, V b);
 int set_subseteq(V a, V b);

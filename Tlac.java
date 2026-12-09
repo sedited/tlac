@@ -1196,6 +1196,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
         if (sbv != null && sbv.setIdx() != null && sbv.setScope() == x.scope && sbv.setPrimed() == x.primed
             && sameExpr(g[0], sbv.setExpr(), x.env, sbv.setEnv()))
           return "set_del_at(" + sbv.setV() + ", " + sbv.setIdx() + ")";
+        ExprNode chs = chooseTrueBound(se.getArgs()[0], x.env);
+        if (chs != null && sameExpr(g[0], chs, x.env, chooseTrueEnv(se.getArgs()[0], x.env)))
+          return "set_del_first(" + ev(g[0], x) + ")";
         return "set_del(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
       }
       return (oc == OPCODE_cup ? "set_union(" : oc == OPCODE_cap ? "set_inter(" : "set_diff(") + ev(g[0], x) + ", " + ev(g[1], x) + ")";
@@ -1227,6 +1230,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       ExprNode[] bs = n.getBdedQuantBounds();
       boolean[] tup = n.isBdedQuantATuple();
       if (ps.length != 1 || (!tup[0] && ps[0].length != 1)) throw refuse("CHOOSE with several bound variables", n);
+      if (!tup[0] && isConstTrue(g[0])) return "set_first(" + ev(bs[0], x) + ")";
       String r = nm("_c");
       StringBuilder o = new StringBuilder("({ V " + r + " = VNONE; ");
       Ctx[] cx = {x};
@@ -1484,6 +1488,28 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (b instanceof BVal bv) return bv;
     if (b instanceof BExpr be) return resolveBVal(be.e(), be.env(), depth + 1);
     return null;
+  }
+
+  static boolean isConstTrue(SemanticNode n) {
+    return n instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() instanceof OpDefNode d
+        && d.getKind() == BuiltInKind && d.getName().toString().equals("TRUE");
+  }
+
+  ExprNode chooseTrueBound(ExprOrOpArgNode e, Env env) {
+    if (e instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() instanceof OpDefNode d && env.get(d) instanceof BLet bl)
+      return chooseTrueBound(bl.def().getBody(), bl.env());
+    if (e instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_bc) {
+      boolean[] tup = a.isBdedQuantATuple();
+      ExprNode[] bs = a.getBdedQuantBounds();
+      if (bs.length == 1 && !tup[0] && isConstTrue(a.getArgs()[0])) return bs[0];
+    }
+    return null;
+  }
+
+  Env chooseTrueEnv(ExprOrOpArgNode e, Env env) {
+    if (e instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() instanceof OpDefNode d && env.get(d) instanceof BLet bl)
+      return chooseTrueEnv(bl.def().getBody(), bl.env());
+    return env;
   }
 
   K lift(K k, Ctx x) {
@@ -2777,8 +2803,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (t.k == TS) { upUnivs.add(t.fixed); pmUnivs.add(t.fixed); }
     }
     StringBuilder invInit = new StringBuilder();
-    StringBuilder f = new StringBuilder(), f0 = new StringBuilder(), fBox = new StringBuilder();
-    boolean hasCheap = false, hasBox = false;
+    StringBuilder f = new StringBuilder(), f0 = new StringBuilder();
+    List<Integer> boxSlots = new ArrayList<>();
+    boolean hasCheap = false;
     for (int k = nfilt; k < ord.length; k++) {
       int i = ord[k];
       if (symInvVar(i)) {
@@ -2788,8 +2815,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       String src = "(s + " + vbase[i] + ")", dst = Integer.toString(vbase[i]);
       boolean isBareBox = !agg(i) && vty[i] == null;
       if (isBareBox) {
-        hasBox = true;
-        permLay(new Lay(LLEAF, null, null, null, null, null, 1, null, true), src, dst, fBox, false);
+        boxSlots.add(vbase[i]);
       } else {
         hasCheap = true;
         Lay ly = agg(i) ? vlay[i] : new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true);
@@ -2797,10 +2823,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
         permLay(ly, src, dst, f0, true);
       }
     }
+    boolean hasBox = !boxSlots.isEmpty();
     boolean twoPass = hasCheap && hasBox;
-    if (!twoPass) {
-      f.append(fBox);
-      f0.append(fBox);
+    StringBuilder boxCols = new StringBuilder();
+    for (int sl : boxSlots) {
+      boxCols.append("  if (_nc == 1) { best[").append(sl).append("] = tl_sym_perm(_cands[0], s[").append(sl).append("]); } else {\n")
+             .append("    V _mn = UINT32_MAX; uint32_t _n2 = 0;\n")
+             .append("    for (uint32_t _ci = 0; _ci < _nc; _ci++) { int p = _cands[_ci]; V _v = tl_sym_perm(p, s[").append(sl).append("]); if (_v < _mn) { _mn = _v; _cands[0] = p; _n2 = 1; } else if (_v == _mn) _cands[_n2++] = p; }\n")
+             .append("    best[").append(sl).append("] = _mn; _nc = _n2;\n  }\n");
     }
     StringBuilder o = new StringBuilder();
     o.append("static int SYM_NP;\nstatic uint32_t *SPA;\n");
@@ -2869,7 +2899,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         o.append("  best[").append(vbase[filt[1]]).append("] = cur[").append(vbase[filt[1]]).append("] = SYM_FB1[_fk];\n");
       }
       o.append(invInit);
-      if (f.length() == 0 && !twoPass) {
+      if (f.length() == 0 && !hasBox) {
         o.append("  memcpy(s, best, sizeof best);\n}\n");
       } else if (twoPass) {
         o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
@@ -2877,9 +2907,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
         o.append("  if (_flen) { int p = SYM_FLIST[_foff];\n").append(f0).append("    _cands[_nc++] = p; }\n");
         o.append("  for (uint32_t _fi = 1; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = 0;\n").append(f);
         o.append("    if (lt) { memcpy(best, cur, sizeof best); _nc = 0; }\n    _cands[_nc++] = p;\n  next_p: ;\n  }\n");
-        o.append("  memcpy(cur, best, sizeof cur);\n");
-        o.append("  for (uint32_t _ci = 0; _ci < _nc; _ci++) {\n    int p = _cands[_ci];\n    int lt = (_ci == 0);\n").append(fBox.toString().replace("next_p", "next_b"));
-        o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_b: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+        o.append(boxCols);
+        o.append("  memcpy(s, best, sizeof best);\n}\n");
       } else if (!hasBox) {
         o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
         o.append("  if (_flen) { int p = SYM_FLIST[_foff];\n").append(f0).append("  }\n");
@@ -2887,17 +2916,23 @@ public class Tlac implements ToolGlobals, ASTConstants {
         o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
       } else {
         o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
-        o.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = (_fi == 0);\n").append(f);
-        o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+        o.append("  int _cands[np]; uint32_t _nc = _flen;\n");
+        o.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) _cands[_fi] = SYM_FLIST[_foff + _fi];\n");
+        o.append(boxCols);
+        o.append("  memcpy(s, best, sizeof best);\n}\n");
       }
     } else if (twoPass) {
       o.append("  int _cands[np]; uint32_t _nc = 0;\n").append(invInit);
       o.append("  { int p = 0;\n").append(f0).append("    _cands[_nc++] = 0; }\n");
       o.append("  for (int p = 1; p < np; p++) {\n    int lt = 0;\n").append(f);
       o.append("    if (lt) { memcpy(best, cur, sizeof best); _nc = 0; }\n    _cands[_nc++] = p;\n  next_p: ;\n  }\n");
-      o.append("  memcpy(cur, best, sizeof cur);\n");
-      o.append("  for (uint32_t _ci = 0; _ci < _nc; _ci++) {\n    int p = _cands[_ci];\n    int lt = (_ci == 0);\n").append(fBox.toString().replace("next_p", "next_b"));
-      o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_b: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+      o.append(boxCols);
+      o.append("  memcpy(s, best, sizeof best);\n}\n");
+    } else if (hasBox) {
+      o.append("  int _cands[np]; uint32_t _nc = (uint32_t)np;\n").append(invInit);
+      o.append("  for (int p = 0; p < np; p++) _cands[p] = p;\n");
+      o.append(boxCols);
+      o.append("  memcpy(s, best, sizeof best);\n}\n");
     } else {
       o.append("  memcpy(best, s, sizeof best);\n").append(invInit);
       o.append("  for (int p = 0; p < np; p++) {\n    int lt = 0;\n").append(f);

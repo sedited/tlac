@@ -1181,6 +1181,18 @@ V set_del_at(V s, uint32_t idx) {
   return r;
 }
 
+V set_first(V s) {
+  s = set_force(s);
+  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form CHOOSE x \\in S: P, but no element of S satisfied P");
+  return VD(s)[0];
+}
+
+V set_del_first(V s) {
+  s = set_force(s);
+  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form CHOOSE x \\in S: P, but no element of S satisfied P");
+  return set_del_at(s, 0);
+}
+
 V set_del(V s, V x) {
   if (VK(x) == K_LAZY) x = v_norm(x);
   s = set_force(s);
@@ -1838,28 +1850,37 @@ static inline int sym_prio(V v) {
 
 void tl_sym_canon(V *s) {
   int nv = tl_spec.nvars;
+  if (nperms <= 0) return;
   int ord[256], pr[256];
   for (int i = 0; i < nv; i++) {
     int p = sym_prio(s[i]), j = i;
     while (j > 0 && pr[j - 1] > p) { ord[j] = ord[j - 1]; pr[j] = pr[j - 1]; j--; }
     ord[j] = i; pr[j] = p;
   }
-  V best[256], cur[256];
-  memcpy(best, s, (size_t)nv * sizeof(V));
-  for (int p = 0; p < nperms; p++) {
-    int lt = 0;
-    for (int oi = 0; oi < nv; oi++) {
-      int i = ord[oi];
-      V v = perm_apply(p, s[i]);
-      if (!lt) {
-        if (v > best[i]) goto next_p;
-        if (v < best[i]) lt = 1;
-      }
-      cur[i] = v;
+  V best[256];
+  int cbuf[256];
+  int *cands = nperms <= 256 ? cbuf : malloc((size_t)nperms * sizeof(int));
+  if (!cands) { perror("malloc"); exit(75); }
+  int nc = nperms;
+  for (int p = 0; p < nperms; p++) cands[p] = p;
+  for (int oi = 0; oi < nv; oi++) {
+    int i = ord[oi];
+    V v0 = s[i];
+    uint32_t kd = VK(v0);
+    if (kd == K_BOOL || kd == K_INT || kd == K_STR) { best[i] = v0; continue; }
+    if (nc == 1) { best[i] = perm_apply(cands[0], v0); continue; }
+    V mn = UINT32_MAX;
+    int n2 = 0;
+    for (int k = 0; k < nc; k++) {
+      int p = cands[k];
+      V v = perm_apply(p, v0);
+      if (v < mn) { mn = v; cands[0] = p; n2 = 1; }
+      else if (v == mn) cands[n2++] = p;
     }
-    if (lt) memcpy(best, cur, (size_t)nv * sizeof(V));
-  next_p: ;
+    best[i] = mn;
+    nc = n2;
   }
+  if (cands != cbuf) free(cands);
   memcpy(s, best, (size_t)nv * sizeof(V));
 }
 
