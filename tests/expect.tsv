@@ -97,3 +97,12 @@ s_uchoose	s_uchoose	Model checking completed. No error has been found.	5	0	same
 s_uchoose2	s_uchoose	Error: TLC threw an unexpected exception.	5	5	same
 s_uchoose3	s_uchoose	Error: TLC attempted to evaluate an unbounded CHOOSE.	0	0	same
 s_opsubst	s_opsubst	Error: Deadlock reached	4	4	same
+MCInnerFIFO	examples/SpecifyingSystems/FIFO/MCInnerFIFO	Model checking completed. No error has been found.	3864	0	same
+s_cons1	s_cons	Model checking completed. No error has been found.	10	0	same
+s_cons2	s_cons	Error: Invariant Inv2 is violated	10	4	same
+s_cons3	s_cons	Error: Invariant Inv3 is violated by the initial state:	0	1	same
+s_cons4	s_cons	Model checking completed. No error has been found.	9	0	same
+s_cons5	s_cons	Error: Action property Prop2 is violated	10	4	same
+s_conslive_L2	s_conslive	Model checking completed. No error has been found.	6	0	same
+s_conslive_bL2	s_conslive	Error: Temporal properties were violated	6	4	same
+s_conslive_bL3	s_conslive	Error: Temporal properties were violated	6	3	same

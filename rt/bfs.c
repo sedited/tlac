@@ -615,8 +615,9 @@ void tl_emit_init(V *s0) {
     if (!pack(s0, w)) outside(s0, 1);
     if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
   }
-  int isnew;
-  int64_t ix = insert(w, 0xFFFFFFFFu, &isnew);
+  int isnew = 1;
+  int out = tl_spec.cons && !tl_spec.cons(s0);
+  int64_t ix = out ? 0 : insert(w, 0xFFFFFFFFu, &isnew);
   if (!isnew) return;
   int k = tl_spec.inv(s0);
   if (k >= 0) {
@@ -634,7 +635,7 @@ void tl_emit_init(V *s0) {
     if (ofp && !odone) { fprintf(ofp, "P\t%d", k); oslots(s0); fputc('\n', ofp); }
     finish(13);
   }
-  if (NMAX) max_eval(s0, ix);
+  if (NMAX && !out) max_eval(s0, ix);
 }
 
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
@@ -643,6 +644,20 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   tstat[tid].gen++;
   cur_succ++;
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]);
+  if (tl_spec.cons) {
+    uint64_t m = TL_MARK();
+    if (!tl_spec.cons(s1) || !tl_spec.acons(s0, s1)) {
+      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) outside(s1, 0);
+      int k = tl_spec.inv(s1);
+      if (k >= 0) violated_inv(k, (int64_t)head_ix, s1);
+      k = tl_spec.act(s0, s1);
+      if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+      TL_REL0(m);
+      TL_LEAVE();
+      return;
+    }
+    TL_REL0(m);
+  }
   V psb[NS], tmp[NS];
   V *ps = s1;
   uint32_t w[NW];

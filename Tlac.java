@@ -4914,7 +4914,6 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String gen(String specName) {
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
-    if (mc.getConstraints().size() > 0 || mc.getActionConstraints().size() > 0) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT in the config");
     if (mc.getView() != null && !mc.getView().isEmpty()) throw new Refuse("VIEW in the config");
     deriveTypes();
     String sym = mc.getSymmetry();
@@ -4996,6 +4995,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
       actB.append("  TL_SITE(").append(site("property " + actNames[i])).append(");\n");
       actB.append("  if (!(").append(bo(unsub(acts[i].pred), c)).append(")) return ").append(i).append(";\n");
     }
+    StringBuilder consB = new StringBuilder(), aconsB = new StringBuilder();
+    for (ExprNode e : tool.getModelConstraints()) {
+      Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+      consB.append("  TL_SITE(").append(site("constraint")).append(");\n  if (!(").append(bo(unsub(e), c)).append(")) return 0;\n");
+    }
+    for (ExprNode e : tool.getActionConstraints()) {
+      Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+      aconsB.append("  TL_SITE(").append(site("action constraint")).append(");\n  if (!(").append(bo(unsub(e), c)).append(")) return 0;\n");
+    }
+    boolean cons = consB.length() > 0 || aconsB.length() > 0;
+    if (cons && !maxNames.isEmpty()) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT with TLAC_MAX");
     StringBuilder ipB = new StringBuilder();
     Action[] ips = tool.getImpliedInits();
     for (int i = 0; i < ips.length; i++) {
@@ -5047,6 +5057,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append("static int tl_inv(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invB).append("  return -1;\n}\n");
     out.append("static int tl_act(V *s0, V *s1) {\n").append(actB).append("  return -1;\n}\n");
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
+    if (cons) out.append("static int tl_cons(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(consB).append("  return 1;\n}\nstatic int tl_acons(V *s0, V *s1) {\n").append(aconsB).append("  return 1;\n}\n");
     if (!maxNames.isEmpty()) out.append("static void tl_max(V *s0, int64_t *r) {\n  V *s1 = NULL; (void)s1;\n").append(maxB).append("}\n");
     out.append(liveDefs);
     out.append("static const char *const tl_varnames[] = {");
@@ -5072,7 +5083,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
        .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives, ")
        .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
        .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
-       .append(hasCanonPack ? ", tl_canon_pack};\n" : ", NULL};\n");
+       .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons};\n" : "};\n");
     return out.toString();
   }
 
@@ -5358,7 +5369,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
             Map<Long, TLCState> t = new LinkedHashMap<>();
             try {
               StateVec iv = tool.getInitStates();
-              for (int i = 0; i < iv.size(); i++) { TLCState s = iv.elementAt(i); s.deepNormalize(); t.putIfAbsent(s.fingerPrint(), s); }
+              for (int i = 0; i < iv.size(); i++) { TLCState s = iv.elementAt(i); s.deepNormalize(); if (tool.isInModel(s)) t.putIfAbsent(s.fingerPrint(), s); }
             } catch (Throwable x) {
               rc = fail("TLC raises an error computing the initial states, tlac does not", null, err(x));
               break;
