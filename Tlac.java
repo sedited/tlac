@@ -833,11 +833,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (!d.getInRecursive() && !boxedMode && vlay != null && true) {
       boolean anyLoc = false;
       for (ExprOrOpArgNode a : g) { Loc l = loc(a, x); if (l != null && l.lay.kind != LLEAF) anyLoc = true; }
-      if (anyLoc && inlining < 8) {
+      if (anyLoc && inlining < 12) {
         inlining++;
         try {
           String r = inlineCall(d, new Env(null), g, x, n);
-          if (r.length() < 8000) return r;
+          if (r.length() < 16000) return r;
         } finally {
           inlining--;
         }
@@ -1204,11 +1204,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Lay sk = d.getArity() == 0 && strict(n.getBody()).contains(d) ? shapeOf(d.getBody(), c, 0) : null;
       if (sk != null) {
         String m = nm("_Lg"), f = m + "f";
-        o.append("V ").append(m).append("[").append(sk.n).append("]; int ").append(f).append(" = 0; ");
-        StringBuilder fo = new StringBuilder();
-        assignInto(sk, m, d.getBody(), c, fo, f);
-        o.append(fo).append("if (").append(f).append(") tl_fail(75, \"internal: LET value outside its shape\"); ");
-        c = c.env(c.env.with(d, new BLoc(new Loc(sk, m, "0", -1, false))));
+        Lay ul = emitAggTmp(sk, m, d.getBody(), c, o, f);
+        c = c.env(c.env.with(d, new BLoc(new Loc(ul, m, "0", -1, false))));
         continue;
       }
       String t;
@@ -1889,15 +1886,27 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Ctx c = x;
       o.append("{\n");
       Set<SymbolNode> stLets = !x.init ? strict(l.getBody()) : Set.of();
+      boolean noBr = !x.init && !hasActBranch(l.getBody());
       for (OpDefNode d : l.getLets()) {
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
-        String t;
-        if (d.getArity() == 0 && (t = thunk(d.getBody(), c, o, LETMIN)) != null) {
-          o.append("\n");
-          Env e = c.env.with(d, null);
-          e.m.put(d, new BLet(d, e, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
-          c = c.env(e).live(t + "->memo");
-        } else if (d.getArity() == 0) {
+        if (d.getArity() == 0) {
+          Lay sk = noBr && stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 ? shapeOf(d.getBody(), c, 0) : null;
+          if (sk != null && sk.kind != LLEAF) {
+            String m = nm("_Lg"), f = m + "f";
+            Lay ul = emitAggTmp(sk, m, d.getBody(), c, o, f);
+            Env e = c.env.with(d, null);
+            e.m.put(d, new BLoc(new Loc(ul, m, "0", -1, false)));
+            c = c.env(e);
+            continue;
+          }
+          String t;
+          if ((t = thunk(d.getBody(), c, o, LETMIN)) != null) {
+            o.append("\n");
+            Env e = c.env.with(d, null);
+            e.m.put(d, new BLet(d, e, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
+            c = c.env(e).live(t + "->memo");
+            continue;
+          }
           String m = nm("_L");
           if (stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
             o.append("V ").append(m).append(" = ").append(ev(d.getBody(), c)).append(";\n");
@@ -4268,6 +4277,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
   String lb(Lay l) { layIds(l); return "LB" + l.id; }
 
   String posCode(Univ dom, ExprOrOpArgNode k, Ctx x) {
+    String dp = directPos(dom, k, x);
+    if (dp != null) return "(int)" + dp;
     if (dom.comps != null) {
       if (k instanceof OpApplNode ka && ka.getOperator() instanceof OpDefNode kd && BuiltInOPs.getOpCode(kd.getName()) == OPCODE_tup && ka.getArgs().length == dom.comps.size()) {
         List<String> ps = new ArrayList<>();
@@ -4370,7 +4381,119 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return txOfRaw(l.lay.t, readSlot(l), !l.chk);
   }
 
+  final Map<OpDefNode, Lay> activeRecShape = new HashMap<>();
+  final Map<String, String> aggRecFns = new HashMap<>();
+  final Set<String> aggRecSafe = new HashSet<>();
+  int nAggRec = 0;
+
+  boolean hasActBranch(SemanticNode n) {
+    if (n == null) return false;
+    if (n instanceof LetInNode l) return hasActBranch(l.getBody());
+    if (!(n instanceof OpApplNode a)) return false;
+    if (!(a.getOperator() instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_cl || oc == OPCODE_land) {
+      for (ExprOrOpArgNode g : a.getArgs()) if (hasActBranch(g)) return true;
+      return false;
+    }
+    if (oc == OPCODE_eq || oc == OPCODE_in || oc == OPCODE_unchanged || oc == OPCODE_noteq || oc == OPCODE_notin || oc == OPCODE_subseteq || oc == OPCODE_lnot || oc == OPCODE_bf) return false;
+    if (oc == OPCODE_be) return hasActBranch(a.getArgs()[0]);
+    if (oc == 0 && isStd(d)) return false;
+    return true;
+  }
+
+  Lay emitAggTmp(Lay shape, String m, ExprOrOpArgNode rhs, Ctx c, StringBuilder o, String f) {
+    if (!shape.hasBox()) {
+      int[] savedBox = boxCount != null ? boxCount.clone() : null;
+      StringBuilder fo = new StringBuilder();
+      assignInto(shape, m, rhs, c, fo, f);
+      if (fo.indexOf(f) < 0) {
+        o.append("V ").append(m).append("[").append(shape.n).append("];\n").append(fo);
+        return shape;
+      }
+      if (savedBox != null) System.arraycopy(savedBox, 0, boxCount, 0, savedBox.length);
+    }
+    Lay sk = skel(shape);
+    StringBuilder fo = new StringBuilder();
+    assignInto(sk, m, rhs, c, fo, f);
+    o.append("V ").append(m).append("[").append(sk.n).append("]; int ").append(f).append(" = 0;\n").append(fo);
+    o.append("if (").append(f).append(") tl_fail(75, \"internal: LET value outside its shape\");\n");
+    return sk;
+  }
+
+  String aggRecFn(OpDefNode dd, Lay L, int aggIdx) {
+    String key = dd.getName() + "@" + System.identityHashCode(dd) + ":" + L.key() + ":" + aggIdx;
+    String fn = aggRecFns.get(key);
+    if (fn != null) return fn;
+    fn = "opAgg" + (nAggRec++) + "_" + safe(dd.getName().toString());
+    aggRecFns.put(key, fn);
+    FormalParamNode[] ps = dd.getParams();
+    StringBuilder sig = new StringBuilder("static int " + fn + "(V *s0, V *s1");
+    Env en = new Env(null);
+    List<String> lv = new ArrayList<>();
+    for (int i = 0; i < ps.length; i++) {
+      if (i == aggIdx) {
+        sig.append(", const V *_ae");
+        en.m.put(ps[i], new BLoc(new Loc(L, "_ae", "0", -1, false)));
+      } else {
+        String pn = "_ap" + i;
+        sig.append(", V ").append(pn);
+        en.m.put(ps[i], bv(pn));
+        lv.add(pn);
+      }
+    }
+    sig.append(", V *_out)");
+    protos.append(sig).append(";\n");
+    StringBuilder fb = new StringBuilder();
+    fb.append(sig).append(" {\n  (void)s0; (void)s1;\n  int _af = 0;\n");
+    Ctx bx = new Ctx(en, false, false, null, lv, -1L, 0L, ++fnScope, true);
+    assignInto(L, "_out", dd.getBody(), bx, fb, "_af");
+    if (fb.indexOf("_af = 1") < 0) aggRecSafe.add(fn);
+    fb.append("  return !_af;\n}\n");
+    bodies.append(fb);
+    return fn;
+  }
+
   void assignInto(Lay L, String p, ExprOrOpArgNode e, Ctx x, StringBuilder o, String f) {
+    if (e instanceof LetInNode l) {
+      Ctx c = x;
+      o.append("{\n");
+      Set<SymbolNode> stLets = strict(l.getBody());
+      for (OpDefNode d : l.getLets()) {
+        if (d.getInRecursive()) { c = letRec(d, c); continue; }
+        if (d.getArity() == 0) {
+          Lay sk = d.getBody() != null ? shapeOf(d.getBody(), c, 0) : null;
+          if (sk != null && sk.kind != LLEAF && stLets.contains(d)) {
+            String m = nm("_Lg"), lf = m + "f";
+            Lay want = sk.shapeKey().equals(L.shapeKey()) ? L : sk;
+            Lay ul = emitAggTmp(want, m, d.getBody(), c, o, lf);
+            Env en = c.env.with(d, null);
+            en.m.put(d, new BLoc(new Loc(ul, m, "0", -1, false)));
+            c = c.env(en);
+            continue;
+          }
+          String m = nm("_L");
+          if (stLets.contains(d) && d.getBody() != null && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
+            o.append("V ").append(m).append(" = ").append(ev(d.getBody(), c)).append(";\n");
+            Env en = c.env.with(d, null);
+            en.m.put(d, bv(m));
+            c = c.env(en).live(m);
+          } else {
+            o.append("V ").append(m).append(" = VNONE;\n");
+            Env en = c.env.with(d, null);
+            en.m.put(d, new BLet(d, en, m));
+            c = c.env(en).live(m);
+          }
+        } else {
+          Env en = c.env.with(d, null);
+          en.m.put(d, new BLetFn(d, en));
+          c = c.env(en);
+        }
+      }
+      assignInto(L, p, l.getBody(), c, o, f);
+      o.append("}\n");
+      return;
+    }
     if (e instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
       int oc = BuiltInOPs.getOpCode(d.getName());
       ExprOrOpArgNode[] g = a.getArgs();
@@ -4401,14 +4524,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       ExprOrOpArgNode[] g = a.getArgs();
       if (oc == OPCODE_exc) {
         Loc b = loc(g[0], x);
-        boolean ok = b != null && b.lay.shapeKey().equals(L.shapeKey());
+        Lay bs = b != null ? b.lay : shapeOf(g[0], x, 0);
+        boolean ok = bs != null && bs.shapeKey().equals(L.shapeKey());
         for (int i = 1; i < g.length && ok; i++) ok = excOk(L, ((OpApplNode) ((OpApplNode) g[i]).getArgs()[0]).getArgs(), 0);
         if (ok) {
-          copyConv(b, L, p, o, f);
+          if (b != null) copyConv(b, L, p, o, f);
+          else assignInto(L, p, g[0], x, o, f);
           for (int i = 1; i < g.length; i++) {
             ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
             ExprOrOpArgNode[] path = ((OpApplNode) pa[0]).getArgs();
-            excInto(L, p, path, 0, pa[1], x, o, f, !b.chk && i == 1);
+            excInto(L, p, path, 0, pa[1], x, o, f, b != null && !b.chk && i == 1);
           }
           return;
         }
@@ -4421,7 +4546,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
           String k = nm("_k"), xv = nm("_x");
           Ty et = L.dom.comps != null ? null : L.dom.ints ? tInt(L.dom.lo, L.dom.lo + L.dom.n - 1) : new Ty(TE, 0, 0, L.dom, null);
           o.append("for (uint32_t ").append(k).append(" = 0; ").append(k).append(" < ").append(L.dom.n).append("u; ").append(k).append("++) { V ").append(xv).append(" = U").append(L.dom.id).append("v[").append(k).append("];\n");
-          assignInto(L.el, "(" + p + " + " + k + " * " + L.el.n + ")", g[0], x.bindValT(ps[0][0], xv, et), o, f);
+          BVal kbv = new BVal(xv, et, null, null, false, null, null, null, false, null, null, -1, L.dom, k, x.scope);
+          Ctx kx = new Ctx(x.env.with(ps[0][0], kbv), x.primed, x.init, x.at, x.live, x.mayAssign, x.mustAssign, x.scope, x.s0Known, x.fcnCse, x.recCse).live(xv);
+          assignInto(L.el, "(" + p + " + " + k + " * " + L.el.n + ")", g[0], kx, o, f);
           o.append("}\n");
           return;
         }
@@ -4444,16 +4571,51 @@ public class Tlac implements ToolGlobals, ASTConstants {
         }
       }
     }
-    if (e instanceof OpApplNode a && L.kind != LLEAF && inlining < 8) {
+    if (e instanceof OpApplNode a && L.kind != LLEAF && inlining < 20) {
       SymbolNode op = a.getOperator();
       if (op instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be) { assignInto(L, p, be.e(), x.env(be.env()), o, f); return; }
       if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && x.env.get(d) == null) {
         Object look = tool.lookup(d, Context.Empty, false);
         OpDefNode dd = look instanceof OpDefNode od ? od : d;
-        if (dd.getBody() != null && !dd.getInRecursive() && dd.getArity() == a.getArgs().length && shapeOf(e, x, 0) != null) {
+        if (dd.getBody() != null && dd.getArity() == a.getArgs().length) {
           boolean ho = false;
           for (FormalParamNode q : dd.getParams()) ho |= q.getArity() > 0;
-          if (!ho) {
+          if (!ho && dd.getInRecursive()) {
+            ExprOrOpArgNode[] g = a.getArgs();
+            int aggIdx = -1;
+            for (int i = 0; i < g.length; i++) {
+              Lay gs = shapeOf(g[i], x, 0);
+              if (gs != null && gs.shapeKey().equals(L.shapeKey())) { aggIdx = i; break; }
+            }
+            if (aggIdx >= 0 && shapeOf(e, x, 0) != null) {
+              String fn = aggRecFn(dd, L, aggIdx);
+              o.append("{\n");
+              String aptr;
+              Loc gl = loc(g[aggIdx], x);
+              if (gl != null && gl.lay.key().equals(L.key()) && !gl.chk) {
+                aptr = "(" + gl.arr + ") + (" + gl.off + ")";
+              } else {
+                String tmp = nm("_at");
+                o.append("V ").append(tmp).append("[").append(L.n).append("];\n");
+                assignInto(L, tmp, g[aggIdx], x, o, f);
+                aptr = tmp;
+              }
+              StringBuilder call = new StringBuilder((aggRecSafe.contains(fn) ? "" : "if (!") + fn + "(" + (x.primed ? "s1" : "s0") + ", " + (x.primed ? "NULL" : "s1"));
+              for (int i = 0; i < g.length; i++) {
+                if (i == aggIdx) call.append(", ").append(aptr);
+                else {
+                  String av = nm("_ra");
+                  o.append("V ").append(av).append(" = ").append(ev(g[i], x)).append(";\n");
+                  call.append(", ").append(av);
+                }
+              }
+              if (aggRecSafe.contains(fn)) call.append(", ").append(p).append(");\n");
+              else call.append(", ").append(p).append(")) ").append(f).append(" = 1;\n");
+              o.append(call).append("}\n");
+              return;
+            }
+          }
+          if (!ho && !dd.getInRecursive() && shapeOf(e, x, 0) != null) {
             ExprOrOpArgNode[] g = a.getArgs();
             FormalParamNode[] ps = dd.getParams();
             Env en = new Env(null);
@@ -4463,6 +4625,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
             for (int i = 0; i < ps.length; i++) {
               Loc gl = loc(g[i], x);
               if (gl != null && gl.lay.kind != LLEAF) { en.m.put(ps[i], new BLoc(gl)); continue; }
+              Lay gs = shapeOf(g[i], x, 0);
+              if (gs != null && gs.kind != LLEAF && st[i]) {
+                String m = nm("_ag"), lf = m + "f";
+                Lay want = gs.shapeKey().equals(L.shapeKey()) ? L : gs;
+                Lay ul = emitAggTmp(want, m, g[i], x, o, lf);
+                en.m.put(ps[i], new BLoc(new Loc(ul, m, "0", -1, false)));
+                continue;
+              }
               String th;
               if (!st[i] && !safe(g[i], x) && (th = thunk(g[i], x, o)) != null) { en.m.put(ps[i], new BThunk(th)); lv.add(th + "->memo"); continue; }
               String c = nm("_a");
@@ -4500,10 +4670,26 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
   }
 
+  boolean hasAnyAgg() {
+    if (vlay == null) return false;
+    for (int i = 0; i < vars.length; i++) if (agg(i)) return true;
+    return false;
+  }
+
   Lay shapeOf(SemanticNode e, Ctx x, int depth) {
-    if (depth > 8 || boxedMode || vlay == null) return null;
+    if (depth > 32 || boxedMode || !hasAnyAgg()) return null;
+    if (e instanceof LetInNode l) {
+      Ctx c = x;
+      for (OpDefNode d : l.getLets()) {
+        if (d.getInRecursive() || d.getArity() != 0) continue;
+        Lay ds = d.getBody() != null ? shapeOf(d.getBody(), c, depth + 1) : null;
+        Env en = c.env.with(d, ds != null && ds.kind != LLEAF ? new BLoc(new Loc(ds, "0", "0", -1, false)) : bv("0"));
+        c = c.env(en);
+      }
+      return shapeOf(l.getBody(), c, depth + 1);
+    }
     Loc l = loc(e, x);
-    if (l != null) return l.lay.kind == LLEAF ? null : skel(l.lay);
+    if (l != null) return l.lay.kind == LLEAF ? null : l.lay;
     if (!(e instanceof OpApplNode a)) return null;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
@@ -4518,18 +4704,78 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     if (oc == OPCODE_ite) {
       Lay p = shapeOf(g[1], x, depth + 1), q = shapeOf(g[2], x, depth + 1);
-      return p != null && q != null && p.shapeKey().equals(q.shapeKey()) ? p : null;
+      if (p == null || q == null || !p.shapeKey().equals(q.shapeKey())) return null;
+      return p.key().equals(q.key()) ? p : !p.hasBox() ? p : !q.hasBox() ? q : skel(p);
+    }
+    if (oc == OPCODE_fc) {
+      FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
+      ExprNode[] bs = a.getBdedQuantBounds();
+      boolean[] tup = a.isBdedQuantATuple();
+      if (ps.length == 1 && !tup[0] && ps[0].length == 1 && levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>())) {
+        Univ du = domUniv(constEval(bs[0]));
+        if (du != null) {
+          Lay el = shapeOf(g[0], x.bindVal(ps[0][0], "0"), depth + 1);
+          if (el == null) el = new Lay(LLEAF, null, null, null, null, null, 1, null, true);
+          return new Lay(LFCN, null, du, el, null, null, du.n * el.n, null, true);
+        }
+      }
+      return null;
+    }
+    if (oc == OPCODE_rc && g.length > 0) {
+      TreeMap<String, Lay> m = new TreeMap<>(this::atomCmp);
+      for (ExprOrOpArgNode q : g) {
+        ExprOrOpArgNode[] pa = ((OpApplNode) q).getArgs();
+        if (!(pa[0] instanceof StringNode sn)) return null;
+        String k = atomOf(new StringValue(sn.getRep()));
+        if (k == null || m.containsKey(k)) return null;
+        Lay fl = shapeOf(pa[1], x, depth + 1);
+        m.put(k, fl != null ? fl : new Lay(LLEAF, null, null, null, null, null, 1, null, true));
+      }
+      int n = 0;
+      for (Lay fl : m.values()) n += fl.n;
+      return new Lay(LREC, null, null, null, new ArrayList<>(m.keySet()), new ArrayList<>(m.values()), n, null, true);
     }
     if (oc != 0 || d.getKind() != UserDefinedOpKind || isStd(d) || x.env.get(d) != null) return null;
     Object look = tool.lookup(d, Context.Empty, false);
     OpDefNode dd = look instanceof OpDefNode od ? od : d;
-    if (dd.getBody() == null || dd.getInRecursive() || dd.getArity() != g.length) return null;
+    if (dd.getBody() == null || dd.getArity() != g.length) return null;
+    if (dd.getInRecursive()) {
+      Lay act = activeRecShape.get(dd);
+      if (act != null) {
+        for (int i = 0; i < g.length; i++) {
+          Lay gs = shapeOf(g[i], x, depth + 1);
+          if (gs != null && gs.shapeKey().equals(act.shapeKey())) return act;
+        }
+        return null;
+      }
+      FormalParamNode[] ps = dd.getParams();
+      for (FormalParamNode p : ps) if (p.getArity() > 0) return null;
+      int aggIdx = -1;
+      Lay argL = null;
+      for (int i = 0; i < g.length; i++) {
+        Lay gs = shapeOf(g[i], x, depth + 1);
+        if (gs != null && gs.kind != LLEAF) { aggIdx = i; argL = gs; break; }
+      }
+      if (aggIdx < 0) return null;
+      Env en = new Env(null);
+      for (int i = 0; i < ps.length; i++) en.m.put(ps[i], i == aggIdx ? new BLoc(new Loc(argL, "0", "0", -1, false)) : bv("0"));
+      activeRecShape.put(dd, argL);
+      Lay res;
+      try {
+        res = shapeOf(dd.getBody(), new Ctx(en, x.primed, x.init, null, x.live, -1L, 0L, x.scope), depth + 1);
+      } finally {
+        activeRecShape.remove(dd);
+      }
+      return res != null && res.shapeKey().equals(argL.shapeKey()) ? argL : null;
+    }
     Env en = new Env(null);
     FormalParamNode[] ps = dd.getParams();
     for (int i = 0; i < ps.length; i++) {
       if (ps[i].getArity() > 0) return null;
       Loc gl = loc(g[i], x);
-      en.m.put(ps[i], gl != null && gl.lay.kind != LLEAF ? new BLoc(gl) : bv("0"));
+      if (gl != null && gl.lay.kind != LLEAF) { en.m.put(ps[i], new BLoc(gl)); continue; }
+      Lay gs = shapeOf(g[i], x, depth + 1);
+      en.m.put(ps[i], gs != null && gs.kind != LLEAF ? new BLoc(new Loc(gs, "0", "0", -1, false)) : bv("0"));
     }
     return shapeOf(dd.getBody(), new Ctx(en, x.primed, x.init, null, x.live, -1L, 0L, x.scope), depth + 1);
   }
@@ -5292,7 +5538,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     try {
       String c = t.gen(a[1]);
       Set<Integer> dm = new HashSet<>();
-      for (int i = 0; i < t.vars.length; i++) if (t.agg(i) && (t.boxCount[i] > 0 || t.writes[i] == 0)) dm.add(i);
+      for (int i = 0; i < t.vars.length; i++) if (t.agg(i) && (t.boxCount[i] > 0 || (t.writes[i] == 0 && t.vlay[i].hasBox()))) dm.add(i);
       if (!dm.isEmpty()) {
         t = new Tlac(tool);
         t.demoted.addAll(dm);
