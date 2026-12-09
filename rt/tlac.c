@@ -37,9 +37,8 @@ static const char **strnames;
 static uint32_t nstrnames;
 static const char **mvnames;
 static uint32_t nmvnames;
-static V smallint[1200];
+V VEMPTY_SET, VEMPTY_SEQ;
 void (*tl_error_hook)(void);
-#define SMALL_LO (-100)
 #define ENUM_LIMIT (1ull << 28)
 
 static void *reserve(size_t bytes) {
@@ -398,8 +397,10 @@ void tl_mem_stats(tl_mem *m) {
   memset(m, 0, sizeof *m);
   for (uint32_t k = 0; k < 8; k++) {
     uint64_t n = atomic_load(&nvals[k]);
-    m->off += n * 8;
-    for (uint64_t i = 0; i < n; i++) {
+    uint64_t start = k == K_INT ? VINT_HEAP : 0;
+    if (n <= start) continue;
+    m->off += (n - start) * 8;
+    for (uint64_t i = start; i < n; i++) {
       V id = (V)(k << VKSHIFT) | (V)i;
       uint64_t o = tl_off[id];
       if (!o && id != VFALSE) continue;
@@ -449,25 +450,22 @@ V *tmp_alloc(size_t n) { V *p = tmp_base + tmp_top; tmp_top += n; return p; }
 void tl_rt_init(void) {
   tl_heap = reserve((size_t)1 << 37);
   tl_off = reserve((size_t)1 << 34);
+  atomic_store(&nvals[K_INT], VINT_HEAP);
   tl_thread_init();
   uint32_t f = 0, t = 1;
   intern(K_BOOL, 0, &f);
   intern(K_BOOL, 0, &t);
-  for (int i = 0; i < 1200; i++) {
-    int64_t x = SMALL_LO + i;
-    uint32_t p[2] = {(uint32_t)x, (uint32_t)((uint64_t)x >> 32)};
-    smallint[i] = intern(K_INT, 0, p);
-  }
+  VEMPTY_SET = intern(K_SET, 0, NULL);
+  VEMPTY_SEQ = intern(K_FCN | F_SEQ, 0, NULL);
 }
 
-V v_int(int64_t x) {
-  if (x >= SMALL_LO && x < SMALL_LO + 1200) return smallint[x - SMALL_LO];
+V v_int_slow(int64_t x) {
   if (x > 2147483647ll || x < -2147483648ll) tl_fail(75, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
   uint32_t p[2] = {(uint32_t)x, (uint32_t)((uint64_t)x >> 32)};
   return intern(K_INT, 0, p);
 }
 
-int64_t int_of(V v) {
+int64_t int_of_slow(V v) {
   if (VK(v) != K_INT) { printf("non-integer: "); tl_print(stdout, v); tl_fail(75, "Attempted to use a non-integer as an integer"); }
   uint32_t *d = VD(v);
   return (int64_t)(((uint64_t)d[1] << 32) | d[0]);
@@ -488,7 +486,7 @@ V v_str(uint32_t rank, const char *name) {
     nstrnames = nn;
   }
   strnames[rank] = name;
-  return intern(K_STR, 0, &rank);
+  return (K_STR << VKSHIFT) | rank;
 }
 
 V v_mv(uint32_t rank, const char *name) {
@@ -499,10 +497,15 @@ V v_mv(uint32_t rank, const char *name) {
     nmvnames = nn;
   }
   mvnames[rank] = name;
-  return intern(K_MV, 0, &rank);
+  return (K_MV << VKSHIFT) | rank;
 }
 
-static int64_t ival(V v) { uint32_t *d = VD(v); return (int64_t)(((uint64_t)d[1] << 32) | d[0]); }
+static inline int64_t ival(V v) {
+  if (__builtin_expect(!(v & VINT_HEAP), 1))
+    return (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);
+  uint32_t *d = VD(v);
+  return (int64_t)(((uint64_t)d[1] << 32) | d[0]);
+}
 static inline int is_rec(V f) { return VRS(f) || (vp(f)[0] & F_REC); }
 static inline V rec_shape(V f) { return VRS(f) ? rchunk(f)->shape : vp(f)[4]; }
 static inline uint32_t *fkeys(V f) { return is_rec(f) ? VD(rec_shape(f)) : vp(f) + 4; }
@@ -534,10 +537,10 @@ int vcmp(V a, V b) {
     cmp_fail(a, b);
   }
   switch (ka) {
-  case K_MV: { uint32_t x = VD(a)[0], y = VD(b)[0]; return x < y ? -1 : x > y; }
-  case K_BOOL: return (int)VD(a)[0] - (int)VD(b)[0];
+  case K_MV: { uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }
+  case K_BOOL: return (int)a - (int)b;
   case K_INT: { int64_t x = ival(a), y = ival(b); return x < y ? -1 : x > y; }
-  case K_STR: { uint32_t x = VD(a)[0], y = VD(b)[0]; return x < y ? -1 : x > y; }
+  case K_STR: { uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }
   case K_SET: {
     uint32_t na = VN(a), nb = VN(b);
     if (na != nb) return na < nb ? -1 : 1;
@@ -581,10 +584,11 @@ int veq(V a, V b) {
 
 static int cmp_qs(const void *x, const void *y) { return vcmp(*(const V *)x, *(const V *)y); }
 
-V mk_set_sorted(V *e, size_t n) { TLC(TLC_SETMK); return mkv(K_SET, (uint32_t)n, e); }
+V mk_set_sorted(V *e, size_t n) { TLC(TLC_SETMK); return n == 0 ? VEMPTY_SET : mkv(K_SET, (uint32_t)n, e); }
 
 V mk_set(V *e, size_t n) {
   TLC(TLC_SETMK);
+  if (n == 0) return VEMPTY_SET;
   for (size_t i = 0; i < n; i++) if (VK(e[i]) == K_LAZY) e[i] = v_norm(e[i]);
   int sorted = 1;
   for (size_t i = 1; i < n; i++) if (vcmp(e[i - 1], e[i]) >= 0) { sorted = 0; break; }
@@ -612,6 +616,7 @@ static V mk_rec(V shape, const V *v, size_t n) {
 
 static V mk_fcn_sorted(V *k, V *v, size_t n) {
   TLC(TLC_FCNMK);
+  if (n == 0) return VEMPTY_SEQ;
   int rec = n > 0;
   for (size_t i = 0; i < n && rec; i++) rec = VK(k[i]) == K_STR;
   if (rec) return mk_rec(intern(K_SET, (uint32_t)n, k), v, n);
@@ -654,6 +659,7 @@ V mk_fcn(V *k, V *v, size_t n) {
 }
 
 V mk_seq(V *v, size_t n) {
+  if (n == 0) return VEMPTY_SEQ;
   size_t m = tmp_mark();
   V *k = tmp_alloc(n);
   for (size_t i = 0; i < n; i++) k[i] = v_int((int64_t)i + 1);
@@ -1168,7 +1174,7 @@ void tl_print(FILE *f, V v) {
   switch (VK(v)) {
   case K_BOOL: fputs(v == VTRUE ? "TRUE" : "FALSE", f); return;
   case K_INT: fprintf(f, "%lld", (long long)ival(v)); return;
-  case K_STR: { uint32_t r = VD(v)[0]; fprintf(f, "\"%s\"", r < nstrnames && strnames[r] ? strnames[r] : "?"); return; }
+  case K_STR: { uint32_t r = v & VIDX; fprintf(f, "\"%s\"", r < nstrnames && strnames[r] ? strnames[r] : "?"); return; }
   case K_SET:
     fputc('{', f);
     for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); tl_print(f, VD(v)[i]); }
@@ -1184,7 +1190,7 @@ void tl_print(FILE *f, V v) {
       fputc('[', f);
       for (uint32_t i = 0; i < n; i++) {
         if (i) fputs(", ", f);
-        uint32_t r = VD(k[i])[0];
+        uint32_t r = k[i] & VIDX;
         fprintf(f, "%s |-> ", r < nstrnames && strnames[r] ? strnames[r] : "?");
         tl_print(f, x[i]);
       }
@@ -1200,7 +1206,7 @@ void tl_print(FILE *f, V v) {
     return;
   }
   case K_LAZY: tl_print(f, set_force(v)); return;
-  case K_MV: { uint32_t r = VD(v)[0]; fputs(r < nmvnames && mvnames[r] ? mvnames[r] : "?", f); return; }
+  case K_MV: { uint32_t r = v & VIDX; fputs(r < nmvnames && mvnames[r] ? mvnames[r] : "?", f); return; }
   }
 }
 

@@ -76,8 +76,22 @@ void tl_mem_stats(tl_mem *m);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 
-V v_int(int64_t x);
-int64_t int_of(V v);
+extern V VEMPTY_SET, VEMPTY_SEQ;
+#define VINT_HEAP 0x08000000u
+#define VINT_MIN (-67108864ll)
+#define VINT_MAX (67108863ll)
+V v_int_slow(int64_t x);
+int64_t int_of_slow(V v);
+static inline V v_int(int64_t x) {
+  if (__builtin_expect(x >= VINT_MIN && x <= VINT_MAX, 1))
+    return (K_INT << VKSHIFT) | ((uint32_t)x & 0x07FFFFFFu);
+  return v_int_slow(x);
+}
+static inline int64_t int_of(V v) {
+  if (__builtin_expect((v >> 27) == (K_INT << 1), 1))
+    return (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);
+  return int_of_slow(v);
+}
 static inline V v_bool(int b) { return b ? VTRUE : VFALSE; }
 int truth(V v);
 V v_str(uint32_t rank, const char *name);

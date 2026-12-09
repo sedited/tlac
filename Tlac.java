@@ -132,7 +132,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     if (v instanceof IntervalValue in) return "v_interval(" + in.low + ", " + in.high + ")";
     if (v instanceof TupleValue tv) {
-      StringBuilder b = new StringBuilder("({ V _e[" + Math.max(1, tv.elems.length) + "]; ");
+      if (tv.elems.length == 0) return "VEMPTY_SEQ";
+      StringBuilder b = new StringBuilder("({ V _e[" + tv.elems.length + "]; ");
       for (int i = 0; i < tv.elems.length; i++) b.append("_e[").append(i).append("] = ").append(value(tv.elems[i], where)).append("; ");
       return b.append("mk_seq(_e, ").append(tv.elems.length).append("); })").toString();
     }
@@ -148,7 +149,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (v instanceof SetEnumValue se) {
       se.normalize();
       int n = se.elems.size();
-      StringBuilder b = new StringBuilder("({ V _e[" + Math.max(1, n) + "]; ");
+      if (n == 0) return "VEMPTY_SET";
+      StringBuilder b = new StringBuilder("({ V _e[" + n + "]; ");
       for (int i = 0; i < n; i++) b.append("_e[").append(i).append("] = ").append(value(se.elems.elementAt(i), where)).append("; ");
       return b.append("mk_set(_e, ").append(n).append("); })").toString();
     }
@@ -1130,12 +1132,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return o.toString();
     }
     case OPCODE_se: {
+      if (g.length == 0) return "VEMPTY_SET";
       String a = nm("_e");
-      return "({ V " + a + "[" + Math.max(1, g.length) + "]; " + list(g, x, a) + "mk_set(" + a + ", " + g.length + "); })";
+      return "({ V " + a + "[" + g.length + "]; " + list(g, x, a) + "mk_set(" + a + ", " + g.length + "); })";
     }
     case OPCODE_tup: {
+      if (g.length == 0) return "VEMPTY_SEQ";
       String a = nm("_e");
-      return "({ V " + a + "[" + Math.max(1, g.length) + "]; " + list(g, x, a) + "mk_seq(" + a + ", " + g.length + "); })";
+      return "({ V " + a + "[" + g.length + "]; " + list(g, x, a) + "mk_seq(" + a + ", " + g.length + "); })";
     }
     case OPCODE_rc: {
       String k = nm("_k"), v = nm("_v");

@@ -2,7 +2,7 @@ import sys
 R='rt/'
 M={
 'm00_control':(R+'tlac.c','int vcmp(V a, V b) {','int vcmp(V a, V b) {'),
-'m01_vcmp_str_flip':(R+'tlac.c','  case K_STR: { uint32_t x = VD(a)[0], y = VD(b)[0]; return x < y ? -1 : x > y; }','  case K_STR: { uint32_t x = VD(a)[0], y = VD(b)[0]; return x > y ? -1 : x < y; }'),
+'m01_vcmp_str_flip':(R+'tlac.c','  case K_STR: { uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }','  case K_STR: { uint32_t x = a & VIDX, y = b & VIDX; return x > y ? -1 : x < y; }'),
 'm02_vcmp_rec_firstfield':(R+'tlac.c','      for (uint32_t i = 0; i < na; i++) { int c = vcmp(xa[i], xb[i]); if (c) return c; }\n      return 0;','      for (uint32_t i = 0; i < na && i < 1; i++) { int c = vcmp(xa[i], xb[i]); if (c) return c; }\n      return 0;'),
 'm03_mkset_keepdup':(R+'tlac.c','if (m == 0 || vcmp(e[m - 1], e[i]) != 0) e[m++] = e[i];','if (1) e[m++] = e[i];'),
 'm04_except_rec_inplace':(R+'tlac.c','  if (is_rec(f)) {\n    size_t m = tmp_mark();\n    V *w = tmp_alloc(n);','  if (is_rec(f)) {\n    fv[pos] = sub; return f;\n    size_t m = tmp_mark();\n    V *w = tmp_alloc(n);'),
