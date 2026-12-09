@@ -931,7 +931,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   List<String> memoKey(OpDefNode d, boolean[] lz) {
-    if (d.getBody() == null || !pure(d.getBody(), new HashSet<>())) return null;
+    if (d.getBody() == null || !pure(d.getBody(), new HashSet<>(), SIDE_EFFECTS)) return null;
     Set<Integer> rv = new TreeSet<>();
     if (!readVars(d.getBody(), new HashSet<>(), rv) || (d.getArity() == 0 && rv.isEmpty()) || work(d.getBody(), new HashSet<>(), 0) < (d.getArity() == 0 ? 1 : 4)) return null;
     List<String> k = new ArrayList<>();
@@ -1902,18 +1902,22 @@ public class Tlac implements ToolGlobals, ASTConstants {
   final Map<OpDefNode, Optional<tlc2.value.impl.Value>> foldMemo = new HashMap<>();
   static final Set<String> IMPURE = Set.of("Print", "PrintT", "Assert", "TLCSet", "TLCGet", "RandomElement", "JavaTime", "TLCEval");
 
-  boolean pure(SemanticNode n, Set<OpDefNode> seen) {
+  boolean pure(SemanticNode n, Set<OpDefNode> seen) { return pure(n, seen, IMPURE); }
+
+  static final Set<String> SIDE_EFFECTS = Set.of("Print", "PrintT", "TLCSet", "TLCGet", "RandomElement", "JavaTime");
+
+  boolean pure(SemanticNode n, Set<OpDefNode> seen, Set<String> bad) {
     if (n instanceof LetInNode l) {
-      for (OpDefNode d : l.getLets()) if (d.getBody() != null && !pure(d.getBody(), seen)) return false;
-      return pure(l.getBody(), seen);
+      for (OpDefNode d : l.getLets()) if (d.getBody() != null && !pure(d.getBody(), seen, bad)) return false;
+      return pure(l.getBody(), seen, bad);
     }
     if (!(n instanceof OpApplNode a)) return true;
     SymbolNode op = a.getOperator();
-    if (IMPURE.contains(op.getName().toString())) return false;
-    if (op instanceof OpDefNode d && d.getKind() == UserDefinedOpKind && d.getBody() != null && seen.add(d) && !pure(d.getBody(), seen)) return false;
-    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && !pure(g, seen)) return false;
+    if (bad.contains(op.getName().toString())) return false;
+    if (op instanceof OpDefNode d && d.getKind() == UserDefinedOpKind && d.getBody() != null && seen.add(d) && !pure(d.getBody(), seen, bad)) return false;
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && !pure(g, seen, bad)) return false;
     ExprNode[] bs = a.getBdedQuantBounds();
-    if (bs != null) for (ExprNode b : bs) if (!pure(b, seen)) return false;
+    if (bs != null) for (ExprNode b : bs) if (!pure(b, seen, bad)) return false;
     return true;
   }
 
