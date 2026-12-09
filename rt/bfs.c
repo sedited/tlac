@@ -46,6 +46,7 @@ static uint64_t CHUNK_IX;
 static int BATCH;
 static __thread uint32_t *bw, *bpr, bn;
 static __thread uint64_t *bh;
+static __thread uint32_t *rflt1;
 static __thread uint64_t *rflt2;
 static __thread uint32_t *rflt4;
 static __thread uint64_t rflt_v[RFLT_N / 64u];
@@ -709,6 +710,16 @@ void tl_emit_init(V *s0) {
 }
 
 static inline int rflt_hit(const uint32_t *w, uint64_t h) {
+  if (NW == 1) {
+    uint32_t slot = (uint32_t)h & RFLT_M;
+    uint64_t bit = 1ull << (slot & 63u);
+    uint64_t *vp = &rflt_v[slot >> 6];
+    uint32_t x = w[0];
+    if ((*vp & bit) && rflt1[slot] == x) return 1;
+    rflt1[slot] = x;
+    *vp |= bit;
+    return 0;
+  }
   if (NW == 2) {
     uint32_t slot = (uint32_t)h & RFLT_M;
     uint64_t bit = 1ull << (slot & 63u);
@@ -785,7 +796,12 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   int64_t idx = 0;
   if (BATCH) {
     uint64_t h;
-    if (NW == 2) {
+    if (NW == 1) {
+      uint32_t x = w[0];
+      h = mix64((uint64_t)x);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
+      bw[bn] = x;
+    } else if (NW == 2) {
       uint64_t x;
       memcpy(&x, w, 8);
       h = mix64(x);
@@ -923,7 +939,8 @@ static void *worker(void *arg) {
     bh = malloc(BK * 8);
     if (!bw || !bpr || !bh) { perror("malloc"); exit(75); }
     if (tl_spec.nsym || ALL_TYPED) {
-      if (NW == 2) { rflt2 = malloc(RFLT_N * 8); if (!rflt2) { perror("malloc"); exit(75); } rflt_on = 1; }
+      if (NW == 1) { rflt1 = malloc(RFLT_N * 4); if (!rflt1) { perror("malloc"); exit(75); } rflt_on = 1; }
+      else if (NW == 2) { rflt2 = malloc(RFLT_N * 8); if (!rflt2) { perror("malloc"); exit(75); } rflt_on = 1; }
       else if (NW >= 1 && NW <= 4) { rflt4 = malloc(RFLT4_N * 16); if (!rflt4) { perror("malloc"); exit(75); } rflt_on = 1; }
     }
   }
