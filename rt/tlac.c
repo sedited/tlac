@@ -44,6 +44,9 @@ void (*tl_error_hook)(void);
 static void *reserve(size_t bytes) {
   void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (p == MAP_FAILED) { perror("mmap"); exit(75); }
+#ifdef MADV_HUGEPAGE
+  madvise(p, bytes, MADV_HUGEPAGE);
+#endif
   return p;
 }
 
@@ -78,12 +81,6 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   if (tl_error_hook) tl_error_hook();
   fflush(stdout);
   _exit(code);
-}
-
-static inline uint64_t mix(uint64_t h, uint64_t x) {
-  h ^= x + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
-  h *= 0xff51afd7ed558ccdull;
-  return h ^ (h >> 33);
 }
 
 static uint32_t plen_of(uint32_t w0, uint32_t n) {
@@ -174,7 +171,10 @@ static void stripe_grow(stripe_t *s) {
 static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl) {
   if (VRS(id - 1)) {
     const tl_rchunk *c = rchunk(id - 1);
-    return w0 == (K_FCN | F_REC) && c->n == n && c->shape == pay[0] && memcmp(rs_vals(id - 1), pay + 1, (size_t)n * 4) == 0;
+    if (w0 != (K_FCN | F_REC) || c->n != n || c->shape != pay[0]) return 0;
+    const uint32_t *rv = rs_vals(id - 1), *pv = pay + 1;
+    for (uint32_t i = 0; i < n; i++) if (rv[i] != pv[i]) return 0;
+    return 1;
   }
   uint32_t *e = tl_heap + tl_off[id - 1];
   return e[0] == w0 && e[1] == n && e[2] == (uint32_t)h && e[3] == (uint32_t)(h >> 32) && memcmp(e + 4, pay, (size_t)pl * 4) == 0;
@@ -962,23 +962,41 @@ static int fcn_find(V f, V x, uint32_t *pos) {
   return 0;
 }
 
-#define MCAP 4096u
+#define MCAP_INIT 4096u
+#define MCAP_MAX (1u << 19)
 #define MWIN 16384u
 
 V *tl_memo_slot(tl_mc *c, int n, const V *k) {
   if (c->off) return NULL;
-  uint64_t h = 0x51ed27ull;
-  for (int i = 0; i < n; i++) {
-    if ((k[i] & VT) || k[i] == VNONE) return NULL;
-    h = mix(h, k[i]);
+  for (int i = 0; i < n; i++) if ((k[i] & VT) || k[i] == VNONE) return NULL;
+  if (!c->t) {
+    c->cap = MCAP_INIT;
+    if (!(c->t = calloc((size_t)c->cap * (size_t)(n + 1), sizeof(V)))) { perror("calloc"); exit(75); }
   }
-  if (!c->t && !(c->t = calloc((size_t)MCAP * (n + 1), sizeof(V)))) { perror("calloc"); exit(75); }
-  if (++c->look == MWIN) {
+  if (++c->look >= MWIN) {
     if (!c->keep && c->hit * 2 < MWIN) c->keep = 1;
-    else if (c->hit * 8 < MWIN) { c->off = 1; return NULL; }
+    if (c->hit * 4 < MWIN && c->cap < MCAP_MAX) {
+      uint32_t ocap = c->cap, ncap = ocap * 2;
+      V *nt = calloc((size_t)ncap * (size_t)(n + 1), sizeof(V));
+      if (nt) {
+        size_t w = (size_t)(n + 1);
+        for (uint32_t i = 0; i < ocap; i++) {
+          V *oe = c->t + (size_t)i * w;
+          if (!oe[n]) continue;
+          V *ne = nt + (size_t)(tl_mhash(n, oe) & (ncap - 1)) * w;
+          memcpy(ne, oe, w * sizeof(V));
+        }
+        free(c->t);
+        c->t = nt;
+        c->cap = ncap;
+      }
+    } else if (c->hit * 8 < MWIN) {
+      c->off = 1;
+      return NULL;
+    }
     c->look = c->hit = 0;
   }
-  return c->t + (size_t)(h & (MCAP - 1)) * (n + 1);
+  return c->t + (size_t)(tl_mhash(n, k) & (c->cap - 1)) * (size_t)(n + 1);
 }
 
 static int set_mem_e(V s, V x);
@@ -1326,18 +1344,30 @@ V seq_tail(V s) {
   need_seq(s);
   uint32_t n = VN(s);
   if (!n) tl_fail(75, "Attempted to apply Tail to the empty sequence");
-  size_t m = tmp_mark();
-  V *v = tmp_alloc(n);
-  memcpy(v, VD(s) + n + 1, (size_t)(n - 1) * 4);
-  V r = mk_seq(v, n - 1);
-  tmp_release(m);
-  return r;
+  if (n == 1) return VEMPTY_SEQ;
+  return mk_seq(VD(s) + n + 1, n - 1);
 }
 
 V seq_append(V s, V x) {
   TLC(TLC_SEQ);
   need_seq(s);
   uint32_t n = VN(s);
+  if (tl_transient) {
+    TLC(TLC_FCNMK);
+    TLC(TLC_TRANS);
+    uint32_t m = n + 1;
+    uint64_t words = (4 + 2 * (uint64_t)m + 3) & ~3ull;
+    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    uint32_t *e = tl_ta + tl_ta_top;
+    e[0] = K_FCN | F_SEQ; e[1] = m; e[2] = 0; e[3] = 0;
+    uint32_t *sv = VD(s) + n;
+    for (uint32_t i = 0; i < m; i++) e[4 + i] = v_int((int64_t)i + 1);
+    for (uint32_t i = 0; i < n; i++) e[4 + m + i] = sv[i];
+    e[4 + m + n] = x;
+    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
+    tl_ta_top += words;
+    return id;
+  }
   size_t m = tmp_mark();
   V *v = tmp_alloc(n + 1);
   memcpy(v, VD(s) + n, (size_t)n * 4);
@@ -1351,6 +1381,8 @@ V seq_concat(V a, V b) {
   TLC(TLC_SEQ);
   need_seq(a); need_seq(b);
   uint32_t na = VN(a), nb = VN(b);
+  if (!na) return b;
+  if (!nb) return a;
   size_t m = tmp_mark();
   V *v = tmp_alloc(na + nb);
   memcpy(v, VD(a) + na, (size_t)na * 4);
@@ -1364,15 +1396,10 @@ V seq_subseq(V s, int64_t lo, int64_t hi) {
   TLC(TLC_SEQ);
   need_seq(s);
   int64_t n = VN(s);
-  if (lo > hi) return mk_seq(NULL, 0);
+  if (lo > hi) return VEMPTY_SEQ;
   if (lo < 1) tl_fail(75, "The second argument of SubSeq must be in the domain of its first argument");
   if (hi > n) tl_fail(75, "The third argument of SubSeq must be in the domain of its first argument");
-  size_t m = tmp_mark();
-  V *v = tmp_alloc((size_t)(hi - lo + 1));
-  memcpy(v, VD(s) + n + lo - 1, (size_t)(hi - lo + 1) * 4);
-  V r = mk_seq(v, (size_t)(hi - lo + 1));
-  tmp_release(m);
-  return r;
+  return mk_seq(VD(s) + n + lo - 1, (size_t)(hi - lo + 1));
 }
 
 void tl_assert(V cond, V msg) {

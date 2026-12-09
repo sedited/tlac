@@ -178,11 +178,41 @@ static inline V rec_get_c(V r, V field, uint64_t *ic) {
   return rec_get_slow(r, field, ic);
 }
 
-typedef struct { V *t; uint32_t look, hit; int off, keep; } tl_mc;
+typedef struct { V *t; uint32_t cap, look, hit; int off, keep; } tl_mc;
 V *tl_memo_slot(tl_mc *c, int n, const V *k);
+static inline uint64_t tl_mhash1(V k0) {
+  uint64_t h = (0x51ed27ull ^ k0) * 0x9e3779b97f4a7c15ull;
+  return h ^ (h >> 33);
+}
+static inline uint64_t tl_mhash(int n, const V *k) {
+  if (n == 1) return tl_mhash1(k[0]);
+  uint64_t h = 0x51ed27ull;
+  for (int i = 0; i < n; i++) {
+    h ^= (uint64_t)k[i] + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+  }
+  return h;
+}
 static inline V tl_memo_get(tl_mc *c, int n, const V *k, V **slot) {
-  V *e = *slot = tl_memo_slot(c, n, k);
-  if (!e || !e[n]) return VNONE;
+  V *e;
+  if (__builtin_expect(!c->off && c->t != NULL && c->look < 16383u, 1)) {
+    if (n == 1) {
+      V k0 = k[0];
+      if (__builtin_expect((k0 & VT) || k0 == VNONE, 0)) { *slot = NULL; return VNONE; }
+      c->look++;
+      e = *slot = c->t + (size_t)(tl_mhash1(k0) & (c->cap - 1)) * 2;
+      if (e[1] && e[0] == k0) { c->hit++; TLC(TLC_MHIT); return e[1] - 1; }
+      return VNONE;
+    }
+    for (int i = 0; i < n; i++) if ((k[i] & VT) || k[i] == VNONE) { *slot = NULL; return VNONE; }
+    c->look++;
+    e = *slot = c->t + (size_t)(tl_mhash(n, k) & (c->cap - 1)) * (size_t)(n + 1);
+  } else {
+    e = *slot = tl_memo_slot(c, n, k);
+    if (!e) return VNONE;
+  }
+  if (!e[n]) return VNONE;
   for (int i = 0; i < n; i++) if (e[i] != k[i]) return VNONE;
   c->hit++;
   TLC(TLC_MHIT);
