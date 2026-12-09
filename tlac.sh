@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 3 ] || { echo "usage: tlac.sh <specdir|model> <Module> <config> [cap s]"; exit 2; }
 NAME=$1; M=$2; C=$(basename "${3%.cfg}"); CAP=${4:-300}
@@ -16,8 +16,11 @@ JAR=$TLA2TOOLS
 O=$OUTD/tlac/$NAME/$C
 RT=$HERE/rt
 CC=${CC:-cc}
-CF="-O3 -std=gnu11 -pthread -w"
-MF="-O1 -std=gnu11 -pthread -w"
+OPT="-O3 -std=gnu11 -pthread -w"
+LTO=""
+$CC -flto=auto -x c - -c -o /dev/null </dev/null >/dev/null 2>&1 && LTO="-flto=auto"
+CF="$OPT $LTO"
+MF="$OPT $LTO"
 [ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
 mkdir -p "$O/tmp"
 LK=$( (echo "$CC $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)

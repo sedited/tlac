@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 D=$(cd "$(dirname "$0")" && pwd)
 R=$(dirname "$D")
 BASE=${1:-$(git -C "$R" rev-parse -q --verify origin/master > /dev/null && echo origin/master || echo master)}

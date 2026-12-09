@@ -84,7 +84,29 @@ public class Tlac implements ToolGlobals, ASTConstants {
   final Map<SymbolNode, String> constVals = new HashMap<>();
   final Set<String> strings = new TreeSet<>();
   final Map<String, String> mvVars = new LinkedHashMap<>();
+  final Map<List<String>, String> recShapes = new LinkedHashMap<>();
+  final Set<String> usedAt = new HashSet<>();
   int fresh = 0;
+
+  String recShape(List<String> keys) {
+    String r = recShapes.get(keys);
+    if (r != null) return r;
+    r = "RS" + recShapes.size();
+    recShapes.put(keys, r);
+    protos.append("static V ").append(r).append(";\n");
+    consts.append("  { V _rk[] = {").append(String.join(", ", keys)).append("}; ").append(r).append(" = mk_rec_shape(_rk, ").append(keys.size()).append("); }\n");
+    return r;
+  }
+
+  static boolean mentions(StringBuilder b, String id) {
+    for (int i = b.indexOf(id); i >= 0; i = b.indexOf(id, i + 1)) {
+      int j = i + id.length();
+      boolean lb = i == 0 || !(Character.isLetterOrDigit(b.charAt(i - 1)) || b.charAt(i - 1) == '_');
+      boolean rb = j == b.length() || !(Character.isLetterOrDigit(b.charAt(j)) || b.charAt(j) == '_');
+      if (lb && rb) return true;
+    }
+    return false;
+  }
   final Map<String, Integer> sites = new LinkedHashMap<>(Map.of("(runtime)", 0));
   int curSite = 0;
 
@@ -132,7 +154,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     if (v instanceof IntervalValue in) return "v_interval(" + in.low + ", " + in.high + ")";
     if (v instanceof TupleValue tv) {
-      StringBuilder b = new StringBuilder("({ V _e[" + Math.max(1, tv.elems.length) + "]; ");
+      if (tv.elems.length == 0) return "VEMPTY_SEQ";
+      StringBuilder b = new StringBuilder("({ V _e[" + tv.elems.length + "]; ");
       for (int i = 0; i < tv.elems.length; i++) b.append("_e[").append(i).append("] = ").append(value(tv.elems[i], where)).append("; ");
       return b.append("mk_seq(_e, ").append(tv.elems.length).append("); })").toString();
     }
@@ -148,7 +171,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (v instanceof SetEnumValue se) {
       se.normalize();
       int n = se.elems.size();
-      StringBuilder b = new StringBuilder("({ V _e[" + Math.max(1, n) + "]; ");
+      if (n == 0) return "VEMPTY_SET";
+      StringBuilder b = new StringBuilder("({ V _e[" + n + "]; ");
       for (int i = 0; i < n; i++) b.append("_e[").append(i).append("] = ").append(value(se.elems.elementAt(i), where)).append("; ");
       return b.append("mk_set(_e, ").append(n).append("); })").toString();
     }
@@ -207,6 +231,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case LetInKind: return letIn((LetInNode) n, x, false);
     case AtNodeKind:
       if (x.at == null) throw refuse("@ outside EXCEPT", n);
+      usedAt.add(x.at);
       return x.at;
     case OpArgKind: throw refuse("operator argument used as a value", n);
     default: throw refuse("expression kind " + n.getKind(), n);
@@ -236,12 +261,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       case OPCODE_eq: {
         String t = tvEq(g[0], g[1], x);
         if (t != null) return t;
+        String ag = aggEq(g[0], g[1], x);
+        if (ag != null) return ag;
         if (isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " == " + iv(g[1], x) + ")";
         return "veq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
       }
       case OPCODE_noteq: {
         String t = tvEq(g[0], g[1], x);
         if (t != null) return "(!" + t + ")";
+        String ag = aggEq(g[0], g[1], x);
+        if (ag != null) return "(!" + ag + ")";
         if (isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " != " + iv(g[1], x) + ")";
         return "(!veq(" + ev(g[0], x) + ", " + ev(g[1], x) + "))";
       }
@@ -250,6 +279,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       case OPCODE_subseteq: { TX t = tv(n, x); return t != null ? t.c : "set_subseteq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")"; }
       case OPCODE_be: return quant(a, x, true);
       case OPCODE_bf: return quant(a, x, false);
+      case OPCODE_unchanged: return unchangedBo(g[0], x, 0);
+      case OPCODE_sa: return "(" + bo(g[0], x) + " || " + unchangedBo(g[1], x, 0) + ")";
+      case OPCODE_aa: return "(" + bo(g[0], x) + " && !(" + unchangedBo(g[1], x, 0) + "))";
       default:
       }
       if (op instanceof OpDefNode d && oc == 0 && isStd(d)) {
@@ -1058,11 +1090,22 @@ public class Tlac implements ToolGlobals, ASTConstants {
     switch (oc) {
     case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor: case OPCODE_lnot: case OPCODE_implies: case OPCODE_equiv:
     case OPCODE_eq: case OPCODE_noteq: case OPCODE_in: case OPCODE_notin: case OPCODE_subseteq: case OPCODE_be: case OPCODE_bf:
+    case OPCODE_unchanged: case OPCODE_sa: case OPCODE_aa:
       return "v_bool(" + bo(n, x) + ")";
     case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: {
       TX t = tv(n, x);
       String b = t == null || t.t.fixed == null ? null : boxTx(t);
       if (b != null) return b;
+      if (oc == OPCODE_cup) {
+        if (g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1)
+          return "set_add(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
+        if (g[0] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
+          String sv = nm("_se");
+          return "({ V " + sv + " = " + ev(se.getArgs()[0], x) + "; set_add(" + ev(g[1], x) + ", " + sv + "); })";
+        }
+      }
+      if (oc == OPCODE_setdiff && g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1)
+        return "set_del(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
       return (oc == OPCODE_cup ? "set_union(" : oc == OPCODE_cap ? "set_inter(" : "set_diff(") + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     }
     case OPCODE_subset: return "set_subset(" + ev(g[0], x) + ")";
@@ -1130,14 +1173,40 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return o.toString();
     }
     case OPCODE_se: {
+      if (g.length == 0) return "VEMPTY_SET";
       String a = nm("_e");
-      return "({ V " + a + "[" + Math.max(1, g.length) + "]; " + list(g, x, a) + "mk_set(" + a + ", " + g.length + "); })";
+      return "({ V " + a + "[" + g.length + "]; " + list(g, x, a) + "mk_set(" + a + ", " + g.length + "); })";
     }
     case OPCODE_tup: {
+      if (g.length == 0) return "VEMPTY_SEQ";
       String a = nm("_e");
-      return "({ V " + a + "[" + Math.max(1, g.length) + "]; " + list(g, x, a) + "mk_seq(" + a + ", " + g.length + "); })";
+      return "({ V " + a + "[" + g.length + "]; " + list(g, x, a) + "mk_seq(" + a + ", " + g.length + "); })";
     }
     case OPCODE_rc: {
+      boolean allStr = g.length > 0;
+      Set<String> seen = new HashSet<>();
+      for (int i = 0; i < g.length && allStr; i++) {
+        ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
+        if (!(pa[0] instanceof StringNode sn) || !seen.add(sn.getRep().toString())) allStr = false;
+      }
+      if (allStr) {
+        Integer[] ord = new Integer[g.length];
+        for (int i = 0; i < g.length; i++) ord[i] = i;
+        Arrays.sort(ord, Comparator.comparingInt(i -> ((StringNode) ((OpApplNode) g[i]).getArgs()[0]).getRep().getTok()));
+        int[] pos = new int[g.length];
+        List<String> keys = new ArrayList<>(g.length);
+        for (int s = 0; s < g.length; s++) {
+          pos[ord[s]] = s;
+          keys.add(str(((StringNode) ((OpApplNode) g[ord[s]]).getArgs()[0]).getRep()));
+        }
+        String sh = recShape(keys), v = nm("_v");
+        StringBuilder o = new StringBuilder("({ V " + v + "[" + g.length + "]; ");
+        for (int i = 0; i < g.length; i++) {
+          ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
+          o.append(v).append("[").append(pos[i]).append("] = ").append(ev(pa[1], x)).append("; ");
+        }
+        return o.append("mk_rec_v(").append(sh).append(", ").append(v).append(", ").append(g.length).append("); })").toString();
+      }
       String k = nm("_k"), v = nm("_v");
       StringBuilder o = new StringBuilder("({ V " + k + "[" + g.length + "], " + v + "[" + g.length + "]; ");
       for (int i = 0; i < g.length; i++) {
@@ -1228,9 +1297,6 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (x.init) throw refuse("prime in initial predicate", n);
       return ev(g[0], x.prime());
     }
-    case OPCODE_unchanged: return "v_bool(veq(" + ev(g[0], x.prime()) + ", " + ev(g[0], x) + "))";
-    case OPCODE_sa: return "v_bool(" + bo(g[0], x) + " || veq(" + ev(g[1], x.prime()) + ", " + ev(g[1], x) + "))";
-    case OPCODE_aa: return "v_bool(" + bo(g[0], x) + " && !veq(" + ev(g[1], x.prime()) + ", " + ev(g[1], x) + "))";
     case OPCODE_nop: return ev(g[0], x);
     case OPCODE_enabled: {
       if (x.primed || x.init) throw refuse("ENABLED inside a primed or initial context", n);
@@ -1567,6 +1633,69 @@ public class Tlac implements ToolGlobals, ASTConstants {
     o.append("}\n");
   }
 
+  String aggEq1(ExprOrOpArgNode a, ExprOrOpArgNode b, Ctx x) {
+    if (boxedMode) return null;
+    Loc la = loc(a, x);
+    if (la == null || la.lay.kind == LLEAF || la.var < 0) return null;
+    Lay sb = shapeOf(b, x, 0);
+    if (sb == null || !sb.shapeKey().equals(la.lay.shapeKey())) return null;
+    int vi = la.var, n = la.lay.n;
+    String g = nm("_g"), f = g + "f", gs = g + "s";
+    StringBuilder o = new StringBuilder("({ V " + g + "[" + n + "]; int " + f + " = 0; V " + gs + " = VNONE; ");
+    assignInto(la.lay, g, b, x, o, f);
+    failDepth++;
+    try {
+      o.append("if (").append(f).append(") { ").append(gs).append(" = ").append(evNorm(b, x)).append("; for (int _j = 0; _j < ").append(n).append("; _j++) ").append(g).append("[_j] = VOOT; } ");
+    } finally {
+      failDepth--;
+    }
+    o.append("GQ").append(vi).append("(").append(la.arr).append(" + ").append(la.off).append(", ").append(la.arr).append("[NS + ").append(la.off).append("], ").append(g).append(", ").append(gs).append("); })");
+    return o.toString();
+  }
+
+  String aggEq(ExprOrOpArgNode a, ExprOrOpArgNode b, Ctx x) {
+    String r = aggEq1(a, b, x);
+    return r != null ? r : aggEq1(b, a, x);
+  }
+
+  String unchangedBo(ExprOrOpArgNode e, Ctx x, int depth) {
+    if (x.primed) throw refuse("double prime", e);
+    if (x.init) throw refuse("prime in initial predicate", e);
+    if (depth < 16 && e instanceof OpApplNode a) {
+      SymbolNode op = a.getOperator();
+      if (op instanceof OpDeclNode d && d.getKind() == VariableDeclKind && a.getArgs().length == 0) {
+        int vi = varIndex.get(d);
+        if (boxedMode) return "veq(RVB(s1, " + vi + "), RVB(s0, " + vi + "))";
+        if (agg(vi)) return "({ (void)RV(s1, " + vbase[vi] + "); GQ" + vi + "(s1 + " + vbase[vi] + ", s1[NS + " + vbase[vi] + "], s0 + " + vbase[vi] + ", VNONE); })";
+        if (typed(vi)) return "TQ" + vi + "(RV(s1, " + vbase[vi] + "), s1[NS + " + vbase[vi] + "], RV(s0, " + vbase[vi] + "), VNONE)";
+        return "veq(RV(s1, " + vbase[vi] + "), RV(s0, " + vbase[vi] + "))";
+      }
+      if (op instanceof OpDefNode d) {
+        int oc = BuiltInOPs.getOpCode(d.getName());
+        if (oc == OPCODE_nop) return unchangedBo(a.getArgs()[0], x, depth + 1);
+        if (oc == OPCODE_tup) {
+          ExprOrOpArgNode[] g = a.getArgs();
+          if (g.length == 0) return "1";
+          StringBuilder b = new StringBuilder("(");
+          for (int i = 0; i < g.length; i++) {
+            if (i > 0) b.append(" && ");
+            b.append(unchangedBo(g[i], x, depth + 1));
+          }
+          return b.append(")").toString();
+        }
+        if (oc == 0 && a.getArgs().length == 0 && !isStd(d) && x.env.get(d) == null) {
+          Object look = tool.lookup(d, Context.Empty, false);
+          OpDefNode dd = look instanceof OpDefNode od ? od : d;
+          if (dd.getKind() == UserDefinedOpKind && !dd.getInRecursive() && dd.getBody() != null)
+            return unchangedBo(dd.getBody(), x, depth + 1);
+        }
+      }
+      if (op instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be)
+        return unchangedBo(be.e(), x.env(be.env()), depth + 1);
+    }
+    return "veq(" + ev(e, x.prime()) + ", " + ev(e, x) + ")";
+  }
+
   void unchangedList(ExprOrOpArgNode[] g, int i, Ctx x, K k, StringBuilder o) {
     if (i == g.length) { k.emit(o, x); return; }
     unchanged(g[i], x, (oo, y) -> unchangedList(g, i + 1, new Ctx(x.env, x.primed, x.init, x.at, y.live), k, oo), o);
@@ -1712,6 +1841,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Action[] invs = tool.getInvariants();
     if (tool.getImpliedTemporals().length > 0 && st != null) return;
     for (Action a : invs) if (a.con == Context.Empty) collectTypes(a.pred, new HashSet<>());
+    inferInitNextLayouts();
     if (st != null) {
       Set<String> dom = symDomain();
       for (int i = 0; i < vty.length; i++) {
@@ -1771,6 +1901,230 @@ public class Tlac implements ToolGlobals, ASTConstants {
     OpDefNode dd = o instanceof OpDefNode od ? od : d;
     if (dd.getBody() == null || dd.getArity() != 0 || !seen.add(dd)) return;
     collectTypes(dd.getBody(), seen);
+  }
+
+  int bareVar(SemanticNode n) {
+    if (n instanceof OpApplNode a && a.getOperator() instanceof OpDeclNode v && v.getKind() == VariableDeclKind && a.getArgs().length == 0) {
+      Integer i = varIndex.get(v);
+      return i != null ? i : -1;
+    }
+    return -1;
+  }
+
+  int primedVar(SemanticNode n) {
+    if (n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_prime)
+      return bareVar(a.getArgs()[0]);
+    return -1;
+  }
+
+  void markVars(SemanticNode n, boolean[] bad, Set<OpDefNode> seen) {
+    if (n == null) return;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) markVars(d.getBody(), bad, seen);
+      markVars(l.getBody(), bad, seen);
+      return;
+    }
+    if (!(n instanceof OpApplNode a)) return;
+    int vi = bareVar(a);
+    if (vi >= 0) { bad[vi] = true; return; }
+    if (a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && seen.add(dd)) markVars(dd.getBody(), bad, seen);
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) markVars(g, bad, seen);
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) markVars(b, bad, seen);
+  }
+
+  Univ fcDom(SemanticNode e, int depth) {
+    if (depth > 8 || e == null) return null;
+    if (e instanceof LetInNode l) return fcDom(l.getBody(), depth + 1);
+    if (!(e instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return null;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (oc == OPCODE_fc) {
+      FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
+      ExprNode[] bs = a.getBdedQuantBounds();
+      boolean[] tup = a.isBdedQuantATuple();
+      if (ps.length == 1 && !tup[0] && ps[0].length == 1 && levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>()))
+        return domUniv(constEval(bs[0]));
+      return null;
+    }
+    if (oc == OPCODE_sof && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>()))
+      return domUniv(constEval(g[0]));
+    if (oc == OPCODE_ite) {
+      Univ u1 = fcDom(g[1], depth + 1), u2 = fcDom(g[2], depth + 1);
+      return u1 != null && u1 == u2 ? u1 : null;
+    }
+    if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && dd.getArity() == 0) return fcDom(dd.getBody(), depth + 1);
+    }
+    return null;
+  }
+
+  boolean preservesDom(SemanticNode e, int vi, Univ dom, int depth) {
+    if (depth > 8 || e == null) return false;
+    if (e instanceof LetInNode l) return preservesDom(l.getBody(), vi, dom, depth + 1);
+    if (!(e instanceof OpApplNode a)) return false;
+    if (bareVar(a) == vi) return true;
+    if (!(a.getOperator() instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (oc == OPCODE_exc) return preservesDom(g[0], vi, dom, depth + 1);
+    if (oc == OPCODE_fc) return fcDom(a, depth) == dom;
+    if (oc == OPCODE_ite) return preservesDom(g[1], vi, dom, depth + 1) && preservesDom(g[2], vi, dom, depth + 1);
+    if (oc == OPCODE_case) {
+      for (ExprOrOpArgNode arm : g) {
+        if (!(arm instanceof OpApplNode pa)) return false;
+        ExprOrOpArgNode[] pg = pa.getArgs();
+        if (!preservesDom(pg[pg.length - 1], vi, dom, depth + 1)) return false;
+      }
+      return true;
+    }
+    if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && dd.getArity() == 0) return preservesDom(dd.getBody(), vi, dom, depth + 1);
+    }
+    return false;
+  }
+
+  void scanInitDom(SemanticNode n, Univ[] initDom, boolean[] badInit, Set<OpDefNode> seen) {
+    if (n == null) return;
+    if (n instanceof LetInNode l) { scanInitDom(l.getBody(), initDom, badInit, seen); return; }
+    if (!(n instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (oc == OPCODE_cl || oc == OPCODE_land || oc == OPCODE_dl || oc == OPCODE_lor || oc == OPCODE_be || oc == OPCODE_bf) {
+      for (ExprOrOpArgNode x : g) scanInitDom(x, initDom, badInit, seen);
+      return;
+    }
+    if (oc == OPCODE_ite) { scanInitDom(g[1], initDom, badInit, seen); scanInitDom(g[2], initDom, badInit, seen); return; }
+    if (oc == OPCODE_eq) {
+      int v0 = bareVar(g[0]), v1 = bareVar(g[1]);
+      if (v0 >= 0) {
+        Univ u = fcDom(g[1], 0);
+        if (u == null) badInit[v0] = true;
+        else if (initDom[v0] == null) initDom[v0] = u;
+        else if (initDom[v0] != u) badInit[v0] = true;
+      }
+      if (v1 >= 0) {
+        Univ u = fcDom(g[0], 0);
+        if (u == null) badInit[v1] = true;
+        else if (initDom[v1] == null) initDom[v1] = u;
+        else if (initDom[v1] != u) badInit[v1] = true;
+      }
+      return;
+    }
+    if (oc == OPCODE_in) {
+      int v0 = bareVar(g[0]);
+      if (v0 >= 0) {
+        Univ u = fcDom(g[1], 0);
+        if (u == null) badInit[v0] = true;
+        else if (initDom[v0] == null) initDom[v0] = u;
+        else if (initDom[v0] != u) badInit[v0] = true;
+      }
+      return;
+    }
+    if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      for (ExprOrOpArgNode x : g) markVars(x, badInit, new HashSet<>());
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : d;
+      if (dd.getBody() != null && seen.add(dd)) scanInitDom(dd.getBody(), initDom, badInit, seen);
+    }
+  }
+
+  void scanNextDom(SemanticNode n, Univ[] initDom, boolean[] badNext, Set<OpDefNode> seen) {
+    if (n == null) return;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) scanNextDom(d.getBody(), initDom, badNext, seen);
+      scanNextDom(l.getBody(), initDom, badNext, seen);
+      return;
+    }
+    if (!(n instanceof OpApplNode a)) return;
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_unchanged) return;
+      if (oc == OPCODE_prime) {
+        if (bareVar(g[0]) < 0) markVars(g[0], badNext, new HashSet<>());
+        return;
+      }
+      if (oc == OPCODE_eq) {
+        int v0 = primedVar(g[0]), v1 = primedVar(g[1]);
+        if (v0 >= 0) {
+          if (initDom[v0] != null && !preservesDom(g[1], v0, initDom[v0], 0)) badNext[v0] = true;
+          scanNextDom(g[1], initDom, badNext, seen);
+          return;
+        }
+        if (v1 >= 0) {
+          if (initDom[v1] != null && !preservesDom(g[0], v1, initDom[v1], 0)) badNext[v1] = true;
+          scanNextDom(g[0], initDom, badNext, seen);
+          return;
+        }
+      }
+      if (oc == OPCODE_in) {
+        int v0 = primedVar(g[0]);
+        if (v0 >= 0) {
+          if (initDom[v0] != null && fcDom(g[1], 0) != initDom[v0]) badNext[v0] = true;
+          scanNextDom(g[1], initDom, badNext, seen);
+          return;
+        }
+      }
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        for (ExprOrOpArgNode x : g) if (hasPrime(x)) markVars(x, badNext, new HashSet<>());
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (dd.getBody() != null && seen.add(dd)) scanNextDom(dd.getBody(), initDom, badNext, seen);
+      }
+    }
+    for (ExprOrOpArgNode x : g) scanNextDom(x, initDom, badNext, seen);
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) scanNextDom(b, initDom, badNext, seen);
+  }
+
+  boolean hasPrime(SemanticNode n) {
+    if (n == null) return false;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (hasPrime(d.getBody())) return true;
+      return hasPrime(l.getBody());
+    }
+    if (!(n instanceof OpApplNode a)) return false;
+    if (a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_prime) return true;
+    for (ExprOrOpArgNode x : a.getArgs()) if (hasPrime(x)) return true;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (hasPrime(b)) return true;
+    return false;
+  }
+
+  void inferInitNextLayouts() {
+    Vect<Action> inits = tool.getInitStateSpec();
+    Action next = tool.getNextStateSpec();
+    if (inits == null || next == null || next.con != Context.Empty) return;
+    Univ[] initDom = new Univ[vars.length];
+    boolean[] badInit = new boolean[vars.length];
+    boolean[] badNext = new boolean[vars.length];
+    Set<OpDefNode> initSeen = new HashSet<>();
+    for (int i = 0; i < inits.size(); i++) {
+      Action ac = inits.elementAt(i);
+      if (ac.con != Context.Empty) return;
+      scanInitDom(ac.pred, initDom, badInit, initSeen);
+    }
+    boolean any = false;
+    for (int i = 0; i < vars.length; i++)
+      if (vty[i] == null && vlay[i] == null && !demoted.contains(i) && initDom[i] != null && !badInit[i]) any = true;
+    if (!any) return;
+    scanNextDom(next.pred, initDom, badNext, new HashSet<>());
+    for (int i = 0; i < vars.length; i++) {
+      if (vty[i] != null || vlay[i] != null || demoted.contains(i)) continue;
+      if (initDom[i] == null || badInit[i] || badNext[i]) continue;
+      Lay leaf = new Lay(LLEAF, null, null, null, null, null, 1, null, true);
+      vlay[i] = new Lay(LFCN, null, initDom[i], leaf, null, null, initDom[i].n, null, true);
+    }
   }
 
   void deriveScalar(int i, ExprOrOpArgNode s, boolean sub) {
@@ -2362,53 +2716,198 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String layBodies = "";
   final Set<Univ> upUnivs = new LinkedHashSet<>();
-  int[] rowOf;
+  final Set<Univ> pmUnivs = new LinkedHashSet<>();
+
+  boolean layHasBoxed(Lay l) {
+    if (l.kind == LLEAF) return l.t == null;
+    if (l.kind == LFCN) return layHasBoxed(l.el);
+    for (Lay f : l.fl) if (layHasBoxed(f)) return true;
+    return false;
+  }
+
+  boolean symFilterable(int i) {
+    if (agg(i) || vty[i] == null) return false;
+    Ty t = vty[i];
+    return (t.k == TE && !t.fixed.ints && t.fixed.n <= 64) || (t.k == TS && !t.fixed.ints && t.fixed.n <= 8);
+  }
+
+  int symFiltCard(int i) {
+    Ty t = vty[i];
+    return t.k == TE ? t.fixed.n : (1 << t.fixed.n);
+  }
+
+  boolean symInvVar(int i) {
+    if (agg(i) || vty[i] == null) return false;
+    Ty t = vty[i];
+    return t.k == TB || t.k == TI || (t.k == TS && t.fixed.ints);
+  }
 
   String symCanon(Ty[] st) {
-    rowOf = new int[nslots];
-    int nb = 0;
-    for (int j = 0; j < nslots; j++) rowOf[j] = st[j] == null ? nb++ : -1;
-    StringBuilder f = new StringBuilder();
-    for (int i = 0; i < vars.length; i++) {
-      String src = "(s + " + vbase[i] + ")", dst = "(cur + " + vbase[i] + ")";
-      if (agg(i)) permLay(vlay[i], src, dst, f);
-      else permLay(new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true), src, dst, f);
+    upUnivs.clear();
+    pmUnivs.clear();
+    Integer[] ord = new Integer[vars.length];
+    for (int i = 0; i < vars.length; i++) ord[i] = i;
+    Arrays.sort(ord, (a, b) -> {
+      int pa = symFilterable(a) ? 0 : (agg(a) ? (layHasBoxed(vlay[a]) ? 2 : 1) : (vty[a] == null ? 3 : symInvVar(a) ? 4 : 1));
+      int pb = symFilterable(b) ? 0 : (agg(b) ? (layHasBoxed(vlay[b]) ? 2 : 1) : (vty[b] == null ? 3 : symInvVar(b) ? 4 : 1));
+      if (pa != pb) return Integer.compare(pa, pb);
+      int na = agg(a) ? vlay[a].n : (symFilterable(a) ? symFiltCard(a) : 1);
+      int nb = agg(b) ? vlay[b].n : (symFilterable(b) ? symFiltCard(b) : 1);
+      return na != nb ? Integer.compare(na, nb) : Integer.compare(a, b);
+    });
+    int[] filt = new int[2];
+    int nfilt = 0;
+    if (ord.length > 0 && symFilterable(ord[0])) {
+      filt[nfilt++] = ord[0];
+      if (ord.length > 1 && symFilterable(ord[1]) && symFiltCard(ord[0]) * symFiltCard(ord[1]) <= 4096)
+        filt[nfilt++] = ord[1];
     }
+    for (int k = 0; k < nfilt; k++) {
+      Ty t = vty[filt[k]];
+      if (t.k == TS) { upUnivs.add(t.fixed); pmUnivs.add(t.fixed); }
+    }
+    StringBuilder invInit = new StringBuilder();
+    StringBuilder f = new StringBuilder(), fBox = new StringBuilder();
+    boolean hasCheap = false, hasBox = false;
+    for (int k = nfilt; k < ord.length; k++) {
+      int i = ord[k];
+      if (symInvVar(i)) {
+        invInit.append("  best[").append(vbase[i]).append("] = cur[").append(vbase[i]).append("] = s[").append(vbase[i]).append("];\n");
+        continue;
+      }
+      String src = "(s + " + vbase[i] + ")", dst = Integer.toString(vbase[i]);
+      boolean isBareBox = !agg(i) && vty[i] == null;
+      if (isBareBox) {
+        hasBox = true;
+        permLay(new Lay(LLEAF, null, null, null, null, null, 1, null, true), src, dst, fBox);
+      } else {
+        hasCheap = true;
+        if (agg(i)) permLay(vlay[i], src, dst, f);
+        else permLay(new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true), src, dst, f);
+      }
+    }
+    boolean twoPass = hasCheap && hasBox;
+    if (!twoPass) f.append(fBox);
     StringBuilder o = new StringBuilder();
     o.append("static uint32_t *SPA;\n");
-    for (Univ u : upUnivs) o.append("static int *UP").append(u.id).append(";\n");
+    for (Univ u : upUnivs) o.append("static int *UP").append(u.id).append(", *UPI").append(u.id).append(";\n");
+    for (Univ u : pmUnivs) o.append("static V *UPM").append(u.id).append(";\n");
+    if (nfilt > 0) {
+      int nc = nfilt == 1 ? symFiltCard(filt[0]) : symFiltCard(filt[0]) * symFiltCard(filt[1]);
+      o.append("static uint32_t SYM_FOFF[").append(nc).append("], SYM_FLEN[").append(nc).append("];\n");
+      o.append("static V SYM_FB0[").append(nc).append("];\n");
+      if (nfilt == 2) o.append("static V SYM_FB1[").append(nc).append("];\n");
+      o.append("static int *SYM_FLIST;\n");
+    }
     o.append("static inline V tl_pmask(const int *up, V m) { V r = 0; while (m) { r |= 1u << up[__builtin_ctz(m)]; m &= m - 1; } return r; }\n");
-    o.append("static const int RB[").append(Math.max(1, nslots)).append("] = {");
-    for (int j = 0; j < nslots; j++) o.append(rowOf[j]).append(", ");
-    o.append("};\nstatic void tl_sym_tables(void) {\n  int np = tl_sym_nperms();\n");
+    o.append("static void tl_sym_tables(void) {\n  int np = tl_sym_nperms();\n");
     o.append("  SPA = malloc((size_t)(np > 0 ? np : 1) * NATOMS * sizeof(uint32_t));\n");
     o.append("  for (int p = 0; p < np; p++) for (uint32_t a = 0; a < NATOMS; a++) { V e = tl_sym_perm(p, AT[a]); uint32_t k = VK(e); SPA[(size_t)p * NATOMS + a] = (k == K_STR || k == K_MV) && AIX(e) < NATOMS && AT[AIX(e)] == e ? AIX(e) : 0xFFFFFFFFu; }\n");
     for (Univ u : upUnivs) {
       String id = "U" + u.id;
       o.append("  UP").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(u.n).append(" * sizeof(int));\n");
+      o.append("  UPI").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(u.n).append(" * sizeof(int));\n");
       o.append("  for (int p = 0; p < np; p++) for (uint32_t k = 0; k < ").append(u.n).append("u; k++) { V e = tl_sym_perm(p, ").append(id).append("v[k]); uint32_t q = 0; while (q < ").append(u.n).append("u && !veq(").append(id).append("v[q], e)) q++; if (q == ").append(u.n)
-       .append("u) tl_fail(75, \"a symmetry permutation leaves the type of a state variable\"); UP").append(u.id).append("[(size_t)p * ").append(u.n).append(" + k] = (int)q; }\n");
+       .append("u) tl_fail(75, \"a symmetry permutation leaves the type of a state variable\"); UP").append(u.id).append("[(size_t)p * ").append(u.n).append(" + k] = (int)q; UPI").append(u.id).append("[(size_t)p * ").append(u.n).append(" + q] = (int)k; }\n");
     }
-    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = tl_sym_nperms();\n  V best[NS], cur[NS], R[").append(Math.max(1, nb)).append("][np > 0 ? np : 1];\n");
-    for (int j = 0; j < nslots; j++) if (rowOf[j] >= 0) o.append("  tl_sym_row(s[").append(j).append("], R[").append(rowOf[j]).append("]);\n");
-    o.append("  memcpy(best, s, sizeof best);\n  for (int p = 0; p < np; p++) {\n").append(f);
-    o.append("    if (memcmp(cur, best, sizeof best) < 0) memcpy(best, cur, sizeof best);\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+    for (Univ u : pmUnivs) {
+      o.append("  UPM").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(1 << u.n).append("u * sizeof(V));\n");
+      o.append("  for (int p = 0; p < np; p++) for (uint32_t m = 0; m < ").append(1 << u.n).append("u; m++) UPM").append(u.id).append("[((size_t)p << ").append(u.n).append(") | m] = tl_pmask(UP").append(u.id).append(" + (size_t)p * ").append(u.n).append(", m);\n");
+    }
+    if (nfilt == 1) {
+      Ty t0 = vty[filt[0]];
+      int c0 = symFiltCard(filt[0]);
+      String img0 = t0.k == TE ? "SPA[(size_t)p * NATOMS + U" + t0.fixed.id + "a[x0]]" : "UPM" + t0.fixed.id + "[((size_t)p << " + t0.fixed.n + ") | x0]";
+      o.append("  SYM_FLIST = malloc((size_t)(np > 0 ? np : 1) * ").append(c0).append(" * sizeof(int));\n");
+      o.append("  uint32_t _fw = 0;\n");
+      o.append("  for (uint32_t x0 = 0; x0 < ").append(c0).append("u; x0++) {\n");
+      o.append("    V b0 = 0xFFFFFFFFu; for (int p = 0; p < np; p++) { V v0 = ").append(img0).append("; if (v0 < b0) b0 = v0; }\n");
+      o.append("    SYM_FB0[x0] = b0; SYM_FOFF[x0] = _fw;\n");
+      o.append("    for (int p = 0; p < np; p++) if (").append(img0).append(" == b0) SYM_FLIST[_fw++] = p;\n");
+      o.append("    SYM_FLEN[x0] = _fw - SYM_FOFF[x0];\n  }\n");
+    } else if (nfilt == 2) {
+      Ty t0 = vty[filt[0]], t1 = vty[filt[1]];
+      int c0 = symFiltCard(filt[0]), c1 = symFiltCard(filt[1]);
+      String img0 = t0.k == TE ? "SPA[(size_t)p * NATOMS + U" + t0.fixed.id + "a[x0]]" : "UPM" + t0.fixed.id + "[((size_t)p << " + t0.fixed.n + ") | x0]";
+      String img1 = t1.k == TE ? "SPA[(size_t)p * NATOMS + U" + t1.fixed.id + "a[x1]]" : "UPM" + t1.fixed.id + "[((size_t)p << " + t1.fixed.n + ") | x1]";
+      o.append("  SYM_FLIST = malloc((size_t)(np > 0 ? np : 1) * ").append(c0 * c1).append(" * sizeof(int));\n");
+      o.append("  uint32_t _fw = 0;\n");
+      o.append("  for (uint32_t x0 = 0; x0 < ").append(c0).append("u; x0++) for (uint32_t x1 = 0; x1 < ").append(c1).append("u; x1++) {\n");
+      o.append("    uint32_t _fk = x0 * ").append(c1).append("u + x1;\n");
+      o.append("    V b0 = 0xFFFFFFFFu, b1 = 0xFFFFFFFFu;\n");
+      o.append("    for (int p = 0; p < np; p++) { V v0 = ").append(img0).append(", v1 = ").append(img1).append("; if (v0 < b0 || (v0 == b0 && v1 < b1)) { b0 = v0; b1 = v1; } }\n");
+      o.append("    SYM_FB0[_fk] = b0; SYM_FB1[_fk] = b1; SYM_FOFF[_fk] = _fw;\n");
+      o.append("    for (int p = 0; p < np; p++) if (").append(img0).append(" == b0 && ").append(img1).append(" == b1) SYM_FLIST[_fw++] = p;\n");
+      o.append("    SYM_FLEN[_fk] = _fw - SYM_FOFF[_fk];\n  }\n");
+    }
+    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = tl_sym_nperms();\n  if (np <= 0) return;\n  V best[NS], cur[NS];\n");
+    if (nfilt > 0) {
+      Ty t0 = vty[filt[0]];
+      String k0 = t0.k == TE ? "(uint32_t)U" + t0.fixed.id + "p[s[" + vbase[filt[0]] + "]]" : "s[" + vbase[filt[0]] + "]";
+      if (nfilt == 1) {
+        o.append("  uint32_t _fk = ").append(k0).append(";\n");
+        o.append("  best[").append(vbase[filt[0]]).append("] = cur[").append(vbase[filt[0]]).append("] = SYM_FB0[_fk];\n");
+      } else {
+        Ty t1 = vty[filt[1]];
+        String k1 = t1.k == TE ? "(uint32_t)U" + t1.fixed.id + "p[s[" + vbase[filt[1]] + "]]" : "s[" + vbase[filt[1]] + "]";
+        o.append("  uint32_t _fk = ").append(k0).append(" * ").append(symFiltCard(filt[1])).append("u + ").append(k1).append(";\n");
+        o.append("  best[").append(vbase[filt[0]]).append("] = cur[").append(vbase[filt[0]]).append("] = SYM_FB0[_fk];\n");
+        o.append("  best[").append(vbase[filt[1]]).append("] = cur[").append(vbase[filt[1]]).append("] = SYM_FB1[_fk];\n");
+      }
+      o.append(invInit);
+      if (f.length() == 0 && !twoPass) {
+        o.append("  memcpy(s, best, sizeof best);\n}\n");
+      } else if (twoPass) {
+        o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
+        o.append("  int _cands[np]; uint32_t _nc = 0;\n");
+        o.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = (_fi == 0);\n").append(f);
+        o.append("    if (lt) { memcpy(best, cur, sizeof best); _nc = 0; }\n    _cands[_nc++] = p;\n  next_p: ;\n  }\n");
+        o.append("  memcpy(cur, best, sizeof cur);\n");
+        o.append("  for (uint32_t _ci = 0; _ci < _nc; _ci++) {\n    int p = _cands[_ci];\n    int lt = (_ci == 0);\n").append(fBox.toString().replace("next_p", "next_b"));
+        o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_b: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+      } else {
+        o.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
+        o.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n    int lt = (_fi == 0);\n").append(f);
+        o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+      }
+    } else if (twoPass) {
+      o.append("  int _cands[np]; uint32_t _nc = 0;\n").append(invInit);
+      o.append("  for (int p = 0; p < np; p++) {\n    int lt = (p == 0);\n").append(f);
+      o.append("    if (lt) { memcpy(best, cur, sizeof best); _nc = 0; }\n    _cands[_nc++] = p;\n  next_p: ;\n  }\n");
+      o.append("  memcpy(cur, best, sizeof cur);\n");
+      o.append("  for (uint32_t _ci = 0; _ci < _nc; _ci++) {\n    int p = _cands[_ci];\n    int lt = (_ci == 0);\n").append(fBox.toString().replace("next_p", "next_b"));
+      o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_b: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+    } else {
+      o.append("  memcpy(best, s, sizeof best);\n").append(invInit);
+      o.append("  for (int p = 0; p < np; p++) {\n    int lt = 0;\n").append(f);
+      o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
+    }
     return o.toString();
   }
 
   void permLay(Lay l, String src, String dst, StringBuilder o) {
     switch (l.kind) {
-    case LLEAF:
-      if (l.t == null) o.append("    ").append(dst).append("[0] = R[RB[").append(src).append(" - s]][p];\n");
-      else if (l.t.k == TE) o.append("    ").append(dst).append("[0] = SPA[(size_t)p * NATOMS + ").append(src).append("[0]];\n");
-      else if (l.t.k == TS && !l.t.fixed.ints) { upUnivs.add(l.t.fixed); o.append("    ").append(dst).append("[0] = tl_pmask(UP").append(l.t.fixed.id).append(" + (size_t)p * ").append(l.t.fixed.n).append(", ").append(src).append("[0]);\n"); }
-      else o.append("    ").append(dst).append("[0] = ").append(src).append("[0];\n");
+    case LLEAF: {
+      String expr;
+      if (l.t == null) expr = "tl_sym_perm(p, (" + src + ")[0])";
+      else if (l.t.k == TE) expr = "SPA[(size_t)p * NATOMS + (" + src + ")[0]]";
+      else if (l.t.k == TS && !l.t.fixed.ints) {
+        upUnivs.add(l.t.fixed);
+        if (l.t.fixed.n <= 8) {
+          pmUnivs.add(l.t.fixed);
+          expr = "UPM" + l.t.fixed.id + "[((size_t)p << " + l.t.fixed.n + ") | (" + src + ")[0]]";
+        } else {
+          expr = "tl_pmask(UP" + l.t.fixed.id + " + (size_t)p * " + l.t.fixed.n + ", (" + src + ")[0])";
+        }
+      } else expr = "(" + src + ")[0]";
+      o.append("    { int _di = ").append(dst).append("; V _v = ").append(expr).append("; if (!lt) { if (_v > best[_di]) goto next_p; if (_v < best[_di]) lt = 1; } cur[_di] = _v; }\n");
       return;
+    }
     case LFCN: {
-      String k = nm("_k"), pos = k;
-      if (!l.dom.ints) { upUnivs.add(l.dom); pos = "UP" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + k + "]"; }
-      o.append("    for (uint32_t ").append(k).append(" = 0; ").append(k).append(" < ").append(l.dom.n).append("u; ").append(k).append("++) {\n");
-      permLay(l.el, "(" + src + " + " + k + " * " + l.el.n + ")", "(" + dst + " + (" + pos + ") * " + l.el.n + ")", o);
+      String q = nm("_q"), k = q;
+      if (!l.dom.ints) { upUnivs.add(l.dom); k = "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]"; }
+      o.append("    for (uint32_t ").append(q).append(" = 0; ").append(q).append(" < ").append(l.dom.n).append("u; ").append(q).append("++) {\n");
+      permLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", "(" + dst + " + " + q + " * " + l.el.n + ")", o);
       o.append("    }\n");
       return;
     }
@@ -2826,6 +3325,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (!(op instanceof OpDefNode d)) return null;
     if (g.length == 0 && x.env.get(d) instanceof BLoc bl) return bl.l();
     int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_prime) return !x.primed && !x.init ? loc(g[0], x.prime()) : null;
     if (oc == OPCODE_fa) {
       Loc b = loc(g[0], x);
       if (b == null || b.lay.kind != LFCN) return null;
@@ -3075,11 +3575,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Ctx c = x;
       if (usesAt(val)) {
         String at = nm("_at");
-        o.append("{ V ").append(at).append(" = ").append(L.kind == LLEAF ? boxLeaf(L, p + "[0]") : lb(L) + "(" + p + ")").append(";\n");
         if (L.kind == LLEAF && L.t != null) atTx.put(at, txOfRaw(L.t, p + "[0]"));
         c = x.at(at).live(at);
-        assignInto(L, p, val, c, o, f);
-        o.append("}\n");
+        StringBuilder body = new StringBuilder();
+        assignInto(L, p, val, c, body, f);
+        if (usedAt.contains(at) || mentions(body, at)) {
+          o.append("{ V ").append(at).append(" = ").append(L.kind == LLEAF ? boxLeaf(L, p + "[0]") : lb(L) + "(" + p + ")").append(";\n")
+           .append(body).append("}\n");
+        } else {
+          o.append(body);
+        }
         return;
       }
       assignInto(L, p, val, c, o, f);
@@ -3396,12 +3901,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder b = new StringBuilder();
       act(f.act().e(), new Ctx(e, false, false, null, new ArrayList<>()), (oo, y) -> {
         Ctx s0 = new Ctx(e, false, false, null, y.live);
-        oo.append("if (!veq(").append(ev(f.sub().e(), s0.prime())).append(", ").append(ev(f.sub().e(), s0)).append(")) tl_en_flag = 1;\n");
+        oo.append("if (!(").append(unchangedBo(f.sub().e(), s0, 0)).append(")) tl_en_flag = 1;\n");
       }, b);
       protos.append("static int ").append(en).append("(V *s0);\nstatic int ").append(sp).append("(V *s0, V *s1);\n");
       bodies.append("static int ").append(en).append("(V *s0) {\n  V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
       Ctx x = new Ctx(e, false, false, null, new ArrayList<>());
-      String chg = "!veq(" + ev(f.sub().e(), x.prime()) + ", " + ev(f.sub().e(), x) + ")", ab = bo(f.act().e(), x);
+      String chg = "!(" + unchangedBo(f.sub().e(), x, 0) + ")", ab = bo(f.act().e(), x);
       bodies.append("static int ").append(sp).append("(V *s0, V *s1) {\n  return ").append(chg).append(" && ").append(ab).append(";\n}\n");
       fe.add(en);
       fs.add(sp);

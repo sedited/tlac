@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 D=$(cd "$(dirname "$0")/../.." && pwd)
 [ -n "$TLA2TOOLS" ] || for J in "$D/tla2tools.jar" "$D/../tla2tools.jar"; do [ -f "$J" ] && export TLA2TOOLS=$J && break; done
 W=$(mktemp -d)

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 D=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
