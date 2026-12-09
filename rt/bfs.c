@@ -24,8 +24,10 @@ static struct timespec t0;
 static double last_progress;
 #define NSHARD 2048u
 #define CHUNK 32u
+#define FPCHUNK 256u
 #define NGRP 64u
-#define GCAP 32u
+#define GCAP 64u
+#define FBCAP 64u
 typedef struct { uint64_t cap; _Atomic uint8_t *fp; _Atomic uint32_t tab[]; } vtab_t;
 typedef struct { uint64_t cap; _Atomic uint64_t ft[]; } fptab_t;
 typedef struct { atomic_int lk; _Atomic(vtab_t *) vt; _Atomic(fptab_t *) ft; uint64_t cnt; } __attribute__((aligned(64))) shard_t;
@@ -41,10 +43,12 @@ static uint64_t ninit, *sbits, *eix;
 typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
 static elog_t *elogs;
 static __thread uint64_t cur_rec;
-static int BUF;
+static int BUF, FPBUF, ALL_TYPED;
 typedef struct { uint32_t n; uint64_t h[GCAP]; uint32_t par[GCAP]; uint32_t *w; } gbuf_t;
 static __thread gbuf_t *gb;
 static atomic_int glk[NGRP];
+typedef struct { uint32_t n; uint64_t h0[FBCAP], h1[FBCAP], par[FBCAP]; uint32_t *w; } fpbuf_t;
+static __thread fpbuf_t fpb;
 #define NONE 0xFFFFFFFFu
 static int FP;
 static uint64_t fpk0, fpk1, obcap, *lcnt;
@@ -258,23 +262,27 @@ static inline int fp_probe(fptab_t *tb, uint64_t h0, uint64_t h1, uint64_t *slot
   }
 }
 
+static int fp_insert_h(uint64_t h0, uint64_t h1) {
+  shard_t *sh = &shards[h1 >> 53];
+  uint64_t j;
+  fptab_t *tb = atomic_load_explicit(&sh->ft, memory_order_acquire);
+  if (tb && fp_probe(tb, h0, h1, &j)) return 0;
+  lock(&sh->lk);
+  tb = atomic_load_explicit(&sh->ft, memory_order_relaxed);
+  if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { fp_grow(sh); tb = atomic_load_explicit(&sh->ft, memory_order_relaxed); }
+  if (fp_probe(tb, h0, h1, &j)) { unlock(&sh->lk); return 0; }
+  atomic_store_explicit(&tb->ft[2 * j + 1], h1, memory_order_relaxed);
+  atomic_store_explicit(&tb->ft[2 * j], h0, memory_order_release);
+  sh->cnt++;
+  unlock(&sh->lk);
+  return 1;
+}
+
 static int fp_insert(const uint32_t *s) {
   uint64_t h[2];
   siphash128((const uint8_t *)s, (size_t)NW * 4, fpk0, fpk1, h);
   if (!h[0]) h[0] = 1;
-  shard_t *sh = &shards[h[1] >> 53];
-  uint64_t j;
-  fptab_t *tb = atomic_load_explicit(&sh->ft, memory_order_acquire);
-  if (tb && fp_probe(tb, h[0], h[1], &j)) return 0;
-  lock(&sh->lk);
-  tb = atomic_load_explicit(&sh->ft, memory_order_relaxed);
-  if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { fp_grow(sh); tb = atomic_load_explicit(&sh->ft, memory_order_relaxed); }
-  if (fp_probe(tb, h[0], h[1], &j)) { unlock(&sh->lk); return 0; }
-  atomic_store_explicit(&tb->ft[2 * j + 1], h[1], memory_order_relaxed);
-  atomic_store_explicit(&tb->ft[2 * j], h[0], memory_order_release);
-  sh->cnt++;
-  unlock(&sh->lk);
-  return 1;
+  return fp_insert_h(h[0], h[1]);
 }
 
 static void fp_io(int w, int fd, void *buf, uint64_t n, uint64_t off) {
@@ -420,7 +428,7 @@ static void mem_stats(void) {
     if (FP) { fptab_t *t = atomic_load(&shards[i].ft); if (t) vis += fptab_bytes(t->cap); }
     else { vtab_t *t = atomic_load(&shards[i].vt); if (t) vis += vtab_bytes(t->cap); }
   }
-  uint64_t fb = (uint64_t)NT * (obcap * ((uint64_t)NW * 4 + 8) + (uint64_t)CHUNK * NW * 4);
+  uint64_t fb = (uint64_t)NT * (obcap * ((uint64_t)NW * 4 + 8) + (uint64_t)FPCHUNK * NW * 4);
   double d = ns ? (double)ns : 1.0;
   struct { const char *name; uint64_t b; } r[] = {
     {"value payload", m.payload}, {"value headers", m.headers}, {"heap chunk slack", m.heap - m.payload - m.headers - m.tails}, {"slab chunk tails", m.tails},
@@ -486,6 +494,41 @@ static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   finish(13);
 }
 
+static void fpb_flush(void) {
+  if (!fpb.n) return;
+  uint32_t nn = fpb.n;
+  uint8_t isn[FBCAP];
+  uint64_t nnew = 0;
+  for (uint32_t i = 0; i < nn; i++) {
+    if (i + 4 < nn) {
+      fptab_t *nt = atomic_load_explicit(&shards[fpb.h1[i + 4] >> 53].ft, memory_order_relaxed);
+      if (nt) __builtin_prefetch(&nt->ft[2 * fslot(fpb.h0[i + 4], nt->cap)]);
+    }
+    int is = fp_insert_h(fpb.h0[i], fpb.h1[i]);
+    isn[i] = (uint8_t)is;
+    nnew += (uint64_t)is;
+  }
+  fpb.n = 0;
+  if (!nnew) return;
+  atomic_fetch_add_explicit(&nstates, nnew, memory_order_relaxed);
+  uint64_t hx = head_ix;
+  for (uint32_t i = 0; i < nn; i++) {
+    if (!isn[i]) continue;
+    const uint32_t *w = fpb.w + (uint64_t)i * NW;
+    if (tl_spec.ninv) {
+      V s[2 * NS];
+      unpack(w, s);
+      head_ix = fpb.par[i];
+      uint64_t m = TL_MARK();
+      int k = tl_spec.inv(s);
+      if (k >= 0) violated_inv(k, (int64_t)fpb.par[i], s);
+      TL_REL0(m);
+    }
+    fp_put(w, fpb.par[i]);
+  }
+  head_ix = hx;
+}
+
 static void gflush(uint32_t g) {
   gbuf_t *b = &gb[g];
   if (!b->n) return;
@@ -494,14 +537,19 @@ static void gflush(uint32_t g) {
   int isn[GCAP];
   lock(&glk[g]);
   for (uint32_t i = 0; i < nn; i++) {
-    if (i + 1 < nn) {
-      vtab_t *nt = atomic_load_explicit(&shards[(b->h[i + 1] >> 40) & (NSHARD - 1)].vt, memory_order_relaxed);
-      if (nt) __builtin_prefetch(&nt->fp[b->h[i + 1] & (nt->cap - 1)]);
+    if (i + 4 < nn) {
+      vtab_t *nt = atomic_load_explicit(&shards[(b->h[i + 4] >> 40) & (NSHARD - 1)].vt, memory_order_relaxed);
+      if (nt) {
+        uint64_t pj = b->h[i + 4] & (nt->cap - 1);
+        __builtin_prefetch(&nt->fp[pj]);
+        __builtin_prefetch(&nt->tab[pj]);
+      }
     }
     idx[i] = insert_locked(b->w + (uint64_t)i * NW, b->h[i], b->par[i], &isn[i]);
   }
   unlock(&glk[g]);
   b->n = 0;
+  if (!tl_spec.ninv) return;
   uint64_t hx = head_ix;
   for (uint32_t i = 0; i < nn; i++) {
     if (!isn[i]) continue;
@@ -576,13 +624,19 @@ void tl_emit(V *s0, V *s1) {
   tstat[tid].gen++;
   cur_succ++;
   for (int i = 0; i < NS; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]);
-  V ps[NS], tmp[NS];
+  V psb[NS], tmp[NS];
+  V *ps = s1;
   uint32_t w[NW];
-  const unsigned char *ty = tl_spec.typed;
-  if (ty) for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = ty[i] || s1[i] == VOOT ? s1[i] : tl_persist(s1[i]); }
-  else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
-  TL_SITE(0);
-  if (!pack(ps, w)) outside(s1, 0);
+  if (!ALL_TYPED) {
+    ps = psb;
+    const unsigned char *ty = tl_spec.typed;
+    if (ty) for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = ty[i] || s1[i] == VOOT ? s1[i] : tl_persist(s1[i]); }
+    else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
+    TL_SITE(0);
+  }
+  if (!tl_spec.nsym || tl_spec.pack) {
+    if (!pack(ps, w)) outside(s1, 0);
+  }
   if (tl_spec.nsym) {
     int sv = tl_transient;
     tl_transient = 0;
@@ -605,11 +659,32 @@ void tl_emit(V *s0, V *s1) {
     memcpy(b->w + (uint64_t)b->n * NW, w, (size_t)NW * 4);
     b->h[b->n] = h;
     b->par[b->n++] = (uint32_t)head_ix;
-    uint64_t m = TL_MARK();
-    int k = tl_spec.act(s0, s1);
-    if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
-    TL_REL0(m);
+    if (tl_spec.nact) {
+      uint64_t m = TL_MARK();
+      int k = tl_spec.act(s0, s1);
+      if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+      TL_REL0(m);
+    }
     if (b->n == GCAP) gflush(g);
+    TL_LEAVE();
+    return;
+  }
+  if (FPBUF) {
+    if (!fpb.w && !(fpb.w = malloc((size_t)FBCAP * NW * 4))) { perror("malloc"); exit(75); }
+    uint64_t h[2];
+    siphash128((const uint8_t *)w, (size_t)NW * 4, fpk0, fpk1, h);
+    if (!h[0]) h[0] = 1;
+    memcpy(fpb.w + (uint64_t)fpb.n * NW, w, (size_t)NW * 4);
+    fpb.h0[fpb.n] = h[0];
+    fpb.h1[fpb.n] = h[1];
+    fpb.par[fpb.n++] = head_ix;
+    if (tl_spec.nact) {
+      uint64_t m = TL_MARK();
+      int k = tl_spec.act(s0, s1);
+      if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+      TL_REL0(m);
+    }
+    if (fpb.n == FBCAP) fpb_flush();
     TL_LEAVE();
     return;
   }
@@ -618,12 +693,14 @@ void tl_emit(V *s0, V *s1) {
     if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(w, head_ix); }
   } else idx = insert(w, (uint32_t)head_ix, &isnew);
   uint64_t m = TL_MARK();
-  if (isnew) {
+  if (isnew && tl_spec.ninv) {
     int k = tl_spec.inv(ps);
     if (k >= 0) violated_inv(k, (int64_t)head_ix, ps);
   }
-  int k = tl_spec.act(s0, s1);
-  if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+  if (tl_spec.nact) {
+    int k = tl_spec.act(s0, s1);
+    if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+  }
   if (LIVE && (uint64_t)idx != head_ix) {
     elog_t *l = &elogs[tid];
     elog_need(l, (uint64_t)ES);
@@ -729,15 +806,15 @@ static void *fp_worker(void *arg) {
   tid = (int)(intptr_t)arg;
   tl_thread_init();
   in_search = 1;
-  rbuf = malloc((size_t)CHUNK * NW * 4);
+  rbuf = malloc((size_t)FPCHUNK * NW * 4);
   if (!rbuf) { perror("malloc"); exit(75); }
   for (;;) {
     uint64_t hi = lcnt[lvl];
     for (;;) {
-      uint64_t c = atomic_fetch_add_explicit(&next_ix, CHUNK, memory_order_relaxed);
+      uint64_t c = atomic_fetch_add_explicit(&next_ix, FPCHUNK, memory_order_relaxed);
       if (c >= hi) break;
       tl_qs();
-      uint64_t e = c + CHUNK < hi ? c + CHUNK : hi;
+      uint64_t e = c + FPCHUNK < hi ? c + FPCHUNK : hi;
       fp_io(0, lsf[lvl], rbuf, (e - c) * (uint64_t)NW * 4, c * (uint64_t)NW * 4);
       for (uint64_t i = c; i < e; i++) expand(i, rbuf + (i - c) * NW);
       if (tid == 0) {
@@ -751,6 +828,7 @@ static void *fp_worker(void *arg) {
         }
       }
     }
+    if (FPBUF) fpb_flush();
     fp_flush();
     tl_offline();
     int r = pthread_barrier_wait(&bar);
@@ -1084,7 +1162,12 @@ int main(void) {
     atomic_store(&nnext, 0);
     fp_level_open(wl = 1);
   }
+  if (tl_spec.typed) {
+    ALL_TYPED = 1;
+    for (int i = 0; i < NS; i++) if (!tl_spec.typed[i]) { ALL_TYPED = 0; break; }
+  }
   BUF = NT > 1 && !LIVE && !FP && !tl_spec.nsym;
+  FPBUF = FP && !tl_spec.nsym;
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
   if (FP || getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
