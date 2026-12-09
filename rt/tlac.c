@@ -1373,6 +1373,29 @@ void tl_sym_init(V perms) {
   }
 }
 
+int tl_sym_nperms(void) { return nperms; }
+
+V tl_sym_perm(int p, V v) { return perm_apply(p, v); }
+
+static __thread V *prow;
+static __thread uint32_t prow_cap;
+
+void tl_sym_row(V v, V *out) {
+  v = tl_persist(v);
+  uint32_t w = (uint32_t)nperms + 1;
+  if (!prow) {
+    prow_cap = 1;
+    while (prow_cap < 4096 && (uint64_t)prow_cap * 2 * w <= (1u << 18)) prow_cap *= 2;
+    if (!(prow = calloc((size_t)prow_cap * w, sizeof(V)))) { perror("calloc"); exit(75); }
+  }
+  V *e = prow + (size_t)(phash(v) & (prow_cap - 1)) * w;
+  if (e[0] != v + 1) {
+    for (int p = 0; p < nperms; p++) e[1 + p] = perm_apply(p, v);
+    e[0] = v + 1;
+  }
+  memcpy(out, e + 1, (size_t)nperms * sizeof(V));
+}
+
 void tl_sym_canon(V *s) {
   int nv = tl_spec.nvars;
   V best[256], cur[256];

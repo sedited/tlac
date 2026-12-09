@@ -85,6 +85,9 @@ V v_mv(uint32_t rank, const char *name);
 V tl_permutations(V s);
 void tl_sym_init(V perms);
 void tl_sym_canon(V *s);
+int tl_sym_nperms(void);
+V tl_sym_perm(int p, V v);
+void tl_sym_row(V v, V *out);
 
 int vcmp(V a, V b);
 V v_norm(V v);
