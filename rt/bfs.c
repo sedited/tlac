@@ -26,19 +26,16 @@ static pthread_barrier_t bar;
 static struct timespec t0;
 static double last_progress;
 #define NSHARD 2048u
-#define CHUNK 256u
 #define FPCHUNK 256u
-#define NPART 512u
-#define PMASK (NPART - 1u)
-#define PMWORDS (NPART / 64u)
 typedef struct { uint64_t a, b; } k128_t;
 typedef struct { uint64_t cap, cnt; void *tab; uint8_t *fp; uint8_t has_zero, is_mmap; } __attribute__((aligned(64))) part_t;
-static part_t parts[NPART];
+static part_t *parts;
+static uint32_t NPART, PMASK, PMWORDS, PSHIFT;
 typedef struct rblk { struct rblk *next; uint32_t n, pad; uint32_t data[]; } rblk_t;
 typedef struct rslab { struct rslab *next; uint8_t *base; size_t size; } rslab_t;
 typedef struct {
-  rblk_t *head[NPART], *tail[NPART];
-  uint64_t mask[PMWORDS];
+  rblk_t **head, **tail;
+  uint64_t *mask;
   rslab_t *slabs, *cur_slab;
   size_t slab_off, blk_bytes;
   uint32_t *out_w, *out_par;
@@ -46,8 +43,10 @@ typedef struct {
   uint32_t out_n, out_cap;
 } __attribute__((aligned(64))) tpool_t;
 static tpool_t *tpools;
-static uint32_t act_parts[NPART], nact_parts;
-static _Atomic uint32_t next_part;
+static uint32_t *act_parts;
+typedef struct { _Atomic uint32_t cur; uint32_t hi; } __attribute__((aligned(64))) hslice_t;
+static hslice_t *hslices;
+static uint64_t lvl_chunk;
 static _Atomic int scatter_full;
 static size_t scatter_thr_lim;
 static uint32_t RBLK_BYTES, RBLK_CAP, REW;
@@ -288,7 +287,7 @@ static inline int part_insert_one(part_t *pt, const uint32_t *w, uint64_t h) {
   }
   if ((pt->cnt + 1) * 4 > pt->cap * 3) part_grow(pt);
   uint64_t mask = pt->cap - 1, j = h & mask;
-  uint8_t f = (uint8_t)(0x80u | ((h >> 48) & 0x7Fu));
+  uint8_t f = (uint8_t)(0x80u | ((h >> 44) & 0x7Fu));
   uint32_t *tab = (uint32_t *)pt->tab;
   uint8_t *fp = pt->fp;
   for (;;) {
@@ -338,7 +337,7 @@ static rblk_t *tpool_alloc_blk(tpool_t *tp) {
 
 static inline void radix_push(tpool_t *tp, const uint32_t *w, uint32_t par) {
   uint64_t h = shash(w);
-  uint32_t p = (uint32_t)(h >> 55) & PMASK;
+  uint32_t p = (uint32_t)(h >> PSHIFT) & PMASK;
   rblk_t *b = tp->tail[p];
   if (__builtin_expect(!b || b->n == RBLK_CAP, 0)) {
     rblk_t *nb = tpool_alloc_blk(tp);
@@ -572,7 +571,7 @@ static inline int fppart_insert(part_t *pt, uint64_t h0, uint64_t h1) {
 static inline void fp_radix_push(tpool_t *tp, const uint32_t *w, uint64_t par) {
   uint64_t h[2];
   fp_hash128(w, h);
-  uint32_t p = (uint32_t)(h[1] >> 55) & PMASK;
+  uint32_t p = (uint32_t)(h[1] >> PSHIFT) & PMASK;
   rblk_t *b = tp->tail[p];
   if (__builtin_expect(!b || b->n == RBLK_CAP, 0)) {
     rblk_t *nb = tpool_alloc_blk(tp);
@@ -793,7 +792,7 @@ static void print_trace(int64_t last, const V *extra) {
 static void mem_stats(void) {
   tl_mem m;
   tl_mem_stats(&m);
-  uint64_t ns = atomic_load(&nstates), vis = (RADIX || FP) ? sizeof parts : sizeof shards;
+  uint64_t ns = atomic_load(&nstates), vis = (RADIX || FP) ? (uint64_t)NPART * sizeof(part_t) : sizeof shards;
   if (RADIX) {
     for (uint32_t i = 0; i < NPART; i++) vis += part_bytes_for(parts[i].cap);
   } else if (FP) {
@@ -1055,6 +1054,34 @@ static void radix_dedup_part(tpool_t *me, uint32_t p) {
   radix_flush_out(me);
 }
 
+static inline uint64_t calc_chunk(uint64_t n) {
+  uint64_t c = n / ((uint64_t)NT * 4u);
+  if (c < 1u) c = 1u;
+  if (c > 256u) c = 256u;
+  return c;
+}
+
+static void build_hslices(void) {
+  uint32_t na = 0;
+  for (uint32_t wi = 0; wi < PMWORDS; wi++) {
+    uint64_t m = 0;
+    for (int t = 0; t < NT; t++) m |= tpools[t].mask[wi];
+    while (m) {
+      uint32_t b = (uint32_t)__builtin_ctzll(m);
+      act_parts[na++] = wi * 64u + b;
+      m &= m - 1;
+    }
+  }
+  uint32_t pos = 0;
+  for (int t = 0; t < NT; t++) {
+    uint32_t lo = pos;
+    uint32_t lim = (uint32_t)(((uint64_t)(t + 1) * NPART) / (uint64_t)NT);
+    while (pos < na && act_parts[pos] < lim) pos++;
+    atomic_store_explicit(&hslices[t].cur, lo, memory_order_relaxed);
+    hslices[t].hi = pos;
+  }
+}
+
 static void tpool_reset(tpool_t *tp) {
   for (uint32_t wi = 0; wi < PMWORDS; wi++) {
     uint64_t m = tp->mask[wi];
@@ -1116,11 +1143,11 @@ void tl_emit_init(V *s0) {
   if (FP) {
     uint64_t h[2];
     fp_hash128(w, h);
-    isnew = fppart_insert(&parts[(h[1] >> 55) & PMASK], h[0], h[1]);
+    isnew = fppart_insert(&parts[(h[1] >> PSHIFT) & PMASK], h[0], h[1]);
     if (isnew) { uint64_t par = UINT64_MAX; fp_commit_batch(w, &par, 1); }
   } else if (RADIX) {
     uint64_t h = shash(w);
-    isnew = part_insert_one(&parts[(h >> 55) & PMASK], w, h);
+    isnew = part_insert_one(&parts[(h >> PSHIFT) & PMASK], w, h);
     if (isnew) {
       uint64_t ix = atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed);
       if (ix >= 0xFFFFFFFEu) tl_fail(75, "state table full");
@@ -1286,12 +1313,13 @@ static void *worker(void *arg) {
     if (!tp->out_w || !tp->out_par) { perror("malloc"); exit(75); }
   }
   for (;;) {
+    uint64_t ch = lvl_chunk;
     for (;;) {
       if (RADIX && atomic_load_explicit(&scatter_full, memory_order_relaxed)) break;
-      uint64_t c = atomic_fetch_add_explicit(&next_ix, CHUNK, memory_order_relaxed);
+      uint64_t c = atomic_fetch_add_explicit(&next_ix, ch, memory_order_relaxed);
       if (c >= lvl_hi) break;
       tl_qs();
-      uint64_t e = c + CHUNK < lvl_hi ? c + CHUNK : lvl_hi;
+      uint64_t e = c + ch < lvl_hi ? c + ch : lvl_hi;
       for (uint64_t i = c; i < e; i++) expand(i, states + i * NW);
       if (tid == 0) {
         if (term) { printf("Terminated.\n"); finish(143); }
@@ -1307,26 +1335,16 @@ static void *worker(void *arg) {
     if (RADIX) {
       tl_offline();
       int r1 = pthread_barrier_wait(&bar);
-      if (r1 == PTHREAD_BARRIER_SERIAL_THREAD) {
-        uint32_t na = 0;
-        for (uint32_t wi = 0; wi < PMWORDS; wi++) {
-          uint64_t m = 0;
-          for (int t = 0; t < NT; t++) m |= tpools[t].mask[wi];
-          while (m) {
-            uint32_t b = (uint32_t)__builtin_ctzll(m);
-            act_parts[na++] = wi * 64u + b;
-            m &= m - 1;
-          }
-        }
-        nact_parts = na;
-        atomic_store_explicit(&next_part, 0, memory_order_relaxed);
-      }
+      if (r1 == PTHREAD_BARRIER_SERIAL_THREAD) build_hslices();
       pthread_barrier_wait(&bar);
       tl_qs();
-      for (;;) {
-        uint32_t k = atomic_fetch_add_explicit(&next_part, 1, memory_order_relaxed);
-        if (k >= nact_parts) break;
-        radix_dedup_part(tp, act_parts[k]);
+      for (int off = 0; off < NT; off++) {
+        hslice_t *hs = &hslices[(tid + off) % NT];
+        for (;;) {
+          uint32_t k = atomic_fetch_add_explicit(&hs->cur, 1, memory_order_relaxed);
+          if (k >= hs->hi) break;
+          radix_dedup_part(tp, act_parts[k]);
+        }
       }
       tl_offline();
       int r2 = pthread_barrier_wait(&bar);
@@ -1336,6 +1354,7 @@ static void *worker(void *arg) {
         if (atomic_load_explicit(&next_ix, memory_order_relaxed) >= lvl_hi) {
           lvl_lo = lvl_hi;
           lvl_hi = atomic_load(&nstates);
+          lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
           atomic_store(&next_ix, lvl_lo);
           done = lvl_lo == lvl_hi;
         }
@@ -1348,6 +1367,7 @@ static void *worker(void *arg) {
       if (r == PTHREAD_BARRIER_SERIAL_THREAD) {
         lvl_lo = lvl_hi;
         lvl_hi = atomic_load(&nstates);
+        lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
         atomic_store(&next_ix, lvl_lo);
         done = lvl_lo == lvl_hi;
       }
@@ -1370,13 +1390,13 @@ static void *fp_worker(void *arg) {
   if (!tp->out_w || !tp->out_par64 || !rbuf) { perror("malloc"); exit(75); }
   for (;;) {
     fplvl_t *L = &flvls[lvl];
-    uint64_t hi = L->cnt, rn = L->ram_n;
+    uint64_t hi = L->cnt, rn = L->ram_n, ch = lvl_chunk;
     for (;;) {
       if (atomic_load_explicit(&scatter_full, memory_order_relaxed)) break;
-      uint64_t c = atomic_fetch_add_explicit(&next_ix, FPCHUNK, memory_order_relaxed);
+      uint64_t c = atomic_fetch_add_explicit(&next_ix, ch, memory_order_relaxed);
       if (c >= hi) break;
       tl_qs();
-      uint64_t e = c + FPCHUNK < hi ? c + FPCHUNK : hi;
+      uint64_t e = c + ch < hi ? c + ch : hi;
       if (e <= rn) {
         for (uint64_t i = c; i < e; i++) expand(i, L->ram_st + i * (uint64_t)NW);
       } else if (c >= rn) {
@@ -1400,26 +1420,16 @@ static void *fp_worker(void *arg) {
     }
     tl_offline();
     int r1 = pthread_barrier_wait(&bar);
-    if (r1 == PTHREAD_BARRIER_SERIAL_THREAD) {
-      uint32_t na = 0;
-      for (uint32_t wi = 0; wi < PMWORDS; wi++) {
-        uint64_t m = 0;
-        for (int t = 0; t < NT; t++) m |= tpools[t].mask[wi];
-        while (m) {
-          uint32_t b = (uint32_t)__builtin_ctzll(m);
-          act_parts[na++] = wi * 64u + b;
-          m &= m - 1;
-        }
-      }
-      nact_parts = na;
-      atomic_store_explicit(&next_part, 0, memory_order_relaxed);
-    }
+    if (r1 == PTHREAD_BARRIER_SERIAL_THREAD) build_hslices();
     pthread_barrier_wait(&bar);
     tl_qs();
-    for (;;) {
-      uint32_t k = atomic_fetch_add_explicit(&next_part, 1, memory_order_relaxed);
-      if (k >= nact_parts) break;
-      fp_dedup_part(tp, act_parts[k]);
+    for (int off = 0; off < NT; off++) {
+      hslice_t *hs = &hslices[(tid + off) % NT];
+      for (;;) {
+        uint32_t k = atomic_fetch_add_explicit(&hs->cur, 1, memory_order_relaxed);
+        if (k >= hs->hi) break;
+        fp_dedup_part(tp, act_parts[k]);
+      }
     }
     tl_offline();
     int r2 = pthread_barrier_wait(&bar);
@@ -1437,6 +1447,7 @@ static void *fp_worker(void *arg) {
         }
         lvl = wl;
         done = W->cnt == 0;
+        lvl_chunk = calc_chunk(W->cnt);
         if (!done) {
           fp_level_open(++wl);
           atomic_store(&nnext, 0);
@@ -1751,6 +1762,15 @@ int main(void) {
   LIVE = tl_spec.nlive > 0;
   RADIX = !LIVE && !FP && !(NT == 1 && tl_spec.nact);
   if (RADIX || FP) {
+    uint32_t np = 512u;
+    while (np < (uint32_t)NT * 16u && np < 4096u) np *= 2u;
+    NPART = np;
+    PMASK = np - 1u;
+    PMWORDS = np >> 6;
+    PSHIFT = 64u - (uint32_t)__builtin_ctz(np);
+    parts = calloc(NPART, sizeof(part_t));
+    act_parts = malloc(NPART * sizeof(uint32_t));
+    hslices = calloc((size_t)NT, sizeof(hslice_t));
     REW = (uint32_t)NW + (FP ? 6u : 1u);
     RBLK_BYTES = 2048u;
     while ((RBLK_BYTES - sizeof(rblk_t)) / 4u < (uint64_t)REW * 4u) RBLK_BYTES *= 2u;
@@ -1760,7 +1780,13 @@ int main(void) {
     scatter_thr_lim = (size_t)((smb << 20) / (uint64_t)NT);
     if (scatter_thr_lim < (256u << 10)) scatter_thr_lim = 256u << 10;
     tpools = calloc((size_t)NT, sizeof(tpool_t));
-    if (!tpools) { perror("calloc"); exit(75); }
+    if (!parts || !act_parts || !hslices || !tpools) { perror("calloc"); exit(75); }
+    for (int t = 0; t < NT; t++) {
+      tpools[t].head = calloc(NPART, sizeof(rblk_t *));
+      tpools[t].tail = calloc(NPART, sizeof(rblk_t *));
+      tpools[t].mask = calloc(PMWORDS, sizeof(uint64_t));
+      if (!tpools[t].head || !tpools[t].tail || !tpools[t].mask) { perror("calloc"); exit(75); }
+    }
   }
   if (LIVE) {
     SW = (tl_spec.nfair + 3 * tl_spec.nlive + 63) / 64;
@@ -1777,12 +1803,14 @@ int main(void) {
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)atomic_load(&nstates));
   lvl_lo = 0;
   lvl_hi = atomic_load(&nstates);
+  lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
   atomic_store(&next_ix, 0);
   if (FP) {
     fplvl_t *L0 = &flvls[0];
     L0->cnt = atomic_load(&nnext);
     L0->ram_n = L0->cnt < L0->ram_cap ? L0->cnt : L0->ram_cap;
     fp_ram_used += L0->ram_n * ((uint64_t)NW * 4 + 8);
+    lvl_chunk = calc_chunk(L0->cnt);
     atomic_store(&nnext, 0);
     fp_level_open(wl = 1);
   }
