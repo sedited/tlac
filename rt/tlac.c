@@ -1016,9 +1016,13 @@ static int set_mem_e(V s, V x) {
   if (VK(s) == K_SET) {
     uint32_t lo = 0, hi = VN(s);
     uint32_t *d = VD(s);
+    uint32_t xk = x >> VKSHIFT;
+    int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL);
     while (lo < hi) {
-      uint32_t mid = (lo + hi) / 2;
-      int c = vcmp(d[mid], x);
+      uint32_t mid = (lo + hi) >> 1;
+      V dm = d[mid];
+      if (dm == x) return 1;
+      int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1) : vcmp(dm, x);
       if (c == 0) return 1;
       if (c < 0) lo = mid + 1; else hi = mid;
     }
@@ -1033,7 +1037,14 @@ static int set_mem_e(V s, V x) {
     return 1;
   case L_FCNS: {
     if (VK(x) != K_FCN) return 0;
-    if (!veq(fcn_domain(x), a[0])) return 0;
+    if (VK(a[0]) == K_SET) {
+      uint32_t nx = VN(x);
+      if (nx != VN(a[0])) return 0;
+      if (!is_rec(x) || rec_shape(x) != a[0]) {
+        uint32_t *xk = fkeys(x), *dk = VD(a[0]);
+        for (uint32_t i = 0; i < nx; i++) if (!veq(xk[i], dk[i])) return 0;
+      }
+    } else if (!veq(fcn_domain(x), a[0])) return 0;
     uint32_t *xv = fvals(x);
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[1], xv[i])) return 0;
     return 1;
