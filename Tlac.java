@@ -818,6 +818,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   final Map<OpDefNode, Boolean> stdDefs = new HashMap<>();
 
+  Set<String> cfgValued;
+
+  Set<String> cfgValued() {
+    if (cfgValued != null) return cfgValued;
+    cfgValued = new HashSet<>();
+    Vect<?> cs = tool.getModelConfig().getConstants();
+    if (cs != null) for (int i = 0; i < cs.size(); i++) if (cs.elementAt(i) instanceof Vect<?> l && l.size() == 2) cfgValued.add(String.valueOf(l.elementAt(0)));
+    return cfgValued;
+  }
+
   boolean isStd(OpDefNode d) {
     return stdDefs.computeIfAbsent(d, k -> {
       ModuleNode m = k.getOriginallyDefinedInModuleNode();
@@ -838,7 +848,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (op instanceof OpDeclNode d) {
       if (d.getKind() == VariableDeclKind) return varRead(d, x, n);
       if (d.getKind() == ConstantDeclKind) {
-        if (g.length > 0) throw refuse("constant operator with arguments", n);
+        if (g.length > 0) {
+          if (tool.lookup(d, Context.Empty, false) instanceof OpDefNode od && od.getArity() == g.length) return evApplDef(od, g, x, n);
+          throw refuse("constant operator with arguments", n);
+        }
         return constOf(d, n);
       }
       throw refuse("declaration kind " + d.getKind(), n);
@@ -872,6 +885,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Object o = tool.lookup(d, Context.Empty, false);
     if ((!(o instanceof tlc2.value.impl.Value) || o instanceof FcnLambdaValue) && rfsBody(o instanceof OpDefNode od ? od : d) != null) throw refuse("recursive function " + d.getName() + " used other than in an application", n);
     if (o instanceof OpDefNode od && od != d) return evApplDef(od, g, x, n);
+    if (g.length == 0 && o instanceof tlc2.value.impl.Value && cfgValued().contains(d.getName().toString())) return constOf(d, n);
     return evApplDef(d, g, x, n);
   }
 
@@ -1668,6 +1682,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (int i = 0; i < open; i++) b.append(")");
       return b.toString();
     }
+    case OPCODE_uc: return "({ tl_fail(75, \"TLC attempted to evaluate an unbounded CHOOSE.\"); VNONE; })";
     case OPCODE_bc: {
       FormalParamNode[][] ps = n.getBdedQuantSymbolLists();
       ExprNode[] bs = n.getBdedQuantBounds();
@@ -1995,6 +2010,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   OpDeclNode assignTarget(ExprOrOpArgNode lhs, Ctx x) {
     if (!(lhs instanceof OpApplNode a)) return null;
+    if (a.getOperator() instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be) return assignTarget(be.e(), x.env(be.env()));
     if (x.init) {
       if (a.getOperator() instanceof OpDeclNode d && d.getKind() == VariableDeclKind && a.getArgs().length == 0) return d;
       return null;
@@ -2049,15 +2065,20 @@ public class Tlac implements ToolGlobals, ASTConstants {
       guard(n, x, k, o);
       return;
     }
+    if (op instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind && g.length > 0 && tool.lookup(cd, Context.Empty, false) instanceof OpDefNode od
+        && od.getArity() == g.length && od.getKind() == UserDefinedOpKind && !od.getInRecursive() && a.getLevel() >= (x.init ? 1 : 2)) {
+      inlineAct(od, new Env(null), g, x, k, o, n);
+      return;
+    }
     if (!(op instanceof OpDefNode d)) { guard(n, x, k, o); return; }
     int oc = BuiltInOPs.getOpCode(d.getName());
     if (oc == 0) {
       Bind lb = x.env.get(d);
-      if (lb instanceof BLetFn lf && levelOf(lf.def()) >= (x.init ? 1 : 2)) { inlineAct(lf.def(), lf.env(), g, x, k, o, n); return; }
+      if (lb instanceof BLetFn lf && Math.max(levelOf(lf.def()), a.getLevel()) >= (x.init ? 1 : 2)) { inlineAct(lf.def(), lf.env(), g, x, k, o, n); return; }
       if (lb != null || isStd(d)) { guard(n, x, k, o); return; }
       Object look = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = look instanceof OpDefNode od ? od : d;
-      if (levelOf(dd) >= (x.init ? 1 : 2) && dd.getKind() == UserDefinedOpKind) {
+      if (Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2) && dd.getKind() == UserDefinedOpKind) {
         if (dd.getInRecursive()) throw refuse("recursive action operator " + dd.getName(), n);
         inlineAct(dd, new Env(null), g, x, k, o, n);
         return;

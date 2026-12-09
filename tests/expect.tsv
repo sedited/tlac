@@ -44,7 +44,7 @@ TwoPhase	examples/transaction_commit/TwoPhase	Model checking completed. No error
 TCommit	examples/transaction_commit/TCommit	Model checking completed. No error has been found.	34	0	same
 2PCwithBTM	examples/transaction_commit/2PCwithBTM	Model checking completed. No error has been found.	1245	0	same
 MC	examples/N-Queens/MC	Error: Invariant NoSolutions is violated	40	5	same
-Chameneos	examples/Chameneos/Chameneos	Model checking completed. No error has been found.	34534	0	refused
+Chameneos	examples/Chameneos/Chameneos	Model checking completed. No error has been found.	34534	0	same
 Prisoners	examples/Prisoners/Prisoners	Model checking completed. No error has been found.	214	0	same
 CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	refused
 MCMajority	examples/Majority/MCMajority	Model checking completed. No error has been found	2733	0	same
@@ -52,14 +52,14 @@ MCMajorityDeadlock	examples/Majority/MCMajority	Error: Deadlock reached	1092	1	s
 MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSubstring	Model checking completed. No error has been found	8554	0	same
 MCChangRoberts	examples/chang_roberts/MCChangRoberts	Model checking completed. No error has been found	137	0	same
 CigaretteSmokers	examples/CigaretteSmokers/CigaretteSmokers	Model checking completed. No error has been found	6	0	same
-MCWriteThroughCache	examples/SpecifyingSystems/CachingMemory/MCWriteThroughCache	Model checking completed. No error has been found	5196	0	refused
+MCWriteThroughCache	examples/SpecifyingSystems/CachingMemory/MCWriteThroughCache	Model checking completed. No error has been found	5196	0	same
 MCFlashWithMutex	examples/FlashProtocol/MCFlashWithMutex	Model checking completed. No error has been found	2024	0	refused
 CatEvenBoxes	examples/Moving_Cat_Puzzle/Cat	Model checking completed. No error has been found	48	0	same
 ACP_NB_WRONG_TLC	examples/acp/ACP_NB_WRONG_TLC	Error: Invariant AC1 is violated	11852	13	same
 ABCorrectness	examples/SpecifyingSystems/TLC/ABCorrectness	Model checking completed. No error has been found	20	0	same
 VoucherLifeCycle	examples/byihive/VoucherLifeCycle	Model checking completed. No error has been found	64	0	same
 VoucherLifeCycleDeadlock	examples/byihive/VoucherLifeCycle	Error: Deadlock reached	64	7	same
-MCEcho	examples/echo/MCEcho	Model checking completed. No error has been found	75	0	refused
+MCEcho	examples/echo/MCEcho	Model checking completed. No error has been found	75	0	same
 m_flight_le	m_flight	Model checking completed. No error has been found.	33	0	same
 m_flight_lt	m_flight	Error: Invariant FlightLt is violated	4	3	same
 m_max_le	m_max	Model checking completed. No error has been found.	35	0	same
@@ -93,3 +93,7 @@ s_inst1	s_inst	Model checking completed. No error has been found.	15	0	same
 s_inst2	s_inst	Error: Invariant Inv is violated	10	4	same
 s_mod1	s_mod	Model checking completed. No error has been found.	5	0	same
 s_mod2	s_mod	Error: Invariant Inv is violated	6	6	same
+s_uchoose	s_uchoose	Model checking completed. No error has been found.	5	0	same
+s_uchoose2	s_uchoose	Error: TLC threw an unexpected exception.	5	5	same
+s_uchoose3	s_uchoose	Error: TLC attempted to evaluate an unbounded CHOOSE.	0	0	same
+s_opsubst	s_opsubst	Error: Deadlock reached	4	4	same
