@@ -1696,7 +1696,7 @@ static V perm_apply(int p, V v) {
     size_t slot = ((size_t)p * 3u + ck) * PCACHE_CHUNKS + (idx >> 10);
     V *ch = atomic_load_explicit(&pcache[slot], memory_order_acquire);
     if (__builtin_expect(ch != NULL, 1)) {
-      V r = atomic_load_explicit((_Atomic V *)&ch[idx & 1023u], memory_order_relaxed);
+      V r = atomic_load_explicit((_Atomic V *)&ch[idx & 1023u], memory_order_acquire);
       if (__builtin_expect(r != 0, 1)) return r;
     }
     V r = perm_compute(p, v);
@@ -1713,7 +1713,7 @@ static V perm_apply(int p, V v) {
       }
       atomic_store_explicit(&plk[p], 0, memory_order_release);
     }
-    atomic_store_explicit((_Atomic V *)&ch[idx & 1023u], r, memory_order_relaxed);
+    atomic_store_explicit((_Atomic V *)&ch[idx & 1023u], r, memory_order_release);
     return r;
   }
   V r;
