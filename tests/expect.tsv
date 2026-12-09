@@ -47,10 +47,10 @@ MC	examples/N-Queens/MC	Error: Invariant NoSolutions is violated	40	5	same
 Chameneos	examples/Chameneos/Chameneos	Model checking completed. No error has been found.	34534	0	refused
 Prisoners	examples/Prisoners/Prisoners	Model checking completed. No error has been found.	214	0	same
 CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	refused
-MCMajority	examples/Majority/MCMajority	Model checking completed. No error has been found	2733	0	refused
-MCMajorityDeadlock	examples/Majority/MCMajority	Error: Deadlock reached	1092	1	refused
+MCMajority	examples/Majority/MCMajority	Model checking completed. No error has been found	2733	0	same
+MCMajorityDeadlock	examples/Majority/MCMajority	Error: Deadlock reached	1092	1	same
 MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSubstring	Model checking completed. No error has been found	8554	0	refused
-MCChangRoberts	examples/chang_roberts/MCChangRoberts	Model checking completed. No error has been found	137	0	refused
+MCChangRoberts	examples/chang_roberts/MCChangRoberts	Model checking completed. No error has been found	137	0	same
 CigaretteSmokers	examples/CigaretteSmokers/CigaretteSmokers	Model checking completed. No error has been found	6	0	same
 MCWriteThroughCache	examples/SpecifyingSystems/CachingMemory/MCWriteThroughCache	Model checking completed. No error has been found	5196	0	refused
 MCFlashWithMutex	examples/FlashProtocol/MCFlashWithMutex	Model checking completed. No error has been found	2024	0	refused
@@ -89,3 +89,5 @@ q_add2	q_add	Model checking completed. No error has been found.	2	0	same
 r_mullevel	r_mullevel	Model checking completed. No error has been found.	12	0	same
 s_recfn	s_recfn	Model checking completed. No error has been found.	4	0	same
 s_recfn2	s_recfn	Error: Evaluating invariant Bad failed	3	3	same
+s_inst1	s_inst	Model checking completed. No error has been found.	15	0	same
+s_inst2	s_inst	Error: Invariant Inv is violated	10	4	same
