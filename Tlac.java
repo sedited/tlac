@@ -557,7 +557,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       switch (d.getName().toString()) {
       case "TRUE": return "VTRUE";
       case "FALSE": return "VFALSE";
-      case "BOOLEAN": return "({ V _bb[2] = {VFALSE, VTRUE}; mk_set_sorted(_bb, 2); })";
+      case "BOOLEAN": return "VBOOL_SET";
       case "STRING": return "mk_lazy(L_STRING, NULL, 0)";
       default: throw refuse("builtin " + d.getName(), n);
       }
@@ -1925,21 +1925,25 @@ public class Tlac implements ToolGlobals, ASTConstants {
     final List<String> at;
     final int n;
     List<Univ> comps;
+    List<tlc2.value.impl.Value> vals;
+    List<String> elemCode;
     Univ(int id, boolean ints, long lo, int n, List<String> at) { this.id = id; this.ints = ints; this.lo = lo; this.n = n; this.at = at; }
     boolean hasMv() {
       if (ints) return false;
       if (comps != null) { for (Univ c : comps) if (c.hasMv()) return true; return false; }
+      if (vals != null) { for (tlc2.value.impl.Value v : vals) if (valueHasMv(v)) return true; return false; }
       for (String a : at) if (a.startsWith("M")) return true;
       return false;
     }
     boolean has(Univ o) {
-      if (comps != null || o.comps != null) return o == this;
+      if (comps != null || o.comps != null || vals != null || o.vals != null) return o == this;
       if (o.ints != ints) return false;
       if (ints) return o.n == 0 || (o.lo >= lo && o.lo + o.n <= lo + n);
       return at.containsAll(o.at);
     }
     int pos(String a) { return at.indexOf(a); }
     String elem(int k) {
+      if (elemCode != null) return elemCode.get(k);
       if (comps != null) {
         StringBuilder b = new StringBuilder("({ V _te[" + comps.size() + "]; ");
         int r = k;
@@ -2012,6 +2016,75 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   static final int MAXU = 63, MAXVU = 31;
 
+  static boolean valueHasMv(tlc2.value.impl.Value v) {
+    if (v instanceof ModelValue) return true;
+    if (v instanceof TupleValue tv) { for (tlc2.value.impl.Value e : tv.elems) if (valueHasMv(e)) return true; return false; }
+    if (v instanceof RecordValue rv) { for (tlc2.value.impl.Value e : rv.values) if (valueHasMv(e)) return true; return false; }
+    if (v instanceof SetEnumValue se) { for (int i = 0; i < se.elems.size(); i++) if (valueHasMv(se.elems.elementAt(i))) return true; return false; }
+    if (v instanceof FcnRcdValue fv) {
+      if (fv.domain != null) for (tlc2.value.impl.Value e : fv.domain) if (valueHasMv(e)) return true;
+      for (tlc2.value.impl.Value e : fv.values) if (valueHasMv(e)) return true;
+    }
+    return false;
+  }
+
+  static boolean valueSupported(tlc2.value.impl.Value v) {
+    if (v instanceof BoolValue || v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue) return true;
+    if (v instanceof TupleValue tv) { for (tlc2.value.impl.Value e : tv.elems) if (!valueSupported(e)) return false; return true; }
+    if (v instanceof RecordValue rv) { for (tlc2.value.impl.Value e : rv.values) if (!valueSupported(e)) return false; return true; }
+    if (v instanceof SetEnumValue se) { for (int i = 0; i < se.elems.size(); i++) if (!valueSupported(se.elems.elementAt(i))) return false; return true; }
+    if (v instanceof FcnRcdValue fv) {
+      if (fv.domain != null) for (tlc2.value.impl.Value e : fv.domain) if (!valueSupported(e)) return false;
+      for (tlc2.value.impl.Value e : fv.values) if (!valueSupported(e)) return false;
+      return true;
+    }
+    return false;
+  }
+
+  Univ univVals(List<tlc2.value.impl.Value> vs) {
+    StringBuilder k = new StringBuilder("v").append(vs.size()).append(":");
+    for (tlc2.value.impl.Value e : vs) k.append(e.getClass().getSimpleName()).append(":").append(e.toString()).append(";");
+    Univ u = univByKey.get(k.toString());
+    if (u == null) {
+      List<String> ec = new ArrayList<>(vs.size());
+      for (tlc2.value.impl.Value e : vs) ec.add(value(e, null));
+      u = new Univ(univs.size(), false, 0, vs.size(), null);
+      u.vals = vs;
+      u.elemCode = ec;
+      univs.add(u);
+      univByKey.put(k.toString(), u);
+    }
+    return u;
+  }
+
+  Univ setUnivTS(tlc2.value.impl.Value v, int max) {
+    Univ u = setUniv(v, max);
+    if (u != null) return u;
+    Univ du = domUniv(v);
+    if (du != null && du.n <= max) return du;
+    if (v instanceof Enumerable en && !(v instanceof SetEnumValue) && !(v instanceof IntervalValue)) {
+      try {
+        if (en.size() > max) return null;
+        v = (tlc2.value.impl.Value) v.toSetEnum();
+      } catch (Throwable t) {
+        return null;
+      }
+    }
+    if (!(v instanceof SetEnumValue se)) return null;
+    se.normalize();
+    int n = se.elems.size();
+    if (n == 0 || n > max) return null;
+    u = setUniv(se, max);
+    if (u != null) return u;
+    List<tlc2.value.impl.Value> vs = new ArrayList<>(n);
+    for (int i = 0; i < n; i++) {
+      tlc2.value.impl.Value e = se.elems.elementAt(i);
+      if (!valueSupported(e)) return null;
+      vs.add(e);
+    }
+    return univVals(vs);
+  }
+
   Univ setUniv(tlc2.value.impl.Value v, int max) {
     if (v instanceof IntervalValue iv) {
       if ((long) iv.high - iv.low + 1 > max || iv.high < iv.low) return null;
@@ -2062,10 +2135,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         Ty t = vty[i];
         if (t == null || dom == null) { if (dom == null) vty[i] = null; continue; }
         Univ u = t.k == TE || t.k == TS ? t.fixed : null;
-        if (u == null || u.ints) continue;
-        boolean any = false, all = true;
-        for (String d : dom) { if (u.at.contains(d)) any = true; else all = false; }
-        if (any && !all) vty[i] = null;
+        if (u != null && !closedUnder(u, dom)) vty[i] = null;
       }
       for (int i = 0; i < vty.length; i++) if (vlay[i] != null && (dom == null || !layClosed(vlay[i], dom))) vlay[i] = null;
     }
@@ -2122,7 +2192,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     tlc2.value.impl.Value val = constEval(s);
     if (val == null) return;
     if (sub) {
-      Univ u = setUniv(val, MAXVU);
+      Univ u = setUnivTS(val, MAXVU);
       if (u != null) vty[i] = new Ty(TS, 0, 0, u, u);
       return;
     }
@@ -2235,6 +2305,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   TX txUniv(Univ el) {
     return new TX(new Ty(TS, 0, 0, el, null), null, w -> {
       if (!w.has(el)) return null;
+      if (w == el) return "((uint64_t)" + Long.toUnsignedString(el.n == 64 ? -1L : (1L << el.n) - 1L) + "ull)";
       long m = 0;
       for (int k = 0; k < el.n; k++) m |= 1L << (el.ints ? el.lo + k - w.lo : w.pos(el.at.get(k)));
       return "((uint64_t)" + Long.toUnsignedString(m) + "ull)";
@@ -2431,6 +2502,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       long lo = Math.min(ea.lo, eb.lo), hi = Math.max(ea.lo + ea.n, eb.lo + eb.n) - 1;
       return hi - lo + 1 <= MAXU ? univInts(lo, hi) : null;
     }
+    if (ea.at == null || eb.at == null) return null;
     Set<String> s = new HashSet<>(ea.at);
     s.addAll(eb.at);
     return s.size() <= MAXU ? univAtoms(s) : null;
@@ -2442,6 +2514,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (b.has(a)) return b;
     if (a.ints != b.ints) return null;
     if (a.ints) { long lo = Math.min(a.lo, b.lo), hi = Math.max(a.lo + a.n, b.lo + b.n) - 1; return hi - lo + 1 <= MAXU ? univInts(lo, hi) : null; }
+    if (a.at == null || b.at == null) return null;
     Set<String> s = new HashSet<>(a.at);
     s.addAll(b.at);
     return s.size() <= MAXU ? univAtoms(s) : null;
@@ -2497,14 +2570,51 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return c == null ? null : txBool(oc == OPCODE_in ? c : "(!" + c + ")");
     }
     case OPCODE_subseteq: {
-      TX a = tv(g[0], x), b = tv(g[1], x);
-      if (a == null || b == null || a.t.k != TS || b.t.k != TS) return null;
+      TX a = tv(g[0], x);
+      if (a == null || a.t.k != TS) return null;
+      if (a.t.fixed != null && (a.t.fixed.vals != null || a.t.fixed.comps != null) && levelOfNode(g[1]) == 0 && stateFree(g[1], new HashSet<>())) {
+        Univ gu = setUnivTS(constEval(g[1]), MAXVU);
+        if (gu == a.t.fixed) {
+          String ma = a.r.apply(gu);
+          long mask = gu.n == 64 ? -1L : (1L << gu.n) - 1L;
+          return ma == null ? null : txBool("((" + ma + " & ~((uint64_t)" + Long.toUnsignedString(mask) + "ull)) == 0)");
+        }
+      }
+      TX b = tv(g[1], x);
+      if (b == null || b.t.k != TS) return null;
       Univ u = pickU(a, b);
       if (u == null) return null;
       String ma = a.r.apply(u), mb = b.r.apply(u);
       return ma == null || mb == null ? null : txBool("((" + ma + " & ~" + mb + ") == 0)");
     }
-    case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: return tvSetOp(oc, tv(g[0], x), tv(g[1], x));
+    case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: {
+      TX a = tv(g[0], x), b = tv(g[1], x);
+      TX r = tvSetOp(oc, a, b);
+      if (r != null || oc == OPCODE_cap || a == null || a.t.k != TS) return r;
+      Univ u = a.t.fixed != null ? a.t.fixed : a.t.el;
+      if (u != null && (u.vals != null || u.comps != null)
+          && g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd
+          && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
+        boolean[] allIn = {false};
+        String p = posInGen(u, se.getArgs()[0], x, allIn);
+        if (oc == OPCODE_cup && allIn[0]) {
+          return new TX(new Ty(TS, 0, 0, u, a.t.fixed), null, w -> {
+            if (w != u) return null;
+            String ma = a.r.apply(w);
+            return ma == null ? null : "(" + ma + " | (1ull << (" + p + ")))";
+          });
+        }
+        if (oc == OPCODE_setdiff) {
+          return new TX(new Ty(TS, 0, 0, u, a.t.fixed), null, w -> {
+            if (w != u) return null;
+            String ma = a.r.apply(w);
+            if (ma == null) return null;
+            return allIn[0] ? "(" + ma + " & ~(1ull << (" + p + ")))" : "({ int _dp = " + p + "; _dp >= 0 ? (" + ma + " & ~(1ull << _dp)) : " + ma + "; })";
+          });
+        }
+      }
+      return null;
+    }
     case OPCODE_se: {
       if (g.length == 0) return emptySet();
       List<TX> es = new ArrayList<>();
@@ -2577,7 +2687,18 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (agg(vi) && vsrc[vi] == s) { layIds(vlay[vi]); return "MK" + vlay[vi].id + "(s0 + " + vbase[vi] + ")"; }
     }
     TX a = tv(e, x);
-    if (a == null) return null;
+    if (a == null) {
+      TX b = tv(s, x);
+      if (b == null || b.t.k != TS) return null;
+      Univ u = pickU(b, null);
+      if (u == null || (u.vals == null && u.comps == null)) return null;
+      String m = b.r.apply(u);
+      if (m == null) return null;
+      boolean[] allIn = {false};
+      String p = posInGen(u, e, x, allIn);
+      if (allIn[0]) return "((" + m + " >> (" + p + ")) & 1)";
+      return "({ int _ip = " + p + "; _ip >= 0 && ((" + m + " >> _ip) & 1); })";
+    }
     if (s instanceof OpApplNode sa && sa.getOperator() instanceof OpDefNode sd) {
       String nm = sd.getName().toString();
       if (a.t.k == TI && isStd(sd) && nm.equals("..")) {
@@ -2593,7 +2714,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (b == null || b.t.k != TS) return null;
     if (a.t.k == TE) {
       Univ u = pickU(b, null);
-      if (u == null || u.ints) return null;
+      if (u == null || u.ints || u.at == null) return null;
       String m = b.r.apply(u);
       if (m == null) return null;
       if (a.c.startsWith("AT_")) { int p = u.pos(a.c.substring(3)); return p < 0 ? "({ (void)" + m + "; 0; })" : "((" + m + " >> " + p + ") & 1)"; }
@@ -2629,7 +2750,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     TX t = tv(s, x);
     if (t != null && t.t.k == TS && t.t.el != null) {
       Univ u = t.t.el;
-      return u.ints ? tInt(u.lo, u.lo + u.n - 1) : new Ty(TE, 0, 0, u, null);
+      if (u.ints) return tInt(u.lo, u.lo + u.n - 1);
+      if (u.at != null) return new Ty(TE, 0, 0, u, null);
     }
     if (s instanceof OpApplNode sa && sa.getOperator() instanceof OpDefNode sd && isStd(sd) && sd.getName().toString().equals("..")) return T_INT;
     return null;
@@ -2668,9 +2790,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       String id = "U" + u.id;
       o.append("static V ").append(id).append("v[").append(Math.max(1, u.n)).append("];\n");
       for (int k = 0; k < u.n; k++) tc.append("  ").append(id).append("v[").append(k).append("] = ").append(u.elem(k)).append(";\n");
+      if (u.vals != null) tc.append("  tl_sort_univ(").append(id).append("v, ").append(u.n).append(");\n");
       o.append("static V ").append(id).append("s;\n");
       tc.append("  ").append(id).append("s = ").append(u.n == 0 ? "mk_set_sorted(NULL, 0)" : "tl_mbox(~0ull >> " + (64 - u.n) + ", " + id + "v, " + u.n + ")").append(";\n");
-      if (!u.ints && u.comps == null) {
+      if (!u.ints && u.comps == null && u.vals == null) {
         o.append("static int ").append(id).append("p[NATOMS + 1];\nstatic const uint32_t ").append(id).append("a[] = {");
         for (int k = 0; k < u.n; k++) o.append(k > 0 ? ", " : "").append("AT_").append(u.at.get(k));
         o.append(u.n == 0 ? "0" : "").append("};\n");
@@ -3283,7 +3406,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return new Lay(LREC, null, null, null, new ArrayList<>(m.keySet()), new ArrayList<>(m.values()), n, s, true);
       }
       if (oc == OPCODE_subset && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>())) {
-        Univ u = setUniv(constEval(g[0]), MAXVU);
+        Univ u = setUnivTS(constEval(g[0]), MAXVU);
         if (u != null) return new Lay(LLEAF, new Ty(TS, 0, 0, u, u), null, null, null, null, 1, s, true);
         return leafBoxed(s);
       }
@@ -3306,9 +3429,114 @@ public class Tlac implements ToolGlobals, ASTConstants {
   boolean closedUnder(Univ u, Set<String> dom) {
     if (u == null || u.ints) return true;
     if (u.comps != null) { for (Univ c : u.comps) if (!closedUnder(c, dom)) return false; return true; }
+    if (u.vals != null) return !u.hasMv();
     boolean any = false, all = true;
     for (String d : dom) { if (u.at.contains(d)) any = true; else all = false; }
     return !any || all;
+  }
+
+  final Map<String, String> genPosConst = new HashMap<>();
+  final Map<String, String> genPosTab = new HashMap<>();
+
+  String posInGen(Univ u, ExprOrOpArgNode e, Ctx x, boolean[] allIn) {
+    if (u.comps != null) {
+      String pc = posCode(u, e, x);
+      if (pc != null) {
+        if (e instanceof OpApplNode ka && ka.getArgs().length == u.comps.size()) {
+          boolean ok = true;
+          for (int c = 0; c < u.comps.size() && ok; c++) {
+            Univ cu = u.comps.get(c);
+            TX tc = tv(ka.getArgs()[c], x);
+            if (tc == null) ok = false;
+            else if (cu.ints) ok = tc.t.k == TI && tc.t.lo >= cu.lo && tc.t.hi < cu.lo + cu.n;
+            else ok = tc.t.k == TE && tc.t.el != null && cu.has(tc.t.el);
+          }
+          allIn[0] = ok && !x.primed && !x.init;
+        }
+        return pc;
+      }
+      return "tl_lpos(" + ev(e, x) + ", U" + u.id + "v, " + u.n + ")";
+    }
+    if (levelOfNode(e) == 0 && stateFree(e, new HashSet<>()) && pure(e, new HashSet<>())) {
+      tlc2.value.impl.Value cv = constEval(e);
+      if (cv != null && valueSupported(cv)) {
+        boolean found = false;
+        for (tlc2.value.impl.Value v : u.vals) if (v.equals(cv)) { found = true; break; }
+        if (!found) return "-1";
+        allIn[0] = true;
+        String key = u.id + ":" + cv.getClass().getSimpleName() + ":" + cv.toString();
+        String nm = genPosConst.get(key);
+        if (nm == null) {
+          nm = "GPC" + genPosConst.size();
+          genPosConst.put(key, nm);
+          protos.append("static int ").append(nm).append(";\n");
+          consts.append("  ").append(nm).append(" = tl_lpos(").append(value(cv, null)).append(", U").append(u.id).append("v, ").append(u.n).append(");\n");
+        }
+        return nm;
+      }
+    }
+    if (e instanceof OpApplNode ra && ra.getOperator() instanceof OpDefNode rd && BuiltInOPs.getOpCode(rd.getName()) == OPCODE_rc) {
+      ExprOrOpArgNode[] g = ra.getArgs();
+      int nf = g.length, dyn = -1;
+      String[] fnames = new String[nf];
+      tlc2.value.impl.Value[] cvals = new tlc2.value.impl.Value[nf];
+      TX dynTx = null;
+      Univ dynU = null;
+      boolean ok = nf > 0;
+      for (int i = 0; i < nf && ok; i++) {
+        ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
+        if (!(pa[0] instanceof StringNode sn)) { ok = false; break; }
+        fnames[i] = sn.getRep().toString();
+        tlc2.value.impl.Value cv = levelOfNode(pa[1]) == 0 && stateFree(pa[1], new HashSet<>()) && pure(pa[1], new HashSet<>()) ? constEval(pa[1]) : null;
+        if (cv != null) {
+          cvals[i] = cv;
+          if (!valueSupported(cv)) ok = false;
+        } else if (dyn < 0) {
+          TX t = tv(pa[1], x);
+          if (t != null && t.t.k == TE && t.t.el != null && t.t.el.at != null && t.t.el.n <= 64) { dyn = i; dynTx = t; dynU = t.t.el; }
+          else if (t != null && t.t.k == TI && t.t.lo > Long.MIN_VALUE && t.t.hi < Long.MAX_VALUE && t.t.hi - t.t.lo < 64) { dyn = i; dynTx = t; dynU = univInts(t.t.lo, t.t.hi); }
+          else ok = false;
+        } else ok = false;
+      }
+      if (ok && dyn >= 0) {
+        StringBuilder key = new StringBuilder().append(u.id).append(":").append(dynU.id).append(":").append(dyn).append(":");
+        for (int i = 0; i < nf; i++) key.append(fnames[i]).append("=").append(i == dyn ? "*" : cvals[i].toString()).append(",");
+        String tn = genPosTab.get(key.toString());
+        if (tn == null) {
+          tn = "GPT" + genPosTab.size();
+          genPosTab.put(key.toString(), tn);
+          protos.append("static int ").append(tn).append("[").append(dynU.n).append("];\n");
+          StringBuilder cb = new StringBuilder("  for (uint32_t _k = 0; _k < " + dynU.n + "u; _k++) { V _rk[" + nf + "], _rv[" + nf + "]; ");
+          for (int i = 0; i < nf; i++) {
+            cb.append("_rk[").append(i).append("] = ").append(str(UniqueString.uniqueStringOf(fnames[i]))).append("; ");
+            cb.append("_rv[").append(i).append("] = ").append(i == dyn ? "U" + dynU.id + "v[_k]" : value(cvals[i], null)).append("; ");
+          }
+          cb.append(tn).append("[_k] = tl_lpos(mk_fcn(_rk, _rv, ").append(nf).append("), U").append(u.id).append("v, ").append(u.n).append("); }\n");
+          consts.append(cb);
+        }
+        Set<Object> matched = new HashSet<>();
+        for (tlc2.value.impl.Value v : u.vals) {
+          if (!(v instanceof RecordValue rv) || rv.names.length != nf) continue;
+          boolean m = true;
+          tlc2.value.impl.Value dv = null;
+          for (int i = 0; i < nf && m; i++) {
+            int j = -1;
+            for (int q = 0; q < nf; q++) if (rv.names[q].toString().equals(fnames[i])) { j = q; break; }
+            if (j < 0) { m = false; break; }
+            if (i == dyn) dv = rv.values[j];
+            else if (!rv.values[j].equals(cvals[i])) m = false;
+          }
+          if (!m || dv == null) continue;
+          if (dynU.ints && dv instanceof IntValue iv && iv.val >= dynU.lo && iv.val < dynU.lo + dynU.n) matched.add((long) iv.val);
+          else if (!dynU.ints) { String a = atomOf(dv); if (a != null && dynU.at.contains(a)) matched.add(a); }
+        }
+        allIn[0] = matched.size() == dynU.n && !x.primed && !x.init;
+        if (dynU.ints) return "({ int64_t _q = " + dynTx.c + " - " + dynU.lo + "ll; (_q >= 0 && _q < " + dynU.n + ") ? " + tn + "[_q] : -1; })";
+        if (dynTx.c.startsWith("AT_")) return tn + "[" + dynU.pos(dynTx.c.substring(3)) + "]";
+        return "({ int _q = U" + dynU.id + "p[" + dynTx.c + "]; _q >= 0 ? " + tn + "[_q] : -1; })";
+      }
+    }
+    return "tl_lpos(" + ev(e, x) + ", U" + u.id + "v, " + u.n + ")";
   }
 
   boolean layClosed(Lay l, Set<String> dom) {

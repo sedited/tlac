@@ -81,7 +81,7 @@ void tl_mem_stats(tl_mem *m);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 
-extern V VEMPTY_SET, VEMPTY_SEQ;
+extern V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 #define VINT_HEAP 0x08000000u
 #define VINT_MIN (-67108864ll)
 #define VINT_MAX (67108863ll)
@@ -346,6 +346,7 @@ void tl_emit_full(V *s0, V *s1);
 void tl_unassigned(V *s, int nvars);
 V tl_mbox(uint64_t m, const V *u, uint32_t n);
 V tl_munbox(V v, const V *u, uint32_t n);
+void tl_sort_univ(V *u, uint32_t n);
 _Noreturn void tl_oot(const char *var);
 static inline uint32_t *tl_fkeys(V f) {
   if (VRS(f)) return VD(rchunk(f)->shape);

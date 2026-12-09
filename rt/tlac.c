@@ -37,7 +37,7 @@ static const char **strnames;
 static uint32_t nstrnames;
 static const char **mvnames;
 static uint32_t nmvnames;
-V VEMPTY_SET, VEMPTY_SEQ;
+V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 void (*tl_error_hook)(void);
 #define ENUM_LIMIT (1ull << 28)
 
@@ -528,6 +528,8 @@ void tl_rt_init(void) {
   intern(K_BOOL, 0, &t);
   VEMPTY_SET = intern(K_SET, 0, NULL);
   VEMPTY_SEQ = intern(K_FCN | F_SEQ, 0, NULL);
+  V bb[2] = {VFALSE, VTRUE};
+  VBOOL_SET = intern(K_SET, 2, bb);
 }
 
 V v_int_slow(int64_t x) {
@@ -1898,11 +1900,20 @@ V tl_munbox(V v, const V *u, uint32_t n) {
   for (uint32_t i = 0; i < VN(v); i++) {
     V x = VD(v)[i];
     uint32_t j = 0;
-    while (j < n && u[j] != x) j++;
+    while (j < n && !veq(u[j], x)) j++;
     if (j == n) return VOOT;
     m |= 1ull << j;
   }
   return (V)m;
+}
+
+void tl_sort_univ(V *u, uint32_t n) {
+  for (uint32_t i = 1; i < n; i++) {
+    V x = u[i];
+    uint32_t j = i;
+    while (j > 0 && vcmp(u[j - 1], x) > 0) { u[j] = u[j - 1]; j--; }
+    u[j] = x;
+  }
 }
 
 _Noreturn void tl_oot(const char *var) {
