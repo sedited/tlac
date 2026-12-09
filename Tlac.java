@@ -3654,6 +3654,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
       this.kind = kind; this.t = t; this.dom = dom; this.el = el; this.fn = fn; this.fl = fl; this.n = n; this.src = src; this.exact = exact;
     }
     int foff(int k) { int o = 0; for (int i = 0; i < k; i++) o += fl.get(i).n; return o; }
+    boolean hasBox() {
+      if (kind == LLEAF) return t == null;
+      if (kind == LFCN) return el.hasBox();
+      for (Lay f : fl) if (f.hasBox()) return true;
+      return false;
+    }
     String key() {
       switch (kind) {
       case LLEAF: return t == null ? "B" : "T" + t.key();
@@ -4739,6 +4745,101 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   boolean symTables;
 
+  long invSlotMask(SemanticNode n) {
+    if (nslots <= 0 || nslots > 63 || !pure(n, new HashSet<>(), SIDE_EFFECTS)) return -1L;
+    Set<Integer> rv = new HashSet<>();
+    if (!readVars(n, new HashSet<>(), rv)) return -1L;
+    long m = 0L;
+    for (int v : rv) {
+      int b = vbase[v], cnt = agg(v) ? vlay[v].n : 1;
+      if (b + cnt > 63) return -1L;
+      for (int j = 0; j < cnt; j++) m |= 1L << (b + j);
+    }
+    return m;
+  }
+
+  int invIncWork(SemanticNode n, long allMask, Set<OpDefNode> seen) {
+    if (n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
+      ExprOrOpArgNode[] g = a.getArgs();
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_cl || oc == OPCODE_land) {
+        int w = 0;
+        for (ExprOrOpArgNode arg : g) w += invIncWork(arg, allMask, seen);
+        return w;
+      }
+      if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (dd.getBody() != null && !dd.getInRecursive() && dd.getArity() == 0 && seen.add(dd)) {
+          int w = invIncWork(dd.getBody(), allMask, seen);
+          seen.remove(dd);
+          return w;
+        }
+      }
+      if (oc == OPCODE_bf) {
+        ExprNode[] bs = a.getBdedQuantBounds();
+        boolean cdom = bs != null && bs.length > 0;
+        if (cdom) for (ExprNode b : bs) if (levelOfNode(b) != 0) { cdom = false; break; }
+        if (cdom && pure(a, new HashSet<>(), SIDE_EFFECTS)) {
+          long om = invSlotMask(a);
+          int w = invIncWork(g[0], allMask, seen);
+          if (om == 0L || (om > 0L && (om & allMask) != allMask)) w += Math.max(1, work(a, new HashSet<>(), 0));
+          return w;
+        }
+      }
+    }
+    long m = invSlotMask(n);
+    if (m == 0L || (m > 0L && (m & allMask) != allMask)) return Math.max(1, work(n, new HashSet<>(), 0));
+    return 0;
+  }
+
+  String invIncBo(SemanticNode n, Ctx c, long allMask, Set<OpDefNode> seen) {
+    if (n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
+      ExprOrOpArgNode[] g = a.getArgs();
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_cl || oc == OPCODE_land) {
+        StringBuilder sb = new StringBuilder("(");
+        for (int i = 0; i < g.length; i++) {
+          if (i > 0) sb.append(" && ");
+          sb.append(invIncBo(g[i], c, allMask, seen));
+        }
+        return sb.append(")").toString();
+      }
+      if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (dd.getBody() != null && !dd.getInRecursive() && dd.getArity() == 0 && seen.add(dd)) {
+          String r = invIncBo(dd.getBody(), c, allMask, seen);
+          seen.remove(dd);
+          return r;
+        }
+      }
+      if (oc == OPCODE_bf) {
+        ExprNode[] bs = a.getBdedQuantBounds();
+        boolean cdom = bs != null && bs.length > 0;
+        if (cdom) for (ExprNode b : bs) if (levelOfNode(b) != 0) { cdom = false; break; }
+        if (cdom && pure(a, new HashSet<>(), SIDE_EFFECTS)) {
+          long om = invSlotMask(a);
+          FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
+          boolean[] tup = a.isBdedQuantATuple();
+          String r = nm("_q");
+          StringBuilder o = new StringBuilder("({ int " + r + " = 1; ");
+          Ctx[] cx = {c};
+          loops(o, ps, bs, tup, 0, 0, cx, null, () ->
+            "if (!(" + invIncBo(g[0], cx[0], allMask, seen) + ")) { " + r + " = 0; goto " + r + "_d; } ");
+          o.append(r).append("_d: ; ").append(r).append("; })");
+          if (om == 0L) return "((_d & (1ull << 63)) == 0 || " + o + ")";
+          if (om > 0L && (om & allMask) != allMask) return "((_d & " + Long.toUnsignedString(om) + "ull) == 0 || " + o + ")";
+          return o.toString();
+        }
+      }
+    }
+    long m = invSlotMask(n);
+    if (m == 0L) return "((_d & (1ull << 63)) == 0 || (" + bo(n, c) + "))";
+    if (m > 0L && (m & allMask) != allMask) return "((_d & " + Long.toUnsignedString(m) + "ull) == 0 || (" + bo(n, c) + "))";
+    return bo(n, c);
+  }
+
   String gen(String specName) {
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
     if (mc.getConstraints().size() > 0 || mc.getActionConstraints().size() > 0) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT in the config");
@@ -4793,12 +4894,29 @@ public class Tlac implements ToolGlobals, ASTConstants {
     act(next.pred, nx, simpleK((o, y) -> o.append(vars.length <= 63 && y.mustAssign == fullMask ? "tl_emit_full(s0, s1);\n" : "tl_emit(s0, s1);\n")), nextB);
 
     StringBuilder invB = new StringBuilder();
+    StringBuilder invcB = new StringBuilder();
     Action[] invs = tool.getInvariants();
     String[] invNames = tool.getInvNames();
-    for (int i = 0; i < invs.length; i++) {
-      Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
-      invB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
-      invB.append("  if (!(").append(bo(invs[i].pred, c)).append(")) return ").append(i).append(";\n");
+    long allMask = nslots > 0 && nslots <= 63 ? (1L << nslots) - 1L : -1L;
+    boolean anyBox = false;
+    for (int i = 0; i < vars.length; i++) if (!typed(i) && !(agg(i) && !vlay[i].hasBox())) { anyBox = true; break; }
+    int skipWork = 0;
+    if (anyBox && invs.length > 0 && nslots > 0 && nslots <= 63) {
+      for (int i = 0; i < invs.length; i++) skipWork += invIncWork(invs[i].pred, allMask, new HashSet<>());
+    }
+    boolean hasInvc = anyBox && invs.length > 0 && nslots > 0 && nslots <= 63 && skipWork >= 6;
+    if (hasInvc) {
+      for (int i = 0; i < invs.length; i++) {
+        Ctx ci = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+        invcB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
+        invcB.append("  if (!(").append(invIncBo(invs[i].pred, ci, allMask, new HashSet<>())).append(")) return ").append(i).append(";\n");
+      }
+    } else {
+      for (int i = 0; i < invs.length; i++) {
+        Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+        invB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
+        invB.append("  if (!(").append(bo(invs[i].pred, c)).append(")) return ").append(i).append(";\n");
+      }
     }
     StringBuilder maxB = new StringBuilder();
     List<String> maxNames = new ArrayList<>();
@@ -4872,7 +4990,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append(bodies);
     out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(initB).append("}\n");
     out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n").append(nextB).append("}\n");
-    out.append("static int tl_inv(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invB).append("  return -1;\n}\n");
+    if (hasInvc) {
+      out.append("static int tl_invc(V *s0, const V *p0) {\n  V *s1 = NULL; (void)s1;\n  uint64_t _d = ~0ull;\n");
+      out.append("  if (p0) {\n    _d = 0;\n    for (int _j = 0; _j < ").append(nslots).append("; _j++) if (s0[_j] != p0[_j]) _d |= 1ull << _j;\n  }\n");
+      out.append(invcB).append("  return -1;\n}\n");
+      out.append("static int tl_inv(V *s0) { return tl_invc(s0, NULL); }\n");
+    } else {
+      out.append("static int tl_inv(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invB).append("  return -1;\n}\n");
+    }
     out.append("static int tl_act(V *s0, V *s1) {\n").append(actB).append("  return -1;\n}\n");
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
     if (!maxNames.isEmpty()) out.append("static void tl_max(V *s0, int64_t *r) {\n  V *s1 = NULL; (void)s1;\n").append(maxB).append("}\n");
@@ -4900,7 +5025,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
        .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives, ")
        .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
        .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
-       .append(hasCanonPack ? ", tl_canon_pack};\n" : ", NULL};\n");
+       .append(hasCanonPack ? ", tl_canon_pack" : ", NULL")
+       .append(hasInvc ? ", tl_invc};\n" : ", NULL};\n");
     return out.toString();
   }
 
