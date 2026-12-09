@@ -113,19 +113,47 @@ static void retire(void *p, uint64_t bytes) {
 
 static inline uint8_t ifp(uint64_t h) { return (uint8_t)(0x80u | (h >> 57)); }
 
+static inline uint64_t fmix64(uint64_t h) {
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccdull;
+  h ^= h >> 33;
+  h *= 0xc4ceb9fe1a85ec53ull;
+  return h ^ (h >> 33);
+}
+
+static inline uint64_t hstep(uint64_t h, uint64_t w) {
+  h = (h ^ w) * 0x9e3779b97f4a7c15ull;
+  return h ^ (h >> 31);
+}
+
+static inline uint64_t ihash(uint32_t w0, uint32_t n, const uint32_t *pay, uint32_t pl) {
+  uint64_t h = hstep(0x123456789abcdef0ull, ((uint64_t)w0 << 32) | n);
+  if (w0 == (K_FCN | F_REC)) {
+    h = hstep(h, pay[0]);
+    pay++;
+    pl--;
+  }
+  uint32_t i = 0;
+  for (; i + 1 < pl; i += 2) h = hstep(h, (uint64_t)pay[i] | ((uint64_t)pay[i + 1] << 32));
+  if (i < pl) h = hstep(h, pay[i]);
+  return fmix64(h);
+}
+
 static uint64_t rs_hash(V v) {
   const tl_rchunk *c = rchunk(v);
   uint32_t *x = rs_vals(v);
-  uint64_t h = mix(mix(mix(0x1234567ull, K_FCN | F_REC), c->n), c->shape);
-  for (uint32_t i = 0; i < c->n; i++) h = mix(h, x[i]);
-  return h;
+  uint64_t h = hstep(hstep(0x123456789abcdef0ull, ((uint64_t)(K_FCN | F_REC) << 32) | c->n), c->shape);
+  uint32_t i = 0;
+  for (; i + 1 < c->n; i += 2) h = hstep(h, (uint64_t)x[i] | ((uint64_t)x[i + 1] << 32));
+  if (i < c->n) h = hstep(h, x[i]);
+  return fmix64(h);
 }
 static inline uint64_t itab_bytes(uint64_t cap) { return sizeof(itab_t) + cap * (sizeof(uint32_t) + 1); }
 
 static void stripe_grow(stripe_t *s) {
   itab_t *o = atomic_load_explicit(&s->tab, memory_order_relaxed);
   uint64_t ocap = o ? o->cap : 0;
-  uint64_t ncap = ocap ? ocap * 2 : 256;
+  uint64_t ncap = ocap ? ocap * 2 : 32;
   itab_t *n = calloc(1, itab_bytes(ncap));
   if (!n) { perror("calloc"); exit(75); }
   n->cap = ncap;
@@ -241,8 +269,7 @@ static V rs_alloc(V shape, uint32_t n) {
 static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   uint32_t kind = w0 & 0xffu;
   uint32_t pl = plen_of(w0, n);
-  uint64_t h = mix(mix(0x1234567ull, w0), n);
-  for (uint32_t i = 0; i < pl; i++) h = mix(h, pay[i]);
+  uint64_t h = ihash(w0, n, pay, pl);
   stripe_t *s = &stripes[(h >> 44) & (NSTRIPE - 1)];
   uint64_t slot;
   itab_t *tb = atomic_load_explicit(&s->tab, memory_order_acquire);
@@ -322,13 +349,14 @@ void tl_transient_begin(void) {
 }
 
 #define FWD 0xFFFFFFFFu
+#define PERS 0xFFFFFFFEu
 
 static V evac(V v, uint64_t m) {
   if (v == VNONE || !(v & VT)) return v;
   uint64_t off = (uint64_t)(v & VIDX) << 2;
   if (off < m) return v;
   uint32_t *e = tl_ta + off;
-  if (e[3] == FWD) return e[2];
+  if (e[3] == FWD || e[3] == PERS) return e[2];
   uint32_t kind = e[0] & 0xffu, n = e[1], pl = plen_of(e[0], n);
   uint64_t words = (4 + pl + 3) & ~3ull, no = ev_top;
   ev_top += words;
@@ -366,12 +394,29 @@ V tl_keep_slow(uint64_t m, V r) {
 V tl_persist(V v) {
   if (!(v & VT) || v == VNONE) return v;
   uint32_t *e = vp(v);
+  if (e[3] == PERS) return e[2];
   uint32_t n = e[1], pl = plen_of(e[0], n);
-  size_t m = tmp_mark();
-  V *p = tmp_alloc(pl + 1);
-  for (uint32_t i = 0; i < pl; i++) p[i] = tl_persist(e[4 + i]);
-  V r = intern(e[0], n, p);
-  tmp_release(m);
+  int any_t = 0;
+  for (uint32_t i = 0; i < pl; i++) {
+    V x = e[4 + i];
+    if ((x & VT) && x != VNONE) { any_t = 1; break; }
+  }
+  V r;
+  if (!any_t) {
+    r = intern(e[0], n, e + 4);
+  } else if (pl <= 32) {
+    V p[32];
+    for (uint32_t i = 0; i < pl; i++) p[i] = tl_persist(e[4 + i]);
+    r = intern(e[0], n, p);
+  } else {
+    size_t m = tmp_mark();
+    V *p = tmp_alloc(pl + 1);
+    for (uint32_t i = 0; i < pl; i++) p[i] = tl_persist(e[4 + i]);
+    r = intern(e[0], n, p);
+    tmp_release(m);
+  }
+  e[2] = r;
+  e[3] = PERS;
   return r;
 }
 
@@ -864,16 +909,56 @@ V v_norm(V v) { return VK(v) == K_LAZY ? set_force(v) : v; }
 
 static int fcn_find(V f, V x, uint32_t *pos) {
   uint32_t n = VN(f);
-  uint32_t *d = fkeys(f);
-  if (VSEQ(f) && VK(x) == K_INT) {
+  if (n == 0) return 0;
+  uint32_t kx = VK(x);
+  if (is_rec(f)) {
+    uint32_t *d = VD(rec_shape(f));
+    if (kx == K_STR) {
+      if (n <= 8) {
+        for (uint32_t i = 0; i < n; i++) if (d[i] == x) { *pos = i; return 1; }
+        return 0;
+      }
+      uint32_t lo = 0, hi = n;
+      while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        V dm = d[mid];
+        if (dm == x) { *pos = mid; return 1; }
+        if (dm < x) lo = mid + 1; else hi = mid;
+      }
+      return 0;
+    }
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+      uint32_t mid = (lo + hi) / 2;
+      int c = vcmp(d[mid], x);
+      if (c == 0) { *pos = mid; return 1; }
+      if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+  }
+  uint32_t *e = vp(f);
+  if ((e[0] & F_SEQ) && kx == K_INT) {
     int64_t i = ival(x);
     if (i >= 1 && i <= (int64_t)n) { *pos = (uint32_t)(i - 1); return 1; }
+    return 0;
+  }
+  uint32_t *d = e + 4;
+  if (kx == K_MV) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+      uint32_t mid = (lo + hi) / 2;
+      V dm = d[mid];
+      if (dm == x) { *pos = mid; return 1; }
+      if (VK(dm) == K_MV && dm < x) lo = mid + 1; else hi = mid;
+    }
     return 0;
   }
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
     uint32_t mid = (lo + hi) / 2;
-    int c = vcmp(d[mid], x);
+    V dm = d[mid];
+    if (dm == x) { *pos = mid; return 1; }
+    int c = vcmp(dm, x);
     if (c == 0) { *pos = mid; return 1; }
     if (c < 0) lo = mid + 1; else hi = mid;
   }
@@ -1199,6 +1284,7 @@ V fcn_update_own(V f, V *path, int plen, V nv) {
   need_fcn(f);
   uint32_t pos;
   if (!fcn_find(f, path[0], &pos)) return f;
+  vp(f)[3] = 0;
   V *fv = fvals(f);
   fv[pos] = fcn_update(fv[pos], path + 1, plen - 1, nv);
   return f;
