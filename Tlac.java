@@ -275,6 +275,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       case OPCODE_subseteq: { TX t = tv(n, x); return t != null ? t.c : "set_subseteq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")"; }
       case OPCODE_be: return quant(a, x, true);
       case OPCODE_bf: return quant(a, x, false);
+      case OPCODE_unchanged: return unchangedBo(g[0], x, 0);
+      case OPCODE_sa: return "(" + bo(g[0], x) + " || " + unchangedBo(g[1], x, 0) + ")";
+      case OPCODE_aa: return "(" + bo(g[0], x) + " && !(" + unchangedBo(g[1], x, 0) + "))";
       default:
       }
       if (op instanceof OpDefNode d && oc == 0 && isStd(d)) {
@@ -1083,6 +1086,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     switch (oc) {
     case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor: case OPCODE_lnot: case OPCODE_implies: case OPCODE_equiv:
     case OPCODE_eq: case OPCODE_noteq: case OPCODE_in: case OPCODE_notin: case OPCODE_subseteq: case OPCODE_be: case OPCODE_bf:
+    case OPCODE_unchanged: case OPCODE_sa: case OPCODE_aa:
       return "v_bool(" + bo(n, x) + ")";
     case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: {
       TX t = tv(n, x);
@@ -1289,9 +1293,6 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (x.init) throw refuse("prime in initial predicate", n);
       return ev(g[0], x.prime());
     }
-    case OPCODE_unchanged: return "v_bool(veq(" + ev(g[0], x.prime()) + ", " + ev(g[0], x) + "))";
-    case OPCODE_sa: return "v_bool(" + bo(g[0], x) + " || veq(" + ev(g[1], x.prime()) + ", " + ev(g[1], x) + "))";
-    case OPCODE_aa: return "v_bool(" + bo(g[0], x) + " && !veq(" + ev(g[1], x.prime()) + ", " + ev(g[1], x) + "))";
     case OPCODE_nop: return ev(g[0], x);
     case OPCODE_enabled: {
       if (x.primed || x.init) throw refuse("ENABLED inside a primed or initial context", n);
@@ -1626,6 +1627,44 @@ public class Tlac implements ToolGlobals, ASTConstants {
     o.append("if (veq(").append(ev(e, x.prime())).append(", ").append(ev(e, x)).append(")) {\n");
     k.emit(o, x);
     o.append("}\n");
+  }
+
+  String unchangedBo(ExprOrOpArgNode e, Ctx x, int depth) {
+    if (x.primed) throw refuse("double prime", e);
+    if (x.init) throw refuse("prime in initial predicate", e);
+    if (depth < 16 && e instanceof OpApplNode a) {
+      SymbolNode op = a.getOperator();
+      if (op instanceof OpDeclNode d && d.getKind() == VariableDeclKind && a.getArgs().length == 0) {
+        int vi = varIndex.get(d);
+        if (boxedMode) return "veq(RVB(s1, " + vi + "), RVB(s0, " + vi + "))";
+        if (agg(vi)) return "({ (void)RV(s1, " + vbase[vi] + "); GQ" + vi + "(s1 + " + vbase[vi] + ", s1[NS + " + vbase[vi] + "], s0 + " + vbase[vi] + ", VNONE); })";
+        if (typed(vi)) return "TQ" + vi + "(RV(s1, " + vbase[vi] + "), s1[NS + " + vbase[vi] + "], RV(s0, " + vbase[vi] + "), VNONE)";
+        return "veq(RV(s1, " + vbase[vi] + "), RV(s0, " + vbase[vi] + "))";
+      }
+      if (op instanceof OpDefNode d) {
+        int oc = BuiltInOPs.getOpCode(d.getName());
+        if (oc == OPCODE_nop) return unchangedBo(a.getArgs()[0], x, depth + 1);
+        if (oc == OPCODE_tup) {
+          ExprOrOpArgNode[] g = a.getArgs();
+          if (g.length == 0) return "1";
+          StringBuilder b = new StringBuilder("(");
+          for (int i = 0; i < g.length; i++) {
+            if (i > 0) b.append(" && ");
+            b.append(unchangedBo(g[i], x, depth + 1));
+          }
+          return b.append(")").toString();
+        }
+        if (oc == 0 && a.getArgs().length == 0 && !isStd(d) && x.env.get(d) == null) {
+          Object look = tool.lookup(d, Context.Empty, false);
+          OpDefNode dd = look instanceof OpDefNode od ? od : d;
+          if (dd.getKind() == UserDefinedOpKind && !dd.getInRecursive() && dd.getBody() != null)
+            return unchangedBo(dd.getBody(), x, depth + 1);
+        }
+      }
+      if (op instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be)
+        return unchangedBo(be.e(), x.env(be.env()), depth + 1);
+    }
+    return "veq(" + ev(e, x.prime()) + ", " + ev(e, x) + ")";
   }
 
   void unchangedList(ExprOrOpArgNode[] g, int i, Ctx x, K k, StringBuilder o) {
@@ -3490,12 +3529,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder b = new StringBuilder();
       act(f.act().e(), new Ctx(e, false, false, null, new ArrayList<>()), (oo, y) -> {
         Ctx s0 = new Ctx(e, false, false, null, y.live);
-        oo.append("if (!veq(").append(ev(f.sub().e(), s0.prime())).append(", ").append(ev(f.sub().e(), s0)).append(")) tl_en_flag = 1;\n");
+        oo.append("if (!(").append(unchangedBo(f.sub().e(), s0, 0)).append(")) tl_en_flag = 1;\n");
       }, b);
       protos.append("static int ").append(en).append("(V *s0);\nstatic int ").append(sp).append("(V *s0, V *s1);\n");
       bodies.append("static int ").append(en).append("(V *s0) {\n  V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
       Ctx x = new Ctx(e, false, false, null, new ArrayList<>());
-      String chg = "!veq(" + ev(f.sub().e(), x.prime()) + ", " + ev(f.sub().e(), x) + ")", ab = bo(f.act().e(), x);
+      String chg = "!(" + unchangedBo(f.sub().e(), x, 0) + ")", ab = bo(f.act().e(), x);
       bodies.append("static int ").append(sp).append("(V *s0, V *s1) {\n  return ").append(chg).append(" && ").append(ab).append(";\n}\n");
       fe.add(en);
       fs.add(sp);
