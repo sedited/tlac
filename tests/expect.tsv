@@ -49,7 +49,7 @@ Prisoners	examples/Prisoners/Prisoners	Model checking completed. No error has be
 CoffeeCan100Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	5150	0	refused
 MCMajority	examples/Majority/MCMajority	Model checking completed. No error has been found	2733	0	refused
 MCMajorityDeadlock	examples/Majority/MCMajority	Error: Deadlock reached	1092	1	refused
-MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSubstring	Model checking completed. No error has been found	8554	0	refused
+MCLeastCircularSubstringSmall	examples/LeastCircularSubstring/MCLeastCircularSubstring	Model checking completed. No error has been found	8554	0	same
 MCChangRoberts	examples/chang_roberts/MCChangRoberts	Model checking completed. No error has been found	137	0	refused
 CigaretteSmokers	examples/CigaretteSmokers/CigaretteSmokers	Model checking completed. No error has been found	6	0	same
 MCWriteThroughCache	examples/SpecifyingSystems/CachingMemory/MCWriteThroughCache	Model checking completed. No error has been found	5196	0	refused
@@ -88,3 +88,4 @@ q_add1	q_add	Error: TLC threw an unexpected exception.	1	1	same
 q_add2	q_add	Model checking completed. No error has been found.	2	0	same
 r_mullevel	r_mullevel	Model checking completed. No error has been found.	12	0	same
 r_en_thunk	r_en_thunk	Model checking completed. No error has been found.	3	0	same
+r_std_override	r_std_override	Model checking completed. No error has been found.	9	0	same
