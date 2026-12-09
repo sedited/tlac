@@ -1066,7 +1066,8 @@ V seq_subseq(V s, int64_t lo, int64_t hi) {
   need_seq(s);
   int64_t n = VN(s);
   if (lo > hi) return mk_seq(NULL, 0);
-  if (lo < 1 || hi > n) tl_fail(75, "The second argument of SubSeq must be in the domain of its first argument");
+  if (lo < 1) tl_fail(75, "The second argument of SubSeq must be in the domain of its first argument");
+  if (hi > n) tl_fail(75, "The third argument of SubSeq must be in the domain of its first argument");
   size_t m = tmp_mark();
   V *v = tmp_alloc((size_t)(hi - lo + 1));
   memcpy(v, VD(s) + n + lo - 1, (size_t)(hi - lo + 1) * 4);
