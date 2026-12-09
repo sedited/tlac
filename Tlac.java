@@ -35,7 +35,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
   }
   static BVal bv(String c) { return new BVal(c, null); }
-  record BLet(OpDefNode def, Env env, String memo) implements Bind {}
+  record BLet(OpDefNode def, Env env, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps) implements Bind {
+    BLet(OpDefNode def, Env env, String memo) { this(def, env, memo, null, false, false, false, List.of()); }
+  }
   record BLetFn(OpDefNode def, Env env) implements Bind {}
   record BOpArg(ExprOrOpArgNode arg, Env env) implements Bind {}
   record BExpr(ExprOrOpArgNode e, Env env, String memo) implements Bind {}
@@ -893,6 +895,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   int nth = 0;
   final Map<String, String> thunkFns = new HashMap<>();
+  final Map<String, Boolean> thunkS1 = new HashMap<>();
+  static final int LETMIN = 400;
+  boolean lastS1;
+  List<String> lastDeps;
 
   boolean[] lazyParams(OpDefNode d) {
     FormalParamNode[] ps = d.getParams();
@@ -901,35 +907,73 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return r;
   }
 
-  String thunk(ExprOrOpArgNode g, Ctx x, StringBuilder o) {
+  String thunk(ExprOrOpArgNode g, Ctx x, StringBuilder o) { return thunk(g, x, o, -1); }
+
+  String thunk(ExprOrOpArgNode g, Ctx x, StringBuilder o, int minLen) {
+    lastS1 = true;
+    lastDeps = List.of();
     if (g instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() instanceof FormalParamNode fp && x.env.get(fp) instanceof BThunk bt) return bt.p();
-    LinkedHashMap<FormalParamNode, Bind> caps = new LinkedHashMap<>();
-    if (!captures(g, x, caps)) return null;
+    if (minLen >= 0 && g instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() instanceof OpDefNode d && x.env.get(d) instanceof BLet bl && bl.th() != null && bl.pr() == x.primed && bl.in() == x.init) {
+      lastS1 = bl.s1();
+      lastDeps = new ArrayList<>(bl.deps());
+      lastDeps.add(bl.th());
+      return bl.th();
+    }
+    LinkedHashMap<SymbolNode, Bind> caps = new LinkedHashMap<>();
+    if (!captures(g, x, caps, minLen >= 0 ? 0 : -1)) return null;
+    List<String> cp = new ArrayList<>();
+    for (Bind b : caps.values()) if (b instanceof BThunk bt) cp.add(bt.p()); else if (b instanceof BLet bl && bl.th() != null) cp.add(bl.th());
+    for (Bind b : caps.values()) if (b instanceof BLet bl && bl.th() != null) for (String dp : bl.deps()) if (!cp.contains(dp)) cp.add(dp);
     StringBuilder key = new StringBuilder(((SemanticNode) g).myUID + (x.primed ? "p" : "u") + (x.init ? "i" : "n") + (boxedMode ? "b" : "t"));
-    for (Bind b : caps.values()) key.append(b instanceof BVal bv ? "v" + (bv.t() == null ? "" : bv.t().key()) : "t");
+    for (Bind b : caps.values()) key.append(b instanceof BVal bv ? "v" + (bv.t() == null ? "" : bv.t().key()) : b instanceof BLet bl ? (bl.th() == null ? "p" : "l" + bl.pr() + bl.in() + bl.s1() + bl.deps().stream().map(dp -> cp.indexOf(dp) + ",").reduce("", String::concat)) : b instanceof BExpr be ? "x" + ((SemanticNode) be.e()).myUID : "t");
+    key.append("/").append(cp.size());
     String tn = thunkFns.get(key.toString());
+    if ("".equals(tn)) return null;
     boolean gen = tn == null;
-    if (gen) { tn = "th" + (nth++); thunkFns.put(key.toString(), tn); }
     Env e = new Env(null);
     StringBuilder hdr = new StringBuilder();
-    List<String> lv = new ArrayList<>(), cv = new ArrayList<>(), cp = new ArrayList<>();
-    for (Map.Entry<FormalParamNode, Bind> c : caps.entrySet()) {
+    List<String> lv = new ArrayList<>(), cv = new ArrayList<>(), loc = new ArrayList<>();
+    for (int i = 0; i < cp.size(); i++) {
+      String q = nm("_At");
+      hdr.append("  tl_th *").append(q).append(" = t->p[").append(i).append("];\n");
+      lv.add(q + "->memo");
+      loc.add(q);
+    }
+    int ci = 0;
+    for (Map.Entry<SymbolNode, Bind> c : caps.entrySet()) {
       if (c.getValue() instanceof BVal v) {
         e.m.put(c.getKey(), new BVal("t->c[" + cv.size() + "]", v.t()));
         cv.add(v.c());
+      } else if (c.getValue() instanceof BExpr be) {
+        String q = nm("_A");
+        hdr.append("  V ").append(q).append(" = VNONE;\n");
+        e.m.put(c.getKey(), new BExpr(be.e(), e, q));
+        lv.add(q);
+      } else if (c.getValue() instanceof BLet bl && bl.th() == null) {
+        String q = nm("_L");
+        hdr.append("  V ").append(q).append(" = VNONE;\n");
+        e.m.put(c.getKey(), new BLet(bl.def(), e, q));
+        lv.add(q);
+      } else if (c.getValue() instanceof BLet bl) {
+        String q = loc.get(ci++);
+        List<String> ld = new ArrayList<>();
+        for (String dp : bl.deps()) ld.add(loc.get(cp.indexOf(dp)));
+        e.m.put(c.getKey(), new BLet(bl.def(), null, q + "->memo", q, bl.pr(), bl.in(), bl.s1(), ld));
       } else {
-        String q = nm("_At");
-        hdr.append("  tl_th *").append(q).append(" = t->p[").append(cp.size()).append("];\n");
-        e.m.put(c.getKey(), new BThunk(q));
-        lv.add(q + "->memo");
-        cp.add(((BThunk) c.getValue()).p());
+        e.m.put(c.getKey(), new BThunk(loc.get(ci++)));
       }
     }
     if (gen) {
-      protos.append("static V ").append(tn).append("(tl_th *t);\n");
       String body = ev(g, new Ctx(e, x.primed, x.init, null, lv));
+      if (body.length() < minLen) { thunkFns.put(key.toString(), ""); return null; }
+      tn = "th" + (nth++);
+      thunkFns.put(key.toString(), tn);
+      thunkS1.put(tn, mentions(new StringBuilder(body), "s1") || mentions(new StringBuilder(body), "TL_TH") || mentions(new StringBuilder(body), "TL_THP") || caps.values().stream().anyMatch(b -> b instanceof BThunk || b instanceof BLet bl && bl.s1()));
+      protos.append("static V ").append(tn).append("(tl_th *t);\n");
       bodies.append("static V ").append(tn).append("(tl_th *t) {\n  V *s0 = t->s0, *s1 = t->s1; (void)s0; (void)s1;\n").append(hdr).append("  return ").append(body).append(";\n}\n");
     }
+    lastS1 = thunkS1.get(tn);
+    lastDeps = cp;
     String p = nm("_At");
     if (!cp.isEmpty()) o.append("void *").append(p).append("p[] = {").append(String.join(", ", cp)).append("}; ");
     o.append(cp.isEmpty() ? "TL_TH(" : "TL_THP(").append(p).append(", ").append(tn);
@@ -938,13 +982,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return p;
   }
 
-  boolean captures(SemanticNode n, Ctx x, Map<FormalParamNode, Bind> caps) {
+  boolean captures(SemanticNode n, Ctx x, Map<SymbolNode, Bind> caps, int pr) {
     switch (n.getKind()) {
     case NumeralKind: case StringKind: case DecimalKind: return true;
     case LetInKind: {
       LetInNode l = (LetInNode) n;
-      for (OpDefNode d : l.getLets()) if (d.getBody() == null || !captures(d.getBody(), x, caps)) return false;
-      return captures(l.getBody(), x, caps);
+      for (OpDefNode d : l.getLets()) if (d.getBody() == null || !captures(d.getBody(), x, caps, pr)) return false;
+      return captures(l.getBody(), x, caps, pr);
     }
     case OpArgKind: {
       SymbolNode op = ((OpArgNode) n).getOp();
@@ -959,13 +1003,29 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (op instanceof FormalParamNode fp) {
       Bind b = x.env.get(fp);
       if (b != null) {
-        if (a.getArgs().length > 0 || !(b instanceof BVal || b instanceof BThunk)) return false;
-        caps.put(fp, b);
+        if (a.getArgs().length > 0) return false;
+        if (pr >= 0 && b instanceof BExpr be && be.memo() != null) {
+          Bind pb = caps.putIfAbsent(fp, b);
+          if (pb == null ? !captures(be.e(), x.env(be.env()), caps, pr) : pb != b) return false;
+        } else {
+          if (!(b instanceof BVal || b instanceof BThunk)) return false;
+          Bind pb = caps.putIfAbsent(fp, b);
+          if (pb != null && pb != b) return false;
+        }
       }
-    } else if (op instanceof OpDefNode d && x.env.get(d) != null) return false;
-    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && !captures(g, x, caps)) return false;
+    } else if (op instanceof OpDefNode d && x.env.get(d) != null) {
+      if (pr < 0 || a.getArgs().length > 0 || !(x.env.get(d) instanceof BLet bl) || bl.env() == null && bl.th() == null) return false;
+      if (bl.th() != null && (pr > 0 || bl.pr() != x.primed || bl.in() != x.init)) return false;
+      Bind pb = caps.putIfAbsent(d, bl);
+      if (pb != null) return pb == bl;
+      if (bl.th() == null) return captures(bl.def().getBody(), x.env(bl.env()), caps, pr);
+    } else if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (pr == 0 && (oc == OPCODE_prime || oc == OPCODE_enabled || oc == OPCODE_unchanged || oc == OPCODE_sa || oc == OPCODE_aa)) pr = 1;
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && !captures(g, x, caps, pr)) return false;
     ExprNode[] bs = a.getBdedQuantBounds();
-    if (bs != null) for (ExprNode b : bs) if (!captures(b, x, caps)) return false;
+    if (bs != null) for (ExprNode b : bs) if (!captures(b, x, caps, pr)) return false;
     return true;
   }
 
@@ -1081,6 +1141,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (b instanceof BTyped t) return boxTx(t.v());
     if (b instanceof BThunk t) return "tl_force(" + t.p() + ")";
     if (b instanceof BLet l) {
+      if (l.th() != null && l.pr() == x.primed && l.in() == x.init) return l.s1() ? "((void)s1, tl_force(" + l.th() + "))" : "tl_force(" + l.th() + ")";
+      if (l.env() == null) throw refuse("LET definition used at another state level", n);
       Ctx lx = new Ctx(l.env(), x.primed, x.init, null, x.live, -1L, 0L, x.scope);
       return "(" + l.memo() + " != VNONE ? " + l.memo() + " : (" + l.memo() + " = " + ev(l.def().getBody(), lx) + "))";
     }
@@ -1133,7 +1195,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
         c = c.env(c.env.with(d, new BLoc(new Loc(sk, m, "0", -1, false))));
         continue;
       }
-      if (d.getArity() == 0) {
+      String t;
+      if (d.getArity() == 0 && (t = thunk(d.getBody(), c, o, LETMIN)) != null) {
+        Env e = c.env.with(d, null);
+        e.m.put(d, new BLet(d, e, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
+        c = new Ctx(e, c.primed, c.init, c.at, c.live).live(t + "->memo");
+      } else if (d.getArity() == 0) {
         String m = nm("_L");
         o.append("V ").append(m).append(" = VNONE; ");
         Env e = c.env.with(d, null);
@@ -1162,8 +1229,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (g.length == 0 && (d.getKind() == BuiltInKind || BuiltInOPs.getOpCode(d.getName()) == 0)) return null;
     String c = hoisted.get(n);
     if (c != null) return c + "()";
-    LinkedHashMap<FormalParamNode, Bind> caps = new LinkedHashMap<>();
-    if (!captures(n, x, caps) || !caps.isEmpty()) return null;
+    LinkedHashMap<SymbolNode, Bind> caps = new LinkedHashMap<>();
+    if (!captures(n, x, caps, -1) || !caps.isEmpty()) return null;
     Boolean p = pureMemo.get(n);
     if (p == null) { p = pure(n, new HashSet<>()) && stateFree(n, new HashSet<>()); pureMemo.put(n, p); }
     if (!p) return null;
@@ -1769,7 +1836,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (k.isSimple()) return k;
     String f = "k" + (nk++);
     StringBuilder sig = new StringBuilder("static void " + f + "(V *s0, V *s1");
-    for (String v : x.live) sig.append(", V ").append(v);
+    for (String v : x.live) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
     sig.append(")");
     protos.append(sig).append(";\n");
     StringBuilder b = new StringBuilder();
@@ -1778,7 +1845,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     final List<String> captured = new ArrayList<>(x.live);
     return simpleK((o, y) -> {
       o.append(f).append("(s0, s1");
-      for (String v : captured) o.append(", ").append(v);
+      for (String v : captured) o.append(", ").append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
       o.append(");\n");
     });
   }
@@ -1805,7 +1872,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
       o.append("{\n");
       for (OpDefNode d : l.getLets()) {
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
-        if (d.getArity() == 0) {
+        String t;
+        if (d.getArity() == 0 && (t = thunk(d.getBody(), c, o, LETMIN)) != null) {
+          o.append("\n");
+          Env e = c.env.with(d, null);
+          e.m.put(d, new BLet(d, e, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
+          c = c.env(e).live(t + "->memo");
+        } else if (d.getArity() == 0) {
           String m = nm("_L");
           o.append("V ").append(m).append(" = VNONE;\n");
           Env e = c.env.with(d, null);

@@ -56,3 +56,4 @@ n_letrec	n_letrec	Error: Invariant Ok is violated.	2	2	same
 o_applazy	o_applazy	Model checking completed. No error has been found.	3	0	same
 o_domset	o_domset	Model checking completed. No error has been found.	3	0	same
 p_scope	p_scope	Model checking completed. No error has been found.	30	0	same
+q_letchain	q_letchain	Model checking completed. No error has been found.	65	0	same
