@@ -491,8 +491,12 @@ void tl_emit_init(V *s0) {
   for (int i = 0; i < NS; i++) if (s0[i] == VNONE) tl_fail(75, "The initial state is not completely specified: %s", tl_spec.slotnames[i]);
   V tmp[NS];
   uint32_t w[NW];
-  if (!pack(s0, w)) outside(s0, 1);
-  if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
+  if (tl_spec.canon_pack) {
+    if (!tl_spec.canon_pack(s0, w)) outside(s0, 1);
+  } else {
+    if (!pack(s0, w)) outside(s0, 1);
+    if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
+  }
   int isnew;
   int64_t ix = insert(w, 0xFFFFFFFFu, &isnew);
   if (!isnew) return;
@@ -528,16 +532,20 @@ void tl_emit(V *s0, V *s1) {
     else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
     TL_SITE(0);
   }
-  if (!tl_spec.nsym || tl_spec.pack) {
-    if (!pack(ps, w)) outside(s1, 0);
-  }
-  if (tl_spec.nsym) {
-    int sv = tl_transient;
-    tl_transient = 0;
-    memcpy(tmp, ps, (size_t)NS * sizeof(V));
-    tl_spec.canon(tmp);
-    tl_transient = sv;
-    pack(tmp, w);
+  if (tl_spec.canon_pack) {
+    if (!tl_spec.canon_pack(ps, w)) outside(s1, 0);
+  } else {
+    if (!tl_spec.nsym || tl_spec.pack) {
+      if (!pack(ps, w)) outside(s1, 0);
+    }
+    if (tl_spec.nsym) {
+      int sv = tl_transient;
+      tl_transient = 0;
+      memcpy(tmp, ps, (size_t)NS * sizeof(V));
+      tl_spec.canon(tmp);
+      tl_transient = sv;
+      pack(tmp, w);
+    }
   }
   int isnew;
   int64_t idx = 0;

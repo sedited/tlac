@@ -2602,7 +2602,53 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return t.k == TB || t.k == TI || ((t.k == TE || t.k == TS) && !t.fixed.hasMv());
   }
 
-  String symCanon(Ty[] st) {
+  boolean hasCanonPack;
+
+  boolean laySmallDom(Lay l) {
+    if (l.kind == LLEAF) return true;
+    if (l.kind == LFCN) return l.dom.n <= 8 && laySmallDom(l.el);
+    for (Lay f : l.fl) if (!laySmallDom(f)) return false;
+    return true;
+  }
+
+  String packFieldExpr(Ty t, String raw) {
+    return t.k == TE ? "(V)U" + t.fixed.id + "p[" + raw + "]" : raw;
+  }
+
+  void permPackLay(Lay l, String src, int dst, int[] wi, int[] sh, int[] bits, StringBuilder o) {
+    switch (l.kind) {
+    case LLEAF: {
+      if (bits[dst] <= 0) return;
+      String expr;
+      if (l.t.k == TE && l.t.fixed.hasMv()) expr = "(V)U" + l.t.fixed.id + "p[SPA[(size_t)p * NATOMS + (" + src + ")[0]]]";
+      else if (l.t.k == TE) expr = "(V)U" + l.t.fixed.id + "p[(" + src + ")[0]]";
+      else if (l.t.k == TS && l.t.fixed.hasMv()) {
+        upUnivs.add(l.t.fixed);
+        if (l.t.fixed.n <= 8) {
+          pmUnivs.add(l.t.fixed);
+          expr = "UPM" + l.t.fixed.id + "[((size_t)p << " + l.t.fixed.n + ") | (" + src + ")[0]]";
+        } else {
+          expr = "tl_pmask(UP" + l.t.fixed.id + " + (size_t)p * " + l.t.fixed.n + ", (" + src + ")[0])";
+        }
+      } else expr = "(" + src + ")[0]";
+      int pos = wi[dst] * 32 + sh[dst];
+      o.append("    cur |= (uint64_t)(").append(expr).append(") << ").append(pos).append(";\n");
+      return;
+    }
+    case LFCN: {
+      if (l.dom.hasMv()) upUnivs.add(l.dom);
+      for (int q = 0; q < l.dom.n; q++) {
+        String k = l.dom.hasMv() ? "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]" : Integer.toString(q);
+        permPackLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", dst + q * l.el.n, wi, sh, bits, o);
+      }
+      return;
+    }
+    default:
+      for (int i = 0; i < l.fl.size(); i++) permPackLay(l.fl.get(i), "(" + src + " + " + l.foff(i) + ")", dst + l.foff(i), wi, sh, bits, o);
+    }
+  }
+
+  String symCanon(Ty[] st, int[] wi, int[] sh, int[] bits, int nbox, int nw) {
     upUnivs.clear();
     pmUnivs.clear();
     Integer[] ord = new Integer[vars.length];
@@ -2753,6 +2799,67 @@ public class Tlac implements ToolGlobals, ASTConstants {
       o.append("  for (int p = 0; p < np; p++) {\n    int lt = 0;\n").append(f);
       o.append("    if (lt) memcpy(best, cur, sizeof best);\n  next_p: ;\n  }\n  memcpy(s, best, sizeof best);\n}\n");
     }
+    boolean canPack = nbox == 0 && nw >= 1 && nw <= 2 && !hasBox;
+    for (int i = 0; i < vars.length && canPack; i++) if (agg(i) && !laySmallDom(vlay[i])) canPack = false;
+    hasCanonPack = canPack;
+    if (canPack) {
+      StringBuilder cp = new StringBuilder("TL_HOT static int tl_canon_pack(const V *s, uint32_t *w) {\n");
+      for (int j = 0; j < nslots; j++) {
+        Ty t = st[j];
+        cp.append("  { V r = s[").append(j).append("]; ");
+        switch (t.k) {
+        case TB: cp.append("if (r > 1u) return 0; }\n"); break;
+        case TI: cp.append("if (r > ").append(t.hi - t.lo).append("u) return 0; }\n"); break;
+        case TE: cp.append("if (r >= NATOMS || U").append(t.fixed.id).append("p[r] < 0) return 0; }\n"); break;
+        default: cp.append("if (r >> ").append(t.fixed.n).append(") return 0; }\n");
+        }
+      }
+      cp.append("  int np = SYM_NP;\n  if (np <= 0) return tl_pack(s, w);\n  uint64_t base = 0;\n");
+      if (nfilt > 0) {
+        Ty t0 = vty[filt[0]];
+        int sl0 = vbase[filt[0]];
+        String k0 = t0.k == TE ? "(uint32_t)U" + t0.fixed.id + "p[s[" + sl0 + "]]" : "s[" + sl0 + "]";
+        if (nfilt == 1) {
+          cp.append("  uint32_t _fk = ").append(k0).append(";\n");
+        } else {
+          Ty t1 = vty[filt[1]];
+          int sl1 = vbase[filt[1]];
+          String k1 = t1.k == TE ? "(uint32_t)U" + t1.fixed.id + "p[s[" + sl1 + "]]" : "s[" + sl1 + "]";
+          cp.append("  uint32_t _fk = ").append(k0).append(" * ").append(symFiltCard(filt[1])).append("u + ").append(k1).append(";\n");
+          if (bits[sl1] > 0) cp.append("  base |= (uint64_t)(").append(packFieldExpr(t1, "SYM_FB1[_fk]")).append(") << ").append(wi[sl1] * 32 + sh[sl1]).append(";\n");
+        }
+        if (bits[sl0] > 0) cp.append("  base |= (uint64_t)(").append(packFieldExpr(t0, "SYM_FB0[_fk]")).append(") << ").append(wi[sl0] * 32 + sh[sl0]).append(";\n");
+      }
+      StringBuilder pf = new StringBuilder();
+      for (int k = nfilt; k < ord.length; k++) {
+        int i = ord[k];
+        if (symInvVar(i)) {
+          int sl = vbase[i];
+          if (bits[sl] > 0) cp.append("  base |= (uint64_t)(").append(packFieldExpr(vty[i], "s[" + sl + "]")).append(") << ").append(wi[sl] * 32 + sh[sl]).append(";\n");
+          continue;
+        }
+        Lay ly = agg(i) ? vlay[i] : new Lay(LLEAF, vty[i], null, null, null, null, 1, null, true);
+        permPackLay(ly, "(s + " + vbase[i] + ")", vbase[i], wi, sh, bits, pf);
+      }
+      if (pf.length() == 0) {
+        cp.append("  w[0] = (uint32_t)base;\n");
+        if (nw == 2) cp.append("  w[1] = (uint32_t)(base >> 32);\n");
+        cp.append("  return 1;\n}\n");
+      } else {
+        cp.append("  uint64_t best = UINT64_MAX;\n");
+        if (nfilt > 0) {
+          cp.append("  uint32_t _foff = SYM_FOFF[_fk], _flen = SYM_FLEN[_fk];\n");
+          cp.append("  for (uint32_t _fi = 0; _fi < _flen; _fi++) {\n    int p = SYM_FLIST[_foff + _fi];\n");
+        } else {
+          cp.append("  for (int p = 0; p < np; p++) {\n");
+        }
+        cp.append("    uint64_t cur = base;\n").append(pf).append("    if (cur < best) best = cur;\n  }\n");
+        cp.append("  w[0] = (uint32_t)best;\n");
+        if (nw == 2) cp.append("  w[1] = (uint32_t)(best >> 32);\n");
+        cp.append("  return 1;\n}\n");
+      }
+      o.append(cp);
+    }
     return o.toString();
   }
 
@@ -2865,7 +2972,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     o.append(layBodies);
     o.append(pk).append("  return 1;\n}\n").append(up).append("}\n").append(bx).append("}\n");
-    if (sym) o.append(symCanon(st));
+    if (sym) o.append(symCanon(st, wi, sh, bits, nb, nw));
     o.append("static int tl_invb(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invbB).append("  return -1;\n}\n");
     o.append("static const unsigned char tl_typed[] = {");
     for (int j = 0; j < nslots; j++) o.append(st[j] != null ? "1, " : "0, ");
@@ -3962,7 +4069,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
        .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : anyTyped ? "1, tl_canon_t" : "1, tl_sym_canon").append(", ").append(fairs.size())
        .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives, ")
        .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
-       .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL};\n" : ", tl_maxnames, tl_max};\n");
+       .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
+       .append(hasCanonPack ? ", tl_canon_pack};\n" : ", NULL};\n");
     return out.toString();
   }
 
