@@ -24,6 +24,8 @@ static struct timespec t0;
 static double last_progress;
 #define NSHARD 2048u
 #define CHUNK 32u
+#define NGRP 64u
+#define GCAP 32u
 typedef struct { atomic_int lk; uint32_t *tab; uint8_t *fp; uint64_t *ft; uint64_t cap, cnt; } __attribute__((aligned(64))) shard_t;
 static shard_t shards[NSHARD];
 typedef struct { uint64_t gen; } __attribute__((aligned(64))) tstat_t;
@@ -37,6 +39,10 @@ static uint64_t ninit, *sbits, *eix;
 typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
 static elog_t *elogs;
 static __thread uint64_t cur_rec;
+static int BUF;
+typedef struct { uint32_t n; uint64_t h[GCAP]; uint32_t par[GCAP]; uint32_t *w; } gbuf_t;
+static __thread gbuf_t *gb;
+static atomic_int glk[NGRP];
 #define NONE 0xFFFFFFFFu
 static int FP;
 static uint64_t fpk0, fpk1, obcap, *lcnt;
@@ -109,11 +115,9 @@ static void shard_grow(shard_t *sh) {
   sh->cap = ncap;
 }
 
-static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
-  uint64_t h = shash(s);
+static int64_t insert_locked(const uint32_t *s, uint64_t h, uint32_t par, int *isnew) {
   uint8_t f = (uint8_t)(0x80u | (h >> 57));
   shard_t *sh = &shards[(h >> 40) & (NSHARD - 1)];
-  lock(&sh->lk);
   if ((sh->cnt + 1) * 5 > sh->cap * 4) shard_grow(sh);
   uint64_t j = h & (sh->cap - 1);
   for (;;) {
@@ -121,20 +125,29 @@ static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
     if (!x) break;
     if (x == f) {
       uint32_t e = sh->tab[j];
-      if (memcmp(states + (uint64_t)(e - 1) * NW, s, (size_t)NW * 4) == 0) { unlock(&sh->lk); *isnew = 0; return e - 1; }
+      if (memcmp(states + (uint64_t)(e - 1) * NW, s, (size_t)NW * 4) == 0) { *isnew = 0; return e - 1; }
     }
     j = (j + 1) & (sh->cap - 1);
   }
   uint64_t idx = atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed);
-  if (idx >= 0xFFFFFFFEu) { unlock(&sh->lk); tl_fail(75, "state table full"); }
+  if (idx >= 0xFFFFFFFEu) tl_fail(75, "state table full");
   memcpy(states + idx * NW, s, (size_t)NW * 4);
   parent[idx] = par;
   sh->tab[j] = (uint32_t)(idx + 1);
   sh->fp[j] = f;
   sh->cnt++;
-  unlock(&sh->lk);
   *isnew = 1;
   return (int64_t)idx;
+}
+
+static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
+  uint64_t h = shash(s);
+  uint32_t k = (uint32_t)((h >> 40) & (NSHARD - 1));
+  atomic_int *l = BUF ? &glk[k % NGRP] : &shards[k].lk;
+  lock(l);
+  int64_t r = insert_locked(s, h, par, isnew);
+  unlock(l);
+  return r;
 }
 
 #define ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
@@ -404,6 +417,38 @@ static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   finish(13);
 }
 
+static void gflush(uint32_t g) {
+  gbuf_t *b = &gb[g];
+  if (!b->n) return;
+  uint32_t nn = b->n;
+  int64_t idx[GCAP];
+  int isn[GCAP];
+  lock(&glk[g]);
+  for (uint32_t i = 0; i < nn; i++) {
+    if (i + 1 < nn) { shard_t *nx = &shards[(b->h[i + 1] >> 40) & (NSHARD - 1)]; if (nx->cap) __builtin_prefetch(&nx->fp[b->h[i + 1] & (nx->cap - 1)]); }
+    idx[i] = insert_locked(b->w + (uint64_t)i * NW, b->h[i], b->par[i], &isn[i]);
+  }
+  unlock(&glk[g]);
+  b->n = 0;
+  uint64_t hx = head_ix;
+  for (uint32_t i = 0; i < nn; i++) {
+    if (!isn[i]) continue;
+    V s[2 * NS];
+    unpack(states + (uint64_t)idx[i] * NW, s);
+    head_ix = b->par[i];
+    uint64_t m = TL_MARK();
+    int k = tl_spec.inv(s);
+    if (k >= 0) violated_inv(k, (int64_t)b->par[i], s);
+    TL_REL0(m);
+  }
+  head_ix = hx;
+}
+
+static void gflush_all(void) {
+  if (!BUF || !gb) return;
+  for (uint32_t g = 0; g < NGRP; g++) gflush(g);
+}
+
 static _Noreturn void outside(const V *s, int init) {
   V b[NV];
   tl_spec.boxall(s, b);
@@ -474,6 +519,25 @@ void tl_emit(V *s0, V *s1) {
   }
   int isnew;
   int64_t idx = 0;
+  if (BUF) {
+    if (!gb) {
+      gb = calloc(NGRP, sizeof(gbuf_t));
+      if (!gb) { perror("calloc"); exit(75); }
+      for (uint32_t g = 0; g < NGRP; g++) if (!(gb[g].w = malloc((size_t)GCAP * NW * 4))) { perror("malloc"); exit(75); }
+    }
+    uint64_t h = shash(w);
+    uint32_t g = (uint32_t)(((h >> 40) & (NSHARD - 1)) % NGRP);
+    gbuf_t *b = &gb[g];
+    memcpy(b->w + (uint64_t)b->n * NW, w, (size_t)NW * 4);
+    b->h[b->n] = h;
+    b->par[b->n++] = (uint32_t)head_ix;
+    uint64_t m = TL_MARK();
+    int k = tl_spec.act(s0, s1);
+    if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+    TL_REL0(m);
+    if (b->n == GCAP) gflush(g);
+    return;
+  }
   if (FP) {
     isnew = fp_insert(w);
     if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(w, head_ix); }
@@ -558,6 +622,7 @@ static void *worker(void *arg) {
       tl_qs();
       uint64_t e = c + CHUNK < lvl_hi ? c + CHUNK : lvl_hi;
       for (uint64_t i = c; i < e; i++) expand(i, states + i * NW);
+      if (BUF && atomic_load_explicit(&next_ix, memory_order_relaxed) >= lvl_hi) gflush_all();
       if (tid == 0) {
         if (term) { printf("Terminated.\n"); finish(143); }
         double t = elapsed();
@@ -569,6 +634,7 @@ static void *worker(void *arg) {
         }
       }
     }
+    gflush_all();
     tl_offline();
     int r = pthread_barrier_wait(&bar);
     if (r == PTHREAD_BARRIER_SERIAL_THREAD) {
@@ -942,6 +1008,7 @@ int main(void) {
     atomic_store(&nnext, 0);
     fp_level_open(wl = 1);
   }
+  BUF = NT > 1 && !LIVE && !FP && !tl_spec.nsym;
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
   if (FP || getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
