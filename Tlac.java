@@ -921,16 +921,19 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (mk != null) {
       String mc = "mc" + f;
       protos.append("static __thread tl_mc ").append(mc).append(";\n");
-      bodies.append("  V _mk[] = {").append(String.join(", ", mk)).append("}, *_me, _mr = tl_memo_get(&").append(mc).append(", ").append(mk.size()).append(", _mk, &_me);\n  if (_mr != VNONE) return TL_RET(_mr);\n");
+      int np = work(d.getBody(), new HashSet<>(), 0) >= 32 ? ps.length : 0;
+      bodies.append("  V _mk[] = {").append(String.join(", ", mk)).append("}, *_me, _mr = tl_memo_getp(&").append(mc).append(", ").append(mk.size()).append(", ").append(np).append(", _mk, &_me);\n");
+      for (int i = 0; i < ps.length; i++) bodies.append(lz[i] ? "  if (_Ap" + i + "->memo != VNONE) _Ap" + i + "->memo = _mk[" + i + "];\n" : "  p" + i + " = _mk[" + i + "];\n");
+      bodies.append("  if (_mr != VNONE) return TL_RET(_mr);\n");
       bodies.append("  return TL_RET(tl_memo_put(_me, ").append(mk.size()).append(", _mk, ").append(body).append("));\n}\n");
     } else bodies.append("  return TL_RET(").append(body).append(");\n}\n");
     return f;
   }
 
   List<String> memoKey(OpDefNode d, boolean[] lz) {
-    if (d.getArity() == 0 || d.getBody() == null || !pure(d.getBody(), new HashSet<>())) return null;
+    if (d.getBody() == null || !pure(d.getBody(), new HashSet<>())) return null;
     Set<Integer> rv = new TreeSet<>();
-    if (!readVars(d.getBody(), new HashSet<>(), rv) || work(d.getBody(), new HashSet<>(), 0) < 4) return null;
+    if (!readVars(d.getBody(), new HashSet<>(), rv) || (d.getArity() == 0 && rv.isEmpty()) || work(d.getBody(), new HashSet<>(), 0) < (d.getArity() == 0 ? 1 : 4)) return null;
     List<String> k = new ArrayList<>();
     for (int i = 0; i < lz.length; i++) k.add(lz[i] ? "_Ap" + i + "->memo" : "p" + i);
     for (int v : rv) {
@@ -938,7 +941,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       int n = agg(v) ? vlay[v].n : 1;
       for (int j = 0; j < n; j++) k.add("s0[" + (vbase[v] + j) + "]");
     }
-    return k.size() <= 8 ? k : null;
+    return k.size() <= 16 ? k : null;
   }
 
   boolean readVars(SemanticNode n, Set<OpDefNode> seen, Set<Integer> out) {

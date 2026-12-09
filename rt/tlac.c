@@ -853,7 +853,8 @@ V *tl_memo_slot(tl_mc *c, int n, const V *k) {
   }
   if (!c->t && !(c->t = calloc((size_t)MCAP * (n + 1), sizeof(V)))) { perror("calloc"); exit(75); }
   if (++c->look == MWIN) {
-    if (c->hit * 8 < MWIN) { c->off = 1; return NULL; }
+    if (!c->keep && c->hit * 2 < MWIN) c->keep = 1;
+    else if (c->hit * 8 < MWIN) { c->off = 1; return NULL; }
     c->look = c->hit = 0;
   }
   return c->t + (size_t)(h & (MCAP - 1)) * (n + 1);

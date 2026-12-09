@@ -138,7 +138,7 @@ static inline V rec_get_c(V r, V field, uint64_t *ic) {
   return rec_get_slow(r, field, ic);
 }
 
-typedef struct { V *t; uint32_t look, hit; int off; } tl_mc;
+typedef struct { V *t; uint32_t look, hit; int off, keep; } tl_mc;
 V *tl_memo_slot(tl_mc *c, int n, const V *k);
 static inline V tl_memo_get(tl_mc *c, int n, const V *k, V **slot) {
   V *e = *slot = tl_memo_slot(c, n, k);
@@ -147,6 +147,10 @@ static inline V tl_memo_get(tl_mc *c, int n, const V *k, V **slot) {
   c->hit++;
   TLC(TLC_MHIT);
   return e[n] - 1;
+}
+static inline V tl_memo_getp(tl_mc *c, int n, int np, V *k, V **slot) {
+  if (!c->off && !c->keep) for (int i = 0; i < np; i++) if ((k[i] & VT) && k[i] != VNONE) k[i] = tl_persist(k[i]);
+  return tl_memo_get(c, n, k, slot);
 }
 static inline V tl_memo_put(V *e, int n, const V *k, V r) {
   if (!e) return r;
