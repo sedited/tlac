@@ -809,7 +809,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (d.getInRecursive()) throw refuse("recursive higher-order operator " + d.getName(), n);
       return inlineCall(d, new Env(null), g, x, n);
     }
-    if (g.length == 0 && d.getLevel() == 0) return cdef(d) + "()";
+    if (g.length == 0 && constDef(d)) return cdef(d) + "()";
     if (!d.getInRecursive() && !boxedMode && vlay != null && true) {
       boolean anyLoc = false;
       for (ExprOrOpArgNode a : g) { Loc l = loc(a, x); if (l != null && l.lay.kind != LLEAF) anyLoc = true; }
@@ -886,7 +886,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (oc != 0) return false;
     if (d.getKind() == BuiltInKind) return g.length == 0;
     if (x.env.get(d) != null) return false;
-    return g.length == 0 && d.getLevel() == 0 && d.getKind() == UserDefinedOpKind;
+    return g.length == 0 && d.getKind() == UserDefinedOpKind && constDef(d);
   }
 
   int nth = 0;
@@ -1267,6 +1267,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     ExprNode[] bs = a.getBdedQuantBounds();
     if (bs != null) for (ExprNode b : bs) if (!stateFree(b, seen)) return false;
     return true;
+  }
+
+  final Map<OpDefNode, Boolean> constDefs = new HashMap<>();
+
+  boolean constDef(OpDefNode d) {
+    return constDefs.computeIfAbsent(d, k -> k.getLevel() == 0 && (k.getBody() == null || stateFree(k.getBody(), new HashSet<>())));
   }
 
   String cdef(OpDefNode d) {
@@ -2774,7 +2780,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (d.getKind() == ConstantDeclKind) {
         Object o = tool.lookup(d, Context.Empty, false);
         if (o instanceof tlc2.value.impl.Value v) return constTx(v);
-        if (o instanceof OpDefNode od && od.getArity() == 0 && od.getLevel() == 0) { tlc2.value.impl.Value v = fold(od); return v == null ? null : constTx(v); }
+        if (o instanceof OpDefNode od && od.getArity() == 0 && constDef(od)) { tlc2.value.impl.Value v = fold(od); return v == null ? null : constTx(v); }
       }
       return null;
     }
@@ -2794,7 +2800,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     OpDefNode dd = o instanceof OpDefNode od ? od : d;
     if (o instanceof tlc2.value.impl.Value v) return g.length == 0 ? constTx(v) : null;
     if (dd.getKind() != UserDefinedOpKind || dd.getInRecursive() || dd.getBody() == null) return null;
-    if (g.length == 0 && dd.getLevel() == 0) { tlc2.value.impl.Value v = fold(dd); return v == null ? null : constTx(v); }
+    if (g.length == 0 && constDef(dd)) { tlc2.value.impl.Value v = fold(dd); return v == null ? null : constTx(v); }
     FormalParamNode[] ps = dd.getParams();
     if (ps.length != g.length) return null;
     Env e = new Env(null);
