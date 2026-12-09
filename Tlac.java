@@ -1497,6 +1497,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (v == null) { guard(n, x, k, o); return; }
       int vi = varIndex.get(v);
       if (agg(vi)) { assignAgg(vi, g[1], x, k, o); return; }
+      if (!x.init) writes[vi]++;
       int i = vbase[vi];
       String t = target(x), r = nm("_r"), as = nm("_as");
       if (typed(vi)) {
@@ -1522,6 +1523,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (v == null) { guard(n, x, k, o); return; }
       int vi = varIndex.get(v);
       if (agg(vi)) { inAgg(vi, g[1], x, k, o); return; }
+      if (!x.init) writes[vi]++;
       int i = vbase[vi];
       String t = target(x), S = nm("_S"), as = nm("_as"), e = nm("_e"), cnt = nm("_n"), one = nm("_o"), j = nm("_j");
       o.append("{ V ").append(S).append(" = ").append(ev(g[1], x)).append("; int ").append(as).append(" = ").append(t).append("[").append(i).append("] == VNONE;\n");
@@ -1717,6 +1719,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     final int n;
     List<Univ> comps;
     Univ(int id, boolean ints, long lo, int n, List<String> at) { this.id = id; this.ints = ints; this.lo = lo; this.n = n; this.at = at; }
+    boolean hasMv() {
+      if (ints) return false;
+      if (comps != null) { for (Univ c : comps) if (c.hasMv()) return true; return false; }
+      for (String a : at) if (a.startsWith("M")) return true;
+      return false;
+    }
     boolean has(Univ o) {
       if (comps != null || o.comps != null) return o == this;
       if (o.ints != ints) return false;
@@ -2503,7 +2511,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   boolean symFilterable(int i) {
     if (agg(i) || vty[i] == null) return false;
     Ty t = vty[i];
-    return (t.k == TE && !t.fixed.ints && t.fixed.n <= 64) || (t.k == TS && !t.fixed.ints && t.fixed.n <= 8);
+    return (t.k == TE && t.fixed.hasMv() && t.fixed.n <= 64) || (t.k == TS && t.fixed.hasMv() && t.fixed.n <= 8);
   }
 
   int symFiltCard(int i) {
@@ -2514,7 +2522,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   boolean symInvVar(int i) {
     if (agg(i) || vty[i] == null) return false;
     Ty t = vty[i];
-    return t.k == TB || t.k == TI || (t.k == TS && t.fixed.ints);
+    return t.k == TB || t.k == TI || ((t.k == TE || t.k == TS) && !t.fixed.hasMv());
   }
 
   String symCanon(Ty[] st) {
@@ -2523,8 +2531,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Integer[] ord = new Integer[vars.length];
     for (int i = 0; i < vars.length; i++) ord[i] = i;
     Arrays.sort(ord, (a, b) -> {
-      int pa = symFilterable(a) ? 0 : (agg(a) ? (layHasBoxed(vlay[a]) ? 2 : 1) : (vty[a] == null ? 3 : symInvVar(a) ? 4 : 1));
-      int pb = symFilterable(b) ? 0 : (agg(b) ? (layHasBoxed(vlay[b]) ? 2 : 1) : (vty[b] == null ? 3 : symInvVar(b) ? 4 : 1));
+      int pa = symFilterable(a) ? 0 : (agg(a) ? (layHasBoxed(vlay[a]) ? 2 : 1) : (vty[a] == null ? (writes[a] == 0 ? 3 : 4) : symInvVar(a) ? 5 : 1));
+      int pb = symFilterable(b) ? 0 : (agg(b) ? (layHasBoxed(vlay[b]) ? 2 : 1) : (vty[b] == null ? (writes[b] == 0 ? 3 : 4) : symInvVar(b) ? 5 : 1));
       if (pa != pb) return Integer.compare(pa, pb);
       int na = agg(a) ? vlay[a].n : (symFilterable(a) ? symFiltCard(a) : 1);
       int nb = agg(b) ? vlay[b].n : (symFilterable(b) ? symFiltCard(b) : 1);
@@ -2564,7 +2572,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     boolean twoPass = hasCheap && hasBox;
     if (!twoPass) f.append(fBox);
     StringBuilder o = new StringBuilder();
-    o.append("static uint32_t *SPA;\n");
+    o.append("static int SYM_NP;\nstatic uint32_t *SPA;\n");
     for (Univ u : upUnivs) o.append("static int *UP").append(u.id).append(", *UPI").append(u.id).append(";\n");
     for (Univ u : pmUnivs) o.append("static V *UPM").append(u.id).append(";\n");
     if (nfilt > 0) {
@@ -2575,7 +2583,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       o.append("static int *SYM_FLIST;\n");
     }
     o.append("static inline V tl_pmask(const int *up, V m) { V r = 0; while (m) { r |= 1u << up[__builtin_ctz(m)]; m &= m - 1; } return r; }\n");
-    o.append("static void tl_sym_tables(void) {\n  int np = tl_sym_nperms();\n");
+    o.append("static void tl_sym_tables(void) {\n  int np = SYM_NP = tl_sym_nperms();\n");
     o.append("  SPA = malloc((size_t)(np > 0 ? np : 1) * NATOMS * sizeof(uint32_t));\n");
     o.append("  for (int p = 0; p < np; p++) for (uint32_t a = 0; a < NATOMS; a++) { V e = tl_sym_perm(p, AT[a]); uint32_t k = VK(e); SPA[(size_t)p * NATOMS + a] = (k == K_STR || k == K_MV) && AIX(e) < NATOMS && AT[AIX(e)] == e ? AIX(e) : 0xFFFFFFFFu; }\n");
     for (Univ u : upUnivs) {
@@ -2615,7 +2623,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       o.append("    for (int p = 0; p < np; p++) if (").append(img0).append(" == b0 && ").append(img1).append(" == b1) SYM_FLIST[_fw++] = p;\n");
       o.append("    SYM_FLEN[_fk] = _fw - SYM_FOFF[_fk];\n  }\n");
     }
-    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = tl_sym_nperms();\n  if (np <= 0) return;\n  V best[NS], cur[NS];\n");
+    o.append("}\nstatic void tl_canon_t(V *s) {\n  int np = SYM_NP;\n  if (np <= 0) return;\n  V best[NS], cur[NS];\n");
     if (nfilt > 0) {
       Ty t0 = vty[filt[0]];
       String k0 = t0.k == TE ? "(uint32_t)U" + t0.fixed.id + "p[s[" + vbase[filt[0]] + "]]" : "s[" + vbase[filt[0]] + "]";
@@ -2665,8 +2673,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case LLEAF: {
       String expr;
       if (l.t == null) expr = "tl_sym_perm(p, (" + src + ")[0])";
-      else if (l.t.k == TE) expr = "SPA[(size_t)p * NATOMS + (" + src + ")[0]]";
-      else if (l.t.k == TS && !l.t.fixed.ints) {
+      else if (l.t.k == TE && l.t.fixed.hasMv()) expr = "SPA[(size_t)p * NATOMS + (" + src + ")[0]]";
+      else if (l.t.k == TS && l.t.fixed.hasMv()) {
         upUnivs.add(l.t.fixed);
         if (l.t.fixed.n <= 8) {
           pmUnivs.add(l.t.fixed);
@@ -2680,7 +2688,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case LFCN: {
       String q = nm("_q"), k = q;
-      if (!l.dom.ints) { upUnivs.add(l.dom); k = "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]"; }
+      if (l.dom.hasMv()) { upUnivs.add(l.dom); k = "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]"; }
       o.append("    for (uint32_t ").append(q).append(" = 0; ").append(q).append(" < ").append(l.dom.n).append("u; ").append(q).append("++) {\n");
       permLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", "(" + dst + " + " + q + " * " + l.el.n + ")", o);
       o.append("    }\n");

@@ -1488,9 +1488,12 @@ V tl_permutations(V s) {
 
 static int nperms;
 static V *perm_from, *perm_to, *perm_mv;
+static uint8_t *perm_id;
 static uint32_t perm_n, perm_mv_cap;
 typedef struct { uint64_t cap; _Atomic uint64_t slot[]; } ptab_t;
 static _Atomic(ptab_t *) *ptab;
+#define PCACHE_CHUNKS 256u
+static _Atomic(V *) *pcache;
 static atomic_int *plk;
 static uint64_t *pcnt;
 
@@ -1564,9 +1567,36 @@ static V perm_compute(int p, V v) {
 }
 
 static V perm_apply(int p, V v) {
+  if (__builtin_expect(perm_id[p], 0)) return v;
   uint32_t kd = VK(v);
   if (kd == K_BOOL || kd == K_INT || kd == K_STR) return v;
   if (kd == K_MV) return perm_lookup_mv(p, v);
+  uint32_t rawk = v >> VKSHIFT, idx = v & VIDX;
+  if (__builtin_expect(pcache && !(v & VT) && (rawk == K_SET || rawk == K_FCN || rawk == K_RS) && idx < (PCACHE_CHUNKS << 10), 1)) {
+    uint32_t ck = rawk == K_SET ? 0u : rawk == K_FCN ? 1u : 2u;
+    size_t slot = ((size_t)p * 3u + ck) * PCACHE_CHUNKS + (idx >> 10);
+    V *ch = atomic_load_explicit(&pcache[slot], memory_order_acquire);
+    if (__builtin_expect(ch != NULL, 1)) {
+      V r = atomic_load_explicit((_Atomic V *)&ch[idx & 1023u], memory_order_relaxed);
+      if (__builtin_expect(r != 0, 1)) return r;
+    }
+    V r = perm_compute(p, v);
+    if (__builtin_expect(!ch, 0)) {
+      for (;;) {
+        if (!atomic_exchange_explicit(&plk[p], 1, memory_order_acquire)) break;
+        while (atomic_load_explicit(&plk[p], memory_order_relaxed)) CPU_RELAX();
+      }
+      ch = atomic_load_explicit(&pcache[slot], memory_order_relaxed);
+      if (!ch) {
+        ch = calloc(1024, sizeof(V));
+        if (!ch) { perror("calloc"); exit(75); }
+        atomic_store_explicit(&pcache[slot], ch, memory_order_release);
+      }
+      atomic_store_explicit(&plk[p], 0, memory_order_release);
+    }
+    atomic_store_explicit((_Atomic V *)&ch[idx & 1023u], r, memory_order_relaxed);
+    return r;
+  }
   V r;
   if (ptab_find(atomic_load_explicit(&ptab[p], memory_order_acquire), v, &r)) return r;
   r = perm_compute(p, v);
@@ -1595,17 +1625,23 @@ void tl_sym_init(V perms) {
   perm_n = VN(first);
   perm_from = malloc(perm_n * sizeof(V));
   ptab = calloc((size_t)nperms, sizeof(*ptab));
+  if (nperms <= 128) pcache = calloc((size_t)nperms * 3u * PCACHE_CHUNKS, sizeof(*pcache));
   plk = calloc((size_t)nperms, sizeof(atomic_int));
   pcnt = calloc((size_t)nperms, sizeof(uint64_t));
   perm_to = malloc((uint64_t)nperms * perm_n * sizeof(V));
+  perm_id = calloc((size_t)nperms, 1);
   for (uint32_t i = 0; i < perm_n; i++) perm_from[i] = fkeys(first)[i];
   for (int p = 0; p < nperms; p++) {
     V f = VD(perms)[p];
     if (VK(f) != K_FCN || VN(f) != perm_n) tl_fail(75, "SYMMETRY set is not a set of permutations of one set");
+    int id = 1;
     for (uint32_t i = 0; i < perm_n; i++) {
       if (fkeys(f)[i] != perm_from[i]) tl_fail(75, "SYMMETRY permutations differ in domain");
-      perm_to[(uint64_t)p * perm_n + i] = fvals(f)[i];
+      V tv = fvals(f)[i];
+      perm_to[(uint64_t)p * perm_n + i] = tv;
+      if (tv != perm_from[i]) id = 0;
     }
+    perm_id[p] = (uint8_t)id;
   }
   uint32_t mr = 0;
   int all_mv = 1;
