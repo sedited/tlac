@@ -27,7 +27,8 @@ static double last_progress;
 #define NSHARD 2048u
 static uint64_t lvl_chunk;
 typedef struct { uint64_t cap; _Atomic uint8_t *fp; _Atomic uint32_t tab[]; } vtab_t;
-typedef struct { atomic_int lk; _Atomic(vtab_t *) vt; uint64_t cnt; } __attribute__((aligned(64))) shard_t;
+typedef struct { atomic_int lk; uint64_t cnt; } __attribute__((aligned(64))) shard_t;
+static _Atomic(vtab_t *) vtabs[NSHARD];
 static shard_t shards[NSHARD];
 typedef struct { uint64_t gen, nnew; } __attribute__((aligned(64))) tstat_t;
 static tstat_t *tstat;
@@ -144,8 +145,8 @@ static inline int st_eq(const uint32_t *a, const uint32_t *b) {
   return memcmp(a, b, (size_t)NW * 4) == 0;
 }
 
-static void shard_grow(shard_t *sh) {
-  vtab_t *o = atomic_load_explicit(&sh->vt, memory_order_relaxed);
+static void shard_grow(uint32_t si) {
+  vtab_t *o = atomic_load_explicit(&vtabs[si], memory_order_relaxed);
   uint64_t ocap = o ? o->cap : 0;
   uint64_t ncap = ocap ? ocap * 2 : 128;
   vtab_t *n = calloc(1, vtab_bytes(ncap));
@@ -165,7 +166,7 @@ static void shard_grow(shard_t *sh) {
     atomic_store_explicit(&n->tab[j], e, memory_order_relaxed);
     atomic_store_explicit(&n->fp[j], f, memory_order_relaxed);
   }
-  atomic_store_explicit(&sh->vt, n, memory_order_release);
+  atomic_store_explicit(&vtabs[si], n, memory_order_release);
   if (o) tl_retire(o, vtab_bytes(ocap));
 }
 
@@ -197,9 +198,10 @@ static void alloc_chunk(void) {
 
 static int64_t insert_locked(const uint32_t *s, uint64_t h, uint32_t par, vtab_t *old_tb, uint64_t old_slot, int *isnew) {
   uint8_t f = (uint8_t)(0x80u | (h >> 57));
-  shard_t *sh = &shards[(h >> 40) & (NSHARD - 1)];
-  vtab_t *tb = atomic_load_explicit(&sh->vt, memory_order_relaxed);
-  if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { shard_grow(sh); tb = atomic_load_explicit(&sh->vt, memory_order_relaxed); }
+  uint32_t si = (uint32_t)((h >> 40) & (NSHARD - 1));
+  shard_t *sh = &shards[si];
+  vtab_t *tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed);
+  if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { shard_grow(si); tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed); }
   uint64_t j;
   if (tb == old_tb && atomic_load_explicit(&tb->fp[old_slot], memory_order_relaxed) == 0) {
     j = old_slot;
@@ -224,7 +226,7 @@ static int64_t insert_locked(const uint32_t *s, uint64_t h, uint32_t par, vtab_t
 static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
   uint64_t h = shash(s);
   uint32_t k = (uint32_t)((h >> 40) & (NSHARD - 1));
-  vtab_t *tb = atomic_load_explicit(&shards[k].vt, memory_order_acquire);
+  vtab_t *tb = atomic_load_explicit(&vtabs[k], memory_order_acquire);
   uint64_t slot = 0;
   if (tb) {
     int64_t r = vprobe(tb, s, h, &slot);
@@ -311,9 +313,9 @@ static void print_trace(int64_t last, const V *extra) {
 static void mem_stats(void) {
   tl_mem m;
   tl_mem_stats(&m);
-  uint64_t ns = distinct(), na = atomic_load(&nalloc), vis = sizeof shards;
+  uint64_t ns = distinct(), na = atomic_load(&nalloc), vis = sizeof shards + sizeof vtabs;
   for (uint32_t i = 0; i < NSHARD; i++) {
-    vtab_t *t = atomic_load(&shards[i].vt); if (t) vis += vtab_bytes(t->cap);
+    vtab_t *t = atomic_load(&vtabs[i]); if (t) vis += vtab_bytes(t->cap);
   }
   double d = ns ? (double)ns : 1.0;
   struct { const char *name; uint64_t b; } r[] = {
@@ -438,7 +440,7 @@ static void bflush(void) {
   vtab_t *tb[BK];
   for (uint32_t i = 0; i < n; i++) {
     uint64_t h = bh[i];
-    tb[i] = atomic_load_explicit(&shards[(h >> 40) & (NSHARD - 1)].vt, memory_order_acquire);
+    tb[i] = atomic_load_explicit(&vtabs[(h >> 40) & (NSHARD - 1)], memory_order_acquire);
     if (tb[i]) {
       uint64_t j = h & (tb[i]->cap - 1);
       __builtin_prefetch((const void *)&tb[i]->fp[j]);
