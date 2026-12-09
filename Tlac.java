@@ -3,6 +3,7 @@ import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
 import tlc2.tool.EvalControl;
 import tlc2.tool.IContextEnumerator;
+import tlc2.tool.StateVec;
 import tlc2.tool.TLCState;
 import tlc2.tool.ToolGlobals;
 import tlc2.tool.impl.FastTool;
@@ -4889,6 +4890,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   public static void main(String[] a) throws Exception {
+    if (a.length == 4 && a[0].equals("--oracle")) { Oracle.main(a); return; }
     if (a.length != 4) {
       System.err.println("usage: Tlac SPECDIR MODULE CFG OUT.c");
       System.exit(2);
@@ -4920,6 +4922,295 @@ public class Tlac implements ToolGlobals, ASTConstants {
       System.err.println("tlac: refused: " + r.getMessage());
       if (System.getenv("TLAC_DEBUG") != null) r.printStackTrace();
       System.exit(4);
+    }
+  }
+
+  static final class Oracle {
+    final FastTool tool;
+    final PrintStream out;
+    UniqueString[] names;
+    final Map<Long, TLCState> inits = new HashMap<>();
+    long states, succs;
+    String line;
+
+    Oracle(FastTool tool, PrintStream out) { this.tool = tool; this.out = out; }
+
+    static void main(String[] a) throws Exception {
+      PrintStream realOut = System.out;
+      System.setOut(new PrintStream(OutputStream.nullOutputStream()));
+      FastTool tool;
+      try {
+        tool = new FastTool(a[1], a[2], new java.io.File(a[1], a[3]).getAbsolutePath(), new SimpleFilenameToStream(a[1]));
+      } catch (Throwable t) {
+        realOut.println("Error: oracle: TLC front end failed: " + t);
+        realOut.flush();
+        System.exit(8);
+        return;
+      }
+      tlc2.util.FP64.Init(0);
+      Oracle o = new Oracle(tool, realOut);
+      int rc;
+      try {
+        rc = o.run(new BufferedReader(new InputStreamReader(System.in), 1 << 20));
+      } catch (Throwable t) {
+        realOut.println("Error: oracle: " + t + (o.line != null ? " at: " + o.line : ""));
+        rc = 8;
+      }
+      realOut.flush();
+      System.exit(rc);
+    }
+
+    final class P {
+      final String s;
+      int i;
+      P(String s) { this.s = s; }
+      boolean at(String t) {
+        if (!s.startsWith(t, i)) return false;
+        i += t.length();
+        return true;
+      }
+      void need(String t) { if (!at(t)) throw new IllegalArgumentException("expected " + t + " at " + i + " in " + s); }
+      String ident() {
+        int j = i;
+        while (i < s.length() && (Character.isLetterOrDigit(s.charAt(i)) || s.charAt(i) == '_')) i++;
+        if (j == i) throw new IllegalArgumentException("bad value at " + i + " in " + s);
+        return s.substring(j, i);
+      }
+      String str() {
+        need("\"");
+        StringBuilder b = new StringBuilder();
+        for (;;) {
+          char c = s.charAt(i++);
+          if (c == '"') return b.toString();
+          if (c == '\\') {
+            c = s.charAt(i++);
+            b.append(c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == 'f' ? '\f' : c);
+          } else b.append(c);
+        }
+      }
+      Value val() {
+        if (at("{")) {
+          List<Value> e = new ArrayList<>();
+          if (!at("}")) { do e.add(val()); while (at(", ")); need("}"); }
+          return new SetEnumValue(e.toArray(new Value[0]), false).normalize();
+        }
+        if (at("<<")) {
+          List<Value> e = new ArrayList<>();
+          if (!at(">>")) { do e.add(val()); while (at(", ")); need(">>"); }
+          return new TupleValue(e.toArray(new Value[0]));
+        }
+        if (at("[")) {
+          List<UniqueString> k = new ArrayList<>();
+          List<Value> v = new ArrayList<>();
+          do {
+            k.add(UniqueString.uniqueStringOf(i < s.length() && s.charAt(i) == '"' ? str() : ident()));
+            need(" |-> ");
+            v.add(val());
+          } while (at(", "));
+          need("]");
+          return new RecordValue(k.toArray(new UniqueString[0]), v.toArray(new Value[0]), false).normalize();
+        }
+        if (at("(")) {
+          List<Value> k = new ArrayList<>(), v = new ArrayList<>();
+          do { k.add(val()); need(" :> "); v.add(val()); } while (at(" @@ "));
+          need(")");
+          return new FcnRcdValue(k.toArray(new Value[0]), v.toArray(new Value[0]), false).normalize();
+        }
+        if (i < s.length() && s.charAt(i) == '"') return new StringValue(str());
+        if (i < s.length() && (s.charAt(i) == '-' || Character.isDigit(s.charAt(i)))) {
+          int j = i++;
+          while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+          return IntValue.gen(Integer.parseInt(s.substring(j, i)));
+        }
+        String id = ident();
+        if (id.equals("TRUE")) return BoolValue.ValTrue;
+        if (id.equals("FALSE")) return BoolValue.ValFalse;
+        return ModelValue.make(id);
+      }
+    }
+
+    TLCState state(String[] f, int from) {
+      if (f.length < from + names.length) throw new IllegalArgumentException("short record");
+      TLCState s = TLCState.Empty.createEmpty();
+      for (int i = 0; i < names.length; i++) {
+        P p = new P(f[from + i]);
+        Value v = p.val();
+        if (p.i != p.s.length()) throw new IllegalArgumentException("trailing text in " + p.s);
+        s.bind(names[i], v);
+      }
+      s.deepNormalize();
+      return s;
+    }
+
+    Map<Long, TLCState> next(TLCState s) {
+      Map<Long, TLCState> r = new LinkedHashMap<>();
+      for (Action a : tool.getActions()) {
+        StateVec sv = tool.getNextStates(a, s);
+        for (int i = 0; i < sv.size(); i++) {
+          TLCState t = sv.elementAt(i);
+          if (!t.allAssigned()) throw new RuntimeException("successor state is not completely specified");
+          t.deepNormalize();
+          r.putIfAbsent(t.fingerPrint(), t);
+        }
+      }
+      return r;
+    }
+
+    String err(Throwable t) { return t.getMessage() != null ? t.getMessage().trim() : t.toString(); }
+
+    int fail(String what, TLCState s, String detail) {
+      out.println("Error: oracle mismatch: " + what);
+      if (s != null) out.print("State:\n" + s);
+      if (detail != null && !detail.isEmpty()) out.print(detail.endsWith("\n") ? detail : detail + "\n");
+      return 7;
+    }
+
+    int sample(TLCState s, List<TLCState> tsucc, List<String> raw) {
+      states++;
+      succs += tsucc.size();
+      Map<Long, TLCState> mine = new LinkedHashMap<>();
+      Map<Long, String> rep = new HashMap<>();
+      for (int i = 0; i < tsucc.size(); i++) {
+        TLCState t = tsucc.get(i);
+        long fp = t.fingerPrint();
+        mine.put(fp, t);
+        String o = rep.putIfAbsent(fp, raw.get(i));
+        if (o != null && !o.equals(raw.get(i))) return fail("tlac stores two different successors that are one state in TLC", s, "Successor:\n" + t);
+      }
+      Map<Long, TLCState> tlc;
+      try {
+        tlc = next(s);
+      } catch (Throwable t) {
+        return fail("TLC raises an error computing the successors, tlac does not", s, err(t));
+      }
+      StringBuilder d = new StringBuilder();
+      for (Map.Entry<Long, TLCState> e : tlc.entrySet()) if (!mine.containsKey(e.getKey())) d.append("Successor only in TLC:\n").append(e.getValue());
+      for (Map.Entry<Long, TLCState> e : mine.entrySet()) if (!tlc.containsKey(e.getKey())) d.append("Successor only in tlac:\n").append(e.getValue());
+      if (d.length() > 0) return fail("successor sets differ (TLC " + tlc.size() + ", tlac " + mine.size() + ")", s, d.toString());
+      Action[] invs = tool.getInvariants();
+      String[] in = tool.getInvNames();
+      for (int k = 0; k < invs.length; k++) {
+        try {
+          if (!tool.isValid(invs[k], s)) return fail("invariant " + in[k] + " is FALSE in TLC, TRUE in tlac", s, null);
+        } catch (Throwable t) {
+          return fail("TLC raises an error evaluating invariant " + in[k] + ", tlac does not", s, err(t));
+        }
+      }
+      Action[] acts = tool.getImpliedActions();
+      String[] an = tool.getImpliedActNames();
+      for (TLCState t : tlc.values()) for (int k = 0; k < acts.length; k++) {
+        try {
+          if (!tool.isValid(acts[k], s, t)) return fail("action property " + an[k] + " is FALSE in TLC, TRUE in tlac", s, "Successor:\n" + t);
+        } catch (Throwable x) {
+          return fail("TLC raises an error evaluating action property " + an[k] + ", tlac does not", s, "Successor:\n" + t + err(x));
+        }
+      }
+      return 0;
+    }
+
+    int firstFalse(Action[] ps, TLCState s0, TLCState s1) {
+      for (int k = 0; k < ps.length; k++) if (!(s1 == null ? tool.isValid(ps[k], s0) : tool.isValid(ps[k], s0, s1))) return k;
+      return -1;
+    }
+
+    int violation(String what, Action[] ps, String[] pn, int k, TLCState s0, TLCState s1) {
+      int g;
+      try {
+        g = firstFalse(ps, s0, s1);
+      } catch (Throwable t) {
+        return fail("tlac reports " + what + " " + pn[k] + " violated, TLC raises an error", s0, (s1 != null ? "Successor:\n" + s1 : "") + err(t));
+      }
+      if (g != k) return fail("tlac reports " + what + " " + pn[k] + " violated, TLC " + (g < 0 ? "finds it TRUE" : "reports " + pn[g]), s0, s1 != null ? "Successor:\n" + s1 : null);
+      return 0;
+    }
+
+    boolean errors(TLCState s) {
+      try {
+        if (s == null) {
+          StateVec iv = tool.getInitStates();
+          for (int i = 0; i < iv.size(); i++) {
+            TLCState t = iv.elementAt(i);
+            if (!t.allAssigned()) return true;
+            firstFalse(tool.getInvariants(), t, null);
+            firstFalse(tool.getImpliedInits(), t, null);
+          }
+          return false;
+        }
+        Map<Long, TLCState> n = next(s);
+        firstFalse(tool.getInvariants(), s, null);
+        for (TLCState t : n.values()) {
+          firstFalse(tool.getInvariants(), t, null);
+          firstFalse(tool.getImpliedActions(), s, t);
+        }
+        return false;
+      } catch (Throwable t) {
+        return true;
+      }
+    }
+
+    int run(BufferedReader r) throws IOException {
+      TLCState cur = null;
+      List<TLCState> succ = new ArrayList<>();
+      List<String> raw = new ArrayList<>();
+      int rc = 0;
+      while (rc == 0 && (line = r.readLine()) != null) {
+        String[] f = line.split("\t", -1);
+        switch (f[0]) {
+          case "H" -> {
+            names = new UniqueString[f.length - 1];
+            for (int i = 1; i < f.length; i++) names[i - 1] = UniqueString.uniqueStringOf(f[i]);
+          }
+          case "I" -> { TLCState s = state(f, 1); inits.put(s.fingerPrint(), s); }
+          case "IE" -> {
+            Map<Long, TLCState> t = new LinkedHashMap<>();
+            try {
+              StateVec iv = tool.getInitStates();
+              for (int i = 0; i < iv.size(); i++) { TLCState s = iv.elementAt(i); s.deepNormalize(); t.putIfAbsent(s.fingerPrint(), s); }
+            } catch (Throwable x) {
+              rc = fail("TLC raises an error computing the initial states, tlac does not", null, err(x));
+              break;
+            }
+            StringBuilder d = new StringBuilder();
+            for (Map.Entry<Long, TLCState> e : t.entrySet()) if (!inits.containsKey(e.getKey())) d.append("Initial state only in TLC:\n").append(e.getValue());
+            for (Map.Entry<Long, TLCState> e : inits.entrySet()) if (!t.containsKey(e.getKey())) d.append("Initial state only in tlac:\n").append(e.getValue());
+            if (d.length() > 0) rc = fail("initial states differ (TLC " + t.size() + ", tlac " + inits.size() + ")", null, d.toString());
+          }
+          case "S" -> { cur = state(f, 1); succ.clear(); raw.clear(); }
+          case "N" -> { succ.add(state(f, 1)); raw.add(line); }
+          case "." -> rc = sample(cur, succ, raw);
+          case "V" -> rc = violation("invariant", tool.getInvariants(), tool.getInvNames(), Integer.parseInt(f[1]), state(f, 2), null);
+          case "P" -> rc = violation("property", tool.getImpliedInits(), tool.getImpliedInitNames(), Integer.parseInt(f[1]), state(f, 2), null);
+          case "A" -> {
+            TLCState s0 = state(f, 2), s1 = state(f, 2 + names.length);
+            Map<Long, TLCState> n;
+            try {
+              n = next(s0);
+            } catch (Throwable t) {
+              rc = fail("TLC raises an error computing the successors, tlac does not", s0, err(t));
+              break;
+            }
+            if (!n.containsKey(s1.fingerPrint())) rc = fail("tlac's violating step is not a TLC step", s0, "Successor:\n" + s1);
+            else rc = violation("action property", tool.getImpliedActions(), tool.getImpliedActNames(), Integer.parseInt(f[1]), s0, s1);
+          }
+          case "D" -> {
+            TLCState s = state(f, 1);
+            try {
+              Map<Long, TLCState> n = next(s);
+              if (!n.isEmpty()) rc = fail("tlac reports a deadlock, TLC finds " + n.size() + " successors", s, null);
+            } catch (Throwable t) {
+              rc = fail("tlac reports a deadlock, TLC raises an error", s, err(t));
+            }
+          }
+          case "E" -> {
+            TLCState s = f.length > 1 ? state(f, 1) : null;
+            if (!errors(s)) rc = fail("tlac raises an error, TLC does not", s, null);
+          }
+          default -> throw new IllegalArgumentException("bad record");
+        }
+      }
+      line = null;
+      if (rc == 0) out.println("Oracle: " + states + " states and " + succs + " successors checked against TLC" + (inits.isEmpty() ? "" : ", " + inits.size() + " initial states") + ", no mismatch.");
+      return rc;
     }
   }
 }

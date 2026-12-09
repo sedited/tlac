@@ -7,6 +7,9 @@ fetch-tlc:
 test:
     tests/run.sh && tests/max.sh
 
+oracle:
+    tests/oracle.sh
+
 mutation *mutants:
     tests/mutation/run.sh {{mutants}}
 

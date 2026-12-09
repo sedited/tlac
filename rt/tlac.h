@@ -80,6 +80,7 @@ typedef struct { uint64_t vals[8], slab, shapes, payload, headers, heap, tails, 
 void tl_mem_stats(tl_mem *m);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
+void tl_oprint(FILE *f, V v);
 
 extern V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 #define VINT_HEAP 0x08000000u

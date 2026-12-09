@@ -8,6 +8,8 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 #define NV (tl_spec.nvars)
 #define NS (tl_spec.nslots)
@@ -55,6 +57,12 @@ static max_t *mx;
 static int NMAX, mxdone;
 static volatile sig_atomic_t bfsdone;
 static atomic_int mxlk;
+static FILE *ofp;
+static pid_t opid;
+static double orate;
+static int odone;
+static __thread int ocap;
+extern char **environ;
 
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
@@ -298,6 +306,104 @@ static void print_packed(int k, const uint32_t *w, int init) {
 }
 
 
+static void ovals(const V *b) {
+  for (int i = 0; i < NV; i++) { fputc('\t', ofp); tl_oprint(ofp, b[i]); }
+}
+
+static void oslots(const V *s) {
+  if (!tl_spec.boxall) { ovals(s); return; }
+  V b[NV];
+  tl_spec.boxall(s, b);
+  ovals(b);
+}
+
+static void opacked(const uint32_t *w) {
+  V s[NS];
+  unpack(w, s);
+  oslots(s);
+}
+
+static void oemit(V *s1) {
+  V ps[NS], tmp[NS], u[NS];
+  uint32_t w[NW ? NW : 1];
+  const unsigned char *ty = tl_spec.typed;
+  for (int i = 0; i < NS; i++) ps[i] = ALL_TYPED || (ty && (ty[i] || s1[i] == VOOT)) ? s1[i] : tl_persist(s1[i]);
+  int ok = tl_spec.canon_pack ? tl_spec.canon_pack(ps, w) : pack(ps, w);
+  if (ok && tl_spec.nsym && !tl_spec.canon_pack) {
+    int sv = tl_transient;
+    tl_transient = 0;
+    memcpy(tmp, ps, (size_t)NS * sizeof(V));
+    tl_spec.canon(tmp);
+    tl_transient = sv;
+    pack(tmp, w);
+  }
+  fputc('N', ofp);
+  if (ok) { unpack(w, u); oslots(u); } else oslots(s1);
+  fputc('\n', ofp);
+}
+
+static void oracle_start(void) {
+  const char *n = getenv("TLAC_ORACLE"), *cmd = getenv("TLAC_ORACLE_CMD");
+  if (!n || !*n) return;
+  orate = atof(n);
+  if (!cmd) { fprintf(stderr, "TLAC_ORACLE needs TLAC_ORACLE_CMD (set by tlac.sh)\n"); exit(2); }
+  int fd[2];
+  if (pipe(fd)) { perror("pipe"); exit(75); }
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, fd[0], 0);
+  posix_spawn_file_actions_addclose(&fa, fd[1]);
+  char *argv[] = {"sh", "-c", (char *)cmd, NULL};
+  fflush(stdout);
+  if (posix_spawn(&opid, "/bin/sh", &fa, NULL, argv, environ)) { perror("posix_spawn"); exit(75); }
+  posix_spawn_file_actions_destroy(&fa);
+  close(fd[0]);
+  signal(SIGPIPE, SIG_IGN);
+  ofp = fdopen(fd[1], "w");
+  setvbuf(ofp, NULL, _IOFBF, 1 << 16);
+  fputc('H', ofp);
+  for (int i = 0; i < NV; i++) fprintf(ofp, "\t%s", tl_spec.varnames[i]);
+  fputc('\n', ofp);
+}
+
+static void oracle_end(void) {
+  if (!ofp || odone) return;
+  odone = 1;
+  if (ninit && ninit <= 100000) {
+    for (uint64_t i = 0; i < ninit; i++) if (parent[i] != HOLE) { fputc('I', ofp); opacked(states + i * NW); fputc('\n', ofp); }
+    fputs("IE\n", ofp);
+  }
+  uint64_t lo = lvl_lo, cnt = 0;
+  for (uint64_t i = 0; i < lo; i++) cnt += parent[i] != HOLE;
+  double p = cnt ? orate / (double)cnt : 0;
+  uint64_t r = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32) ^ 0x9e3779b97f4a7c15ull;
+  for (uint64_t i = 0; i < lo; i++) {
+    if (parent[i] == HOLE) continue;
+    r = mix64(r + 0x9e3779b97f4a7c15ull);
+    if ((double)(r >> 11) * 0x1.0p-53 >= p) continue;
+    V cur[2 * NS], s1[2 * NS];
+    unpack(states + i * NW, cur);
+    fputc('S', ofp);
+    oslots(cur);
+    fputc('\n', ofp);
+    tl_transient_begin();
+    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+    ocap = 1;
+    tl_spec.next(cur, s1);
+    ocap = 0;
+    fputs(".\n", ofp);
+  }
+  fflush(stdout);
+  fclose(ofp);
+  int st = 0;
+  while (waitpid(opid, &st, 0) < 0) {}
+  if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 7) printf("Error: oracle failed (status %d)\n", st);
+    fflush(stdout);
+    _exit(7);
+  }
+}
+
 static void print_trace(int64_t last, const V *extra) {
   uint64_t len = 0;
   for (int64_t i = last; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
@@ -369,6 +475,7 @@ static void max_print(void) {
 }
 
 static _Noreturn void finish(int code) {
+  if (code != 143) oracle_end();
   if (NMAX) max_print();
   stats_line();
 #ifdef TLAC_COUNT
@@ -390,12 +497,19 @@ static void on_error(void) {
   }
   stats_line();
   fflush(stdout);
+  if (ofp && !odone && (in_search || !bfsdone)) {
+    fputc('E', ofp);
+    if (in_search) opacked(states + head_ix * NW);
+    fputc('\n', ofp);
+  }
+  oracle_end();
 }
 
 static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   tl_err_lock();
   printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
   print_trace(idx, extra);
+  if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(extra); fputc('\n', ofp); }
   finish(12);
 }
 
@@ -403,6 +517,7 @@ static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   tl_err_lock();
   printf("Error: Action property %s is violated.\n", tl_spec.actnames[k]);
   print_trace(from, to);
+  if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
   finish(13);
 }
 
@@ -420,6 +535,7 @@ static _Noreturn void outside(const V *s, int init) {
   if (k < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
   tl_err_lock();
   tstat[tid].nnew++;
+  if (ofp && !odone) { fprintf(ofp, "V\t%d", k); ovals(b); fputc('\n', ofp); }
   if (init) {
     printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
     print_vars(1, b, 1);
@@ -507,6 +623,7 @@ void tl_emit_init(V *s0) {
     tl_err_lock();
     printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
     print_state(1, s0, 1);
+    if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(s0); fputc('\n', ofp); }
     finish(12);
   }
   k = tl_spec.initprop(s0);
@@ -514,12 +631,14 @@ void tl_emit_init(V *s0) {
     tl_err_lock();
     printf("Error: Property %s is violated by the initial state:\n", tl_spec.initnames[k]);
     print_state(1, s0, 1);
+    if (ofp && !odone) { fprintf(ofp, "P\t%d", k); oslots(s0); fputc('\n', ofp); }
     finish(13);
   }
   if (NMAX) max_eval(s0, ix);
 }
 
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
+  if (__builtin_expect(ocap, 0)) { oemit(s1); return; }
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
@@ -649,6 +768,7 @@ static void expand(uint64_t i, const uint32_t *st) {
     tl_err_lock();
     printf("Error: Deadlock reached.\n");
     print_trace((int64_t)i, NULL);
+    if (ofp && !odone) { fputc('D', ofp); opacked(st); fputc('\n', ofp); }
     finish(11);
   }
   if (LIVE) live_bits(i, cur);
@@ -952,6 +1072,7 @@ int main(void) {
   if (NT < 1) NT = 1;
   tstat = calloc((size_t)NT, sizeof(tstat_t));
   tl_rt_init();
+  oracle_start();
   states = reserve((size_t)1 << 39);
   parent = reserve((size_t)1 << 34);
   tl_error_hook = on_error;

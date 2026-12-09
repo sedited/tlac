@@ -1577,46 +1577,71 @@ void tl_assert(V cond, V msg) {
   }
 }
 
-void tl_print(FILE *f, V v) {
+static void pstr(FILE *f, const char *s, int q) {
+  if (!q) { fprintf(f, "\"%s\"", s); return; }
+  fputc('"', f);
+  for (; *s; s++) {
+    if (*s == '"' || *s == '\\') { fputc('\\', f); fputc(*s, f); }
+    else if (*s == '\n') fputs("\\n", f);
+    else if (*s == '\t') fputs("\\t", f);
+    else if (*s == '\r') fputs("\\r", f);
+    else fputc(*s, f);
+  }
+  fputc('"', f);
+}
+
+static int is_ident(const char *s) {
+  if (!*s) return 0;
+  for (; *s; s++) if (!(*s == '_' || (*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z'))) return 0;
+  return 1;
+}
+
+static void pr(FILE *f, V v, int q) {
   if (v == VNONE) { fputs("null", f); return; }
   switch (VK(v)) {
   case K_BOOL: fputs(v == VTRUE ? "TRUE" : "FALSE", f); return;
   case K_INT: fprintf(f, "%lld", (long long)ival(v)); return;
-  case K_STR: { uint32_t r = v & VIDX; fprintf(f, "\"%s\"", r < nstrnames && strnames[r] ? strnames[r] : "?"); return; }
+  case K_STR: { uint32_t r = v & VIDX; pstr(f, r < nstrnames && strnames[r] ? strnames[r] : "?", q); return; }
   case K_SET:
     fputc('{', f);
-    for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); tl_print(f, VD(v)[i]); }
+    for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); pr(f, VD(v)[i], q); }
     fputc('}', f);
     return;
   case K_FCN: {
     uint32_t n = VN(v), *k = fkeys(v), *x = fvals(v);
     if (VSEQ(v) || n == 0) {
       fputs("<<", f);
-      for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); tl_print(f, x[i]); }
+      for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); pr(f, x[i], q); }
       fputs(">>", f);
     } else if (is_rec(v)) {
       fputc('[', f);
       for (uint32_t i = 0; i < n; i++) {
         if (i) fputs(", ", f);
         uint32_t r = k[i] & VIDX;
-        fprintf(f, "%s |-> ", r < nstrnames && strnames[r] ? strnames[r] : "?");
-        tl_print(f, x[i]);
+        const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
+        if (q && !is_ident(nm)) pstr(f, nm, 1); else fputs(nm, f);
+        fputs(" |-> ", f);
+        pr(f, x[i], q);
       }
       fputc(']', f);
     } else {
       fputc('(', f);
       for (uint32_t i = 0; i < n; i++) {
         if (i) fputs(" @@ ", f);
-        tl_print(f, k[i]); fputs(" :> ", f); tl_print(f, x[i]);
+        pr(f, k[i], q); fputs(" :> ", f); pr(f, x[i], q);
       }
       fputc(')', f);
     }
     return;
   }
-  case K_LAZY: tl_print(f, set_force(v)); return;
+  case K_LAZY: pr(f, set_force(v), q); return;
   case K_MV: { uint32_t r = v & VIDX; fputs(r < nmvnames && mvnames[r] ? mvnames[r] : "?", f); return; }
   }
 }
+
+void tl_print(FILE *f, V v) { pr(f, v, 0); }
+
+void tl_oprint(FILE *f, V v) { pr(f, v, 1); }
 
 void tl_unassigned(V *s, int nvars) {
   memset(s, 0xFF, (size_t)(2 * nvars) * sizeof(V));
