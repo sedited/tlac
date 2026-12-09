@@ -49,7 +49,6 @@ void tl_cnt_report(uint64_t nstates);
 #define TL_RET(e) (e)
 #define TLBX(e) (e)
 #endif
-extern __thread int tl_dj;
 #define K_RS 7u
 #define RSHIFT 12
 #define RMASK ((1u << RSHIFT) - 1)
@@ -215,9 +214,6 @@ typedef struct {
   int (*invb)(V *b);
   int nsites;
   const char *const *sitenames;
-  int ndj;
-  const unsigned char *djinv;
-  int (*invm)(V *s0, const unsigned char *chk);
 } tl_model;
 
 extern const tl_model tl_spec;
