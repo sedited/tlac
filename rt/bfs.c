@@ -11,8 +11,8 @@
 #include <fcntl.h>
 #include <errno.h>
 
-static int NV, NT;
-static V *states;
+static int NV, NS, NW, NT;
+static uint32_t *states;
 static uint32_t *parent;
 static _Atomic uint64_t nstates;
 static uint64_t lvl_lo, lvl_hi;
@@ -44,9 +44,9 @@ static int *lsf, *ltf;
 static uint32_t lvl, wl, lvcap;
 static _Atomic uint64_t nnext;
 static const char *fpdir;
-typedef struct { V *st; uint64_t *par; uint64_t n; } obuf_t;
+typedef struct { uint32_t *st; uint64_t *par; uint64_t n; } obuf_t;
 static __thread obuf_t ob;
-static __thread V *rbuf;
+static __thread uint32_t *rbuf;
 
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
@@ -83,9 +83,9 @@ static void elog_need(elog_t *l, uint64_t k) {
 static inline int sbit(uint64_t v, int b) { return (int)((sbits[v * (uint64_t)SW + (uint64_t)(b >> 6)] >> (b & 63)) & 1u); }
 static inline const uint32_t *adj(uint64_t v) { uint64_t x = eix[v]; return elogs[x >> 48].p + (x & 0xFFFFFFFFFFFFull); }
 
-static uint64_t shash(const V *s) {
+static uint64_t shash(const uint32_t *s) {
   uint64_t h = 0x84222325cbf29ce4ull;
-  for (int i = 0; i < NV; i++) { h ^= s[i]; h *= 0x100000001b3ull; h ^= h >> 29; }
+  for (int i = 0; i < NW; i++) { h ^= s[i]; h *= 0x100000001b3ull; h ^= h >> 29; }
   h *= 0xff51afd7ed558ccdull;
   return h ^ (h >> 32);
 }
@@ -98,7 +98,7 @@ static void shard_grow(shard_t *sh) {
   for (uint64_t i = 0; i < sh->cap; i++) {
     if (!sh->fp[i]) continue;
     uint32_t e = sh->tab[i];
-    uint64_t h = shash(states + (uint64_t)(e - 1) * NV), j = h & (ncap - 1);
+    uint64_t h = shash(states + (uint64_t)(e - 1) * NW), j = h & (ncap - 1);
     while (nf[j]) j = (j + 1) & (ncap - 1);
     nt[j] = e;
     nf[j] = sh->fp[i];
@@ -109,7 +109,7 @@ static void shard_grow(shard_t *sh) {
   sh->cap = ncap;
 }
 
-static int64_t insert(const V *s, uint32_t par, int *isnew) {
+static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
   uint64_t h = shash(s);
   uint8_t f = (uint8_t)(0x80u | (h >> 57));
   shard_t *sh = &shards[(h >> 40) & (NSHARD - 1)];
@@ -121,13 +121,13 @@ static int64_t insert(const V *s, uint32_t par, int *isnew) {
     if (!x) break;
     if (x == f) {
       uint32_t e = sh->tab[j];
-      if (memcmp(states + (uint64_t)(e - 1) * NV, s, (size_t)NV * sizeof(V)) == 0) { unlock(&sh->lk); *isnew = 0; return e - 1; }
+      if (memcmp(states + (uint64_t)(e - 1) * NW, s, (size_t)NW * 4) == 0) { unlock(&sh->lk); *isnew = 0; return e - 1; }
     }
     j = (j + 1) & (sh->cap - 1);
   }
   uint64_t idx = atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed);
   if (idx >= 0xFFFFFFFEu) { unlock(&sh->lk); tl_fail(75, "state table full"); }
-  memcpy(states + idx * NV, s, (size_t)NV * sizeof(V));
+  memcpy(states + idx * NW, s, (size_t)NW * 4);
   parent[idx] = par;
   sh->tab[j] = (uint32_t)(idx + 1);
   sh->fp[j] = f;
@@ -185,9 +185,9 @@ static void fp_grow(shard_t *sh) {
   sh->cap = ncap;
 }
 
-static int fp_insert(const V *s) {
+static int fp_insert(const uint32_t *s) {
   uint64_t h[2];
-  siphash128((const uint8_t *)s, (size_t)NV * sizeof(V), fpk0, fpk1, h);
+  siphash128((const uint8_t *)s, (size_t)NW * 4, fpk0, fpk1, h);
   if (!(h[0] | h[1])) h[0] = 1;
   shard_t *sh = &shards[h[1] >> 53];
   lock(&sh->lk);
@@ -233,26 +233,26 @@ static void fp_level_open(uint32_t l) {
 static void fp_flush(void) {
   if (!ob.n) return;
   uint64_t b = atomic_fetch_add_explicit(&nnext, ob.n, memory_order_relaxed);
-  fp_io(1, lsf[wl], ob.st, ob.n * (uint64_t)NV * sizeof(V), b * (uint64_t)NV * sizeof(V));
+  fp_io(1, lsf[wl], ob.st, ob.n * (uint64_t)NW * 4, b * (uint64_t)NW * 4);
   fp_io(1, ltf[wl], ob.par, ob.n * 8, b * 8);
   ob.n = 0;
 }
 
-static void fp_put(const V *s, uint64_t par) {
+static void fp_put(const uint32_t *s, uint64_t par) {
   if (!ob.st) {
-    ob.st = malloc(obcap * (uint64_t)NV * sizeof(V));
+    ob.st = malloc(obcap * (uint64_t)NW * 4);
     ob.par = malloc(obcap * 8);
     if (!ob.st || !ob.par) { perror("malloc"); exit(75); }
   }
   if (ob.n == obcap) fp_flush();
-  memcpy(ob.st + ob.n * (uint64_t)NV, s, (size_t)NV * sizeof(V));
+  memcpy(ob.st + ob.n * (uint64_t)NW, s, (size_t)NW * 4);
   ob.par[ob.n++] = par;
 }
 
 static uint64_t fp_disk(void) {
   uint64_t n = atomic_load(&nnext);
   for (uint32_t l = 0; l < wl; l++) n += lcnt[l];
-  return n * ((uint64_t)NV * sizeof(V) + 8);
+  return n * ((uint64_t)NW * 4 + 8);
 }
 
 static double elapsed(void) {
@@ -277,24 +277,48 @@ static uint64_t queued(void) {
   return n > lo ? n - lo : 0;
 }
 
-static void print_state(int k, const V *s, int init) {
+static void print_vars(int k, const V *b, int init) {
   printf("State %d:%s\n", k, init ? " <Initial predicate>" : "");
   for (int i = 0; i < NV; i++) {
     printf("/\\ %s = ", tl_spec.varnames[i]);
-    tl_print(stdout, s[i]);
+    tl_print(stdout, b[i]);
     printf("\n");
   }
   printf("\n");
 }
 
+static void print_state(int k, const V *s, int init) {
+  if (!tl_spec.boxall) { print_vars(k, s, init); return; }
+  V b[NV];
+  tl_spec.boxall(s, b);
+  print_vars(k, b, init);
+}
+
+static void unpack(const uint32_t *w, V *s) {
+  if (tl_spec.unpack) tl_spec.unpack(w, s);
+  else memcpy(s, w, (size_t)NW * 4);
+}
+
+static int pack(const V *s, uint32_t *w) {
+  if (tl_spec.pack) return tl_spec.pack(s, w);
+  memcpy(w, s, (size_t)NW * 4);
+  return 1;
+}
+
+static void print_packed(int k, const uint32_t *w, int init) {
+  V s[NS];
+  unpack(w, s);
+  print_state(k, s, init);
+}
+
 static void fp_trace(uint64_t pos, const V *extra) {
-  V *buf = malloc((size_t)(lvl + 1) * (size_t)NV * sizeof(V));
+  uint32_t *buf = malloc((size_t)(lvl + 1) * (size_t)NW * 4);
   if (!buf) { perror("malloc"); exit(75); }
   for (int64_t l = lvl; l >= 0; l--) {
-    fp_io(0, lsf[l], buf + (uint64_t)l * NV, (uint64_t)NV * sizeof(V), pos * (uint64_t)NV * sizeof(V));
+    fp_io(0, lsf[l], buf + (uint64_t)l * NW, (uint64_t)NW * 4, pos * (uint64_t)NW * 4);
     if (l) fp_io(0, ltf[l], &pos, 8, pos * 8);
   }
-  for (uint32_t l = 0; l <= lvl; l++) print_state((int)l + 1, buf + (uint64_t)l * NV, l == 0);
+  for (uint32_t l = 0; l <= lvl; l++) print_packed((int)l + 1, buf + (uint64_t)l * NW, l == 0);
   if (extra) print_state((int)lvl + 2, extra, 0);
   free(buf);
 }
@@ -307,7 +331,7 @@ static void print_trace(int64_t last, const V *extra) {
   uint64_t c = 0;
   for (int64_t i = last; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) chain[c++] = i;
   int k = 1;
-  for (uint64_t i = c; i-- > 0;) { print_state(k, states + (uint64_t)chain[i] * NV, k == 1); k++; }
+  for (uint64_t i = c; i-- > 0;) { print_packed(k, states + (uint64_t)chain[i] * NW, k == 1); k++; }
   if (extra) print_state(k, extra, 0);
   free(chain);
 }
@@ -317,12 +341,12 @@ static void mem_stats(void) {
   tl_mem_stats(&m);
   uint64_t ns = atomic_load(&nstates), vis = sizeof shards;
   for (uint32_t i = 0; i < NSHARD; i++) vis += shards[i].cap * (FP ? 16 : 5);
-  uint64_t fb = (uint64_t)NT * (obcap * ((uint64_t)NV * sizeof(V) + 8) + (uint64_t)CHUNK * NV * sizeof(V));
+  uint64_t fb = (uint64_t)NT * (obcap * ((uint64_t)NW * 4 + 8) + (uint64_t)CHUNK * NW * 4);
   double d = ns ? (double)ns : 1.0;
   struct { const char *name; uint64_t b; } r[] = {
     {"value payload", m.payload}, {"value headers", m.headers}, {"heap chunk slack", m.heap - m.payload - m.headers - m.tails}, {"slab chunk tails", m.tails},
     {"value offsets", m.off}, {"intern index", m.index}, {"retired intern tables", m.retired}, {FP ? "fingerprint table" : "visited index", vis},
-    {FP ? "frontier buffers" : "states", FP ? fb : ns * (uint64_t)NV * 4}, {FP ? NULL : "parents", ns * 4}, {"arenas last expansion", m.ta_cur},
+    {FP ? "frontier buffers" : "states", FP ? fb : ns * (uint64_t)NW * 4}, {FP ? NULL : "parents", ns * 4}, {"arenas last expansion", m.ta_cur},
     {"arena peaks summed", m.ta_sum}, {"RSS", m.rss},
   };
   printf("Memory (MB, bytes per state):");
@@ -380,17 +404,39 @@ static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   finish(13);
 }
 
+static _Noreturn void outside(const V *s, int init) {
+  V b[NV];
+  tl_spec.boxall(s, b);
+  int k = tl_spec.invb(b);
+  if (k < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
+  tl_err_lock();
+  atomic_fetch_add(&nstates, 1);
+  if (init) {
+    printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
+    print_vars(1, b, 1);
+    finish(12);
+  }
+  printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
+  print_trace((int64_t)head_ix, NULL);
+  uint64_t len = 0;
+  if (FP) len = lvl + 1;
+  else for (int64_t i = (int64_t)head_ix; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
+  print_vars((int)len + 1, b, 0);
+  finish(12);
+}
+
 void tl_emit_init(V *s0) {
   tstat[tid].gen++;
-  for (int i = 0; i < NV; i++) if (s0[i] == VNONE) tl_fail(75, "The initial state is not completely specified: %s", tl_spec.varnames[i]);
-  V *s = s0;
-  V tmp[256];
-  if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NV * sizeof(V)); tl_spec.canon(tmp); s = tmp; }
+  for (int i = 0; i < NS; i++) if (s0[i] == VNONE) tl_fail(75, "The initial state is not completely specified: %s", tl_spec.slotnames[i]);
+  V tmp[NS];
+  uint32_t w[NW];
+  if (!pack(s0, w)) outside(s0, 1);
+  if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
   int isnew;
   if (FP) {
-    isnew = fp_insert(s);
-    if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(s, UINT64_MAX); }
-  } else insert(s, 0xFFFFFFFFu, &isnew);
+    isnew = fp_insert(w);
+    if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(w, UINT64_MAX); }
+  } else insert(w, 0xFFFFFFFFu, &isnew);
   if (!isnew) return;
   int k = tl_spec.inv(s0);
   if (k >= 0) {
@@ -411,24 +457,27 @@ void tl_emit_init(V *s0) {
 void tl_emit(V *s0, V *s1) {
   tstat[tid].gen++;
   cur_succ++;
-  for (int i = 0; i < NV; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.varnames[i]);
-  V ps[256], tmp[256];
-  for (int i = 0; i < NV; i++) ps[i] = tl_persist(s1[i]);
-  V *s = ps;
+  for (int i = 0; i < NS; i++) if (s1[i] == VNONE) tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]);
+  V ps[NS], tmp[NS];
+  uint32_t w[NW];
+  const unsigned char *ty = tl_spec.typed;
+  if (ty) for (int i = 0; i < NS; i++) ps[i] = ty[i] ? s1[i] : tl_persist(s1[i]);
+  else for (int i = 0; i < NS; i++) ps[i] = tl_persist(s1[i]);
+  if (!pack(ps, w)) outside(s1, 0);
   if (tl_spec.nsym) {
     int sv = tl_transient;
     tl_transient = 0;
-    memcpy(tmp, ps, (size_t)NV * sizeof(V));
+    memcpy(tmp, ps, (size_t)NS * sizeof(V));
     tl_spec.canon(tmp);
     tl_transient = sv;
-    s = tmp;
+    pack(tmp, w);
   }
   int isnew;
   int64_t idx = 0;
   if (FP) {
-    isnew = fp_insert(s);
-    if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(s, head_ix); }
-  } else idx = insert(s, (uint32_t)head_ix, &isnew);
+    isnew = fp_insert(w);
+    if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(w, head_ix); }
+  } else idx = insert(w, (uint32_t)head_ix, &isnew);
   uint64_t m = TL_MARK();
   if (isnew) {
     int k = tl_spec.inv(ps);
@@ -474,12 +523,12 @@ static void live_bits(uint64_t i, V *s) {
   }
 }
 
-static void expand(uint64_t i, const V *st) {
-  V cur[256], s1[256];
+static void expand(uint64_t i, const uint32_t *st) {
+  V cur[2 * NS], s1[2 * NS];
   head_ix = i;
   tl_transient_begin();
-  memcpy(cur, st, (size_t)NV * sizeof(V));
-  tl_unassigned(s1, NV);
+  unpack(st, cur);
+  tl_unassigned(s1, NS);
   cur_succ = 0;
   if (LIVE) {
     elog_t *l = &elogs[tid];
@@ -508,7 +557,7 @@ static void *worker(void *arg) {
       if (c >= lvl_hi) break;
       tl_qs();
       uint64_t e = c + CHUNK < lvl_hi ? c + CHUNK : lvl_hi;
-      for (uint64_t i = c; i < e; i++) expand(i, states + i * NV);
+      for (uint64_t i = c; i < e; i++) expand(i, states + i * NW);
       if (tid == 0) {
         if (term) { printf("Terminated.\n"); finish(143); }
         double t = elapsed();
@@ -538,7 +587,7 @@ static void *fp_worker(void *arg) {
   tid = (int)(intptr_t)arg;
   tl_thread_init();
   in_search = 1;
-  rbuf = malloc((size_t)CHUNK * NV * sizeof(V));
+  rbuf = malloc((size_t)CHUNK * NW * 4);
   if (!rbuf) { perror("malloc"); exit(75); }
   for (;;) {
     uint64_t hi = lcnt[lvl];
@@ -547,8 +596,8 @@ static void *fp_worker(void *arg) {
       if (c >= hi) break;
       tl_qs();
       uint64_t e = c + CHUNK < hi ? c + CHUNK : hi;
-      fp_io(0, lsf[lvl], rbuf, (e - c) * (uint64_t)NV * sizeof(V), c * (uint64_t)NV * sizeof(V));
-      for (uint64_t i = c; i < e; i++) expand(i, rbuf + (i - c) * NV);
+      fp_io(0, lsf[lvl], rbuf, (e - c) * (uint64_t)NW * 4, c * (uint64_t)NW * 4);
+      for (uint64_t i = c; i < e; i++) expand(i, rbuf + (i - c) * NW);
       if (tid == 0) {
         if (term) { printf("Terminated.\n"); finish(143); }
         double t = elapsed();
@@ -605,7 +654,7 @@ static void fp_setup(void) {
   fpdir = getenv("TLAC_FP_DIR");
   if (!fpdir || !*fpdir) fpdir = getenv("TMPDIR");
   if (!fpdir || !*fpdir) fpdir = "/tmp";
-  obcap = ((uint64_t)1 << 20) / ((uint64_t)NV * sizeof(V) + 8) + 1;
+  obcap = ((uint64_t)1 << 20) / ((uint64_t)NW * 4 + 8) + 1;
   fp_level_open(0);
   printf("Fingerprints: SipHash-%d-%d-128, key %016llx%016llx, frontier in %s\n", SIPC, SIPD, (unsigned long long)fpk0, (unsigned long long)fpk1, fpdir);
 }
@@ -746,8 +795,8 @@ static _Noreturn void lasso(int kind, int kb, const uint32_t *scc, uint32_t k, u
   tl_err_lock();
   printf("Error: Temporal properties were violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
   int n = 1;
-  for (uint64_t i = 0; i < np; i++, n++) print_state(n, states + (uint64_t)pre[i] * NV, n == 1);
-  for (uint64_t i = 1; i + 1 < nc; i++, n++) print_state(n, states + (uint64_t)cyc[i] * NV, 0);
+  for (uint64_t i = 0; i < np; i++, n++) print_packed(n, states + (uint64_t)pre[i] * NW, n == 1);
+  for (uint64_t i = 1; i + 1 < nc; i++, n++) print_packed(n, states + (uint64_t)cyc[i] * NW, 0);
   if (nc == 1) printf("State %d: Stuttering\n\n", n);
   else printf("Back to state %llu\n\n", (unsigned long long)np);
   finish(13);
@@ -860,6 +909,8 @@ int main(void) {
   tstat = calloc((size_t)NT, sizeof(tstat_t));
   tl_rt_init();
   NV = tl_spec.nvars;
+  NS = tl_spec.nslots;
+  NW = tl_spec.nwords;
   const char *fe = getenv("TLAC_FP");
   FP = fe && *fe && strcmp(fe, "0");
   if (FP) fp_setup();
@@ -877,8 +928,8 @@ int main(void) {
     elogs = calloc((size_t)NT, sizeof(elog_t));
   }
   tl_spec.consts();
-  V s0[256];
-  tl_unassigned(s0, NV);
+  V s0[2 * NS];
+  tl_unassigned(s0, NS);
   tl_spec.init(s0);
   ninit = atomic_load(&nstates);
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)atomic_load(&nstates));

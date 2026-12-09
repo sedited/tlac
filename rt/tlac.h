@@ -6,6 +6,7 @@
 
 typedef uint32_t V;
 #define VNONE 0xFFFFFFFFu
+#define VOOT 0xFFFFFFFEu
 #define VFALSE 0u
 #define VTRUE 1u
 
@@ -184,11 +185,21 @@ typedef struct {
   int (*const *fstep)(V *s0, V *s1);
   int nlive;
   const tl_live *lives;
+  int nslots, nwords;
+  const char *const *slotnames;
+  const unsigned char *typed;
+  int (*pack)(const V *s, uint32_t *w);
+  void (*unpack)(const uint32_t *w, V *s);
+  void (*boxall)(const V *s, V *b);
+  int (*invb)(V *b);
 } tl_model;
 
 extern const tl_model tl_spec;
 void tl_emit_init(V *s0);
 void tl_emit(V *s0, V *s1);
 void tl_unassigned(V *s, int nvars);
+V tl_mbox(uint64_t m, const V *u, uint32_t n);
+V tl_munbox(V v, const V *u, uint32_t n);
+_Noreturn void tl_oot(const char *var);
 extern void (*tl_error_hook)(void);
 #endif

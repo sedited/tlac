@@ -1326,3 +1326,28 @@ void tl_sym_canon(V *s) {
   }
   memcpy(s, best, (size_t)nv * sizeof(V));
 }
+
+V tl_mbox(uint64_t m, const V *u, uint32_t n) {
+  V e[64];
+  uint32_t c = 0;
+  for (uint32_t i = 0; i < n; i++) if (m >> i & 1) e[c++] = u[i];
+  return mk_set_sorted(e, c);
+}
+
+V tl_munbox(V v, const V *u, uint32_t n) {
+  if (VK(v) != K_SET && VK(v) != K_LAZY) return VOOT;
+  v = set_force(v);
+  uint64_t m = 0;
+  for (uint32_t i = 0; i < VN(v); i++) {
+    V x = VD(v)[i];
+    uint32_t j = 0;
+    while (j < n && u[j] != x) j++;
+    if (j == n) return VOOT;
+    m |= 1ull << j;
+  }
+  return (V)m;
+}
+
+_Noreturn void tl_oot(const char *var) {
+  tl_fail(75, "%s was assigned a value outside the type derived from the invariants and then read in the same step", var);
+}
