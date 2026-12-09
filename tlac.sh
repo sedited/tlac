@@ -45,7 +45,7 @@ else
   echo "$K $BT" > "$O/model.key"
 fi
 [ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
-timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1
+TLAC_FP_DIR=${TLAC_FP_DIR:-$O/tmp} timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1
 RC=$?
 V=$(grep -m1 -oE "Model checking completed. No error has been found.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*" "$O/$C.out")
 S=$(grep -oE "[0-9,]+ distinct states found" "$O/$C.out" | tail -1)

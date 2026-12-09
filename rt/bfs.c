@@ -8,6 +8,8 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <errno.h>
 
 static int NV, NT;
 static V *states;
@@ -22,7 +24,7 @@ static struct timespec t0;
 static double last_progress;
 #define NSHARD 2048u
 #define CHUNK 32u
-typedef struct { atomic_int lk; uint32_t *tab; uint8_t *fp; uint64_t cap, cnt; } __attribute__((aligned(64))) shard_t;
+typedef struct { atomic_int lk; uint32_t *tab; uint8_t *fp; uint64_t *ft; uint64_t cap, cnt; } __attribute__((aligned(64))) shard_t;
 static shard_t shards[NSHARD];
 typedef struct { uint64_t gen; } __attribute__((aligned(64))) tstat_t;
 static tstat_t *tstat;
@@ -36,6 +38,15 @@ typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
 static elog_t *elogs;
 static __thread uint64_t cur_rec;
 #define NONE 0xFFFFFFFFu
+static int FP;
+static uint64_t fpk0, fpk1, obcap, *lcnt;
+static int *lsf, *ltf;
+static uint32_t lvl, wl, lvcap;
+static _Atomic uint64_t nnext;
+static const char *fpdir;
+typedef struct { V *st; uint64_t *par; uint64_t n; } obuf_t;
+static __thread obuf_t ob;
+static __thread V *rbuf;
 
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
@@ -126,6 +137,124 @@ static int64_t insert(const V *s, uint32_t par, int *isnew) {
   return (int64_t)idx;
 }
 
+#define ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+#define SIPROUND do { v0 += v1; v1 = ROTL(v1, 13); v1 ^= v0; v0 = ROTL(v0, 32); v2 += v3; v3 = ROTL(v3, 16); v3 ^= v2; \
+                      v0 += v3; v3 = ROTL(v3, 21); v3 ^= v0; v2 += v1; v1 = ROTL(v1, 17); v1 ^= v2; v2 = ROTL(v2, 32); } while (0)
+#define SIPC 2
+#define SIPD 4
+
+static void siphash128(const uint8_t *p, size_t len, uint64_t k0, uint64_t k1, uint64_t out[2]) {
+  uint64_t v0 = k0 ^ 0x736f6d6570736575ull, v1 = k1 ^ 0x646f72616e646f6dull ^ 0xee, v2 = k0 ^ 0x6c7967656e657261ull, v3 = k1 ^ 0x7465646279746573ull;
+  size_t i = 0;
+  for (; i + 8 <= len; i += 8) {
+    uint64_t m = 0;
+    for (int j = 0; j < 8; j++) m |= (uint64_t)p[i + j] << (8 * j);
+    v3 ^= m;
+    for (int r = 0; r < SIPC; r++) SIPROUND;
+    v0 ^= m;
+  }
+  uint64_t b = (uint64_t)len << 56;
+  for (size_t j = 0; i + j < len; j++) b |= (uint64_t)p[i + j] << (8 * j);
+  v3 ^= b;
+  for (int r = 0; r < SIPC; r++) SIPROUND;
+  v0 ^= b;
+  v2 ^= 0xee;
+  for (int r = 0; r < SIPD; r++) SIPROUND;
+  out[0] = v0 ^ v1 ^ v2 ^ v3;
+  v1 ^= 0xdd;
+  for (int r = 0; r < SIPD; r++) SIPROUND;
+  out[1] = v0 ^ v1 ^ v2 ^ v3;
+}
+
+static inline uint64_t fslot(uint64_t x, uint64_t cap) { return (uint64_t)(((unsigned __int128)x * cap) >> 64); }
+
+static void fp_grow(shard_t *sh) {
+  uint64_t ncap = sh->cap ? (sh->cap + sh->cap / 4 + 63) & ~63ull : 1024;
+  uint64_t *nt = calloc(ncap, 16);
+  if (!nt) { perror("calloc"); exit(75); }
+  for (uint64_t i = 0; i < sh->cap; i++) {
+    const uint64_t *e = sh->ft + 2 * i;
+    if (!(e[0] | e[1])) continue;
+    uint64_t j = fslot(e[0], ncap);
+    while (nt[2 * j] | nt[2 * j + 1]) j = j + 1 == ncap ? 0 : j + 1;
+    nt[2 * j] = e[0];
+    nt[2 * j + 1] = e[1];
+  }
+  free(sh->ft);
+  sh->ft = nt;
+  sh->cap = ncap;
+}
+
+static int fp_insert(const V *s) {
+  uint64_t h[2];
+  siphash128((const uint8_t *)s, (size_t)NV * sizeof(V), fpk0, fpk1, h);
+  if (!(h[0] | h[1])) h[0] = 1;
+  shard_t *sh = &shards[h[1] >> 53];
+  lock(&sh->lk);
+  if ((sh->cnt + 1) * 5 > sh->cap * 4) fp_grow(sh);
+  uint64_t j = fslot(h[0], sh->cap);
+  for (;;) {
+    uint64_t *e = sh->ft + 2 * j;
+    if (!(e[0] | e[1])) { e[0] = h[0]; e[1] = h[1]; sh->cnt++; unlock(&sh->lk); return 1; }
+    if (e[0] == h[0] && e[1] == h[1]) { unlock(&sh->lk); return 0; }
+    j = j + 1 == sh->cap ? 0 : j + 1;
+  }
+}
+
+static void fp_io(int w, int fd, void *buf, uint64_t n, uint64_t off) {
+  char *p = buf;
+  while (n) {
+    ssize_t r = w ? pwrite(fd, p, n, (off_t)off) : pread(fd, p, n, (off_t)off);
+    if (r <= 0) tl_fail(75, "frontier file %s failed: %s", w ? "write" : "read", r ? strerror(errno) : "unexpected end of file");
+    p += r; n -= (uint64_t)r; off += (uint64_t)r;
+  }
+}
+
+static int fp_file(void) {
+  char p[4096];
+  snprintf(p, sizeof p, "%s/tlac-fp-XXXXXX", fpdir);
+  int fd = mkstemp(p);
+  if (fd < 0) tl_fail(75, "cannot create a frontier file in %s: %s", fpdir, strerror(errno));
+  unlink(p);
+  return fd;
+}
+
+static void fp_level_open(uint32_t l) {
+  if (l >= lvcap) {
+    lvcap = lvcap ? lvcap * 2 : 64;
+    lsf = realloc(lsf, lvcap * sizeof(int)); ltf = realloc(ltf, lvcap * sizeof(int)); lcnt = realloc(lcnt, lvcap * sizeof(uint64_t));
+    if (!lsf || !ltf || !lcnt) { perror("realloc"); exit(75); }
+  }
+  lsf[l] = fp_file();
+  ltf[l] = fp_file();
+  lcnt[l] = 0;
+}
+
+static void fp_flush(void) {
+  if (!ob.n) return;
+  uint64_t b = atomic_fetch_add_explicit(&nnext, ob.n, memory_order_relaxed);
+  fp_io(1, lsf[wl], ob.st, ob.n * (uint64_t)NV * sizeof(V), b * (uint64_t)NV * sizeof(V));
+  fp_io(1, ltf[wl], ob.par, ob.n * 8, b * 8);
+  ob.n = 0;
+}
+
+static void fp_put(const V *s, uint64_t par) {
+  if (!ob.st) {
+    ob.st = malloc(obcap * (uint64_t)NV * sizeof(V));
+    ob.par = malloc(obcap * 8);
+    if (!ob.st || !ob.par) { perror("malloc"); exit(75); }
+  }
+  if (ob.n == obcap) fp_flush();
+  memcpy(ob.st + ob.n * (uint64_t)NV, s, (size_t)NV * sizeof(V));
+  ob.par[ob.n++] = par;
+}
+
+static uint64_t fp_disk(void) {
+  uint64_t n = atomic_load(&nnext);
+  for (uint32_t l = 0; l < wl; l++) n += lcnt[l];
+  return n * ((uint64_t)NV * sizeof(V) + 8);
+}
+
 static double elapsed(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -139,6 +268,10 @@ static uint64_t total_gen(void) {
 }
 
 static uint64_t queued(void) {
+  if (FP) {
+    uint64_t x = atomic_load(&next_ix), hi = lcnt[lvl];
+    return hi - (x < hi ? x : hi) + atomic_load(&nnext);
+  }
   uint64_t n = atomic_load(&nstates), x = atomic_load(&next_ix);
   uint64_t lo = x < lvl_hi ? x : lvl_hi;
   return n > lo ? n - lo : 0;
@@ -154,7 +287,20 @@ static void print_state(int k, const V *s, int init) {
   printf("\n");
 }
 
+static void fp_trace(uint64_t pos, const V *extra) {
+  V *buf = malloc((size_t)(lvl + 1) * (size_t)NV * sizeof(V));
+  if (!buf) { perror("malloc"); exit(75); }
+  for (int64_t l = lvl; l >= 0; l--) {
+    fp_io(0, lsf[l], buf + (uint64_t)l * NV, (uint64_t)NV * sizeof(V), pos * (uint64_t)NV * sizeof(V));
+    if (l) fp_io(0, ltf[l], &pos, 8, pos * 8);
+  }
+  for (uint32_t l = 0; l <= lvl; l++) print_state((int)l + 1, buf + (uint64_t)l * NV, l == 0);
+  if (extra) print_state((int)lvl + 2, extra, 0);
+  free(buf);
+}
+
 static void print_trace(int64_t last, const V *extra) {
+  if (FP) { fp_trace((uint64_t)last, extra); return; }
   uint64_t len = 0;
   for (int64_t i = last; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
   int64_t *chain = malloc(sizeof(int64_t) * (len + 1));
@@ -170,15 +316,17 @@ static void mem_stats(void) {
   tl_mem m;
   tl_mem_stats(&m);
   uint64_t ns = atomic_load(&nstates), vis = sizeof shards;
-  for (uint32_t i = 0; i < NSHARD; i++) vis += shards[i].cap * 5;
+  for (uint32_t i = 0; i < NSHARD; i++) vis += shards[i].cap * (FP ? 16 : 5);
+  uint64_t fb = (uint64_t)NT * (obcap * ((uint64_t)NV * sizeof(V) + 8) + (uint64_t)CHUNK * NV * sizeof(V));
   double d = ns ? (double)ns : 1.0;
   struct { const char *name; uint64_t b; } r[] = {
     {"value payload", m.payload}, {"value headers", m.headers}, {"heap chunk slack", m.heap - m.payload - m.headers - m.tails}, {"slab chunk tails", m.tails},
-    {"value offsets", m.off}, {"intern index", m.index}, {"retired intern tables", m.retired}, {"visited index", vis},
-    {"states", ns * (uint64_t)NV * 4}, {"parents", ns * 4}, {"arenas last expansion", m.ta_cur}, {"arena peaks summed", m.ta_sum}, {"RSS", m.rss},
+    {"value offsets", m.off}, {"intern index", m.index}, {"retired intern tables", m.retired}, {FP ? "fingerprint table" : "visited index", vis},
+    {FP ? "frontier buffers" : "states", FP ? fb : ns * (uint64_t)NV * 4}, {FP ? NULL : "parents", ns * 4}, {"arenas last expansion", m.ta_cur},
+    {"arena peaks summed", m.ta_sum}, {"RSS", m.rss},
   };
   printf("Memory (MB, bytes per state):");
-  for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) printf("%s %s %llu %.1f", i ? "," : "", r[i].name, (unsigned long long)(r[i].b >> 20), (double)r[i].b / d);
+  for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) if (r[i].name) printf("%s %s %llu %.1f", i ? "," : "", r[i].name, (unsigned long long)(r[i].b >> 20), (double)r[i].b / d);
   printf(", largest arena %llu MB\n", (unsigned long long)(m.ta_max >> 20));
   static const char *kn[] = {"bool", "int", "string", "set", "fcn", "lazy", "model value"};
   uint64_t tv = 0;
@@ -195,6 +343,11 @@ static void stats_line(void) {
 
 static _Noreturn void finish(int code) {
   stats_line();
+  if (FP) {
+    double n = (double)atomic_load(&nstates);
+    printf("Fingerprint collision probability at most %.1e (n^2 / 2^129), key %016llx%016llx, %llu MB of frontier and trace files\n",
+           n * n * 0x1p-129, (unsigned long long)fpk0, (unsigned long long)fpk1, (unsigned long long)(fp_disk() >> 20));
+  }
   double t = elapsed();
   printf("Finished in %.2fs (%.0f distinct states/s, %d threads)\n", t, t > 0 ? (double)atomic_load(&nstates) / t : 0.0, NT);
   fflush(stdout);
@@ -234,7 +387,10 @@ void tl_emit_init(V *s0) {
   V tmp[256];
   if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NV * sizeof(V)); tl_spec.canon(tmp); s = tmp; }
   int isnew;
-  insert(s, 0xFFFFFFFFu, &isnew);
+  if (FP) {
+    isnew = fp_insert(s);
+    if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(s, UINT64_MAX); }
+  } else insert(s, 0xFFFFFFFFu, &isnew);
   if (!isnew) return;
   int k = tl_spec.inv(s0);
   if (k >= 0) {
@@ -268,7 +424,11 @@ void tl_emit(V *s0, V *s1) {
     s = tmp;
   }
   int isnew;
-  int64_t idx = insert(s, (uint32_t)head_ix, &isnew);
+  int64_t idx = 0;
+  if (FP) {
+    isnew = fp_insert(s);
+    if (isnew) { atomic_fetch_add_explicit(&nstates, 1, memory_order_relaxed); fp_put(s, head_ix); }
+  } else idx = insert(s, (uint32_t)head_ix, &isnew);
   uint64_t m = TL_MARK();
   if (isnew) {
     int k = tl_spec.inv(ps);
@@ -314,11 +474,11 @@ static void live_bits(uint64_t i, V *s) {
   }
 }
 
-static void expand(uint64_t i) {
+static void expand(uint64_t i, const V *st) {
   V cur[256], s1[256];
   head_ix = i;
   tl_transient_begin();
-  memcpy(cur, states + i * NV, (size_t)NV * sizeof(V));
+  memcpy(cur, st, (size_t)NV * sizeof(V));
   tl_unassigned(s1, NV);
   cur_succ = 0;
   if (LIVE) {
@@ -348,7 +508,7 @@ static void *worker(void *arg) {
       if (c >= lvl_hi) break;
       tl_qs();
       uint64_t e = c + CHUNK < lvl_hi ? c + CHUNK : lvl_hi;
-      for (uint64_t i = c; i < e; i++) expand(i);
+      for (uint64_t i = c; i < e; i++) expand(i, states + i * NV);
       if (tid == 0) {
         if (term) { printf("Terminated.\n"); finish(143); }
         double t = elapsed();
@@ -372,6 +532,82 @@ static void *worker(void *arg) {
     if (done) break;
   }
   return NULL;
+}
+
+static void *fp_worker(void *arg) {
+  tid = (int)(intptr_t)arg;
+  tl_thread_init();
+  in_search = 1;
+  rbuf = malloc((size_t)CHUNK * NV * sizeof(V));
+  if (!rbuf) { perror("malloc"); exit(75); }
+  for (;;) {
+    uint64_t hi = lcnt[lvl];
+    for (;;) {
+      uint64_t c = atomic_fetch_add_explicit(&next_ix, CHUNK, memory_order_relaxed);
+      if (c >= hi) break;
+      tl_qs();
+      uint64_t e = c + CHUNK < hi ? c + CHUNK : hi;
+      fp_io(0, lsf[lvl], rbuf, (e - c) * (uint64_t)NV * sizeof(V), c * (uint64_t)NV * sizeof(V));
+      for (uint64_t i = c; i < e; i++) expand(i, rbuf + (i - c) * NV);
+      if (tid == 0) {
+        if (term) { printf("Terminated.\n"); finish(143); }
+        double t = elapsed();
+        if (t - last_progress >= 60) {
+          last_progress = t;
+          printf("Progress: ");
+          stats_line();
+          fflush(stdout);
+        }
+      }
+    }
+    fp_flush();
+    tl_offline();
+    int r = pthread_barrier_wait(&bar);
+    if (r == PTHREAD_BARRIER_SERIAL_THREAD) {
+      lcnt[wl] = atomic_load(&nnext);
+      posix_fadvise(lsf[lvl], 0, 0, POSIX_FADV_DONTNEED);
+      posix_fadvise(ltf[lvl], 0, 0, POSIX_FADV_DONTNEED);
+      lvl = wl;
+      done = lcnt[lvl] == 0;
+      if (!done) {
+        fp_level_open(++wl);
+        atomic_store(&nnext, 0);
+      }
+      atomic_store(&next_ix, 0);
+    }
+    pthread_barrier_wait(&bar);
+    if (done) break;
+  }
+  return NULL;
+}
+
+static void fp_setup(void) {
+  if (tl_spec.nlive) {
+    printf("Error: refused: temporal properties need the full state graph, which TLAC_FP=1 does not keep\n");
+    fflush(stdout);
+    _exit(4);
+  }
+  const char *k = getenv("TLAC_FP_KEY");
+  if (k) {
+    if (strlen(k) != 32 || strspn(k, "0123456789abcdefABCDEF") != 32) tl_fail(75, "TLAC_FP_KEY must be 32 hexadecimal digits");
+    char a[17] = {0};
+    memcpy(a, k, 16);
+    fpk0 = strtoull(a, NULL, 16);
+    fpk1 = strtoull(k + 16, NULL, 16);
+  } else {
+    uint64_t r[2];
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f || fread(r, sizeof r, 1, f) != 1) tl_fail(75, "cannot read /dev/urandom for the fingerprint key");
+    fclose(f);
+    fpk0 = r[0];
+    fpk1 = r[1];
+  }
+  fpdir = getenv("TLAC_FP_DIR");
+  if (!fpdir || !*fpdir) fpdir = getenv("TMPDIR");
+  if (!fpdir || !*fpdir) fpdir = "/tmp";
+  obcap = ((uint64_t)1 << 20) / ((uint64_t)NV * sizeof(V) + 8) + 1;
+  fp_level_open(0);
+  printf("Fingerprints: SipHash-%d-%d-128, key %016llx%016llx, frontier in %s\n", SIPC, SIPD, (unsigned long long)fpk0, (unsigned long long)fpk1, fpdir);
 }
 
 static void on_term(int sig) { (void)sig; term = 1; }
@@ -624,8 +860,13 @@ int main(void) {
   tstat = calloc((size_t)NT, sizeof(tstat_t));
   tl_rt_init();
   NV = tl_spec.nvars;
-  states = reserve((size_t)1 << 39);
-  parent = reserve((size_t)1 << 34);
+  const char *fe = getenv("TLAC_FP");
+  FP = fe && *fe && strcmp(fe, "0");
+  if (FP) fp_setup();
+  else {
+    states = reserve((size_t)1 << 39);
+    parent = reserve((size_t)1 << 34);
+  }
   tl_error_hook = on_error;
   LIVE = tl_spec.nlive > 0;
   if (LIVE) {
@@ -644,11 +885,18 @@ int main(void) {
   lvl_lo = 0;
   lvl_hi = atomic_load(&nstates);
   atomic_store(&next_ix, 0);
+  if (FP) {
+    fp_flush();
+    lcnt[0] = atomic_load(&nnext);
+    atomic_store(&nnext, 0);
+    fp_level_open(wl = 1);
+  }
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
-  if (getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
+  if (FP || getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
-  for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
-  worker((void *)(intptr_t)0);
+  void *(*w)(void *) = FP ? fp_worker : worker;
+  for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, w, (void *)(intptr_t)i);
+  w((void *)(intptr_t)0);
   for (int i = 1; i < NT; i++) pthread_join(th[i], NULL);
   in_search = 0;
   if (LIVE) live_check();
