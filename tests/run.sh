@@ -31,7 +31,7 @@ while IFS=$'\t' read -r C M V N R W; do
     OK=$([ $RC = 4 ] && [ "$A" = refused ] && echo y)
   else
     EC=$(class "$V")
-    OK=$([ "$(class "$GV")" = "$EC" ] && { [ "$EC" != pass ] || [ "$GN" = "$N" ]; } && { [ "$R" = 0 ] || [ "${GR:-0}" -le "$R" ]; } && echo y)
+    OK=$([ "$(class "$GV")" = "$EC" ] && { { [ "$EC" != pass ] && [ "$C" = "${C%_w1}" ]; } || [ "$GN" = "$N" ]; } && { [ "$R" = 0 ] || [ "${GR:-0}" -le "$R" ]; } && echo y)
   fi
   if [ -n "$OK" ]; then P=$((P + 1)); echo "ok   $C"; else F=$((F + 1)); echo "FAIL $C | expected $V | $N | trace $R | $W"; echo "     $L"; fi
 done < <(tail -n +2 "$E")

@@ -629,7 +629,7 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, uint32_
     } else {
       k = tl_spec.inv(st);
     }
-    if (k >= 0) violated_inv(k, (int64_t)par, st);
+    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)par, st); }
     if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
@@ -680,7 +680,7 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     head_ix = parent[ix];
     uint64_t m = TL_MARK();
     int k = tl_spec.inv(st);
-    if (k >= 0) violated_inv(k, (int64_t)parent[ix], st);
+    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)parent[ix], st); }
     if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
