@@ -2485,7 +2485,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
             continue;
           }
           String t;
-          if (NOFAST) {
+          if (NOFAST || x.init && d.getBody() != null && levelOfNode(d.getBody()) >= 1) {
             Env e = c.env.with(d, null);
             e.m.put(d, new BLet(d, e, null));
             c = c.env(e);

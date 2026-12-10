@@ -1103,3 +1103,4 @@ MCFlashWithMutexLive	examples/FlashProtocol/MCFlashWithMutexLive	Model checking 
 VoucherRedeem	examples/byihive/VoucherRedeem	Model checking completed. No error has been found.	4199	0	same
 SyncTerminationDetection	examples/ewd840/SyncTerminationDetection	Model checking completed. No error has been found.	129	0	same
 VoucherTransfer	examples/byihive/VoucherTransfer	Model checking completed. No error has been found.	4197	0	same
+ini_letmemo	ini_letmemo	Model checking completed. No error has been found.	1	0	same
