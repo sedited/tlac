@@ -653,6 +653,30 @@ static _Noreturn void cmp_fail(V a, V b) {
   tl_fail(75, "Attempted to compare %s", t);
 }
 
+V tl_chr[128];
+
+static int is_tup(V a) { return VK(a) == K_FCN && (VN(a) == 0 || VSEQ(a)); }
+
+static int ts_rel(V a, const char *s, size_t n, int eq) {
+  uint32_t la = VN(a);
+  if (la != n) return eq ? 0 : la < n ? -1 : 1;
+  for (uint32_t i = 0; i < la; i++) {
+    V e = VD(a)[la + i];
+    if (VK(e) == K_LAZY) e = v_norm(e);
+    unsigned char ch = (unsigned char)s[i];
+    V cv = ch < 128 ? tl_chr[ch] : 0;
+    if (!cv) tl_fail(75, "Attempted to compare a tuple with a string holding a non-ASCII character");
+    int r = is_tup(e) ? ts_rel(e, s + i, 1, eq) : eq ? veq(e, cv) : vcmp(e, cv);
+    if (eq ? !r : r != 0) return r;
+  }
+  return eq;
+}
+
+static int ts_str(V a, V b, int eq) {
+  const char *t = strnames[b & VIDX];
+  return ts_rel(a, t, strlen(t), eq);
+}
+
 int vcmp(V a, V b) {
   if (a == b) return 0;
   uint32_t ka = VK(a), kb = VK(b);
@@ -661,6 +685,7 @@ int vcmp(V a, V b) {
   if (ka != kb) {
     if (ka == K_MV) return -1;
     if (kb == K_MV) return 1;
+    if (kb == K_STR && is_tup(a)) return ts_str(a, b, 0);
     cmp_fail(a, b);
   }
   switch (ka) {
@@ -703,6 +728,7 @@ int veq_slow(V a, V b) {
   uint32_t ka = VK(a), kb = VK(b);
   if (ka != kb) {
     if (ka == K_MV || kb == K_MV) return 0;
+    if (kb == K_STR && is_tup(a)) return ts_str(a, b, 1);
     cmp_fail(a, b);
   }
   if ((ka == K_SET || ka == K_FCN) && VN(a) == VN(b)) vcmp(a, b);
@@ -1120,7 +1146,7 @@ static int set_mem_e(V s, V x) {
       uint32_t mid = (lo + hi) >> 1;
       V dm = d[mid];
       if (dm == x) return 1;
-      int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1) : vcmp(dm, x);
+      int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1) : -vcmp(x, dm);
       if (c == 0) return 1;
       if (c < 0) lo = mid + 1; else hi = mid;
     }
@@ -1172,6 +1198,45 @@ static int set_mem_e(V s, V x) {
   case L_INTV: return VK(x) == K_INT && ival(x) >= ival(a[0]) && ival(x) <= ival(a[1]);
   }
   return 0;
+}
+
+int set_mem_u(V s, V x) {
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  need_set(s);
+  uint32_t n = VN(s), kx = VK(x);
+  if (VK(s) != K_SET || n == 0 || kx == K_MV || (VK(VD(s)[0]) == kx && VK(VD(s)[n - 1]) == kx)) return set_mem(s, x);
+  for (uint32_t i = 0; i < n; i++) if (veq(VD(s)[i], x)) return 1;
+  return 0;
+}
+
+static int set_red(V s) { return VK(s) == K_SET || (VK(s) == K_LAZY && VSUB(s) == L_INTV); }
+static int set_none(V s) { return VK(s) == K_SET ? VN(s) == 0 : ival(VD(s)[1]) < ival(VD(s)[0]); }
+static int set_mem_k(V s, V x, int u) { return u ? set_mem_u(s, x) : set_mem(s, x); }
+
+static int set_kind(V s, uint32_t k) { return VK(s) == K_SET && (VN(s) == 0 || (VK(VD(s)[0]) == k && VK(VD(s)[VN(s) - 1]) == k)); }
+
+static int set_mem_eager(V a, V b, V x, int ua) {
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  if (set_kind(a, VK(x)) && set_kind(b, VK(x))) return set_mem(a, x) || set_mem(b, x);
+  V fa = v_norm(a), fb = v_norm(b);
+  for (uint32_t i = 0; i < VN(fb); i++) set_mem_k(a, VD(fb)[i], ua);
+  for (uint32_t i = 0; i < VN(fa); i++) if (veq(VD(fa)[i], x)) return 1;
+  for (uint32_t i = 0; i < VN(fb); i++) if (!set_mem_k(a, VD(fb)[i], ua) && veq(VD(fb)[i], x)) return 1;
+  return 0;
+}
+
+int set_mem_cup(V a, V b, V x, int ua, int ub) {
+  need_set(a); need_set(b);
+  if (set_red(a)) {
+    if (set_none(a)) return set_mem_k(b, x, ub);
+    if (set_red(b)) return set_mem_eager(a, b, x, ua);
+    return set_mem_k(a, x, ua) || set_mem_k(b, x, ub);
+  }
+  if (set_red(b)) {
+    if (set_none(b)) return set_mem_k(a, x, ua);
+    return set_mem_k(b, x, ub) || set_mem_k(a, x, ua);
+  }
+  return set_mem_k(a, x, ua) || set_mem_k(b, x, ub);
 }
 
 V set_union(V a, V b) {

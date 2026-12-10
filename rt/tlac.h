@@ -149,6 +149,9 @@ V mk_lazy(uint32_t sub, V *a, size_t n);
 V v_interval(int64_t lo, int64_t hi);
 
 int set_mem(V s, V x);
+int set_mem_u(V s, V x);
+int set_mem_cup(V a, V b, V x, int ua, int ub);
+extern V tl_chr[128];
 V set_union(V a, V b);
 V set_add(V s, V x);
 V set_del(V s, V x);

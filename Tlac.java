@@ -421,13 +421,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
         String t = tvIn(g[0], g[1], x);
         if (t != null) return t;
         String sa = smallAtomIn(g[0], g[1], x);
-        return sa != null ? sa : "set_mem(" + ev(g[1], x) + ", " + ev(g[0], x) + ")";
+        return sa != null ? sa : memIn(g[0], g[1], x);
       }
       case OPCODE_notin: {
         String t = tvIn(g[0], g[1], x);
         if (t != null) return "(!" + t + ")";
         String sa = smallAtomIn(g[0], g[1], x);
-        return sa != null ? "(!" + sa + ")" : "(!set_mem(" + ev(g[1], x) + ", " + ev(g[0], x) + "))";
+        return "(!" + (sa != null ? sa : memIn(g[0], g[1], x)) + ")";
       }
       case OPCODE_subseteq: { TX t = tv(n, x); return t != null ? t.c : "set_subseteq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")"; }
       case OPCODE_be: return quant(a, x, true);
@@ -655,6 +655,38 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return out;
   }
 
+  int enumKind(ExprOrOpArgNode s, Env env, int depth) {
+    if (depth > 4) return 0;
+    if (s instanceof LetInNode l) {
+      Env e = env;
+      for (OpDefNode d : l.getLets()) if (d.getArity() == 0 && d.getBody() != null) e = e.with(d, new BExpr(d.getBody(), e, null));
+      return enumKind(l.getBody(), e, depth + 1);
+    }
+    if (!(s instanceof OpApplNode a)) return 0;
+    SymbolNode op = a.getOperator();
+    if ((op instanceof FormalParamNode || op instanceof OpDefNode) && a.getArgs().length == 0 && env.get(op) instanceof BExpr be)
+      return enumKind(be.e(), be.env(), depth + 1);
+    if (!(op instanceof OpDefNode d)) return 0;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_nop) return enumKind(a.getArgs()[0], env, depth + 1);
+    if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind) {
+      if (env.get(d) instanceof BLet bl) return enumKind(d.getBody(), bl.env(), depth + 1);
+      if (env.get(d) != null || constDef(d) || !(tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd) || dd.getArity() != 0 || dd.getBody() == null) return 0;
+      return enumKind(dd.getBody(), new Env(null), depth + 1);
+    }
+    return oc == OPCODE_se || oc == OPCODE_soa ? 1 : oc == OPCODE_cup ? 2 : 0;
+  }
+
+  String memIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
+    int k = enumKind(s, x.env, 0);
+    if (k == 1) return "set_mem_u(" + ev(s, x) + ", " + ev(e, x) + ")";
+    if (k == 2 && s instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_cup) {
+      ExprOrOpArgNode[] g = a.getArgs();
+      return "set_mem_cup(" + ev(g[0], x) + ", " + ev(g[1], x) + ", " + ev(e, x) + ", " + (enumKind(g[0], x.env, 0) > 0 ? 1 : 0) + ", " + (enumKind(g[1], x.env, 0) > 0 ? 1 : 0) + ")";
+    }
+    return "set_mem(" + ev(s, x) + ", " + ev(e, x) + ")";
+  }
+
   String smallAtomIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
     List<String> atoms = smallAtomElems(s, x.env, 0);
     if (atoms == null) return null;
@@ -664,7 +696,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (ks.isEmpty() && atoms.size() == 1) return "(" + ev(e, x) + " == " + atoms.get(0) + ")";
     String v = nm("_mi");
     StringBuilder b = new StringBuilder("({ V " + v + " = " + ev(e, x) + "; ");
-    for (String k : ks) b.append("(").append(v).append(" >> VKSHIFT) != ").append(k).append(" && (").append(v).append(" >> VKSHIFT) != K_MV ? set_mem(").append(ev(s, x)).append(", ").append(v).append(") : ");
+    for (String k : ks) b.append("(").append(v).append(" >> VKSHIFT) != ").append(k).append(" && (").append(v).append(" >> VKSHIFT) != K_MV ? set_mem_u(").append(ev(s, x)).append(", ").append(v).append(") : ");
     b.append("(");
     for (int i = 0; i < atoms.size(); i++) {
       if (i > 0) b.append(" || ");
@@ -5856,11 +5888,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       opFns.clear();
       opFns.putAll(saveOps);
     }
+    for (String k : new ArrayList<>(strings))
+      for (char ch : k.toCharArray()) if (ch < 128) str(UniqueString.uniqueStringOf(String.valueOf(ch)));
     List<String> sorted = new ArrayList<>(strings);
     sorted.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
     StringBuilder strInit = new StringBuilder();
     for (int r = 0; r < sorted.size(); r++)
       strInit.append("  ").append(strVars.get(sorted.get(r))).append(" = v_str(").append(r).append(", ").append(cstr(sorted.get(r))).append(");\n");
+    for (String k : sorted) if (k.length() == 1 && k.charAt(0) < 128) strInit.append("  tl_chr[").append((int) k.charAt(0)).append("] = ").append(strVars.get(k)).append(";\n");
     List<String> mvs = new ArrayList<>(mvVars.keySet());
     mvs.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
     for (int r = 0; r < mvs.size(); r++)

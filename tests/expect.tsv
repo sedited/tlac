@@ -138,3 +138,8 @@ t_two	t_eflush	Error: Invariant Inv is violated	2	2	same
 t_cross_w1	t_eflush	Error: Invariant Inv is violated	3	2	same
 t_dead_w1	t_eflush	Error: Invariant Inv is violated	3	2	same
 t_cons	t_eflush	Error: Invariant Inv is violated	2	2	same
+q_tstr1	q_tstr	Model checking completed. No error has been found.	7	0	same
+q_tstr2	q_tstr	Model checking completed. No error has been found.	7	0	same
+q_tstr3	q_tstr	Error: Evaluating invariant Lit failed	3	2	same
+q_tstr4	q_tstr	Error: Evaluating invariant Eager failed	3	2	same
+q_tstr5	q_tstr	Model checking completed. No error has been found.	7	0	same
