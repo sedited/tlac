@@ -553,3 +553,11 @@ mb_setprod	sharp/SMem	Error: Attempted to check if non-tuple	1	0	same
 mb_subsetmv	sharp/SMem	Error: Attempted to check if the non-enumerable value	1	0	same
 cx_inv_mem	sharp/SCtx	Error: Evaluating invariant Inv_mem failed.	2	2	same
 cx_next_mem	sharp/SCtx	Error: Attempted to check if the value:	2	2	same
+ar_ok	sharp/SArith	Error: 0^0 is undefined.	1	0	same
+fn_excint	sharp/SFcn	Error: Attempted to apply EXCEPT construct to the value 1.	1	0	same
+str_tmv	sharp/SStr	Error: Attempted to check equality of typed model value n_x and non-model value	1	0	same
+str_tmv2	sharp/SStr	Error: Attempted to check equality of typed model value n_x and non-model value	1	0	same
+str_tmvset	sharp/SStr	Error: Attempted to check equality of the typed model value n_x and the non-model value	1	0	same
+cf_assume	sharp/SCfg	Error: Assumption line 27, col 8 to line 27, col 12 of module SCfg is false.	0	0	same
+cx_inv_except	sharp/SCtx	Error: Evaluating invariant Inv_except failed.	2	2	same
+cx_next_except	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same

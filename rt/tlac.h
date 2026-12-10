@@ -304,6 +304,7 @@ static inline int64_t i_mod(int64_t x, int64_t y) {
 static inline int64_t i_pow(int64_t x, int64_t y) {
   int64_t r = 1;
   if (y < 0) tl_fail(75, "Negative exponent");
+  if (y == 0 && x == 0) tl_fail(75, "0^0 is undefined.");
   while (y--) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_fail(75, "Overflow in ^"); }
   return r;
 }

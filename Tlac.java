@@ -5492,6 +5492,23 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return b.val;
   }
 
+  String assumeFail() {
+    ExprNode[] as = tool.getAssumptions();
+    boolean[] ax = tool.getAssumptionIsAxiom();
+    for (int i = 0; i < as.length; i++) {
+      if (ax[i]) continue;
+      String m; int code;
+      try {
+        if (tool.isValid(as[i])) continue;
+        m = "Assumption " + as[i].getLocation() + " is false."; code = 10;
+      } catch (Throwable e) {
+        m = "Evaluating assumption " + as[i].getLocation() + " failed.\n" + e.getMessage(); code = 75;
+      }
+      return "  tl_fail(" + code + ", \"%s\", \"" + m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\");\n";
+    }
+    return "";
+  }
+
   int opcode(ExprNode n) {
     return n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d ? BuiltInOPs.getOpCode(d.getName()) : -1;
   }
@@ -6060,7 +6077,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     StringBuilder tcon = new StringBuilder();
     out.append(typedPre(sorted, mvs, tcon));
     out.append(protos);
-    out.append("static void tl_consts(void) {\n").append(strInit).append(tcon).append(consts).append(symInit).append("}\n");
+    out.append("static void tl_consts(void) {\n").append(assumeFail()).append(strInit).append(tcon).append(consts).append(symInit).append("}\n");
     out.append(bodies);
     out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(initB).append("}\n");
     out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n").append(nextB).append("}\n");

@@ -36,6 +36,8 @@ static pthread_mutex_t err_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static const char **strnames;
 static uint32_t nstrnames;
 static const char **mvnames;
+static char *mvtypes;
+static int mv_any_typed;
 static uint32_t nmvnames;
 V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 void (*tl_error_hook)(void);
@@ -633,10 +635,13 @@ V v_mv(uint32_t rank, const char *name) {
   if (rank >= nmvnames) {
     uint32_t nn = rank + 64;
     mvnames = realloc(mvnames, nn * sizeof(char *));
-    for (uint32_t i = nmvnames; i < nn; i++) mvnames[i] = NULL;
+    mvtypes = realloc(mvtypes, nn);
+    for (uint32_t i = nmvnames; i < nn; i++) { mvnames[i] = NULL; mvtypes[i] = 0; }
     nmvnames = nn;
   }
   mvnames[rank] = name;
+  mvtypes[rank] = name && strlen(name) > 2 && name[1] == '_' ? name[0] : 0;
+  if (mvtypes[rank]) mv_any_typed = 1;
   return (K_MV << VKSHIFT) | rank;
 }
 
@@ -675,6 +680,35 @@ static _Noreturn void cmp_fail(V a, V b) {
   tl_fail(75, "Attempted to compare %s", t);
 }
 
+static char mv_type(V v) {
+  uint32_t r = v & VIDX;
+  return r < nmvnames ? mvtypes[r] : 0;
+}
+
+static _Noreturn void mv_fail(const char *fmt, V a, V b) {
+  char *t = NULL, *u = NULL;
+  size_t n = 0, m = 0;
+  FILE *f = open_memstream(&t, &n);
+  tl_print(f, a);
+  fclose(f);
+  f = open_memstream(&u, &m);
+  tl_print(f, b);
+  fclose(f);
+  tl_fail(75, fmt, t, u);
+}
+
+static void mv_check(V a, V b, int eq) {
+  if (!mv_any_typed) return;
+  uint32_t ka = VK(a), kb = VK(b);
+  if (ka == K_MV && kb == K_MV) {
+    char ta = mv_type(a), tb = mv_type(b);
+    if (ta && tb && ta != tb) mv_fail(eq ? "Attempted to check equality of the differently-typed model values %s and %s" : "Attempted to compare the differently-typed model values %s and %s", a, b);
+    return;
+  }
+  if (ka == K_MV && mv_type(a)) mv_fail(eq ? "Attempted to check equality of typed model value %s and non-model value\n%s" : "Attempted to compare the typed model value %s and non-model value\n%s", a, b);
+  if (kb == K_MV && mv_type(b)) mv_fail(eq ? "Attempted to check equality of the typed model value %s and the non-model value\n%s" : "Attempted to compare the typed model value %s and non-model value\n%s", b, a);
+}
+
 V tl_chr[128];
 
 static int is_tup(V a) { return VK(a) == K_FCN && (VN(a) == 0 || VSEQ(a)); }
@@ -711,13 +745,14 @@ int vcmp(V a, V b) {
   if (kb == K_LAZY) { b = v_norm(b); kb = VK(b); if (a == b) return 0; }
 #endif
   if (ka != kb) {
+    if (ka == K_MV || kb == K_MV) mv_check(a, b, 0);
     if (ka == K_MV) return -1;
     if (kb == K_MV) return 1;
     if (kb == K_STR && is_tup(a)) return ts_str(a, b, 0);
     cmp_fail(a, b);
   }
   switch (ka) {
-  case K_MV: { uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }
+  case K_MV: { if (mv_any_typed) mv_check(a, b, 0); uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }
   case K_BOOL: return (int)a - (int)b;
   case K_INT: { int64_t x = ival(a), y = ival(b); return x < y ? -1 : x > y; }
   case K_STR: { uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }
@@ -757,10 +792,11 @@ int veq_slow(V a, V b) {
   if ((a | b) & VT) return vcmp(a, b) == 0;
   uint32_t ka = VK(a), kb = VK(b);
   if (ka != kb) {
-    if (ka == K_MV || kb == K_MV) return 0;
+    if (ka == K_MV || kb == K_MV) { mv_check(a, b, 1); return 0; }
     if (kb == K_STR && is_tup(a)) return ts_str(a, b, 1);
     cmp_fail(a, b);
   }
+  if (ka == K_MV && mv_any_typed) mv_check(a, b, 1);
   if ((ka == K_SET || ka == K_FCN) && VN(a) == VN(b)) vcmp(a, b);
   return 0;
 }
@@ -1613,9 +1649,18 @@ V fcn_domain(V f) {
   return mk_set_sorted(VD(f), VN(f));
 }
 
+static _Noreturn void except_fail(V f) {
+  char *t = NULL;
+  size_t n = 0;
+  FILE *m = open_memstream(&t, &n);
+  tl_print(m, f);
+  fclose(m);
+  tl_fail(75, "Attempted to apply EXCEPT construct to the value %s.", t);
+}
+
 V fcn_select(V f, V *path, int plen) {
   for (int i = 0; i < plen; i++) {
-    if (VK(f) != K_FCN) return VNONE;
+    if (VK(f) != K_FCN) except_fail(f);
     uint32_t pos;
     if (!fcn_find(f, path[i], &pos)) return VNONE;
     f = fvals(f)[pos];
@@ -1624,7 +1669,7 @@ V fcn_select(V f, V *path, int plen) {
 }
 
 V fcn_select1_pos(V f, V k, uint32_t *pos) {
-  if (VK(f) != K_FCN) return VNONE;
+  if (VK(f) != K_FCN) except_fail(f);
   if (VK(k) == K_LAZY) k = v_norm(k);
   if (!fcn_find(f, k, pos)) return VNONE;
   return fvals(f)[*pos];
