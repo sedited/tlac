@@ -28,6 +28,7 @@ CF="-O3 $ARCHF -std=gnu11 -pthread -w"
 MF="-O1 $ARCHF -std=gnu11 -pthread -w"
 [ -n "$TLAC_LTO" ] && $CC -flto=auto -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1 && { CF="$CF -flto=auto"; MF="$CF"; }
 [ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
+[ -n "$TLAC_NOFAST" ] && { CF="$CF -DTLAC_NOFAST"; MF="$MF -DTLAC_NOFAST"; }
 mkdir -p "$O/tmp"
 LK=$( (echo "$CC $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
 CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
@@ -43,7 +44,7 @@ classes() {
 }
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
-K=$( (echo "$M $CC $LK${TLAC_MAX:+ max $TLAC_MAX}"; cat "$JAR" "$HERE/Tlac.java" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
+K=$( (echo "$M $CC $LK${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}"; cat "$JAR" "$HERE/Tlac.java" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
 if [ -x "$O/model" ] && [ "$(cut -d" " -f1 "$O/model.key" 2>/dev/null)" = "$K" ]; then
   BT=$(cut -d" " -f2 "$O/model.key")
 else

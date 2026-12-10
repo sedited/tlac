@@ -13,7 +13,37 @@ M={
 'm10_live_drop_fair':(R+'bfs.c','  for (int f = 0; f < nf; f++) {\n    uint64_t m = TL_MARK();\n    if (tl_spec.fen[f](s))','  for (int f = 0; f < nf - 1; f++) {\n    uint64_t m = TL_MARK();\n    if (tl_spec.fen[f](s))'),
 'm11_seq_head_last':(R+'tlac.h','VSEQ(s) && VN(s) > 0, 1)) return VD(s)[VN(s)];','VSEQ(s) && VN(s) > 0, 1)) return VD(s)[2 * VN(s) - 1];'),
 }
+J='Tlac.java'
+N={
+'n01_typed_int_range':(J,'vty[i] = new Ty(TI, u.lo, u.lo + u.n - 1, null, null); }','vty[i] = new Ty(TI, u.lo, u.lo + u.n - 2, null, null); }'),
+'n02_mixed_radix':(J,'up.append("  { uint32_t _r = _acc % ")','up.append("  { uint32_t _r = (_acc ^ 1u) % ")'),
+'n03_bitmask_cup':(J,'String op = oc == OPCODE_cup ? " | "','String op = oc == OPCODE_cup ? " ^ "'),
+'n04_fused_filter':(J,'filterLoop(o, fs, cx -> "if (" + bo(fs.pred(), cx) + ") " + c + "++; ");','filterLoop(o, fs, cx -> "if (" + bo(fs.pred(), cx) + ") " + c + " += 2; ");'),
+'n05_literal_set_in':(J,'    for (int i = 0; i < atoms.size(); i++) {','    for (int i = 0; i + 1 < atoms.size(); i++) {'),
+'n06_set_mem_compare':(R+'tlac.c','(dm < x ? -1 : 1) : -vcmp(x, dm);','(dm > x ? -1 : 1) : -vcmp(x, dm);'),
+'n07_veq_scalar':(R+'tlac.h','(ka == K_INT && !((a | b) & VINT_HEAP)))) return 0;','(ka == K_INT && !((a | b) & VINT_HEAP)))) return a < b;'),
+'n08_vcmp_identity':(R+'tlac.c','#else\n  if (a == b) return 0;','#else\n  if (a == b) return VK(a) == K_SET;'),
+'n09_fcn_apply2':(R+'tlac.c','if (!c) { TLC(TLC_APPLY); return fvals(f)[mid]; }','if (!c) { TLC(TLC_APPLY); return fvals(f)[n - 1 - mid]; }'),
+'n10_seq_len':(R+'tlac.h','(VSEQ(s) || VN(s) == 0), 1)) return (int64_t)VN(s);','(VSEQ(s) || VN(s) == 0), 1)) return (int64_t)VN(s) - (VN(s) > 2);'),
+'n11_rec_cache':(R+'tlac.h','* k->n + (uint32_t)c];','* k->n];'),
+'n12_update_memo':(R+'tlac.c','  e->res = res;\n}','  e->res = (V)(k0 >> 32);\n}'),
+'n13_operator_memo':(R+'tlac.h','if (e[1] && e[0] == k0) {','if (e[1]) {'),
+'n14_let_thunk':(J,': "tl_force(" + l.th() + ")";',': "(" + l.th() + "->memo != VNONE ? " + l.th() + "->memo : VFALSE)";'),
+'n15_hoist':[(J,'String c = hoisted.get(n);','String c = hoisted.get(n.getOperator());'),(J,'hoisted.put(n, c);','hoisted.put(n.getOperator(), c);')],
+'n16_incremental_inv':(J,'return "((_d & " + Long.toUnsignedString(m) + "ull) == 0 || (" + bo(n, c) + "))";','return "((_d & " + Long.toUnsignedString(m) + "ull) != 0 || (" + bo(n, c) + "))";'),
+'n17_dup_prefilter':(R+'bfs.c','if ((*vp & bit) && rflt1[slot] == x) return 1;','if (*vp & bit) return 1;'),
+'n18_sym_prefix':[(R+'tlac.c','spfx[pfx_slot].mask && spfx[pfx_slot].k == pfx_key','spfx[pfx_slot].mask'),(R+'tlac.c','pfx_slot = (uint32_t)(((pfx_key * 0x9e3779b97f4a7c15ull) >> 55) & SPFX_M);','pfx_slot = 0;')],
+'n19_read_cse':(J,'return kc != null ? x.fcnCse.get(vi + ":" + kc) : null;','return kc != null ? x.fcnCse.values().iterator().next() : null;'),
+'n20_perm_cache':(R+'tlac.c','if (__builtin_expect(r != 0, 1)) return r;','if (__builtin_expect(r != 0, 1)) return v;'),
+'n21_rec_mk_cache':[(R+'tlac.c','if (ce->id && ce->h == h && VRS(ce->id)) {','if (ce->id && VRS(ce->id)) {'),(R+'tlac.c','            if (j == n) { TLC(TLC_IHIT); return ce->id; }','            if (1) { TLC(TLC_IHIT); return ce->id; }')],
+'n22_own_update':(R+'tlac.c','  vp(f)[3] = 0;\n  fv[pos] = sub;\n  return f;','  vp(f)[3] = 0;\n  fv[pos ? pos - 1 : 0] = sub;\n  return f;'),
+'n23_tail_append':(R+'tlac.c','e[4 + 2 * n - 1] = x;','e[4 + 2 * n - 1] = sv[0];'),
+'n24_int_compare':(J,'return "(" + iv(g[0], x) + " == " + iv(g[1], x) + ")";','return "(" + iv(g[0], x) + " <= " + iv(g[1], x) + ")";'),
+'n25_fused_add':(J,'.append("if (").append(rv).append(" != ").append(sv).append(") { s1[")','.append("if (").append(rv).append(" == ").append(sv).append(") { s1[")'),
+}
+M.update(N)
 if sys.argv[1]=='list': print('\n'.join(M)); sys.exit()
 name,root=sys.argv[1],sys.argv[2]
-f,a,b=M[name]; p=root+'/'+f; s=open(p).read()
-assert s.count(a)==1,(name,s.count(a)); open(p,'w').write(s.replace(a,b))
+for f,a,b in (M[name] if isinstance(M[name],list) else [M[name]]):
+    p=root+'/'+f; s=open(p).read()
+    assert s.count(a)==1,(name,s.count(a)); open(p,'w').write(s.replace(a,b))

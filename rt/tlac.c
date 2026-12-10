@@ -239,6 +239,9 @@ static inline uint32_t umemo_ix(uint64_t k0, uint32_t meta) {
 }
 
 static inline V umemo_get(uint64_t k0, uint32_t meta) {
+#ifdef TLAC_NOFAST
+  return VNONE;
+#endif
   if (__builtin_expect(!umemo, 0)) return VNONE;
   umemo_t *e = &umemo[umemo_ix(k0, meta)];
   if (e->meta == meta && e->k0 == k0) return e->res;
@@ -246,6 +249,9 @@ static inline V umemo_get(uint64_t k0, uint32_t meta) {
 }
 
 static inline void umemo_put(uint64_t k0, uint32_t meta, V res) {
+#ifdef TLAC_NOFAST
+  return;
+#endif
   if (__builtin_expect(!umemo, 0)) {
     umemo = calloc(UMEMO_N, sizeof(umemo_t));
     if (!umemo) { perror("calloc"); exit(75); }
@@ -261,6 +267,9 @@ static inline void umemo_put(uint64_t k0, uint32_t meta, V res) {
 #define PMEMO 0xFFFFFFFDu
 
 static inline void pmemo_tag(uint32_t *e, V id, uint64_t k0, uint32_t meta) {
+#ifdef TLAC_NOFAST
+  return;
+#endif
   uint32_t pi = pmemo_n++ & PMEMO_M;
   pmemo[pi].k0 = k0;
   pmemo[pi].meta = meta;
@@ -329,7 +338,11 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
   uint32_t kind = w0 & 0xffu;
   uint32_t pl = plen_of(w0, n);
   uint64_t h = ihash(w0, n, pay, pl);
+#ifdef TLAC_NOFAST
+  rc_ent *ce = NULL;
+#else
   rc_ent *ce = w0 == (K_FCN | F_REC) ? &rcache[h & 255u] : NULL;
+#endif
   if (ce && ce->id && ce->h == h && ient_eq(ce->id + 1, w0, n, h, pay, pl)) {
     TLC(TLC_IHIT);
     return ce->id;
@@ -678,10 +691,16 @@ static int ts_str(V a, V b, int eq) {
 }
 
 int vcmp(V a, V b) {
+#ifdef TLAC_NOFAST
+  uint32_t ka = VK(a), kb = VK(b);
+  if (ka == K_LAZY) { a = v_norm(a); ka = VK(a); }
+  if (kb == K_LAZY) { b = v_norm(b); kb = VK(b); }
+#else
   if (a == b) return 0;
   uint32_t ka = VK(a), kb = VK(b);
   if (ka == K_LAZY) { a = v_norm(a); ka = VK(a); if (a == b) return 0; }
   if (kb == K_LAZY) { b = v_norm(b); kb = VK(b); if (a == b) return 0; }
+#endif
   if (ka != kb) {
     if (ka == K_MV) return -1;
     if (kb == K_MV) return 1;
@@ -702,11 +721,13 @@ int vcmp(V a, V b) {
   case K_FCN: {
     uint32_t na = VN(a), nb = VN(b);
     if (na != nb) return na < nb ? -1 : 1;
+#ifndef TLAC_NOFAST
     if (is_rec(a) && is_rec(b) && rec_shape(a) == rec_shape(b)) {
       uint32_t *xa = fvals(a), *xb = fvals(b);
       for (uint32_t i = 0; i < na; i++) { int c = vcmp(xa[i], xb[i]); if (c) return c; }
       return 0;
     }
+#endif
     uint32_t *ka = fkeys(a), *kb = fkeys(b), *xa = fvals(a), *xb = fvals(b);
     for (uint32_t i = 0; i < na; i++) {
       int c = vcmp(ka[i], kb[i]); if (c) return c;
@@ -759,6 +780,7 @@ static int cmp_idx(const void *x, const void *y) { return vcmp(qs_keys[*(const u
 
 static V mk_rec(V shape, const V *v, size_t n) {
   if (tl_transient) {
+#ifndef TLAC_NOFAST
     if (!(shape & VT) && n <= 16) {
       int any_t = 0;
       for (size_t i = 0; i < n; i++) if (v[i] & VT) { any_t = 1; break; }
@@ -780,6 +802,7 @@ static V mk_rec(V shape, const V *v, size_t n) {
         }
       }
     }
+#endif
     TLC(TLC_TRANS);
     uint64_t words = (5 + n + 3) & ~3ull;
     if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
@@ -977,6 +1000,9 @@ V set_force_slow(V s) {
   need_set(s);
   if (VK(s) == K_SET) return s;
   if (s & VT) return set_force_raw(s);
+#ifdef TLAC_NOFAST
+  return set_force_raw(s);
+#endif
   V r;
   if (ftab_find(atomic_load_explicit(&ftab, memory_order_acquire), s, &r)) return r;
   int sv = tl_transient;
@@ -1037,6 +1063,18 @@ static V set_force_raw(V s) {
 static int fcn_find(V f, V x, uint32_t *pos) {
   uint32_t n = VN(f);
   if (n == 0) return 0;
+#ifdef TLAC_NOFAST
+  {
+    uint32_t *d = fkeys(f), lo = 0, hi = n;
+    while (lo < hi) {
+      uint32_t mid = (lo + hi) / 2;
+      int c = vcmp(d[mid], x);
+      if (c == 0) { *pos = mid; return 1; }
+      if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+  }
+#endif
   uint32_t kx = VK(x);
   if (is_rec(f)) {
     uint32_t *d = VD(rec_shape(f));
@@ -1122,6 +1160,9 @@ static __thread tl_mc sm_mc;
 
 int set_mem(V s, V x) {
   if (VK(x) == K_LAZY) x = v_norm(x);
+#ifdef TLAC_NOFAST
+  return set_mem_e(s, x);
+#endif
   uint32_t k = VK(s), kx = VK(x);
   if ((k == K_LAZY && (VSUB(s) <= L_SUBSET || VSUB(s) == L_PROD || VSUB(s) == L_CUP)) || (k == K_SET && (kx == K_FCN || kx == K_SET))) {
     V key[2] = {s, x}, *e;
@@ -1145,8 +1186,13 @@ static int set_mem_e(V s, V x) {
     while (lo < hi) {
       uint32_t mid = (lo + hi) >> 1;
       V dm = d[mid];
+#ifdef TLAC_NOFAST
+      (void)fast;
+      int c = -vcmp(x, dm);
+#else
       if (dm == x) return 1;
       int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1) : -vcmp(x, dm);
+#endif
       if (c == 0) return 1;
       if (c < 0) lo = mid + 1; else hi = mid;
     }
@@ -1164,7 +1210,11 @@ static int set_mem_e(V s, V x) {
     if (VK(a[0]) == K_SET) {
       uint32_t nx = VN(x);
       if (nx != VN(a[0])) return 0;
+#ifdef TLAC_NOFAST
+      {
+#else
       if (!is_rec(x) || rec_shape(x) != a[0]) {
+#endif
         uint32_t *xk = fkeys(x), *dk = VD(a[0]);
         for (uint32_t i = 0; i < nx; i++) if (!veq(xk[i], dk[i])) return 0;
       }
@@ -1963,6 +2013,9 @@ static V perm_compute(int p, V v) {
 }
 
 static V perm_apply(int p, V v) {
+#ifdef TLAC_NOFAST
+  return perm_compute(p, v);
+#endif
   if (__builtin_expect(perm_id[p], 0)) return v;
   uint32_t kd = VK(v);
   if (kd == K_BOOL || kd == K_INT || kd == K_STR) return v;
@@ -2159,6 +2212,9 @@ void tl_sym_init(V perms) {
     uint32_t r = perm_from[i] & VIDX;
     if (r + 1 > mr) mr = r + 1;
   }
+#ifdef TLAC_NOFAST
+  all_mv = 0;
+#endif
   if (all_mv && mr > 0 && mr <= 4096) {
     perm_mv_cap = mr;
     perm_mv = malloc((uint64_t)nperms * perm_mv_cap * sizeof(V));
@@ -2201,7 +2257,11 @@ void tl_sym_canon(V *s) {
   int pfx_a = -1, pfx_b = -1;
   uint64_t pfx_key = 0;
   uint32_t pfx_slot = 0;
+#ifdef TLAC_NOFAST
+  if (0) {
+#else
   if (nperms <= 64) {
+#endif
     while (oi < nv) {
       int i = ord[oi];
       uint32_t kd = VK(s[i]);

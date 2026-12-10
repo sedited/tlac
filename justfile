@@ -10,6 +10,9 @@ test:
 oracle:
     tests/oracle.sh
 
+nofast:
+    tests/nofast.sh
+
 fuzz n="200" seed="1" *args:
     python3 tests/fuzz/fuzz.py {{n}} {{seed}} {{args}}
 

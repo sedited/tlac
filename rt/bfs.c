@@ -1009,7 +1009,11 @@ static void *worker(void *arg) {
     bpr = malloc(BK * 4);
     bh = malloc(BK * 8);
     if (!bw || !bpr || !bh) { perror("malloc"); exit(75); }
+#ifdef TLAC_NOFAST
+    if (0) {
+#else
     if (tl_spec.nsym || ALL_TYPED) {
+#endif
       if (NW == 1) { rflt1 = malloc(RFLT_N * 4); if (!rflt1) { perror("malloc"); exit(75); } rflt_on = 1; }
       else if (NW == 2) { rflt2 = malloc(RFLT_N * 8); if (!rflt2) { perror("malloc"); exit(75); } rflt_on = 1; }
       else if (NW >= 1 && NW <= 4) { rflt4 = malloc(RFLT4_N * 16); if (!rflt4) { perror("malloc"); exit(75); } rflt_on = 1; }

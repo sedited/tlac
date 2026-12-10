@@ -128,12 +128,16 @@ static inline V v_norm(V v) {
   return set_force_slow(v);
 }
 int veq_slow(V a, V b);
+#ifdef TLAC_NOFAST
+static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : vcmp(a, b) == 0; }
+#else
 static inline int veq(V a, V b) {
   if (a == b) return 1;
   uint32_t ka = VK(a);
   if (ka == VK(b) && (ka == K_STR || ka == K_MV || ka == K_BOOL || (ka == K_INT && !((a | b) & VINT_HEAP)))) return 0;
   return veq_slow(a, b);
 }
+#endif
 
 size_t tmp_mark(void);
 void tmp_release(size_t m);
@@ -182,6 +186,10 @@ V fcn_update1_own_pos(V f, uint32_t pos, V nv);
 V rec_get(V r, V field);
 V rec_get_slow(V r, V field, uint64_t *ic);
 static inline V rec_get_c(V r, V field, uint64_t *ic) {
+#ifdef TLAC_NOFAST
+  (void)ic;
+  return rec_get(r, field);
+#endif
   TLC(TLC_RECGET);
   uint64_t c = __atomic_load_n(ic, __ATOMIC_RELAXED);
   if (VRS(r)) {
@@ -251,11 +259,17 @@ static inline V tl_memo_put(tl_mc *c, V *e, int n, const V *k, V r) {
 int64_t seq_len_slow(V s);
 V seq_head_slow(V s);
 static inline int64_t seq_len(V s) {
+#ifdef TLAC_NOFAST
+  return seq_len_slow(s);
+#endif
   TLC(TLC_SEQ);
   if (__builtin_expect(VK(s) == K_FCN && (VSEQ(s) || VN(s) == 0), 1)) return (int64_t)VN(s);
   return seq_len_slow(s);
 }
 static inline V seq_head(V s) {
+#ifdef TLAC_NOFAST
+  return seq_head_slow(s);
+#endif
   TLC(TLC_SEQ);
   if (__builtin_expect(VK(s) == K_FCN && VSEQ(s) && VN(s) > 0, 1)) return VD(s)[VN(s)];
   return seq_head_slow(s);
