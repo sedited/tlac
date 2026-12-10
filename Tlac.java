@@ -899,6 +899,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     cfgValued = new HashSet<>();
     Vect<?> cs = tool.getModelConfig().getConstants();
     if (cs != null) for (int i = 0; i < cs.size(); i++) if (cs.elementAt(i) instanceof Vect<?> l && l.size() == 2) cfgValued.add(String.valueOf(l.elementAt(0)));
+    for (Map.Entry<?, ?> me : ((Map<?, ?>) tool.getModelConfig().getModConstants()).entrySet())
+      if (me.getValue() instanceof Vect<?> v) for (int i = 0; i < v.size(); i++) if (v.elementAt(i) instanceof Vect<?> l && l.size() == 2) cfgValued.add(me.getKey() + "!" + l.elementAt(0));
     return cfgValued;
   }
 
@@ -960,7 +962,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Object o = tool.lookup(d, Context.Empty, false);
     if ((!(o instanceof tlc2.value.impl.Value) || o instanceof FcnLambdaValue) && rfsBody(o instanceof OpDefNode od ? od : d) != null) throw refuse("recursive function " + d.getName() + " used other than in an application", n);
     if (o instanceof OpDefNode od && od != d) return evApplDef(od, g, x, n);
-    if (g.length == 0 && o instanceof tlc2.value.impl.Value && cfgValued().contains(d.getName().toString())) return constOf(d, n);
+    if (g.length == 0 && o instanceof tlc2.value.impl.Value && (cfgValued().contains(d.getName().toString())
+        || d.getOriginallyDefinedInModuleNode() != null && cfgValued().contains(d.getOriginallyDefinedInModuleNode().getName() + "!" + d.getName()))) return constOf(d, n);
     return evApplDef(d, g, x, n);
   }
 
