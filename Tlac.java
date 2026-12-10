@@ -406,7 +406,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         String fe = filterEmptyBo(g[0], g[1], x, true);
         if (fe != null) return fe;
         if (!NOFAST && isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " == " + iv(g[1], x) + ")";
-        return "veq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
+        return veqOf(g[0], g[1], x);
       }
       case OPCODE_noteq: {
         String t = tvEq(g[0], g[1], x);
@@ -416,7 +416,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         String fe = filterEmptyBo(g[0], g[1], x, false);
         if (fe != null) return fe;
         if (!NOFAST && isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " != " + iv(g[1], x) + ")";
-        return "(!veq(" + ev(g[0], x) + ", " + ev(g[1], x) + "))";
+        return "(!" + veqOf(g[0], g[1], x) + ")";
       }
       case OPCODE_in: {
         String t = tvIn(g[0], g[1], x);
@@ -823,13 +823,63 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return oc == OPCODE_se && a.getArgs().length > 0 ? new Object[] {a, env} : null;
   }
 
+  boolean frRepr(ExprOrOpArgNode e, Env env, int depth) {
+    if (depth > 8) return false;
+    if (e instanceof LetInNode l) {
+      Env le = env;
+      for (OpDefNode d : l.getLets()) {
+        if (d.getArity() != 0 || d.getBody() == null || d.getInRecursive()) return false;
+        le = le.with(d, new BExpr(d.getBody(), le, null));
+      }
+      return frRepr(l.getBody(), le, depth + 1);
+    }
+    if (!(e instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if ((op instanceof FormalParamNode || op instanceof OpDefNode) && a.getArgs().length == 0 && env.get(op) instanceof BExpr be)
+      return frRepr(be.e(), be.env(), depth + 1);
+    if (!(op instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_nop) return frRepr(a.getArgs()[0], env, depth + 1);
+    if (oc == OPCODE_fc || oc == OPCODE_nrfs) return true;
+    if (oc == OPCODE_exc) return frRepr(a.getArgs()[0], env, depth + 1);
+    if (oc == 0 && isStd(d)) return d.getName().toString().equals(":>") || d.getName().toString().equals("@@");
+    if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind) {
+      if (env.get(d) instanceof BLet bl) return d.getArity() == 0 && bl.env() != null && frRepr(d.getBody(), bl.env(), depth + 1);
+      if (env.get(d) != null || !(tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd) || dd.getArity() != 0 || dd.getBody() == null || dd.getInRecursive()) return false;
+      return frRepr(dd.getBody(), new Env(null), depth + 1);
+    }
+    return false;
+  }
+
+  boolean mergeRepr(ExprOrOpArgNode e, Env env, int depth) {
+    if (depth > 8 || !(e instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if ((op instanceof FormalParamNode || op instanceof OpDefNode) && a.getArgs().length == 0 && env.get(op) instanceof BExpr be)
+      return mergeRepr(be.e(), be.env(), depth + 1);
+    if (!(op instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_nop || oc == OPCODE_exc) return mergeRepr(a.getArgs()[0], env, depth + 1);
+    if (oc == 0 && isStd(d)) return d.getName().toString().equals(":>") || d.getName().toString().equals("@@");
+    if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind && env.get(d) instanceof BLet bl)
+      return d.getArity() == 0 && bl.env() != null && mergeRepr(d.getBody(), bl.env(), depth + 1);
+    return false;
+  }
+
+  String veqOf(ExprOrOpArgNode a, ExprOrOpArgNode b, Ctx x) {
+    return (frRepr(a, x.env, 0) ? "veq_fr(" : "veq(") + ev(a, x) + ", " + ev(b, x) + ")";
+  }
+
   String memIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
     Object[] ls = litSet(s, x.env, 0);
     if (ls != null) {
       ExprOrOpArgNode[] g = ((OpApplNode) ls[0]).getArgs();
+      Env le = (Env) ls[1];
       String v = nm("_mx"), arr = nm("_me"), i = nm("_mi"), r = nm("_mr");
-      return "({ V " + v + " = " + ev(e, x) + "; V " + arr + "[" + g.length + "]; " + list(g, x.env((Env) ls[1]), arr) + "int " + r + " = 0; for (int " + i + " = 0; " + i + " < " + g.length
-          + "; " + i + "++) if (veq(" + arr + "[" + i + "], " + v + ")) { " + r + " = 1; break; } " + r + "; })";
+      StringBuilder fr = new StringBuilder();
+      for (int j = 0; j < g.length; j++) if (frRepr(g[j], le, 0)) fr.append(fr.length() == 0 ? "" : " || ").append(i).append(" == ").append(j);
+      String eq = fr.length() == 0 ? "veq(" : "(" + fr + " ? veq_fr : veq)(";
+      return "({ V " + v + " = " + ev(e, x) + "; V " + arr + "[" + g.length + "]; " + list(g, x.env(le), arr) + "int " + r + " = 0; for (int " + i + " = 0; " + i + " < " + g.length
+          + "; " + i + "++) if (" + eq + arr + "[" + i + "], " + v + ")) { " + r + " = 1; break; } " + r + "; })";
     }
     int k = enumKind(s, x.env, 0);
     if (k == 1) return "set_mem_u(" + ev(s, x) + ", " + ev(e, x) + ")";
@@ -2148,6 +2198,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (rfa != null) return rfa;
       String lz = lazyApply(g[0], g[1], x);
       if (lz != null) return lz;
+      if (mergeRepr(g[0], x.env, 0)) return "fcn_apply_fr(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
       if (!NOFAST && g[1] instanceof OpApplNode ga && ga.getOperator() instanceof FormalParamNode fp && ga.getArgs().length == 0
           && x.env.get(fp) instanceof BVal bv && bv.domV() != null && bv.domPrimed() == x.primed
           && sameExpr(g[0], bv.domFn(), x.env, bv.domEnv()))

@@ -37,7 +37,6 @@ sq_selnb	line	SelectSeq is inlined by tlac and reports the failing sequence oper
 sq_selint	line	SelectSeq is inlined by tlac and reports the failing sequence operation
 sq_seqeq	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
 tm_permint	line	non-set operand of a set operator: TLC words it by operator, tlac reports a non-set
-tm_colonint	line	tlac cannot tell a function with domain 1..n from a tuple
 ch_mixint	line	TLC names the operand it compared first; tlac compares in another order or earlier (it sorts sets when it builds them)
 ch_mixbool	line	TLC names the operand it compared first; tlac compares in another order or earlier (it sorts sets when it builds them)
 ch_nat	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set

@@ -140,6 +140,7 @@ static inline V v_norm(V v) {
   return set_force_slow(v);
 }
 int veq_slow(V a, V b);
+int veq_fr(V a, V b);
 #ifdef TLAC_NOFAST
 static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : vcmp(a, b) == 0; }
 #else
@@ -188,6 +189,7 @@ V set_prod(V *s, size_t n);
 V set_rcds(V *k, V *s, size_t n);
 
 V fcn_apply(V f, V x);
+V fcn_apply_fr(V f, V x);
 V fcn_apply_pos(V f, V x, uint32_t *pos);
 V fcn_apply2(V f, V a, V b);
 V fcn_domain(V f);

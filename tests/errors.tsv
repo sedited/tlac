@@ -333,7 +333,6 @@ tm_cardnat	75	Error: Attempted to compute cardinality of the value
 tm_permint	75	Error: Applying Permutations to the following value,
 tm_printeq	75	Error: TLC expected a boolean value, but did not find one. line 33, col 14 to line 33, col 28 of module STlc
 tm_mergeset	75	Error: The first argument of @@ should be a function, but instead it is:
-tm_colonint	75	Error: Attempted to apply function:
 tm_printstate	0	Model checking completed. No error has been found.
 tm_bags	0	Model checking completed. No error has been found.
 ch_ok	0	Model checking completed. No error has been found.
@@ -509,6 +508,7 @@ sq_seqmemint	75	Error: Attempted to check if the value:
 sq_seqmemset	75	Error: Attempted to check if the value:
 tm_isfinnat	12	Error: Invariant E_isfinnat is violated by the initial state:
 tm_isfinseq	12	Error: Invariant E_isfinseq is violated by the initial state:
+tm_colonint	75	Error: Attempted to apply function:
 mb_ok	0	Model checking completed. No error has been found.
 mb_fin	0	Model checking completed. No error has been found.
 mb_tupsubset	75	Error: Attempted to check if the non-enumerable value
@@ -525,6 +525,7 @@ mb_setseq	75	Error: Attempted to check if the value:
 mb_setfcns	75	Error: Attempted to check if 
 mb_setprod	75	Error: Attempted to check if non-tuple
 mb_subsetmv	75	Error: Attempted to check if the non-enumerable value
+mb_fcnstr	75	Error: Attempted to check equality of the function <<"a", "a">> with the value:
 cx_inv_mem	76	Error: Evaluating invariant Inv_mem failed.
 cx_next_mem	255	Error: Attempted to check if the value:
 ar_ok	75	Error: 0^0 is undefined.
@@ -570,3 +571,6 @@ u_actdisj_Let	255	Error: Overflow when computing 65535*65535
 u_actdisj_C	255	Error: Overflow when computing 65535*65535
 u_actdisj_Ex	0	Model checking completed. No error has been found.
 u_exceptoot	0	Model checking completed. No error has been found.
+eq_r10	75	Error: Attempted to check equality of the function <<2>> with the value:
+eq_r14	75	Error: Attempted to check equality of the function <<"a", "a">> with the value:
+eq_r29	75	Error: Attempted to check equality of the function <<"a">> with the value:

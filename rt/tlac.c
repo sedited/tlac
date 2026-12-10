@@ -910,6 +910,13 @@ int vcmp(V a, V b) {
   return 0;
 }
 
+int veq_fr(V a, V b) {
+  if (VK(a) != K_FCN) return veq(a, b);
+  if (VK(b) == K_LAZY) b = v_norm(b);
+  if (VK(b) != K_FCN && VK(b) != K_MV) tl_fail(75, "Attempted to check equality of the function %s with the value:\n%s", vstr(a), vstr(b));
+  return veq(a, b);
+}
+
 int veq_slow(V a, V b) {
   if (a == b) return 1;
   if (a == VNONE || b == VNONE) return 0;
@@ -1747,7 +1754,15 @@ static _Noreturn void apply_fail(V f, V x) {
     if (VK(x) != K_STR) tl_fail(75, "Attempted to apply record to a non-string value %s.", vstr(x));
     tl_fail(75, "Attempted to apply the record\n%s\nto nonexistent record field %s.", vstr(f), vstr(x));
   }
-  tl_fail(75, "In applying the function\n%s,\nthe first argument is:\n%s\nwhich is not in its domain.", vstr(f), vstr(x));
+  tl_fail(75, "Attempted to apply function:\n%s\nto argument %s, which is not in the domain of the function.", vstr(f), vstr(x));
+}
+
+V fcn_apply_fr(V f, V x) {
+  need_fcn(f);
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  uint32_t n = VN(f), *k = fkeys(f), *v = fvals(f);
+  for (uint32_t i = 0; i < n; i++) if (veq(k[i], x)) return v[i];
+  tl_fail(75, "Attempted to apply function:\n%s\nto argument %s, which is not in the domain of the function.", vstr(f), vstr(x));
 }
 
 V rec_sel_fail(V r, V field) {
