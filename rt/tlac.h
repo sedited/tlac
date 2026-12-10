@@ -142,7 +142,7 @@ static inline V v_norm(V v) {
 int veq_slow(V a, V b);
 int veq_fr(V a, V b);
 #ifdef TLAC_NOFAST
-static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : vcmp(a, b) == 0; }
+static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : veq_slow(a, b); }
 #else
 static inline int veq(V a, V b) {
   if (a == b) return 1;

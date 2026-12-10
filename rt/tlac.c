@@ -910,11 +910,60 @@ int vcmp(V a, V b) {
   return 0;
 }
 
+enum { RC_REC, RC_TUP, RC_FD };
+
+static int fcls(V v) { return VN(v) == 0 || VSEQ(v) ? RC_TUP : is_rec(v) ? RC_REC : RC_FD; }
+
+static _Noreturn void int_fail(V d) { tl_fail(75, "Attempted to compare an integer with non-integer:\n%s.", vstr(d)); }
+
+static int teq_f(V a, V b, int ca) {
+  uint32_t na = VN(a), nb = VN(b);
+  int cb = fcls(b);
+  if (ca == cb) {
+    if (na != nb) return 0;
+    uint32_t *xa = fvals(a), *xb = fvals(b);
+    if (ca == RC_TUP || (ca == RC_REC && rec_shape(a) == rec_shape(b))) {
+      for (uint32_t i = 0; i < na; i++) if (!veq(xa[i], xb[i])) return 0;
+      return 1;
+    }
+    uint32_t *ka = fkeys(a), *kb = fkeys(b);
+    if (ca == RC_REC) {
+      for (uint32_t i = 0; i < na; i++) if (ka[i] != kb[i] || !veq(xa[i], xb[i])) return 0;
+      return 1;
+    }
+    for (uint32_t i = 0; i < na; i++) if (!veq(ka[i], kb[i]) || !veq(xa[i], xb[i])) return 0;
+    return 1;
+  }
+  if (ca == RC_REC) {
+    if (cb == RC_TUP && nb == 0) return 0;
+    eq_fail(a, b);
+  }
+  if (na != nb) return 0;
+  uint32_t *k = ca == RC_TUP ? fkeys(b) : fkeys(a), *xa = fvals(a), *xb = fvals(b);
+  if (cb == RC_REC && ca == RC_FD) {
+    uint32_t *kb = fkeys(b);
+    for (uint32_t i = 0; i < na; i++) if (!veq(k[i], kb[i]) || !veq(xa[i], xb[i])) return 0;
+    return 1;
+  }
+  for (uint32_t i = 0; i < na; i++) {
+    if (VK(k[i]) != K_INT) int_fail(k[i]);
+    if (ival(k[i]) != (int64_t)i + 1 || !veq(xa[i], xb[i])) return 0;
+  }
+  return 1;
+}
+
+static int teq_s(V a, V b) {
+  if (VN(a) != VN(b)) return 0;
+  for (uint32_t i = 0; i < VN(a); i++) if (!veq(VD(a)[i], VD(b)[i])) return 0;
+  return 1;
+}
+
 int veq_fr(V a, V b) {
   if (VK(a) != K_FCN) return veq(a, b);
   if (VK(b) == K_LAZY) b = v_norm(b);
-  if (VK(b) != K_FCN && VK(b) != K_MV) tl_fail(75, "Attempted to check equality of the function %s with the value:\n%s", vstr(a), vstr(b));
-  return veq(a, b);
+  if (VK(b) == K_MV) return veq(a, b);
+  if (VK(b) != K_FCN) tl_fail(75, "Attempted to check equality of the function %s with the value:\n%s", vstr(a), vstr(b));
+  return a == b || teq_f(a, b, RC_FD);
 }
 
 int veq_slow(V a, V b) {
@@ -923,15 +972,16 @@ int veq_slow(V a, V b) {
   if (VK(a) == K_LAZY) a = v_norm(a);
   if (VK(b) == K_LAZY) b = v_norm(b);
   if (a == b) return 1;
-  if ((a | b) & VT) return vcmp(a, b) == 0;
   uint32_t ka = VK(a), kb = VK(b);
+  if (ka == K_FCN && kb == K_FCN) return teq_f(a, b, fcls(a));
+  if (ka == K_SET && kb == K_SET) return teq_s(a, b);
+  if ((a | b) & VT) return vcmp(a, b) == 0;
   if (ka != kb) {
     if (ka == K_MV || kb == K_MV) { mv_check(a, b, 1); return 0; }
     if (kb == K_STR && is_tup(a)) return ts_str(a, b, 1);
     eq_fail(a, b);
   }
   if (ka == K_MV && mv_any_typed) mv_check(a, b, 1);
-  if ((ka == K_SET || ka == K_FCN) && VN(a) == VN(b)) vcmp(a, b);
   return 0;
 }
 

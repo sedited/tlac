@@ -71,6 +71,8 @@ m_max_lt2	m_max	Error: Invariant NegLt is violated by the initial state:	0	0	sam
 n_letrec	n_letrec	Error: Invariant Ok is violated.	2	2	same
 o_applazy	o_applazy	Model checking completed. No error has been found.	3	0	same
 o_domset	o_domset	Model checking completed. No error has been found.	3	0	same
+o_mixeq_InRec	sharp/o_mixeq	Error: Attempted to check equality of record:	1	0	same
+o_mixeq_RecLeft	sharp/o_mixeq	Error: Attempted to check equality of record:	1	0	same
 p_scope	p_scope	Model checking completed. No error has been found.	30	0	same
 q_letchain	q_letchain	Model checking completed. No error has been found.	65	0	same
 q_filt1	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
@@ -606,3 +608,30 @@ cx_act_assert	sharp/SCtx	Error: Evaluating action property Act_assert failed.	2	
 eq_r10	sharp/SEq	Error: Attempted to check equality of the function <<2>> with the value:	1	0	same
 eq_r14	sharp/SEq	Error: Attempted to check equality of the function <<"a", "a">> with the value:	1	0	same
 eq_r29	sharp/SEq	Error: Attempted to check equality of the function <<"a">> with the value:	1	0	same
+eq_r1	sharp/SEq	Error: Attempted to check equality of record:	1	0	same
+eq_r2	sharp/SEq	Error: Attempted to check equality of record:	1	0	same
+eq_r3	sharp/SEq	Error: Attempted to compare an integer with non-integer:	1	0	same
+eq_r4	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r5	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r6	sharp/SEq	Error: Attempted to compare an integer with non-integer:	1	0	same
+eq_r7	sharp/SEq	Error: Attempted to check equality of record:	1	0	same
+eq_r8	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r9	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r11	sharp/SEq	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+eq_r12	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r13	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r15	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r16	sharp/SEq	Error: Attempted to check equality of string "aa" with non-string:	1	0	same
+eq_r17	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r18	sharp/SEq	Error: Attempted to compare an integer with non-integer:	1	0	same
+eq_r19	sharp/SEq	Error: Attempted to check equality of record:	1	0	same
+eq_r20	sharp/SEq	Error: Attempted to check equality of record:	1	0	same
+eq_r21	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r22	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r23	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r24	sharp/SEq	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+eq_r25	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+eq_r26	sharp/SEq	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same
+eq_r27	sharp/SEq	Error: Attempted to check equality of record:	1	0	same
+eq_r28	sharp/SEq	Error: Attempted to compare an integer with non-integer:	1	0	same
+eq_r30	sharp/SEq	Model checking completed. No error has been found.	2	0	same
