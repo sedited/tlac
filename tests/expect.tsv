@@ -527,3 +527,29 @@ cx_inv_case_w1	sharp/SCtx	Error: Evaluating invariant Inv_case failed.	2	2	same
 cx_next_case_w1	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
 cx_inv_app_w1	sharp/SCtx	Error: Evaluating invariant Inv_app failed.	2	2	same
 cx_next_app_w1	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+ar_natstr	sharp/SArith	Error: Attempted to check if the value:	1	0	same
+ar_intstr	sharp/SArith	Error: Attempted to check if the value:	1	0	same
+sq_seqmemfcn	sharp/SSeq	Error: Attempted to check if the value:	1	0	same
+sq_seqdiff	sharp/SSeq	Model checking completed. No error has been found.	2	0	same
+sq_seqmemint	sharp/SSeq	Error: Attempted to check if the value:	1	0	same
+sq_seqmemset	sharp/SSeq	Error: Attempted to check if the value:	1	0	same
+tm_isfinnat	sharp/STlc	Error: Invariant E_isfinnat is violated by the initial state:	0	0	same
+tm_isfinseq	sharp/STlc	Error: Invariant E_isfinseq is violated by the initial state:	0	0	same
+mb_ok	sharp/SMem	Model checking completed. No error has been found.	2	0	same
+mb_fin	sharp/SMem	Model checking completed. No error has been found.	2	0	same
+mb_tupsubset	sharp/SMem	Error: Attempted to check if the non-enumerable value	1	0	same
+mb_fcns	sharp/SMem	Error: Attempted to check if 	1	0	same
+mb_rcds	sharp/SMem	Error: Attempted to check if non-record	1	0	same
+mb_prod	sharp/SMem	Error: Attempted to check if non-tuple	1	0	same
+mb_subset	sharp/SMem	Error: Attempted to check if the non-enumerable value	1	0	same
+mb_rcdprod	sharp/SMem	Error: Attempted to check if non-tuple	1	0	same
+mb_tupnat	sharp/SMem	Error: Attempted to check if the value:	1	0	same
+mb_boolint	sharp/SMem	Error: Attempted to check if the value:	1	0	same
+mb_intstring	sharp/SMem	Error: Attempted to check if the value:	1	0	same
+mb_rcdseq	sharp/SMem	Error: Attempted to check if the value:	1	0	same
+mb_setseq	sharp/SMem	Error: Attempted to check if the value:	1	0	same
+mb_setfcns	sharp/SMem	Error: Attempted to check if 	1	0	same
+mb_setprod	sharp/SMem	Error: Attempted to check if non-tuple	1	0	same
+mb_subsetmv	sharp/SMem	Error: Attempted to check if the non-enumerable value	1	0	same
+cx_inv_mem	sharp/SCtx	Error: Evaluating invariant Inv_mem failed.	2	2	same
+cx_next_mem	sharp/SCtx	Error: Attempted to check if the value:	2	2	same

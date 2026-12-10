@@ -11,7 +11,7 @@ typedef uint32_t V;
 #define VTRUE 1u
 
 enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY, K_MV };
-enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING };
+enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING, L_DIFF, L_CAP };
 #define F_SEQ 0x100u
 #define F_REC 0x200u
 
@@ -316,6 +316,7 @@ static inline V tl_force(tl_th *t) { if (t->memo == VNONE) t->memo = t->f(t); re
 
 void tl_assert(V cond, V msg);
 V tl_merge(V f, V g);
+V tl_isfinite(V s);
 
 typedef struct {
   int kind;

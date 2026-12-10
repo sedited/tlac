@@ -655,6 +655,15 @@ static inline uint32_t *fvals(V f) {
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
 }
 
+static _Noreturn void mem_fail(const char *head, V x, const char *tail) {
+  char *t = NULL;
+  size_t n = 0;
+  FILE *f = open_memstream(&t, &n);
+  tl_print(f, x);
+  fclose(f);
+  tl_fail(75, "%s\n%s\n%s", head, t, tail);
+}
+
 static _Noreturn void cmp_fail(V a, V b) {
   char *t = NULL;
   size_t n = 0;
@@ -1055,6 +1064,8 @@ static V set_force_raw(V s) {
     return res;
   }
   case L_CUP: return set_union(set_force(a[0]), set_force(a[1]));
+  case L_DIFF: return set_diff(set_force(a[0]), a[1]);
+  case L_CAP: return VK(a[0]) == K_SET ? set_inter(a[0], a[1]) : VK(a[1]) == K_SET ? set_inter(a[1], a[0]) : set_inter(set_force(a[0]), a[1]);
   case L_INTV: tl_fail(75, "Attempted to enumerate a very large interval");
   default: tl_fail(75, "Attempted to enumerate an infinite set (Seq, Nat, Int or STRING)");
   }
@@ -1200,13 +1211,17 @@ static int set_mem_e(V s, V x) {
   }
   uint32_t n = VN(s);
   uint32_t *a = VD(s);
+  uint32_t xk = VK(x);
   switch (VSUB(s)) {
   case L_SEQ:
-    if (VK(x) != K_FCN || !(VSEQ(x) || VN(x) == 0)) return 0;
+    if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) {
+      if (xk == K_MV || xk == K_STR) return 0;
+      mem_fail("Attempted to check if the value:", x, "is an element of Seq(...).");
+    }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[VN(x) + i])) return 0;
     return 1;
   case L_FCNS: {
-    if (VK(x) != K_FCN) return 0;
+    if (xk != K_FCN) { if (xk == K_MV) return 0; mem_fail("Attempted to check if ", x, "which is not a TLC function value, is in the set of functions."); }
     if (VK(a[0]) == K_SET) {
       uint32_t nx = VN(x);
       if (nx != VN(a[0])) return 0;
@@ -1225,7 +1240,10 @@ static int set_mem_e(V s, V x) {
   }
   case L_RCDS: {
     uint32_t nf = n / 2;
-    if (VK(x) != K_FCN || VN(x) != nf) return 0;
+    if (xk != K_FCN) { if (xk == K_MV) return 0; mem_fail("Attempted to check if non-record", x, "is in the set of records."); }
+    if (VN(x) == 0) return 0;
+    if (!is_rec(x)) for (uint32_t i = 0; i < VN(x); i++) if (VK(fkeys(x)[i]) != K_STR) mem_fail("Attempted to check if non-record", x, "is in the set of records.");
+    if (VN(x) != nf) return 0;
     uint32_t *xk = fkeys(x), *xv = fvals(x);
     for (uint32_t i = 0; i < nf; i++) {
       if (!veq(xk[i], a[i])) return 0;
@@ -1234,17 +1252,20 @@ static int set_mem_e(V s, V x) {
     return 1;
   }
   case L_PROD:
-    if (VK(x) != K_FCN || !VSEQ(x) || VN(x) != n) return 0;
+    if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) { if (xk == K_MV) return 0; mem_fail("Attempted to check if non-tuple", x, "is in the set of tuples."); }
+    if (VN(x) != n) return 0;
     for (uint32_t i = 0; i < n; i++) if (!set_mem(a[i], VD(x)[n + i])) return 0;
     return 1;
   case L_SUBSET:
-    if (VK(x) != K_SET) return 0;
+    if (xk != K_SET) { if (xk == K_LAZY) return 0; mem_fail("Attempted to check if the non-enumerable value", x, "is element of SUBSET."); }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[i])) return 0;
     return 1;
-  case L_NAT: return VK(x) == K_INT && ival(x) >= 0;
-  case L_INT: return VK(x) == K_INT;
-  case L_STRING: return VK(x) == K_STR;
+  case L_NAT: if (xk != K_INT) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of Nat."); } return ival(x) >= 0;
+  case L_INT: if (xk != K_INT) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of Int."); } return 1;
+  case L_STRING: if (xk != K_STR) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of STRING."); } return 1;
   case L_CUP: return set_mem(a[0], x) || set_mem(a[1], x);
+  case L_DIFF: return set_mem(a[0], x) && !set_mem(a[1], x);
+  case L_CAP: return set_mem(a[0], x) && set_mem(a[1], x);
   case L_INTV: return VK(x) == K_INT && ival(x) >= ival(a[0]) && ival(x) <= ival(a[1]);
   }
   return 0;
@@ -1287,6 +1308,33 @@ int set_mem_cup(V a, V b, V x, int ua, int ub) {
     return set_mem_k(b, x, ub) || set_mem_k(a, x, ua);
   }
   return set_mem_k(a, x, ua) || set_mem_k(b, x, ub);
+}
+
+static int is_fin(V s) {
+  if (VK(s) != K_LAZY) return 1;
+  uint32_t n = VN(s), *a = VD(s);
+  switch (VSUB(s)) {
+  case L_FCNS: return is_fin(a[0]) && is_fin(a[1]);
+  case L_RCDS: for (uint32_t i = n / 2; i < n; i++) if (!is_fin(a[i])) return 0; return 1;
+  case L_PROD: for (uint32_t i = 0; i < n; i++) if (!is_fin(a[i])) return 0; return 1;
+  case L_SUBSET: case L_DIFF: return is_fin(a[0]);
+  case L_CUP: return is_fin(a[0]) && is_fin(a[1]);
+  case L_CAP: return is_fin(a[0]) || is_fin(a[1]);
+  case L_INTV: return 1;
+  default: return 0;
+  }
+}
+
+V tl_isfinite(V s) {
+  if (VK(s) != K_SET && VK(s) != K_LAZY) {
+    char *t = NULL;
+    size_t n = 0;
+    FILE *f = open_memstream(&t, &n);
+    tl_print(f, s);
+    fclose(f);
+    tl_fail(75, "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value),\nbut it produced the following error:\nAttempted to check if %s is a finite set.", t);
+  }
+  return is_fin(s) ? VTRUE : VFALSE;
 }
 
 V set_union(V a, V b) {
@@ -1404,7 +1452,7 @@ V set_del_first(V s) {
 
 V set_del(V s, V x) {
   if (VK(x) == K_LAZY) x = v_norm(x);
-  s = set_force(s);
+  if (VK(s) == K_LAZY) return set_diff(s, mk_set(&x, 1));
   uint32_t n = VN(s), *d = VD(s);
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
@@ -1417,7 +1465,9 @@ V set_del(V s, V x) {
 }
 
 V set_inter(V a, V b) {
-  a = set_force(a); need_set(b);
+  need_set(a); need_set(b);
+  if (VK(a) == K_LAZY && VK(b) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_CAP, x, 2); }
+  if (VK(a) == K_LAZY) { V t = a; a = b; b = t; }
   uint32_t na = VN(a);
   if (na == 0) return VEMPTY_SET;
   size_t m = tmp_mark(), w = 0;
@@ -1440,7 +1490,8 @@ V set_inter(V a, V b) {
 }
 
 V set_diff(V a, V b) {
-  a = set_force(a); need_set(b);
+  need_set(a); need_set(b);
+  if (VK(a) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_DIFF, x, 2); }
   uint32_t na = VN(a);
   if (na == 0) return VEMPTY_SET;
   size_t m = tmp_mark(), w = 0;
@@ -1839,6 +1890,7 @@ static int is_ident(const char *s) {
   return 1;
 }
 
+static int is_fin(V s);
 static void pr(FILE *f, V v, int q) {
   if (v == VNONE) { fputs("null", f); return; }
   switch (VK(v)) {
@@ -1877,7 +1929,22 @@ static void pr(FILE *f, V v, int q) {
     }
     return;
   }
-  case K_LAZY: pr(f, set_force(v), q); return;
+  case K_LAZY: {
+    if (is_fin(v)) { pr(f, set_force(v), q); return; }
+    uint32_t *a = VD(v);
+    switch (VSUB(v)) {
+    case L_NAT: fputs("Nat", f); return;
+    case L_INT: fputs("Int", f); return;
+    case L_STRING: fputs("STRING", f); return;
+    case L_SEQ: fputs("Seq(", f); pr(f, a[0], q); fputc(')', f); return;
+    case L_SUBSET: fputs("SUBSET ", f); pr(f, a[0], q); return;
+    case L_FCNS: fputc('[', f); pr(f, a[0], q); fputs(" -> ", f); pr(f, a[1], q); fputc(']', f); return;
+    case L_CUP: pr(f, a[0], q); fputs(" \\cup ", f); pr(f, a[1], q); return;
+    case L_DIFF: pr(f, a[0], q); fputs(" \\ ", f); pr(f, a[1], q); return;
+    case L_CAP: pr(f, a[0], q); fputs(" \\cap ", f); pr(f, a[1], q); return;
+    default: fputs("<infinite set>", f); return;
+    }
+  }
   case K_MV: { uint32_t r = v & VIDX; fputs(r < nmvnames && mvnames[r] ? mvnames[r] : "?", f); return; }
   }
 }

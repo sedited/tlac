@@ -1798,7 +1798,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       String fc = filterCardIv(g[0], x);
       return fc != null ? "v_int(" + fc + ")" : "v_int(set_card(" + ev(g[0], x) + "))";
     }
-    case "IsFiniteSet": return "({ (void)set_force(" + ev(g[0], x) + "); VTRUE; })";
+    case "IsFiniteSet": return "tl_isfinite(" + ev(g[0], x) + ")";
     case "Assert": return "({ tl_assert(" + ev(g[0], x) + ", " + ev(g[1], x) + "); VTRUE; })";
     case "Print": return "({ V _pv = " + ev(g[1], x) + "; tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); _pv; })";
     case "PrintT": return "({ tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); VTRUE; })";
