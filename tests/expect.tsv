@@ -73,6 +73,8 @@ o_applazy	o_applazy	Model checking completed. No error has been found.	3	0	same
 o_domset	o_domset	Model checking completed. No error has been found.	3	0	same
 o_mixeq_InRec	sharp/o_mixeq	Error: Attempted to check equality of record:	1	0	same
 o_mixeq_RecLeft	sharp/o_mixeq	Error: Attempted to check equality of record:	1	0	same
+o_mixeq_StrLit	sharp/o_mixeq	Model checking completed. No error has been found.	1	0	same
+o_mixeq_StrDef	sharp/o_mixeq	Model checking completed. No error has been found.	1	0	same
 p_scope	p_scope	Model checking completed. No error has been found.	30	0	same
 q_letchain	q_letchain	Model checking completed. No error has been found.	65	0	same
 q_filt1	q_filt	Error: Attempted to check equality of integer 2 with non-integer:	1	0	same

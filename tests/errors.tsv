@@ -73,6 +73,8 @@ o_applazy	0	Model checking completed. No error has been found.
 o_domset	0	Model checking completed. No error has been found.
 o_mixeq_InRec	75	Error: Attempted to check equality of record:
 o_mixeq_RecLeft	75	Error: Attempted to check equality of record:
+o_mixeq_StrLit	0	Model checking completed. No error has been found.
+o_mixeq_StrDef	0	Model checking completed. No error has been found.
 p_scope	0	Model checking completed. No error has been found.
 q_letchain	0	Model checking completed. No error has been found.
 q_filt1	75	Error: Attempted to check equality of integer 2 with non-integer:

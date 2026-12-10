@@ -817,7 +817,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (oc == OPCODE_nop) return litSet(a.getArgs()[0], env, depth + 1);
     if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind) {
       if (env.get(d) instanceof BLet bl) return d.getArity() == 0 && bl.env() != null ? litSet(d.getBody(), bl.env(), depth + 1) : null;
-      if (env.get(d) != null || constDef(d) || !(tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd) || dd.getArity() != 0 || dd.getBody() == null) return null;
+      if (env.get(d) != null || !(tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd) || dd.getArity() != 0 || dd.getBody() == null) return null;
       return litSet(dd.getBody(), new Env(null), depth + 1);
     }
     return oc == OPCODE_se && a.getArgs().length > 0 ? new Object[] {a, env} : null;
@@ -3418,7 +3418,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     String a = atomOf(v);
     if (a != null) return txEnum("AT_" + a, univAtoms(List.of(a)));
     if (v instanceof IntervalValue || v instanceof SetEnumValue) {
-      if (v instanceof SetEnumValue se) { se.normalize(); if (se.elems.size() == 0) return emptySet(); }
+      if (v instanceof SetEnumValue se) {
+        try { se.normalize(); } catch (util.Assert.TLCRuntimeException e) { return null; }
+        if (se.elems.size() == 0) return emptySet();
+      }
       Univ el = setUniv(v, MAXU);
       if (el == null) return null;
       List<String> at = new ArrayList<>();
