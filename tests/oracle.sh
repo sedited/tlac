@@ -18,5 +18,18 @@ while read -r SD MM C; do
   if [ $RC != 7 ] && grep -q "^Oracle: .*no mismatch" "$O"; then P=$((P + 1)); echo "ok   $C $(grep -oE '^Oracle: [0-9]+ states' "$O" | cut -d' ' -f2)"
   else F=$((F + 1)); echo "FAIL $C | $L"; sed -n '/oracle/,$p' "$O" | head -40; fi
 done < "$W/list"
+M=$(ls "$W"/tlac/*/q_tstr3/model | head -1)
+TLAC_ORACLE=1 TLAC_THREADS=2 TLAC_ORACLE_CMD='cat > /dev/null' timeout 30 env --ignore-signal=CHLD "$M" > /dev/null
+if [ $? = 75 ]; then P=$((P + 1)); echo "ok   sidecar wait with SIGCHLD ignored"; else F=$((F + 1)); echo "FAIL sidecar wait with SIGCHLD ignored"; fi
+if [ "$(uname)" = Linux ]; then
+  TLAC_ORACLE=1 TLAC_THREADS=2 TLAC_ORACLE_CMD='sleep 60' "$M" > /dev/null &
+  K=$!
+  sleep 1
+  S=$(ps -o pid= --ppid $K)
+  kill -9 $K
+  wait $K 2> /dev/null
+  sleep 1
+  if [ -n "$S" ] && [ -z "$(ps -o stat= -p $S | grep -v Z)" ]; then P=$((P + 1)); echo "ok   sidecar ends with the checker"; else F=$((F + 1)); echo "FAIL sidecar ends with the checker"; [ -n "$S" ] && kill $S; fi
+fi
 echo "$P passed, $F failed"
 [ $F = 0 ]

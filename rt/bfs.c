@@ -8,8 +8,11 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #include <signal.h>
-#include <spawn.h>
+#include <errno.h>
 #include <sys/wait.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 
 #define NV (tl_spec.nvars)
 #define NS (tl_spec.nslots)
@@ -72,8 +75,8 @@ static FILE *ofp;
 static pid_t opid;
 static double orate;
 static int odone;
+static atomic_int halt;
 static __thread int ocap;
-extern char **environ;
 
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
@@ -391,14 +394,27 @@ static void oracle_start(void) {
   if (!cmd) { fprintf(stderr, "TLAC_ORACLE needs TLAC_ORACLE_CMD (set by tlac.sh)\n"); exit(2); }
   int fd[2];
   if (pipe(fd)) { perror("pipe"); exit(75); }
-  posix_spawn_file_actions_t fa;
-  posix_spawn_file_actions_init(&fa);
-  posix_spawn_file_actions_adddup2(&fa, fd[0], 0);
-  posix_spawn_file_actions_addclose(&fa, fd[1]);
-  char *argv[] = {"sh", "-c", (char *)cmd, NULL};
+  size_t cl = strlen(cmd) + 6;
+  char *ec = malloc(cl);
+  if (!ec) { perror("malloc"); exit(75); }
+  snprintf(ec, cl, "exec %s", cmd);
+  signal(SIGCHLD, SIG_DFL);
   fflush(stdout);
-  if (posix_spawn(&opid, "/bin/sh", &fa, NULL, argv, environ)) { perror("posix_spawn"); exit(75); }
-  posix_spawn_file_actions_destroy(&fa);
+  pid_t me = getpid();
+  opid = fork();
+  if (opid < 0) { perror("fork"); exit(75); }
+  if (opid == 0) {
+#ifdef __linux__
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
+    if (getppid() != me) _exit(75);
+    dup2(fd[0], 0);
+    close(fd[0]);
+    close(fd[1]);
+    execl("/bin/sh", "sh", "-c", ec, (char *)NULL);
+    _exit(127);
+  }
+  free(ec);
   close(fd[0]);
   signal(SIGPIPE, SIG_IGN);
   ofp = fdopen(fd[1], "w");
@@ -438,7 +454,7 @@ static void oracle_end(void) {
   fflush(stdout);
   fclose(ofp);
   int st = 0;
-  while (waitpid(opid, &st, 0) < 0) {}
+  while (waitpid(opid, &st, 0) < 0 && errno == EINTR) {}
   if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
     if (!WIFEXITED(st) || WEXITSTATUS(st) != 7) printf("Error: oracle failed (status %d)\n", st);
     fflush(stdout);
@@ -517,7 +533,9 @@ static void max_print(void) {
 }
 
 static _Noreturn void finish(int code) {
+  atomic_store(&halt, 1);
   if (code != 143) oracle_end();
+  else if (opid > 0) kill(opid, SIGKILL);
   if (NMAX) max_print();
   stats_line();
 #ifdef TLAC_COUNT
@@ -533,6 +551,7 @@ static void on_error(void) {
   static int busy;
   if (busy) return;
   busy = 1;
+  atomic_store(&halt, 1);
   if (in_search) {
     printf("The behavior up to this point is:\n");
     print_trace((int64_t)head_ix, NULL);
@@ -1002,6 +1021,7 @@ static void *worker(void *arg) {
       uint64_t c = atomic_fetch_add_explicit(&next_ix, ch, memory_order_relaxed);
       if (c >= lvl_hi) break;
       tl_qs();
+      if (atomic_load_explicit(&halt, memory_order_relaxed)) { tl_offline(); for (;;) pause(); }
       uint64_t e = c + ch < lvl_hi ? c + ch : lvl_hi;
       for (uint64_t i = c; i < e; i++) if (parent[i] != HOLE) expand(i, states + i * NW);
       if (tid == 0) {
