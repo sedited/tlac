@@ -1141,6 +1141,81 @@ static void step_labels(uint32_t a, uint32_t b, uint32_t *seen) {
   }
 }
 
+static uint8_t lneed[257], lsat[257];
+
+static void lmark_node(uint32_t v, int nf, int kb) {
+  for (int f = 0; f < nf; f++) if (lneed[f] == 2 && !lsat[f] && !sbit(v, f)) lsat[f] = 1;
+  if (lneed[nf] == 3 && !lsat[nf] && !sbit(v, kb)) lsat[nf] = 1;
+}
+
+static void lmark_edge(const uint32_t *lab, int nf) {
+  for (int f = 0; f < nf; f++) if ((lneed[f] == 1 || lneed[f] == 2) && !lsat[f] && (lab[f >> 5] >> (f & 31) & 1u)) lsat[f] = 1;
+}
+
+static int lgoal_node(uint32_t v, int nf, int kb) {
+  for (int f = 0; f < nf; f++) if (lneed[f] == 2 && !lsat[f] && !sbit(v, f)) return 1;
+  return lneed[nf] == 3 && !lsat[nf] && !sbit(v, kb);
+}
+
+static int lgoal_edge(const uint32_t *lab, int nf) {
+  for (int f = 0; f < nf; f++) if ((lneed[f] == 1 || lneed[f] == 2) && !lsat[f] && (lab[f >> 5] >> (f & 31) & 1u)) return 1;
+  return 0;
+}
+
+static uint64_t lcycle(uint32_t e, const uint32_t *scc, uint32_t k, uint32_t tg, int nf, int kb, uint32_t *cyc) {
+  int rf[257], R = 0;
+  for (int f = 0; f <= nf; f++) if (lneed[f]) rf[R++] = f;
+  if (R > 20 || ((uint64_t)k << R) > (1u << 24)) return 0;
+  uint32_t full = (1u << R) - 1, M = 1u << R;
+  for (uint32_t i = 0; i < k; i++) idx[scc[i]] = i;
+  uint32_t m0 = 0;
+  for (int j = 0; j < R; j++) {
+    int f = rf[j];
+    if ((f < nf && lneed[f] == 2 && !sbit(e, f)) || (f == nf && !sbit(e, kb))) m0 |= 1u << j;
+  }
+  if (m0 == full) { cyc[0] = e; return 1; }
+  uint64_t S = (uint64_t)k * M;
+  uint32_t *par = malloc(S * 4), *qq = malloc(S * 4);
+  memset(par, 0xFF, S * 4);
+  uint64_t h = 0, t = 0, goal = NONE;
+  uint32_t s0 = idx[e] * M + m0;
+  par[s0] = s0;
+  qq[t++] = s0;
+  while (h < t && goal == NONE) {
+    uint32_t c = qq[h++], v = scc[c / M], m = c % M;
+    const uint32_t *rec = adj(v);
+    for (uint32_t x = 0; x < rec[0]; x++) {
+      const uint32_t *ed = rec + 1 + (uint64_t)x * ES;
+      uint32_t w = ed[0];
+      if (tag[w] != tg) continue;
+      uint32_t m2 = m;
+      for (int j = 0; j < R; j++) {
+        int f = rf[j];
+        if (f < nf) {
+          if (ed[1 + (f >> 5)] >> (f & 31) & 1u) m2 |= 1u << j;
+          else if (lneed[f] == 2 && !sbit(w, f)) m2 |= 1u << j;
+        } else if (!sbit(w, kb)) m2 |= 1u << j;
+      }
+      uint32_t d = idx[w] * M + m2;
+      if (par[d] != NONE) continue;
+      par[d] = c;
+      if (w == e && m2 == full) { goal = d; break; }
+      qq[t++] = d;
+    }
+  }
+  uint64_t n = 0;
+  if (goal != NONE) {
+    for (uint32_t c = (uint32_t)goal; c != s0; c = par[c]) n++;
+    n++;
+    uint64_t q = n;
+    for (uint32_t c = (uint32_t)goal; c != s0; c = par[c]) cyc[--q] = scc[c / M];
+    cyc[0] = e;
+  }
+  free(par);
+  free(qq);
+  return n;
+}
+
 static _Noreturn void lasso(int kind, int kb, const uint32_t *scc, uint32_t k, uint32_t tg, const uint32_t *order, uint64_t norder,
                             const uint32_t *pb, const uint32_t *pa, const uint8_t *en_any, const uint8_t *nen_any) {
   int nf = tl_spec.nfair;
@@ -1154,44 +1229,57 @@ static _Noreturn void lasso(int kind, int kb, const uint32_t *scc, uint32_t k, u
   uint64_t j = np;
   for (uint32_t x = e; x != NONE; x = pb[x]) pre[--j] = x;
   for (uint32_t x = pa[r]; x != NONE; x = pa[x]) pre[--j] = x;
+  for (int f = 0; f < nf; f++) lneed[f] = tl_spec.fstrong[f] ? (en_any[f] ? 1 : 0) : (nen_any[f] ? 2 : 1);
+  lneed[nf] = kind == 2 ? 3 : 0;
+  memset(lsat, 0, sizeof lsat);
   uint32_t *cyc = malloc(((uint64_t)k + 1) * 4 * (uint64_t)(nf + 3));
-  uint64_t nc = 0;
+  uint64_t nc = lcycle(e, scc, k, tg, nf, kb, cyc);
+  if (!nc) {
   cyc[nc++] = e;
-  uint32_t seen[8] = {0};
+  lmark_node(e, nf, kb);
   uint32_t cur = e;
-  for (int f = 0; f <= nf; f++) {
-    int need_node = -1;
-    if (f == nf) { if (kind == 2) need_node = kb; else break; }
-    else if (tl_spec.fstrong[f]) { if (!en_any[f]) continue; }
-    else if (nen_any[f]) need_node = f;
-    if (need_node >= 0) {
-      int done_ = 0;
-      for (uint64_t i = 0; i < nc && !done_; i++) done_ = !sbit(cyc[i], need_node);
-      if (done_) continue;
-      uint32_t t = NONE;
-      for (uint32_t i = 0; i < k && t == NONE; i++) if (!sbit(scc[i], need_node)) t = scc[i];
-      uint64_t before = nc;
-      path_to(cur, t, tg, cyc + nc, &nc);
-      for (uint64_t i = before; i < nc; i++) step_labels(cyc[i - 1], cyc[i], seen);
-      cur = t;
-      continue;
-    }
-    if (seen[f >> 5] >> (f & 31) & 1u) continue;
-    uint32_t ua = NONE, ub = NONE;
-    for (uint32_t i = 0; i < k && ua == NONE; i++) {
-      const uint32_t *rec = adj(scc[i]);
+  for (;;) {
+    int open = 0;
+    for (int f = 0; f <= nf; f++) if (lneed[f] && !lsat[f]) open = 1;
+    if (!open) break;
+    mstamp++;
+    uint64_t h = 0, t = 0;
+    bq[t++] = cur;
+    mark[cur] = mstamp;
+    uint32_t fv = NONE, fw = NONE;
+    const uint32_t *flab = NULL;
+    while (h < t && fv == NONE) {
+      uint32_t v = bq[h++];
+      const uint32_t *rec = adj(v);
       for (uint32_t x = 0; x < rec[0]; x++) {
         const uint32_t *ed = rec + 1 + (uint64_t)x * ES;
-        if (tag[ed[0]] == tg && (ed[1 + (f >> 5)] >> (f & 31) & 1u)) { ua = scc[i]; ub = ed[0]; break; }
+        uint32_t w = ed[0];
+        if (tag[w] != tg) continue;
+        if (lgoal_edge(ed + 1, nf) || (mark[w] != mstamp && lgoal_node(w, nf, kb))) { fv = v; fw = w; flab = ed + 1; break; }
+        if (mark[w] == mstamp) continue;
+        mark[w] = mstamp;
+        bpar[w] = v;
+        bq[t++] = w;
       }
     }
-    uint64_t before = nc;
-    path_to(cur, ua, tg, cyc + nc, &nc);
-    cyc[nc++] = ub;
-    for (uint64_t i = before; i < nc; i++) step_labels(cyc[i - 1], cyc[i], seen);
-    cur = ub;
+    if (fv == NONE) tl_fail(75, "liveness: no path inside a strongly connected component");
+    uint64_t len = 0;
+    for (uint32_t x = fv; x != cur; x = bpar[x]) len++;
+    uint64_t b = nc;
+    nc += len;
+    for (uint32_t x = fv, q = (uint32_t)nc; x != cur; x = bpar[x]) cyc[--q] = x;
+    cyc[nc++] = fw;
+    for (uint64_t i = b; i < nc; i++) {
+      uint32_t lab[8] = {0};
+      step_labels(cyc[i - 1], cyc[i], lab);
+      lmark_edge(lab, nf);
+      lmark_node(cyc[i], nf, kb);
+    }
+    lmark_edge(flab, nf);
+    cur = fw;
   }
   path_to(cur, e, tg, cyc + nc, &nc);
+  }
   tl_err_lock();
   printf("Error: Temporal properties were violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
   int n = 1;
@@ -1437,6 +1525,12 @@ static void gcheck(uint64_t N) {
   }
 }
 
+static const uint32_t *ldep;
+static int dep_cmp(const void *a, const void *b) {
+  uint32_t x = ldep[*(const uint32_t *)a], y = ldep[*(const uint32_t *)b];
+  return x < y ? -1 : x > y ? 1 : *(const uint32_t *)a < *(const uint32_t *)b ? -1 : 1;
+}
+
 static void live_check(void) {
   uint64_t N = atomic_load(&nalloc);
   int nf = tl_spec.nfair;
@@ -1449,7 +1543,9 @@ static void live_check(void) {
   mark = calloc(N + 1, 4); bpar = malloc(B); bq = malloc(B);
   onstk = calloc(N + 1, 1);
   cs = malloc((N + 1) * sizeof(frame_t));
-  uint8_t *reach = malloc(N + 1);
+  uint8_t *reach = malloc(N + 1), *inq = onstk, *accs = NULL;
+  uint32_t *dep = bpar, *dd = low, *qf = stk, *rr = outb;
+  uint64_t acap = 0;
   typedef struct { uint32_t s, n, tg; } seg_t;
   uint64_t segcap = 1024, nseg;
   seg_t *segs = malloc(segcap * sizeof(seg_t));
@@ -1461,31 +1557,41 @@ static void live_check(void) {
     if (L->init) {
       memset(reach, 0, N);
       uint64_t h = 0, t = 0;
-      for (uint64_t v = 0; v < ninit; v++) if (sbit(v, kb + 2)) { reach[v] = 1; pa_own[v] = NONE; q[t++] = (uint32_t)v; }
+      for (uint64_t v = 0; v < ninit; v++) if (sbit(v, kb + 2)) { reach[v] = 1; pa_own[v] = NONE; dep[v] = 0; q[t++] = (uint32_t)v; }
       while (h < t) {
         uint32_t v = q[h++];
         const uint32_t *rec = adj(v);
         for (uint32_t e = 0; e < rec[0]; e++) {
           uint32_t w = rec[1 + (uint64_t)e * ES];
-          if (!reach[w]) { reach[w] = 1; pa_own[w] = v; q[t++] = w; }
+          if (!reach[w]) { reach[w] = 1; pa_own[w] = v; dep[w] = dep[v] + 1; q[t++] = w; }
         }
       }
       pa = pa_own;
-    } else memset(reach, 1, N);
+    } else {
+      memset(reach, 1, N);
+      for (uint64_t v = 0; v < N; v++) dep[v] = parent[v] == NONE ? 0 : parent[v] == HOLE ? NONE : dep[parent[v]] + 1;
+    }
 #define INR(v) (kind == 0 || kind == 4 ? !sbit(v, kb) : kind == 1 ? !sbit(v, kb + 1) : 1)
 #define INS(v) (kind == 0 || kind == 2 ? sbit(v, kb + 2) && INR(v) : reach[v] && (kind == 1 ? sbit(v, kb) && !sbit(v, kb + 1) : !sbit(v, kb)))
     memset(tag, 0, B);
-    uint64_t qh = 0, qt = 0;
-    for (uint64_t v = 0; v < N; v++) if (INS(v)) { tag[v] = 1; pb[v] = NONE; q[qt++] = (uint32_t)v; }
-    while (qh < qt) {
-      uint32_t v = q[qh++];
+    uint64_t nr = 0, qh = 0, qw = 0, qt = 0, ri = 0;
+    for (uint64_t v = 0; v < N; v++) if (INS(v)) rr[nr++] = (uint32_t)v;
+    ldep = dep;
+    qsort(rr, nr, 4, dep_cmp);
+    while (ri < nr || qh < qw) {
+      uint32_t v, from, dv;
+      if (ri < nr && (qh == qw || dep[rr[ri]] <= dd[work[qh]])) { v = rr[ri++]; from = NONE; dv = dep[v]; }
+      else { v = work[qh++]; from = qf[v]; dv = dd[v]; }
+      if (tag[v]) continue;
+      tag[v] = 1; pb[v] = from; dd[v] = dv; q[qt++] = v;
       const uint32_t *rec = adj(v);
       for (uint32_t e = 0; e < rec[0]; e++) {
         uint32_t w = rec[1 + (uint64_t)e * ES];
-        if (!tag[w] && INR(w)) { tag[w] = 1; pb[w] = v; q[qt++] = w; }
+        if (!tag[w] && !inq[w] && INR(w)) { inq[w] = 1; qf[w] = v; dd[w] = dv + 1; work[qw++] = w; }
       }
     }
     memcpy(work, q, qt * 4);
+    memset(onstk, 0, N);
     uint32_t tagc = 1;
     nseg = 0;
     if (qt) segs[nseg++] = (seg_t){0, (uint32_t)qt, 1};
@@ -1527,9 +1633,31 @@ static void live_check(void) {
         }
         int ok = acc;
         for (int f = 0; f < nf && ok; f++) if (!tl_spec.fstrong[f]) ok = nen_any[f] || taken[f];
-        if (ok) lasso(kind, kb, K, kn, tn, q, qt, pb, pa, en_any, nen_any);
+        if (!ok) continue;
+        if (tn / 8 >= acap) {
+          uint64_t nc = (tn / 8 + 1) * 2;
+          accs = realloc(accs, nc);
+          if (!accs) { perror("realloc"); exit(75); }
+          memset(accs + acap, 0, nc - acap);
+          acap = nc;
+        }
+        accs[tn / 8] |= (uint8_t)(1u << (tn % 8));
       }
     }
+    uint32_t btn = 0;
+    for (uint64_t i = 0; i < qt && !btn; i++) { uint32_t t = tag[q[i]]; if (t / 8 < acap && (accs[t / 8] >> (t % 8) & 1u)) btn = t; }
+    if (btn) {
+      uint32_t bk = 0;
+      memset(en_any, 0, (size_t)nf); memset(nen_any, 0, (size_t)nf);
+      for (uint64_t i = 0; i < qt; i++) {
+        uint32_t v = q[i];
+        if (tag[v] != btn) continue;
+        outb[bk++] = v;
+        for (int f = 0; f < nf; f++) { if (sbit(v, f)) en_any[f] = 1; else nen_any[f] = 1; }
+      }
+      lasso(kind, kb, outb, bk, btn, q, qt, pb, pa, en_any, nen_any);
+    }
+    if (accs) memset(accs, 0, acap);
 #undef INR
 #undef INS
   }

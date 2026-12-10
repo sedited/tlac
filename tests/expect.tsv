@@ -161,3 +161,5 @@ t_act_w1	t_eflush	Error: Invariant Inv is violated	2	2	same
 q_tailapp	q_tailapp	Model checking completed. No error has been found.	9	0	same
 q_radix	q_radix	Model checking completed. No error has been found.	126	0	same
 q_sympfx	q_sympfx	Model checking completed. No error has been found.	20	0	same
+V2_live_v1_no_retry	v2/V2Handshake	Error: Temporal properties were violated	369	9	same
+V2_live_v1first	v2/V2Handshake	Error: Temporal properties were violated	7130	15	same
