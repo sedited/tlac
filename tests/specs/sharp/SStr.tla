@@ -70,4 +70,8 @@ T35 == Str("") \in Seq({})
 T36 == Len(<<>> \o Str("ab")) = 2
 T37 == Str("ab") \o "x" = "abx" /\ Append(Str("ab"), "x") = Str("a") \o "bx"
 T38 == Tail(Append(Str("ab"), "c")) = "bc"
+T39 == Str(1) \in {1, "x"}
+E_strmixsecond == Str("x") \in {1, "x"}
+T40 == LET s == {A, 1, "x"} IN Str(A) \in s
+T41 == Str("x") \notin {"y", "z"} /\ ~(Str(A) \notin {A, 1})
 ====

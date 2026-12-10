@@ -798,7 +798,39 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return o.toString();
   }
 
+  Object[] litSet(ExprOrOpArgNode s, Env env, int depth) {
+    if (depth > 4) return null;
+    if (s instanceof LetInNode l) {
+      Env e = env;
+      for (OpDefNode d : l.getLets()) {
+        if (d.getArity() != 0 || d.getBody() == null || d.getInRecursive()) return null;
+        e = e.with(d, new BExpr(d.getBody(), e, null));
+      }
+      return litSet(l.getBody(), e, depth + 1);
+    }
+    if (!(s instanceof OpApplNode a)) return null;
+    SymbolNode op = a.getOperator();
+    if ((op instanceof FormalParamNode || op instanceof OpDefNode) && a.getArgs().length == 0 && env.get(op) instanceof BExpr be)
+      return litSet(be.e(), be.env(), depth + 1);
+    if (!(op instanceof OpDefNode d)) return null;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_nop) return litSet(a.getArgs()[0], env, depth + 1);
+    if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind) {
+      if (env.get(d) instanceof BLet bl) return d.getArity() == 0 && bl.env() != null ? litSet(d.getBody(), bl.env(), depth + 1) : null;
+      if (env.get(d) != null || constDef(d) || !(tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd) || dd.getArity() != 0 || dd.getBody() == null) return null;
+      return litSet(dd.getBody(), new Env(null), depth + 1);
+    }
+    return oc == OPCODE_se && a.getArgs().length > 0 ? new Object[] {a, env} : null;
+  }
+
   String memIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
+    Object[] ls = litSet(s, x.env, 0);
+    if (ls != null) {
+      ExprOrOpArgNode[] g = ((OpApplNode) ls[0]).getArgs();
+      String v = nm("_mx"), arr = nm("_me"), i = nm("_mi"), r = nm("_mr");
+      return "({ V " + v + " = " + ev(e, x) + "; V " + arr + "[" + g.length + "]; " + list(g, x.env((Env) ls[1]), arr) + "int " + r + " = 0; for (int " + i + " = 0; " + i + " < " + g.length
+          + "; " + i + "++) if (veq(" + arr + "[" + i + "], " + v + ")) { " + r + " = 1; break; } " + r + "; })";
+    }
     int k = enumKind(s, x.env, 0);
     if (k == 1) return "set_mem_u(" + ev(s, x) + ", " + ev(e, x) + ")";
     if (k == 2 && s instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_cup) {

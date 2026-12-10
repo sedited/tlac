@@ -555,6 +555,11 @@ str_strseq	0	Model checking completed. No error has been found.
 str_strappend	0	Model checking completed. No error has been found.
 str_strsubseq	0	Model checking completed. No error has been found.
 str_strtail	0	Model checking completed. No error has been found.
+str_mixfirst	0	Model checking completed. No error has been found.
+str_mixsecond	75	Error: Attempted to check equality of integer 1 with non-integer:
+str_mixlet	0	Model checking completed. No error has been found.
+str_mixnot	0	Model checking completed. No error has been found.
+str_mixset	0	Model checking completed. No error has been found.
 cf_assume	10	Error: Assumption line 27, col 8 to line 27, col 12 of module SCfg is false.
 cx_inv_except	76	Error: Evaluating invariant Inv_except failed.
 cx_next_except	75	Error: TLC threw an unexpected exception.
