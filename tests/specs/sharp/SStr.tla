@@ -56,4 +56,18 @@ E_tmv == Str(T1v) = 1
 E_tmv2 == Str(T1v) = "x"
 E_tmv3 == Str(T1v) # Str(A)
 E_tmvset == Str(T1v) \in {1, 2}
+E_strappnon == Append(Str("ab"), 1) = 0
+E_strcattup == Str("ab") \o <<"c">> = 0
+E_strheadempty == Head(Str("")) = 0
+E_strsubout == SubSeq(Str("abc"), 2, 4) = "bc"
+T29 == Len(Str("ab") \o "cd") = 4 /\ Head(Tail(Tail(Str("ab") \o "cd"))) = "c"
+T30 == <<"x">> \o Str("ab") = <<"x", "a", "b">>
+T31 == SubSeq(Str("abc"), 3, 2) = ""
+T32 == ~(Str("abc") \in Seq({"a", "b"}))
+T33 == (CHOOSE s \in {Str("ab") \o "y", "zz"} : TRUE) = "zz"
+T34 == Tail(Str("a")) = ""
+T35 == Str("") \in Seq({})
+T36 == Len(<<>> \o Str("ab")) = 2
+T37 == Str("ab") \o "x" = "abx" /\ Append(Str("ab"), "x") = Str("a") \o "bx"
+T38 == Tail(Append(Str("ab"), "c")) = "bc"
 ====

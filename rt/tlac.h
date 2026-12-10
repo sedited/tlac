@@ -117,6 +117,7 @@ static inline int truth_m(V v, const char *msg) {
 }
 V v_str(uint32_t rank, const char *name);
 V v_mv(uint32_t rank, const char *name);
+V tl_str_of(const char *s, size_t n);
 V tl_permutations(V s);
 void tl_sym_init(V perms);
 void tl_sym_canon(V *s);

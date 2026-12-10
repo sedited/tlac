@@ -570,6 +570,27 @@ fn_appdom	sharp/SFcn	Error: In applying the function	1	0	same
 str_tmv	sharp/SStr	Error: Attempted to check equality of typed model value n_x and non-model value	1	0	same
 str_tmv2	sharp/SStr	Error: Attempted to check equality of typed model value n_x and non-model value	1	0	same
 str_tmvset	sharp/SStr	Error: Attempted to check equality of the typed model value n_x and the non-model value	1	0	same
+str_catrt	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_tupcat	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_appnon	sharp/SStr	Error: Evaluating an expression of the form t \o s when s is not a string:	1	0	same
+str_cattup	sharp/SStr	Error: Evaluating an expression of the form t \o s when s is not a string:	1	0	same
+str_subempty	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_seqnot	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_headempty	sharp/SStr	Error: Attempted to apply Head to the empty sequence.	1	0	same
+str_rtorder	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_tailone	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_seqempty	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_emptycat	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_catapp	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_subout	sharp/SStr	Error: The third argument of SubSeq must be in the domain of its first argument:	1	0	same
+str_tailapp	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_strconcat	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_strlen	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_strhead	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_strseq	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_strappend	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_strsubseq	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_strtail	sharp/SStr	Model checking completed. No error has been found.	2	0	same
 cf_assume	sharp/SCfg	Error: Assumption line 27, col 8 to line 27, col 12 of module SCfg is false.	0	0	same
 cx_inv_except	sharp/SCtx	Error: Evaluating invariant Inv_except failed.	2	2	same
 cx_next_except	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same

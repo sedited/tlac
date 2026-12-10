@@ -642,16 +642,67 @@ int truth_slow(V v) {
   val_fail("Attempted to use a non-Boolean as a Boolean:", v);
 }
 
+#define STR_CAP (1u << 24)
+static _Atomic uint32_t nstr;
+static uint32_t *stab, stab_cap, stab_n;
+static atomic_int stab_lk;
+
 V v_str(uint32_t rank, const char *name) {
-  if (rank >= nstrnames) {
-    uint32_t nn = rank + 64;
-    strnames = realloc(strnames, nn * sizeof(char *));
-    for (uint32_t i = nstrnames; i < nn; i++) strnames[i] = NULL;
-    nstrnames = nn;
-  }
+  if (!strnames) strnames = reserve((size_t)STR_CAP * sizeof(char *));
   strnames[rank] = name;
+  if (rank >= nstrnames) nstrnames = rank + 1;
+  if (rank >= atomic_load(&nstr)) atomic_store(&nstr, rank + 1);
   return (K_STR << VKSHIFT) | rank;
 }
+
+static uint64_t str_hash(const char *s, size_t n) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 0x100000001b3ull;
+  return h;
+}
+
+static void stab_put(uint32_t r) {
+  const char *t = strnames[r];
+  uint64_t j = str_hash(t, strlen(t)) & (stab_cap - 1);
+  while (stab[j]) j = (j + 1) & (stab_cap - 1);
+  stab[j] = r + 1;
+  stab_n++;
+}
+
+V tl_str_of(const char *s, size_t n) {
+  if (n == 1 && (unsigned char)s[0] < 128 && tl_chr[(unsigned char)s[0]]) return tl_chr[(unsigned char)s[0]];
+  spin_lock(&stab_lk);
+  if (!stab || (stab_n + 1) * 2 > stab_cap) {
+    free(stab);
+    stab_cap = stab_cap ? stab_cap * 2 : 1024;
+    while (stab_cap < 2 * (atomic_load(&nstr) + 1)) stab_cap *= 2;
+    stab = calloc(stab_cap, sizeof(uint32_t));
+    if (!stab) { perror("calloc"); exit(75); }
+    stab_n = 0;
+    uint32_t m = atomic_load(&nstr);
+    for (uint32_t r = 0; r < m; r++) if (strnames[r]) stab_put(r);
+  }
+  uint64_t j = str_hash(s, n) & (stab_cap - 1);
+  for (; stab[j]; j = (j + 1) & (stab_cap - 1)) {
+    const char *t = strnames[stab[j] - 1];
+    if (strlen(t) == n && !memcmp(t, s, n)) { V v = (K_STR << VKSHIFT) | (stab[j] - 1); spin_unlock(&stab_lk); return v; }
+  }
+  uint32_t r = atomic_load(&nstr);
+  if (r >= STR_CAP) tl_fail(75, "string table full");
+  char *c = malloc(n + 1);
+  if (!c) { perror("malloc"); exit(75); }
+  memcpy(c, s, n);
+  c[n] = 0;
+  strnames[r] = c;
+  stab[j] = r + 1;
+  stab_n++;
+  nstrnames = r + 1;
+  atomic_store(&nstr, r + 1);
+  spin_unlock(&stab_lk);
+  return (K_STR << VKSHIFT) | r;
+}
+
+static const char *str_txt(V v) { return strnames[v & VIDX]; }
 
 V v_mv(uint32_t rank, const char *name) {
   if (rank >= nmvnames) {
@@ -1337,8 +1388,13 @@ static int set_mem_e(V s, V x) {
   uint32_t xk = VK(x);
   switch (VSUB(s)) {
   case L_SEQ:
+    if (xk == K_STR) {
+      const char *t = str_txt(x);
+      for (size_t i = 0; t[i]; i++) if (!set_mem(a[0], tl_str_of(t + i, 1))) return 0;
+      return 1;
+    }
     if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) {
-      if (xk == K_MV || xk == K_STR) return 0;
+      if (xk == K_MV) return 0;
       mem_fail("Attempted to check if the value:", x, "is an element of Seq(...).");
     }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[VN(x) + i])) return 0;
@@ -1880,11 +1936,52 @@ static void need_seq_m(V s, const char *msg) {
 }
 #define need_seq(s) need_seq_m((s), "Attempted to use a non-sequence as a sequence:")
 
-int64_t seq_len_slow(V s) { need_seq_m(s, "The argument of Len should be a sequence, but instead it is:"); return VN(s); }
-V seq_head_slow(V s) { need_seq_m(s, "The argument of Head should be a sequence, but instead it is:"); if (!VN(s)) tl_fail(255, "Attempted to apply Head to the empty sequence."); return VD(s)[VN(s)]; }
+int64_t seq_len_slow(V s) {
+  if (VK(s) == K_STR) return (int64_t)strlen(str_txt(s));
+  need_seq_m(s, "The argument of Len should be a sequence, but instead it is:");
+  return VN(s);
+}
+V seq_head_slow(V s) {
+  if (VK(s) == K_STR) {
+    const char *t = str_txt(s);
+    if (!*t) tl_fail(255, "Attempted to apply Head to the empty sequence.");
+    return tl_str_of(t, 1);
+  }
+  need_seq_m(s, "The argument of Head should be a sequence, but instead it is:");
+  if (!VN(s)) tl_fail(255, "Attempted to apply Head to the empty sequence.");
+  return VD(s)[VN(s)];
+}
+
+static V str_tup(V s) {
+  const char *t = str_txt(s);
+  size_t n = strlen(t), m = tmp_mark();
+  V *e = tmp_alloc(n + 1);
+  for (size_t i = 0; i < n; i++) e[i] = tl_str_of(t + i, 1);
+  V r = mk_seq(e, n);
+  tmp_release(m);
+  return r;
+}
+
+static V str_cat(V a, V b, const char *form) {
+  if (VK(b) != K_STR) tl_fail(255, "Evaluating an expression of the form %s when s is not a string:\n%s", form, vstr(b));
+  const char *x = str_txt(a), *y = str_txt(b);
+  size_t nx = strlen(x), ny = strlen(y);
+  char *t = malloc(nx + ny + 1);
+  if (!t) { perror("malloc"); exit(75); }
+  memcpy(t, x, nx);
+  memcpy(t + nx, y, ny);
+  V r = tl_str_of(t, nx + ny);
+  free(t);
+  return r;
+}
 
 V seq_tail(V s) {
   TLC(TLC_SEQ);
+  if (VK(s) == K_STR) {
+    const char *t = str_txt(s);
+    if (!*t) tl_fail(255, "Attempted to apply Tail to the empty sequence.");
+    return tl_str_of(t + 1, strlen(t) - 1);
+  }
   need_seq_m(s, "The argument of Tail should be a sequence, but instead it is:");
   uint32_t n = VN(s);
   if (!n) tl_fail(255, "Attempted to apply Tail to the empty sequence.");
@@ -1916,6 +2013,7 @@ V seq_tail(V s) {
 
 V seq_tail_append(V s, V x) {
   TLC(TLC_SEQ);
+  if (VK(s) == K_STR) return seq_tail(seq_append(s, x));
   need_seq_m(s, "Evaluating an expression of the form Append(v, s) when s is not a sequence:");
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
@@ -1953,6 +2051,7 @@ V seq_tail_append(V s, V x) {
 
 V seq_append(V s, V x) {
   TLC(TLC_SEQ);
+  if (VK(s) == K_STR) return str_cat(s, x, "t \\o s");
   need_seq_m(s, "Evaluating an expression of the form Append(v, s) when s is not a sequence:");
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
@@ -1990,6 +2089,8 @@ V seq_append(V s, V x) {
 
 V seq_concat(V a, V b) {
   TLC(TLC_SEQ);
+  if (VK(a) == K_STR) return str_cat(a, b, "t \\o s");
+  if (VK(b) == K_STR && is_seqv(a)) b = str_tup(b);
   need_seq_m(a, "Evaluating an expression of the form s \\o t when s is not a sequence:");
   need_seq_m(b, "Evaluating an expression of the form t \\o s when s is not a sequence:");
   uint32_t na = VN(a), nb = VN(b);
@@ -2006,6 +2107,14 @@ V seq_concat(V a, V b) {
 
 V seq_subseq(V s, int64_t lo, int64_t hi) {
   TLC(TLC_SEQ);
+  if (VK(s) == K_STR) {
+    const char *t = str_txt(s);
+    int64_t n = (int64_t)strlen(t);
+    if (lo > hi) return tl_str_of("", 0);
+    if (lo < 1 || lo > n) tl_fail(255, "The second argument of SubSeq must be in the domain of its first argument:\n%lld", (long long)lo);
+    if (hi > n) tl_fail(255, "The third argument of SubSeq must be in the domain of its first argument:\n%lld", (long long)hi);
+    return tl_str_of(t + lo - 1, (size_t)(hi - lo + 1));
+  }
   need_seq_m(s, "The first argument of SubSeq should be a sequence, but instead it is:");
   int64_t n = VN(s);
   if (lo > hi) return VEMPTY_SEQ;

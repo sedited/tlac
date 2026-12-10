@@ -534,6 +534,27 @@ fn_appdom	75	Error: In applying the function
 str_tmv	75	Error: Attempted to check equality of typed model value n_x and non-model value
 str_tmv2	75	Error: Attempted to check equality of typed model value n_x and non-model value
 str_tmvset	75	Error: Attempted to check equality of the typed model value n_x and the non-model value
+str_catrt	0	Model checking completed. No error has been found.
+str_tupcat	0	Model checking completed. No error has been found.
+str_appnon	75	Error: Evaluating an expression of the form t \o s when s is not a string:
+str_cattup	75	Error: Evaluating an expression of the form t \o s when s is not a string:
+str_subempty	0	Model checking completed. No error has been found.
+str_seqnot	0	Model checking completed. No error has been found.
+str_headempty	75	Error: Attempted to apply Head to the empty sequence.
+str_rtorder	0	Model checking completed. No error has been found.
+str_tailone	0	Model checking completed. No error has been found.
+str_seqempty	0	Model checking completed. No error has been found.
+str_emptycat	0	Model checking completed. No error has been found.
+str_catapp	0	Model checking completed. No error has been found.
+str_subout	75	Error: The third argument of SubSeq must be in the domain of its first argument:
+str_tailapp	0	Model checking completed. No error has been found.
+str_strconcat	0	Model checking completed. No error has been found.
+str_strlen	0	Model checking completed. No error has been found.
+str_strhead	0	Model checking completed. No error has been found.
+str_strseq	0	Model checking completed. No error has been found.
+str_strappend	0	Model checking completed. No error has been found.
+str_strsubseq	0	Model checking completed. No error has been found.
+str_strtail	0	Model checking completed. No error has been found.
 cf_assume	10	Error: Assumption line 27, col 8 to line 27, col 12 of module SCfg is false.
 cx_inv_except	76	Error: Evaluating invariant Inv_except failed.
 cx_next_except	75	Error: TLC threw an unexpected exception.
