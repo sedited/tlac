@@ -163,3 +163,367 @@ q_radix	q_radix	Model checking completed. No error has been found.	126	0	same
 q_sympfx	q_sympfx	Model checking completed. No error has been found.	20	0	same
 V2_live_v1_no_retry	v2/V2Handshake	Error: Temporal properties were violated	369	9	same
 V2_live_v1first	v2/V2Handshake	Error: Temporal properties were violated	7130	15	same
+ar_div0	sharp/SArith	Error: The second argument of \div is 0.	1	0	same
+ar_mod0	sharp/SArith	Error: The second argument of % should be a positive number, but instead it is:	1	0	same
+ar_modneg	sharp/SArith	Error: The second argument of % should be a positive number, but instead it is:	1	0	same
+ar_addof	sharp/SArith	Error: Overflow when computing 2147483647+1	1	0	same
+ar_subof	sharp/SArith	Error: Overflow when computing -2147483647-2	1	0	same
+ar_mulof	sharp/SArith	Error: Overflow when computing 65536*65536	1	0	same
+ar_mulnegof	sharp/SArith	Error: Overflow when computing -65536*32769	1	0	same
+ar_powof	sharp/SArith	Error: Overflow when computing 2^31	1	0	same
+ar_powneg	sharp/SArith	Error: The second argument of ^ should be a natural number, but instead it is:	1	0	same
+ar_pow00neg	sharp/SArith	Error: The second argument of ^ should be a natural number, but instead it is:	1	0	same
+ar_negmin	sharp/SArith	Error: Overflow when computing --2147483648	1	0	same
+ar_divminneg	sharp/SArith	Error: Overflow when computing -2147483648 \div -1	1	0	same
+ar_ltstr	sharp/SArith	Error: The second argument of < should be an integer, but instead it is:	1	0	same
+ar_ltstr2	sharp/SArith	Error: The first argument of < should be an integer, but instead it is:	1	0	same
+ar_ltbool	sharp/SArith	Error: The first argument of < should be an integer, but instead it is:	1	0	same
+ar_addstr	sharp/SArith	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ar_addbool	sharp/SArith	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ar_addset	sharp/SArith	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ar_negstr	sharp/SArith	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ar_rngstr	sharp/SArith	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ar_enumnat	sharp/SArith	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+ar_allnat	sharp/SArith	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+ar_cardint	sharp/SArith	Error: Attempted to compute cardinality of the value	1	0	same
+ar_cardbig	sharp/SArith	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ar_filtnat	sharp/SArith	Error: Attempted to enumerate { x \in S : p(x) } when S:	1	0	same
+ar_mapnat	sharp/SArith	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+ar_subsetnat	sharp/SArith	Error: Attempted to compute the number of elements in the overridden value Nat.	1	0	same
+ar_eqnat	sharp/SArith	Error: Attempted to compare overridden value Nat with non-overridden value:	1	0	same
+ar_unionnat	sharp/SArith	Error: Attempted to enumerate S \cup T when S:	1	0	same
+ar_mininterval	sharp/SArith	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ar_lit	sharp/SArithLit	Error: TLC can't handle a number this big.	0	0	refused
+lz_ok	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_nextl	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_nexte	sharp/SLazy	Error: The second argument of \div is 0.	2	2	same
+lz_nextif	sharp/SLazy	Error: The second argument of \div is 0.	2	2	same
+lz_nextcase	sharp/SLazy	Error: TLC threw an unexpected exception.	2	2	same
+lz_nextcasea	sharp/SLazy	Error: TLC threw an unexpected exception.	2	2	same
+lz_nextex	sharp/SLazy	Error: The second argument of \div is 0.	1	1	same
+lz_nextfilt	sharp/SLazy	Error: The second argument of \div is 0.	1	1	same
+lz_nextnb	sharp/SLazy	Error: TLC threw an unexpected exception.	1	1	same
+lz_inite	sharp/SLazy	Error: In evaluation, the identifier x is either undefined or not an operator.	0	0	same
+lz_inite2	sharp/SLazy	Error: The second argument of \div is 0.	0	0	same
+lz_initl	sharp/SLazy	Error: The second argument of \div is 0.	0	0	same
+lz_fcndomain	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_and	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_or	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_imp	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_equiv	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_ite	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_case	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_casenone	sharp/SLazy	Error: Attempted to evaluate a CASE with no conditions true.	1	0	same
+lz_caseguard	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_exists	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_forall	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_filter	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_map	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_fcneq	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_fcnapp2	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_letuse	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_arguse	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_choose	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_andnb	sharp/SLazy	Error: Attempted to evaluate an expression of form P /\ Q when Q was	1	0	same
+lz_andnb1	sharp/SLazy	Error: Attempted to evaluate an expression of form P /\ Q when P was	1	0	same
+lz_ornb	sharp/SLazy	Error: Attempted to evaluate an expression of form P \/ Q when Q was	1	0	same
+lz_notnb	sharp/SLazy	Error: Attempted to apply the operator ~ to a non-boolean	1	0	same
+lz_impnb	sharp/SLazy	Error: Attempted to evaluate an expression of form P => Q when P was	1	0	same
+lz_itenb	sharp/SLazy	Error: A non-boolean expression (an integer) was used as the condition of an IF.	1	0	same
+lz_existsnb	sharp/SLazy	Error: TLC expected a boolean value, but did not find one. line 96, col 15 to line 96, col 37 of module SLazy	1	0	same
+lz_forallnb	sharp/SLazy	Error: TLC expected a boolean value, but did not find one. line 97, col 15 to line 97, col 37 of module SLazy	1	0	same
+lz_filternb	sharp/SLazy	Error: Attempted to evaluate an expression of form {x \in S : P(x)} when P was an integer.	1	0	same
+lz_casenb	sharp/SLazy	Error: A non-boolean expression (an integer) was used as a condition of a CASE. line 99, col 18 to line 99, col 22 of module SLazy	1	0	same
+lz_invnb	sharp/SLazy	Error: TLC expected a boolean value, but did not find one. line 100, col 12 to line 100, col 16 of module SLazy	1	0	same
+lz_equivnb	sharp/SLazy	Error: Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.	1	0	same
+lz_seqelem	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_recfld	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_setelem	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+st_ok	sharp/SSet	Model checking completed. No error has been found.	2	0	same
+st_eqint	sharp/SSet	Error: Attempted to check equality of the set {1} with the value:	1	0	same
+st_inint	sharp/SSet	Error: Attempted to check if the value:	1	0	same
+st_subint	sharp/SSet	Error: Attempted to check if the value:	1	0	same
+st_cupint	sharp/SSet	Error: Attempted to enumerate S \cup T when S:	1	0	same
+st_capint	sharp/SSet	Error: Attempted to check if the value:	1	0	same
+st_diffint	sharp/SSet	Error: Attempted to check if the value:	1	0	same
+st_subsetint	sharp/SSet	Error: Attempted to compute the number of elements in the integer 1.	1	0	same
+st_unionint	sharp/SSet	Error: Attempted to enumerate UNION(s), but some element of s is nonenumerable.	1	0	same
+st_unionint2	sharp/SSet	Error: Attempted to enumerate the nonenumerable set:	1	0	same
+st_cardint	sharp/SSet	Error: Attempted to compute cardinality of the value	1	0	same
+st_mapnonset	sharp/SSet	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+st_filtnonset	sharp/SSet	Error: Attempted to enumerate { x \in S : p(x) } when S:	1	0	same
+st_existsnonset	sharp/SSet	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+st_xint	sharp/SSet	Error: Attempted to enumerate a set of the form s1 \X s2 ... \X sn,	1	0	same
+st_eqmixed	sharp/SSet	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+st_inmixed	sharp/SSet	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+st_subsetbig	sharp/SSet	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+st_notinint	sharp/SSet	Error: Attempted to check if the value:	1	0	same
+st_subseteqmix	sharp/SSet	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+st_cupmix	sharp/SSet	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+st_recset	sharp/SSet	Error: Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],	1	0	same
+st_infsubset	sharp/SSet	Model checking completed. No error has been found.	2	0	same
+fn_ok	sharp/SFcn	Model checking completed. No error has been found.	2	0	same
+fn_tuplepat	sharp/SFcn	Model checking completed. No error has been found.	2	0	refused
+fn_mergemix	sharp/SFcn	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+fn_appdom	sharp/SFcn	Error: In applying the function	1	0	same
+fn_apptup	sharp/SFcn	Error: Attempted to apply tuple	1	0	same
+fn_apptup0	sharp/SFcn	Error: Attempted to apply tuple	1	0	same
+fn_appstr	sharp/SFcn	Error: Attempted to apply tuple to a non-integer argument.	1	0	same
+fn_appint	sharp/SFcn	Error: A non-function (an integer) was applied as a function.	1	0	same
+fn_recmiss	sharp/SFcn	Error: Attempted to select nonexistent field "b" from the record	1	0	same
+fn_recmiss2	sharp/SFcn	Error: Attempted to apply the record	1	0	same
+fn_excmiss	sharp/SFcn	Model checking completed. No error has been found.	2	0	same
+fn_excmissrec	sharp/SFcn	Model checking completed. No error has been found.	2	0	same
+fn_excmissnest	sharp/SFcn	Model checking completed. No error has been found.	2	0	same
+fn_fneqint	sharp/SFcn	Error: Attempted to check equality of the function <<1>> with the value:	1	0	same
+fn_fneqset	sharp/SFcn	Error: Attempted to check equality of the function <<1>> with the value:	1	0	same
+fn_recappint	sharp/SFcn	Error: Attempted to apply record to a non-string value 1.	1	0	same
+fn_fcnsetint	sharp/SFcn	Error: Attempted to enumerate a set of the form [D -> R],but the range R:	1	0	same
+fn_domint	sharp/SFcn	Error: Attempted to apply the operator DOMAIN to a non-function	1	0	same
+fn_fcneqmix	sharp/SFcn	Error: Attempted to check equality of record:	1	0	same
+fn_appseqmix	sharp/SFcn	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+fn_excnonfcn	sharp/SFcn	Error: Attempted to apply EXCEPT construct to the value 1.	1	0	same
+fn_fcnsetbig	sharp/SFcn	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+fn_rectupeq	sharp/SFcn	Error: Invariant E_rectupeq is violated by the initial state:	0	0	same
+fn_recfin	sharp/SFcn	Error: In applying the function	1	0	same
+fn_recdom	sharp/SFcn	Error: In applying the function	1	0	same
+fn_fcninfeq	sharp/SFcn	Error: Attempted to compute the number of elements in the overridden value Nat.	1	0	same
+fn_atfirst	sharp/SFcn	Error: Attempted to check equality of the set {1} with the value:	1	0	same
+fn_mergeint	sharp/SFcn	Error: The first argument of @@ should be a function, but instead it is:	1	0	same
+str_ok	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+str_strmix	sharp/SStr	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+str_strbool	sharp/SStr	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+str_strlt	sharp/SStr	Error: The first argument of < should be an integer, but instead it is:	1	0	same
+str_strint	sharp/SStr	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+str_strplus	sharp/SStr	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+str_enumstr	sharp/SStr	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+str_cardstr	sharp/SStr	Error: Attempted to compute cardinality of the value	1	0	same
+str_mvlt	sharp/SStr	Error: The first argument of < should be an integer, but instead it is:	1	0	same
+str_mvplus	sharp/SStr	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+str_boolint	sharp/SStr	Error: Attempted to compare equality of boolean TRUE with non-boolean:	1	0	same
+str_boolstr	sharp/SStr	Error: Attempted to compare equality of boolean TRUE with non-boolean:	1	0	same
+str_mvapp	sharp/SStr	Error: A non-function (a model value) was applied as a function.	1	0	same
+str_strapp	sharp/SStr	Error: A non-function (a string) was applied as a function.	1	0	same
+str_strdom	sharp/SStr	Error: Attempted to apply the operator DOMAIN to a non-function	1	0	same
+str_strtup	sharp/SStr	Error: Attempted to check equality of string "ab" with non-string:	1	0	same
+str_tmv3	sharp/SStr	Model checking completed. No error has been found.	2	0	same
+sq_ok	sharp/SSeq	Model checking completed. No error has been found.	2	0	same
+sq_headempty	sharp/SSeq	Error: Attempted to apply Head to the empty sequence.	1	0	same
+sq_tailempty	sharp/SSeq	Error: Attempted to apply Tail to the empty sequence.	1	0	same
+sq_subseqlo	sharp/SSeq	Error: The second argument of SubSeq must be in the domain of its first argument:	1	0	same
+sq_subseqhi	sharp/SSeq	Error: The third argument of SubSeq must be in the domain of its first argument:	1	0	same
+sq_subseqlo2	sharp/SSeq	Error: The second argument of SubSeq must be in the domain of its first argument:	1	0	same
+sq_appendint	sharp/SSeq	Error: Evaluating an expression of the form Append(v, s) when s is not a sequence:	1	0	same
+sq_concatint	sharp/SSeq	Error: Evaluating an expression of the form t \o s when s is not a sequence:	1	0	same
+sq_concatint1	sharp/SSeq	Error: Evaluating an expression of the form s \o t when s is not a sequence:	1	0	same
+sq_lenint	sharp/SSeq	Error: The argument of Len should be a sequence, but instead it is:	1	0	same
+sq_lenset	sharp/SSeq	Error: The argument of Len should be a sequence, but instead it is:	1	0	same
+sq_lenrec	sharp/SSeq	Error: The argument of Len should be a sequence, but instead it is:	1	0	same
+sq_headint	sharp/SSeq	Error: The argument of Head should be a sequence, but instead it is:	1	0	same
+sq_tailint	sharp/SSeq	Error: The argument of Tail should be a sequence, but instead it is:	1	0	same
+sq_headrec	sharp/SSeq	Error: The argument of Head should be a sequence, but instead it is:	1	0	same
+sq_enumseq	sharp/SSeq	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+sq_cardseq	sharp/SSeq	Error: Attempted to compute cardinality of the value	1	0	same
+sq_seqint	sharp/SSeq	Error: Attempted to compare overridden value Seq(1) with non-overridden value:	1	0	same
+sq_seqmem	sharp/SSeq	Error: Attempted to check if the value:	1	0	same
+sq_selnb	sharp/SSeq	Error: The second argument of SelectSeq should be a boolean-valued operator, but instead it is:	1	0	same
+sq_selint	sharp/SSeq	Error: The first argument of SelectSeq should be a sequence, but instead it is:	1	0	same
+sq_subseqstr	sharp/SSeq	Error: The second argument of SubSeq should be a natural number, but instead it is:	1	0	same
+sq_subseqint	sharp/SSeq	Error: The first argument of SubSeq should be a sequence, but instead it is:	1	0	same
+sq_seqeq	sharp/SSeq	Error: Attempted to compare overridden value Seq({1}) with non-overridden value:	1	0	same
+sq_headfcn	sharp/SSeq	Error: The argument of Head should be a sequence, but instead it is:	1	0	same
+sq_lenfcn	sharp/SSeq	Error: The argument of Len should be a sequence, but instead it is:	1	0	same
+sq_appendfcn	sharp/SSeq	Error: Evaluating an expression of the form Append(v, s) when s is not a sequence:	1	0	same
+sq_concatfcn	sharp/SSeq	Error: Evaluating an expression of the form s \o t when s is not a sequence:	1	0	same
+tm_ok	sharp/STlc	Model checking completed. No error has been found.	2	0	same
+tm_nextassert	sharp/STlc	Error: The first argument of Assert evaluated to FALSE; the second argument was:	2	2	same
+tm_initassert	sharp/STlc	Error: The first argument of Assert evaluated to FALSE; the second argument was:	0	0	same
+tm_assert	sharp/STlc	Error: The first argument of Assert evaluated to FALSE; the second argument was:	1	0	same
+tm_assertint	sharp/STlc	Error: The first argument of Assert evaluated to FALSE; the second argument was:	1	0	same
+tm_isfinint	sharp/STlc	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+tm_cardnat	sharp/STlc	Error: Attempted to compute cardinality of the value	1	0	same
+tm_permint	sharp/STlc	Error: Applying Permutations to the following value,	1	0	same
+tm_printeq	sharp/STlc	Error: TLC expected a boolean value, but did not find one. line 33, col 14 to line 33, col 28 of module STlc	1	0	same
+tm_mergeset	sharp/STlc	Error: The first argument of @@ should be a function, but instead it is:	1	0	same
+tm_colonint	sharp/STlc	Error: Attempted to apply function:	1	0	same
+tm_tostring	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_tlcget	sharp/STlc	Error: Invariant R_tlcget is violated by the initial state:	0	0	refused
+tm_tlcset	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_random	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_any	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_javatime	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_sortseq	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_printstate	sharp/STlc	Model checking completed. No error has been found.	2	0	same
+tm_bags	sharp/SBags	Model checking completed. No error has been found.	2	0	same
+ch_ok	sharp/SChoose	Model checking completed. No error has been found.	2	0	same
+ch_strorder	sharp/SChoose	Error: Invariant C16 is violated by the initial state:	0	0	same
+ch_mixint	sharp/SChoose	Error: Attempted to compare string "a" with non-string:	1	0	same
+ch_mixbool	sharp/SChoose	Error: Attempted to compare integer 1 with non-integer:	1	0	same
+ch_nowit	sharp/SChoose	Error: Attempted to compute the value of an expression of form	1	0	same
+ch_empty	sharp/SChoose	Error: Attempted to compute the value of an expression of form	1	0	same
+ch_unbounded	sharp/SChoose	Error: TLC attempted to evaluate an unbounded CHOOSE.	1	0	same
+ch_nat	sharp/SChoose	Error: Attempted to compute the value of an expression of	1	0	same
+ch_nb	sharp/SChoose	Error: TLC expected a boolean value, but did not find one. line 31, col 10 to line 31, col 33 of module SChoose	1	0	same
+ch_nonset	sharp/SChoose	Error: Attempted to compute the value of an expression of	1	0	same
+ch_seq	sharp/SChoose	Error: Attempted to compute the value of an expression of	1	0	same
+op_ok	sharp/SOps	Model checking completed. No error has been found.	2	0	same
+op_lamerr	sharp/SOps	Error: The second argument of \div is 0.	1	0	same
+op_recerr	sharp/SOps	Error: The second argument of \div is 0.	1	0	same
+qn_ok	sharp/SQuant	Model checking completed. No error has been found.	2	0	same
+qn_nextunb	sharp/SQuant	Error: TLC threw an unexpected exception.	1	1	refused
+qn_nexttup	sharp/SQuant	Model checking completed. No error has been found.	2	0	same
+qn_nextnat	sharp/SQuant	Error: TLC threw an unexpected exception.	1	1	same
+qn_nextnested	sharp/SQuant	Model checking completed. No error has been found.	2	0	same
+qn_unbex	sharp/SQuant	Error: TLC attempted to evaluate an unbounded \E.	1	0	refused
+qn_unbal	sharp/SQuant	Error: TLC attempted to evaluate an unbounded \A.	1	0	refused
+qn_tupmis	sharp/SQuant	Error: Argument mismatch in operator application.%1	1	0	same
+qn_tupmis2	sharp/SQuant	Error: Argument mismatch in operator application.%1	1	0	same
+qn_exseq	sharp/SQuant	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+qn_exstr	sharp/SQuant	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+qn_exint	sharp/SQuant	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+ac_ok	sharp/SAct	Error: Deadlock reached.	6	4	same
+ac_nextu	sharp/SAct	Model checking completed. No error has been found.	6	0	same
+ac_nested	sharp/SAct	Error: Deadlock reached.	6	4	same
+ac_partial	sharp/SAct	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: y.	1	2	same
+ac_double	sharp/SAct	Error: Deadlock reached.	3	3	same
+ac_conflict	sharp/SAct	Error: Deadlock reached.	1	1	same
+ac_in	sharp/SAct	Model checking completed. No error has been found.	3	0	same
+ac_primeread	sharp/SAct	Error: Deadlock reached.	3	3	same
+ac_primebefore	sharp/SAct	Error: TLC threw an unexpected exception.	1	1	same
+ac_ex	sharp/SAct	Model checking completed. No error has been found.	3	0	same
+ac_guardprime	sharp/SAct	Error: TLC threw an unexpected exception.	1	1	same
+ac_ifact	sharp/SAct	Model checking completed. No error has been found.	2	0	same
+ac_caseact	sharp/SAct	Model checking completed. No error has been found.	3	0	same
+ac_letact	sharp/SAct	Error: Deadlock reached.	3	3	same
+ac_fcnvar	sharp/SAct	Error: Deadlock reached.	3	3	same
+ac_op	sharp/SAct	Error: Deadlock reached.	3	3	same
+ac_en	sharp/SAct	Error: Deadlock reached.	3	3	same
+ac_prop	sharp/SAct	Error: Deadlock reached.	6	4	same
+ac_propbad	sharp/SAct	Error: Action property ActBad is violated.	2	2	same
+ac_properr	sharp/SAct	Error: Evaluating action property ActErr failed.	2	2	same
+ac_propnb	sharp/SAct	Error: Evaluating action property ActNb failed.	2	2	same
+ac_dead	sharp/SAct	Error: Deadlock reached.	6	4	same
+ac_nodead	sharp/SAct	Model checking completed. No error has been found.	6	0	same
+ac_initpartial	sharp/SAct	Error: current state is not a legal state	0	0	same
+ac_partial_w1	sharp/SAct	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: y.	1	2	same
+ac_propbad_w1	sharp/SAct	Error: Action property ActBad is violated.	2	2	same
+ac_dead_w1	sharp/SAct	Error: Deadlock reached.	6	4	same
+ac_inv_w1	sharp/SAct	Model checking completed. No error has been found.	6	0	same
+tp_nofair	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_wf	sharp/STemp	Model checking completed. No error has been found.	6	0	same
+tp_wfa	sharp/STemp	Model checking completed. No error has been found.	6	0	same
+tp_evang	sharp/STemp	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+tp_wfa_y	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_safebad	sharp/STemp	Error: Invariant SafeBad is violated.	4	3	same
+tp_sf	sharp/STemp	Model checking completed. No error has been found.	6	0	same
+tp_rwf	sharp/STemp	Model checking completed. No error has been found.	6	0	same
+tp_rwf_y	sharp/STemp	Error: Temporal properties were violated.	6	3	same
+tp_wfx	sharp/STemp	Model checking completed. No error has been found.	6	0	same
+tp_ang	sharp/STemp	Model checking completed. No error has been found.	6	0	same
+tp_ang_y	sharp/STemp	Model checking completed. No error has been found.	6	0	same
+tp_evalw_nf	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_leads_nf	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_imp_nf	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_wfprop	sharp/STemp	Model checking completed. No error has been found.	6	0	same
+tp_initnext	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_nofair_w1	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_leads_w1	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_wfa_y_w1	sharp/STemp	Error: Temporal properties were violated.	6	4	same
+tp_sf_w1	sharp/STemp	Error: Temporal properties were violated.	6	3	same
+in_ok	sharp/SInst	Model checking completed. No error has been found.	8	0	same
+in_spec	sharp/SInst	Model checking completed. No error has been found.	8	0	same
+in_inv_w1	sharp/SInst	Error: Invariant InvI is violated.	4	3	same
+in_dead_w1	sharp/SInst	Error: Deadlock reached.	8	5	same
+in_param	sharp/SInst2	Error: Invariant InvJ is violated.	4	4	refused
+in_twosubst	sharp/SInst2	Model checking completed. No error has been found.	8	0	refused
+cf_inv	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_invs	sharp/SCfg	Error: Invariant Inv2 is violated.	3	2	same
+cf_inv1	sharp/SCfg	Error: Invariant Inv1 is violated.	8	4	same
+cf_spec	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_props	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_prop	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_live	sharp/SCfg	Error: Temporal properties were violated.	12	5	same
+cf_cons	sharp/SCfg	Model checking completed. No error has been found.	6	0	same
+cf_conss	sharp/SCfg	Model checking completed. No error has been found.	6	0	same
+cf_acons	sharp/SCfg	Model checking completed. No error has been found.	6	0	same
+cf_aconss	sharp/SCfg	Model checking completed. No error has been found.	6	0	same
+cf_sym	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
+cf_init2	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_init2sym	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
+cf_dead	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
+cf_override	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_overridedef	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_def	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_mvset	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_view	sharp/SCfg	Model checking completed. No error has been found.	4	0	refused
+cf_intset	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_strset	sharp/SCfg	Model checking completed. No error has been found.	8	0	same
+cf_inv1_w1	sharp/SCfg	Error: Invariant Inv1 is violated.	8	4	same
+cf_symcount	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
+cf_comments	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
+cf_nodead	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
+cf_modsub	sharp/SCfgM	Model checking completed. No error has been found.	3	0	same
+cf_nosub	sharp/SCfgM	Error: Invariant Inv is violated.	6	6	same
+mb_cupop	sharp/SMem	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+mb_nestseq	sharp/SMem	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+mb_nestsubset	sharp/SMem	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+mb_nestfcns	sharp/SMem	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+mb_tuprcds	sharp/SMem	Error: Attempted to check if non-record	1	0	same
+mb_rcdfcns	sharp/SMem	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+mb_intbool	sharp/SMem	Error: Attempted to compare integer 1 with non-integer:	1	0	same
+mb_diffenum	sharp/SMem	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+mb_capenum	sharp/SMem	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+mb_diffint	sharp/SMem	Error: Attempted to check if the value:	1	0	same
+cx_inv_div	sharp/SCtx	Error: Evaluating invariant Inv_div failed.	2	2	same
+cx_next_div	sharp/SCtx	Error: The second argument of \div is 0.	2	2	same
+cx_inv_ovf	sharp/SCtx	Error: Evaluating invariant Inv_ovf failed.	2	2	same
+cx_next_ovf	sharp/SCtx	Error: Overflow when computing 2147483647+1	2	2	same
+cx_inv_mod	sharp/SCtx	Error: Evaluating invariant Inv_mod failed.	2	2	same
+cx_next_mod	sharp/SCtx	Error: The second argument of % should be a positive number, but instead it is:	2	2	same
+cx_inv_eq	sharp/SCtx	Error: Evaluating invariant Inv_eq failed.	2	2	same
+cx_next_eq	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_app	sharp/SCtx	Error: Evaluating invariant Inv_app failed.	2	2	same
+cx_next_app	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_fapp	sharp/SCtx	Error: Evaluating invariant Inv_fapp failed.	2	2	same
+cx_next_fapp	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_rec	sharp/SCtx	Error: Evaluating invariant Inv_rec failed.	2	2	same
+cx_next_rec	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_choose	sharp/SCtx	Error: Evaluating invariant Inv_choose failed.	2	2	same
+cx_next_choose	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_head	sharp/SCtx	Error: Evaluating invariant Inv_head failed.	2	2	same
+cx_next_head	sharp/SCtx	Error: Attempted to apply Head to the empty sequence.	2	2	same
+cx_inv_len	sharp/SCtx	Error: Evaluating invariant Inv_len failed.	2	2	same
+cx_next_len	sharp/SCtx	Error: The argument of Len should be a sequence, but instead it is:	2	2	same
+cx_inv_lt	sharp/SCtx	Error: Evaluating invariant Inv_lt failed.	2	2	same
+cx_next_lt	sharp/SCtx	Error: The second argument of < should be an integer, but instead it is:	2	2	same
+cx_inv_case	sharp/SCtx	Error: Evaluating invariant Inv_case failed.	2	2	same
+cx_next_case	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_nb	sharp/SCtx	Error: Evaluating invariant Inv_nb failed.	2	2	same
+cx_next_nb	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_nbif	sharp/SCtx	Error: Evaluating invariant Inv_nbif failed.	2	2	same
+cx_next_nbif	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_next_assert	sharp/SCtx	Error: The first argument of Assert evaluated to FALSE; the second argument was:	2	2	same
+cx_inv_enum	sharp/SCtx	Error: Evaluating invariant Inv_enum failed.	2	2	same
+cx_next_enum	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_nonfcn	sharp/SCtx	Error: Evaluating invariant Inv_nonfcn failed.	2	2	same
+cx_next_nonfcn	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_cmpmix	sharp/SCtx	Error: Evaluating invariant Inv_cmpmix failed.	2	2	same
+cx_next_cmpmix	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_subseq	sharp/SCtx	Error: Evaluating invariant Inv_subseq failed.	2	2	same
+cx_next_subseq	sharp/SCtx	Error: The third argument of SubSeq must be in the domain of its first argument:	2	2	same
+cx_inv_plusstr	sharp/SCtx	Error: Evaluating invariant Inv_plusstr failed.	2	2	same
+cx_next_plusstr	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_act_div	sharp/SCtx	Error: Evaluating action property Act_div failed.	2	3	same
+cx_act_nb	sharp/SCtx	Error: Evaluating action property Act_nb failed.	2	3	same
+cx_act_eq	sharp/SCtx	Error: Evaluating action property Act_eq failed.	2	3	same
+cx_act_case	sharp/SCtx	Error: Evaluating action property Act_case failed.	2	3	same
+cx_inv_div_w1	sharp/SCtx	Error: Evaluating invariant Inv_div failed.	2	2	same
+cx_next_div_w1	sharp/SCtx	Error: The second argument of \div is 0.	2	2	same
+cx_inv_eq_w1	sharp/SCtx	Error: Evaluating invariant Inv_eq failed.	2	2	same
+cx_next_eq_w1	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_nb_w1	sharp/SCtx	Error: Evaluating invariant Inv_nb failed.	2	2	same
+cx_next_nb_w1	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_case_w1	sharp/SCtx	Error: Evaluating invariant Inv_case failed.	2	2	same
+cx_next_case_w1	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+cx_inv_app_w1	sharp/SCtx	Error: Evaluating invariant Inv_app failed.	2	2	same
+cx_next_app_w1	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
