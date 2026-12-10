@@ -13,6 +13,9 @@ oracle:
 nofast:
     tests/nofast.sh
 
+determinism:
+    tests/determinism.sh
+
 fuzz n="200" seed="1" *args:
     python3 tests/fuzz/fuzz.py {{n}} {{seed}} {{args}}
 
