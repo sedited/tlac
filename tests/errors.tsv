@@ -664,6 +664,7 @@ Github1455	0	Model checking completed. No error has been found.
 Github1497	13	Error: Temporal properties were violated.
 Github1521	0	Model checking completed. No error has been found.
 Github1524GotoDone	12	Error: Invariant Inv is violated.
+Github179a	10	Error: Evaluating assumption line 16, col 8 to line 16, col 46 of module Github179a failed.
 Github179b	75	Error: Attempted to apply the operator overridden by the Java method
 Github361	0	Model checking completed. No error has been found.
 Github1445h	0	Model checking completed. No error has been found.
@@ -690,7 +691,10 @@ InitialLivenessEvaluationErrorInvariantOnly	12	Error: Invariant Inv is violated.
 LivenessConstraintWarning	0	Model checking completed. No error has been found.
 MinimalSetOfInitStates	0	Model checking completed. No error has been found.
 MinimumDiameter	0	Model checking completed. No error has been found.
+RandomSubset	10	Error: Evaluating assumption line 33, col 8 to line 33, col 54 of module RandomSubset failed.
+RandomSubsetEmpty	10	Error: Evaluating assumption line 13, col 8 to line 13, col 35 of module RandomSubsetEmpty failed.
 RandomSubsetNextTuples	75	Error: Attempted to apply the operator overridden by the Java method
+RandomSubsetSetOfFcns	10	Error: Evaluating assumption line 22, col 8 to line 22, col 54 of module RandomSubsetSetOfFcns failed.
 SetPredValue	0	Model checking completed. No error has been found.
 SubsetEq	0	Model checking completed. No error has been found.
 Test2a	13	Error: Temporal properties were violated.
@@ -728,6 +732,10 @@ StarkMutex	0	Model checking completed. No error has been found.
 ULQuicksortMacro	0	Model checking completed. No error has been found.
 etest10	75	Error: Attempted to check if the value:
 etest11	75	Error: Attempted to check if the value:
+etest12	10	Error: Evaluating assumption line 6, col 6 to line 8, col 43 of module etest12 failed.
+etest13	10	Error: Evaluating assumption line 6, col 6 to line 8, col 43 of module etest13 failed.
+etest14	10	Error: Evaluating assumption line 5, col 3 to line 5, col 56 of module etest14 failed.
+etest15	10	Error: Evaluating assumption line 8, col 9 to line 8, col 59 of module etest15 failed.
 etest3	11	Error: Deadlock reached.
 etest4	75	Error: A non-function (a model value) was applied as a function.
 etest8	14	Error: The first argument of Assert evaluated to FALSE; the second argument was:
@@ -752,6 +760,7 @@ test208	0	Model checking completed. No error has been found.
 test209	0	Model checking completed. No error has been found.
 test21	0	Model checking completed. No error has been found.
 test22	0	Model checking completed. No error has been found.
+test220	10	Error: Evaluating assumption line 7, col 8 to line 7, col 40 of module test220 failed.
 test23	0	Model checking completed. No error has been found.
 test25	0	Model checking completed. No error has been found.
 test26	0	Model checking completed. No error has been found.

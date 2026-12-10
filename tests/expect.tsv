@@ -747,6 +747,7 @@ Github1521J	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the
 Github1521K	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
 Github1521L	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
 Github1524GotoDone	tlcsuite/Github1524GotoDone	Error: Invariant Inv is violated.	3	3	same
+Github179a	tlcsuite/Github179a	Error: Evaluating assumption line 16, col 8 to line 16, col 46 of module Github179a failed.	0	0	same
 Github179b	tlcsuite/Github179b	Error: Attempted to apply the operator overridden by the Java method	0	0	same
 Github361	tlcsuite/Github361	Model checking completed. No error has been found.	1	0	same
 Github1445h	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
@@ -798,7 +799,10 @@ NormalizationTLCSet	tlcsuite/NormalizationTLCSet	Model checking completed. No er
 PrintTraceException	tlcsuite/PrintTraceException	Error: The invariant ALIAS specified in the configuration file	0	0	refused
 RandomElement	tlcsuite/RandomElement	Error: Invariant Inv is violated.	782	11	refused
 RandomElementXandY	tlcsuite/RandomElementXandY	Model checking completed. No error has been found.	1	0	refused
+RandomSubset	tlcsuite/RandomSubset	Error: Evaluating assumption line 33, col 8 to line 33, col 54 of module RandomSubset failed.	0	0	same
+RandomSubsetEmpty	tlcsuite/RandomSubsetEmpty	Error: Evaluating assumption line 13, col 8 to line 13, col 35 of module RandomSubsetEmpty failed.	0	0	same
 RandomSubsetNextTuples	tlcsuite/RandomSubsetNextTuples	Error: Attempted to apply the operator overridden by the Java method	0	0	same
+RandomSubsetSetOfFcns	tlcsuite/RandomSubsetSetOfFcns	Error: Evaluating assumption line 22, col 8 to line 22, col 54 of module RandomSubsetSetOfFcns failed.	0	0	same
 SetPredValue	tlcsuite/SetPredValue	Model checking completed. No error has been found.	0	0	same
 StandardModules	tlcsuite/StandardModules	Model checking completed. No error has been found.	0	0	refused
 SubseteqNextState	tlcsuite/SubseteqNextState	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
@@ -856,7 +860,11 @@ ULQuicksortMacro	tlcsuite/pcal/ULQuicksortMacro	Model checking completed. No err
 etest1	tlcsuite/suite/etest1	Error: Parsing or semantic analysis failed.	0	0	refused
 etest10	tlcsuite/suite/etest10	Error: Attempted to check if the value:	0	0	same
 etest11	tlcsuite/suite/etest11	Error: Attempted to check if the value:	0	0	same
+etest12	tlcsuite/suite/etest12	Error: Evaluating assumption line 6, col 6 to line 8, col 43 of module etest12 failed.	0	0	same
+etest13	tlcsuite/suite/etest13	Error: Evaluating assumption line 6, col 6 to line 8, col 43 of module etest13 failed.	0	0	same
+etest14	tlcsuite/suite/etest14	Error: Evaluating assumption line 5, col 3 to line 5, col 56 of module etest14 failed.	0	0	same
 etest16	tlcsuite/suite/etest16	Error: Parsing or semantic analysis failed.	0	0	refused
+etest15	tlcsuite/suite/etest15	Error: Evaluating assumption line 8, col 9 to line 8, col 59 of module etest15 failed.	0	0	same
 etest2	tlcsuite/suite/etest2	Error: Parsing or semantic analysis failed.	0	0	refused
 etest3	tlcsuite/suite/etest3	Error: Deadlock reached.	2	2	same
 etest4	tlcsuite/suite/etest4	Error: A non-function (a model value) was applied as a function.	0	0	same
@@ -896,6 +904,7 @@ test217	tlcsuite/suite/test217	Error: Parsing or semantic analysis failed.	0	0	r
 test216	tlcsuite/suite/test216	Model checking completed. No error has been found.	7	0	refused
 test219a	tlcsuite/suite/test219a	Error: The constant parameter C is not assigned a value by the configuration file.	0	0	refused
 test22	tlcsuite/suite/test22	Model checking completed. No error has been found.	64	0	same
+test220	tlcsuite/suite/test220	Error: Evaluating assumption line 7, col 8 to line 7, col 40 of module test220 failed.	0	0	same
 test23	tlcsuite/suite/test23	Model checking completed. No error has been found.	1	0	same
 test24	tlcsuite/suite/test24	Model checking completed. No error has been found.	2	0	refused
 test25	tlcsuite/suite/test25	Model checking completed. No error has been found.	1	0	same

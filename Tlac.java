@@ -5741,7 +5741,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         if (tool.isValid(as[i])) continue;
         m = "Assumption " + as[i].getLocation() + " is false."; code = 10;
       } catch (Throwable e) {
-        m = "Evaluating assumption " + as[i].getLocation() + " failed.\n" + e.getMessage(); code = 75;
+        m = "Evaluating assumption " + as[i].getLocation() + " failed.\n" + e.getMessage(); code = 10;
       }
       return "  tl_oskip = 1; tl_fail(" + code + ", \"%s\", " + cq(m) + ");\n";
     }
