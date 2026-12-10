@@ -9,4 +9,5 @@ TLC is the reference.
 
 `TLAC_THREADS`, `TLAC_MEMSTATS=1`, `TLAC_MAX=Def1,Def2` (maximum of each integer state definition, with a shortest
 trace). Unsupported constructs exit with code 4 and the reason.
+`just fuzz [n] [seed]` checks n generated specs against TLC and shrinks each divergence into `out/fuzz/findings`.
 `TLAC_ORACLE=n` checks about n random reachable states against TLC's evaluator; a mismatch exits with code 7.

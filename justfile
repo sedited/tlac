@@ -10,6 +10,9 @@ test:
 oracle:
     tests/oracle.sh
 
+fuzz n="200" seed="1" *args:
+    python3 tests/fuzz/fuzz.py {{n}} {{seed}} {{args}}
+
 mutation *mutants:
     tests/mutation/run.sh {{mutants}}
 
