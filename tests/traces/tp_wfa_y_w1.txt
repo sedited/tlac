@@ -1,0 +1,13 @@
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+
+State 2: <A line 6, col 6 to line 6, col 39 of module STemp>
+/\ x = 1
+/\ y = 0
+
+State 3: <A line 6, col 6 to line 6, col 39 of module STemp>
+/\ x = 2
+/\ y = 0
+
+State 4: Stuttering

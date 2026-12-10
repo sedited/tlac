@@ -1,0 +1,14 @@
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+
+State 2: <A line 6, col 6 to line 6, col 39 of module STemp>
+/\ x = 1
+/\ y = 0
+
+State 3: <A line 6, col 6 to line 6, col 39 of module STemp>
+/\ x = 2
+/\ y = 0
+
+Back to state 1: <R line 8, col 6 to line 8, col 35 of module STemp>
+

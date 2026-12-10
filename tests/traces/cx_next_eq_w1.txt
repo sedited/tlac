@@ -1,0 +1,6 @@
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next_eq line 21, col 13 to line 21, col 27 of module SCtx>
+x = 1
+

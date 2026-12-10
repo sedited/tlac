@@ -319,9 +319,9 @@ static uint64_t queued(void) {
 #define PHC(p, st, e) ({ int _sp = tl_phase; const V *_ss = tl_phstate; tl_phase = (p); tl_phstate = (st); int _r = (e); tl_phase = _sp; tl_phstate = _ss; _r; })
 
 static void print_vars(int k, const V *b, int init) {
-  printf("State %d:%s\n", k, init ? " <Initial predicate>" : "");
+  if (k) printf("State %d:%s\n", k, init ? " <Initial predicate>" : "");
   for (int i = 0; i < NV; i++) {
-    printf("/\\ %s = ", tl_spec.varnames[i]);
+    printf(NV == 1 ? "%s = " : "/\\ %s = ", tl_spec.varnames[i]);
     tl_print(stdout, b[i]);
     printf("\n");
   }
@@ -604,7 +604,7 @@ static _Noreturn void outside(const V *s, int init) {
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); ovals(b); fputc('\n', ofp); }
   if (init) {
     printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
-    print_vars(1, b, 1);
+    print_vars(0, b, 1);
     finish(12);
   }
   printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
@@ -732,7 +732,7 @@ void tl_emit_init(V *s0) {
   if (k >= 0) {
     tl_err_lock();
     printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
-    print_state(1, s0, 1);
+    print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(s0); fputc('\n', ofp); }
     finish(12);
   }
@@ -740,7 +740,7 @@ void tl_emit_init(V *s0) {
   if (k >= 0) {
     tl_err_lock();
     printf("Error: Property %s is violated by the initial state:\n", tl_spec.initnames[k]);
-    print_state(1, s0, 1);
+    print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "P\t%d", k); oslots(s0); fputc('\n', ofp); }
     finish(13);
   }

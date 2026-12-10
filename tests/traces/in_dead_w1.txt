@@ -1,0 +1,20 @@
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+
+State 2: <Next line 7, col 10 to line 7, col 31 of module SInst>
+/\ x = 1
+/\ y = 0
+
+State 3: <Next line 7, col 10 to line 7, col 31 of module SInst>
+/\ x = 2
+/\ y = 0
+
+State 4: <Next line 7, col 10 to line 7, col 31 of module SInst>
+/\ x = 3
+/\ y = 0
+
+State 5: <Next line 7, col 38 to line 7, col 57 of module SInst>
+/\ x = 3
+/\ y = 1
+

@@ -1,0 +1,16 @@
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+
+State 2: <IncX line 7, col 9 to line 7, col 42 of module SAct>
+/\ x = 1
+/\ y = 0
+
+State 3: <IncX line 7, col 9 to line 7, col 42 of module SAct>
+/\ x = 2
+/\ y = 0
+
+State 4: <IncY line 8, col 9 to line 8, col 46 of module SAct>
+/\ x = 2
+/\ y = 1
+
