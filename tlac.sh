@@ -79,6 +79,7 @@ else
 fi
 [ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
 [ -n "$TLAC_ORACLE" ] && { classes; export TLAC_ORACLE_CMD="$(printf '%q ' java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac --oracle "$SPECS" "$M" "$C")"; }
+[ -n "$TLAC_DISK_MEM" ] && [ -z "$TLAC_DISK" ] && export TLAC_DISK="$O/tmp"
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1
 RC=$?
 V=$(grep -m1 -oE "Model checking completed. No error has been found.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*" "$O/$C.out")
