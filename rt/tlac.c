@@ -412,7 +412,7 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
     uint64_t off = halloc(4 + pl);
     uint32_t *e = tl_heap + off;
     e[0] = w0; e[1] = n; e[2] = (uint32_t)h; e[3] = (uint32_t)(h >> 32);
-    memcpy(e + 4, pay, (size_t)pl * 4);
+    if (pl) memcpy(e + 4, pay, (size_t)pl * 4);
     tl_off[id] = off;
   }
   atomic_store_explicit(&tb->slot[slot], id + 1, memory_order_relaxed);
