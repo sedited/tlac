@@ -218,6 +218,17 @@ lz_equivnb	75	Error: Attempted to evaluate an expression of form P <=> Q when P 
 lz_seqelem	75	Error: The second argument of \div is 0.
 lz_recfld	75	Error: The second argument of \div is 0.
 lz_setelem	75	Error: The second argument of \div is 0.
+lz_fcnexcout	0	Model checking completed. No error has been found.
+lz_fcnexcat	0	Model checking completed. No error has been found.
+lz_fcndef	0	Model checking completed. No error has been found.
+lz_fcnexc2	0	Model checking completed. No error has been found.
+lz_fcnletor	0	Model checking completed. No error has been found.
+lz_fcnexcsel	75	Error: The second argument of \div is 0.
+lz_fcnout	75	Error: In applying the function
+lz_fcnexcdef	75	Error: The second argument of \div is 0.
+lz_fcnlazy	0	Model checking completed. No error has been found.
+lz_fcnlazyexc	0	Model checking completed. No error has been found.
+lz_fcnlazylet	0	Model checking completed. No error has been found.
 st_ok	0	Model checking completed. No error has been found.
 st_eqint	75	Error: Attempted to check equality of the set {1} with the value:
 st_inint	75	Error: Attempted to check if the value:
@@ -243,7 +254,6 @@ st_recset	75	Error: Attempted to enumerate a set of the form [l1 : v1, ..., ln :
 st_infsubset	0	Model checking completed. No error has been found.
 fn_ok	0	Model checking completed. No error has been found.
 fn_mergemix	75	Error: Attempted to apply the operator overridden by the Java method
-fn_appdom	75	Error: In applying the function
 fn_apptup	75	Error: Attempted to apply tuple
 fn_apptup0	75	Error: Attempted to apply tuple
 fn_appstr	75	Error: Attempted to apply tuple to a non-integer argument.
@@ -519,6 +529,8 @@ cx_inv_mem	76	Error: Evaluating invariant Inv_mem failed.
 cx_next_mem	255	Error: Attempted to check if the value:
 ar_ok	75	Error: 0^0 is undefined.
 fn_excint	75	Error: Attempted to apply EXCEPT construct to the value 1.
+fn_fcninf	0	Model checking completed. No error has been found.
+fn_appdom	75	Error: In applying the function
 str_tmv	75	Error: Attempted to check equality of typed model value n_x and non-model value
 str_tmv2	75	Error: Attempted to check equality of typed model value n_x and non-model value
 str_tmvset	75	Error: Attempted to check equality of the typed model value n_x and the non-model value

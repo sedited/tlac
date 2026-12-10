@@ -239,6 +239,17 @@ lz_equivnb	sharp/SLazy	Error: Attempted to evaluate an expression of form P <=> 
 lz_seqelem	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
 lz_recfld	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
 lz_setelem	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_fcnexcout	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcnexcat	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcndef	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcnexc2	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcnletor	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcnexcsel	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_fcnout	sharp/SLazy	Error: In applying the function	1	0	same
+lz_fcnexcdef	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
+lz_fcnlazy	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcnlazyexc	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcnlazylet	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
 st_ok	sharp/SSet	Model checking completed. No error has been found.	2	0	same
 st_eqint	sharp/SSet	Error: Attempted to check equality of the set {1} with the value:	1	0	same
 st_inint	sharp/SSet	Error: Attempted to check if the value:	1	0	same
@@ -265,7 +276,6 @@ st_infsubset	sharp/SSet	Model checking completed. No error has been found.	2	0	s
 fn_ok	sharp/SFcn	Model checking completed. No error has been found.	2	0	same
 fn_tuplepat	sharp/SFcn	Model checking completed. No error has been found.	2	0	refused
 fn_mergemix	sharp/SFcn	Error: Attempted to apply the operator overridden by the Java method	1	0	same
-fn_appdom	sharp/SFcn	Error: In applying the function	1	0	same
 fn_apptup	sharp/SFcn	Error: Attempted to apply tuple	1	0	same
 fn_apptup0	sharp/SFcn	Error: Attempted to apply tuple	1	0	same
 fn_appstr	sharp/SFcn	Error: Attempted to apply tuple to a non-integer argument.	1	0	same
@@ -555,6 +565,8 @@ cx_inv_mem	sharp/SCtx	Error: Evaluating invariant Inv_mem failed.	2	2	same
 cx_next_mem	sharp/SCtx	Error: Attempted to check if the value:	2	2	same
 ar_ok	sharp/SArith	Error: 0^0 is undefined.	1	0	same
 fn_excint	sharp/SFcn	Error: Attempted to apply EXCEPT construct to the value 1.	1	0	same
+fn_fcninf	sharp/SFcn	Model checking completed. No error has been found.	2	0	same
+fn_appdom	sharp/SFcn	Error: In applying the function	1	0	same
 str_tmv	sharp/SStr	Error: Attempted to check equality of typed model value n_x and non-model value	1	0	same
 str_tmv2	sharp/SStr	Error: Attempted to check equality of typed model value n_x and non-model value	1	0	same
 str_tmvset	sharp/SStr	Error: Attempted to check equality of the typed model value n_x and the non-model value	1	0	same

@@ -409,6 +409,7 @@ static inline uint32_t *tl_fvals(V f) {
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
 }
 _Noreturn void tl_dfail(V f, V k);
+_Noreturn void tl_lzfail(V d, V k);
 int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(void);
 enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT };

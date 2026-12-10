@@ -115,4 +115,20 @@ NextNb == x' = 1 - x /\ (1 + x)
 InitE == x = 1 \div (x - x)
 InitE2 == x \in {0, 1} /\ x = 1 \div (x - x)
 InitL == x \in {0, 1} /\ (x = 1 \/ 1 \div x = 0)
+FL == [y \in {1, 2} |-> 1 \div (y - 2 + Z)]
+L32 ==
+  [[y \in {1, 2} |-> 1 \div (y - 2 + Z)] EXCEPT ![3] = 5][1] = -1
+L33 ==
+  [[y \in {1, 2} |-> 1 \div (y - 2 + Z)] EXCEPT ![1] = @ + 1][1] = 0
+L34 ==
+  FL[1] = -1
+L35 ==
+  [[y \in {1, 2} |-> 1 \div (y - 2 + Z)] EXCEPT ![1] = 7, ![1] = @ * 2][1] = 14
+L36 ==
+  LET f == [y \in {1, 2} |-> 1 \div (y - 2 + Z)] IN f[1] = -1 \/ f = FL
+L37 ==
+  LET f == [y \in {1, 2} |-> 1 \div (y - 2 + Z)] IN f[1] = -1 /\ DOMAIN f = {1, 2}
+E_fcnexcsel == [[y \in {1, 2} |-> 1 \div (y - 2 + Z)] EXCEPT ![2] = 5][1] = -1
+E_fcnout == [y \in {1, 2} |-> 1 \div (y - 2 + Z)][3] = 0
+E_fcnexcdef == [FL EXCEPT ![1] = 3][2] = 0
 ====

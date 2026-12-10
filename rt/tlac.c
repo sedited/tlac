@@ -2574,6 +2574,10 @@ _Noreturn void tl_oot(const char *var) {
   tl_fail(75, "%s was assigned a value outside the type derived from the invariants and then read in the same step", var);
 }
 
+_Noreturn void tl_lzfail(V d, V k) {
+  tl_fail(75, "In applying the function\n[x \\in %s |-> <expression>],\nthe first argument is:\n%s\nwhich is not in its domain.\n", vstr(d), vstr(k));
+}
+
 _Noreturn void tl_dfail(V f, V k) {
   fcn_apply(f, k);
   tl_fail(75, "Attempted to apply function to an argument not in its domain");

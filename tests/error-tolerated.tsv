@@ -25,7 +25,6 @@ st_eqmixed	line	TLC names the operand it compared first; tlac compares in anothe
 st_cupmix	line	TLC names the operand it compared first; tlac compares in another order or earlier (it sorts sets when it builds them)
 st_recset	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
 fn_mergemix	line	TLC names the operand it compared first; tlac compares in another order or earlier (it sorts sets when it builds them)
-fn_appdom	line	tlac cannot tell a function with domain 1..n from a tuple
 fn_recappint	line	TLC names the operand it compared first; tlac compares in another order or earlier (it sorts sets when it builds them)
 fn_fcnsetint	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
 fn_fcneqmix	line	TLC names the operand it compared first; tlac compares in another order or earlier (it sorts sets when it builds them)

@@ -714,6 +714,90 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return oc == OPCODE_se || oc == OPCODE_soa ? 1 : oc == OPCODE_cup ? 2 : 0;
   }
 
+  record LzF(OpApplNode fc, Env env, List<Object[]> exc) {}
+
+  LzF lzRes(ExprOrOpArgNode e, Env env, int depth) {
+    if (depth > 8) return null;
+    if (e instanceof LetInNode l) {
+      Env le = env;
+      for (OpDefNode d : l.getLets()) {
+        if (d.getArity() != 0 || d.getBody() == null || d.getInRecursive()) return null;
+        le = le.with(d, new BExpr(d.getBody(), le, null));
+      }
+      return lzRes(l.getBody(), le, depth + 1);
+    }
+    if (!(e instanceof OpApplNode a)) return null;
+    SymbolNode op = a.getOperator();
+    if ((op instanceof FormalParamNode || op instanceof OpDefNode) && a.getArgs().length == 0 && env.get(op) instanceof BExpr be)
+      return lzRes(be.e(), be.env(), depth + 1);
+    if (!(op instanceof OpDefNode d)) return null;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_nop) return lzRes(a.getArgs()[0], env, depth + 1);
+    if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind) {
+      if (env.get(d) instanceof BLet bl) return d.getArity() == 0 && bl.env() != null ? lzRes(d.getBody(), bl.env(), depth + 1) : null;
+      if (env.get(d) != null || constDef(d) || !(tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd) || dd.getArity() != 0 || dd.getBody() == null || dd.getInRecursive()) return null;
+      return lzRes(dd.getBody(), new Env(null), depth + 1);
+    }
+    if (oc == OPCODE_fc) {
+      FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
+      boolean[] tup = a.isBdedQuantATuple();
+      return ps.length == 1 && !tup[0] && ps[0].length == 1 ? new LzF(a, env, new ArrayList<>()) : null;
+    }
+    if (oc == OPCODE_exc) {
+      ExprOrOpArgNode[] g = a.getArgs();
+      for (int i = 1; i < g.length; i++) if (((OpApplNode) ((OpApplNode) g[i]).getArgs()[0]).getArgs().length != 1) return null;
+      LzF b = lzRes(g[0], env, depth + 1);
+      if (b != null) b.exc().add(new Object[] {a, env});
+      return b;
+    }
+    return null;
+  }
+
+  boolean appliedUse(SemanticNode n, OpDefNode d) {
+    if (n instanceof LetInNode l) {
+      for (OpDefNode ld : l.getLets()) if (ld.getBody() != null && appliedUse(ld.getBody(), d)) return true;
+      return appliedUse(l.getBody(), d);
+    }
+    if (!(n instanceof OpApplNode a)) return false;
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (a.getOperator() instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == OPCODE_fa && g[0] instanceof OpApplNode f && f.getOperator() == d && f.getArgs().length == 0) return true;
+    for (ExprOrOpArgNode b : g) if (b != null && appliedUse(b, d)) return true;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (appliedUse(b, d)) return true;
+    return false;
+  }
+
+  String lzBody(LzF f, String arg, Ctx x) {
+    Ctx c = x.env(f.env()).bindVal(f.fc().getBdedQuantSymbolLists()[0][0], arg);
+    return ev(f.fc().getArgs()[0], c);
+  }
+
+  String lazyApply(ExprOrOpArgNode fe, ExprOrOpArgNode ae, Ctx x) {
+    LzF f = lzRes(fe, x.env, 0);
+    if (f == null) return null;
+    String d = nm("_ld"), a = nm("_la");
+    StringBuilder o = new StringBuilder("({ V " + d + " = " + ev(f.fc().getBdedQuantBounds()[0], x.env(f.env())) + "; ");
+    List<String[]> ks = new ArrayList<>();
+    for (Object[] ex : f.exc()) {
+      OpApplNode en = (OpApplNode) ex[0];
+      Ctx ec = x.env((Env) ex[1]);
+      ExprOrOpArgNode[] g = en.getArgs();
+      for (int i = 1; i < g.length; i++) {
+        ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
+        String k = nm("_lk"), v = nm("_lv"), at = nm("_lat");
+        o.append("V ").append(k).append(" = ").append(ev(((OpApplNode) pa[0]).getArgs()[0], ec)).append(", ").append(v).append(" = VNONE, ").append(at).append(" = ");
+        for (int j = ks.size() - 1; j >= 0; j--) o.append(ks.get(j)[1]).append(" != VNONE && veq(").append(ks.get(j)[0]).append(", ").append(k).append(") ? ").append(ks.get(j)[1]).append(" : ");
+        o.append("set_mem(").append(d).append(", ").append(k).append(") ? ").append(lzBody(f, k, x)).append(" : VNONE; ");
+        o.append("if (").append(at).append(" != VNONE) ").append(v).append(" = ").append(ev(pa[1], ec.at(at))).append("; ");
+        ks.add(new String[] {k, v});
+      }
+    }
+    o.append("V ").append(a).append(" = ").append(ev(ae, x)).append("; ");
+    for (int j = ks.size() - 1; j >= 0; j--) o.append(ks.get(j)[1]).append(" != VNONE && veq(").append(ks.get(j)[0]).append(", ").append(a).append(") ? ").append(ks.get(j)[1]).append(" : ");
+    o.append("(set_mem(").append(d).append(", ").append(a).append(") ? 0 : (tl_lzfail(").append(d).append(", ").append(a).append("), 0), ").append(lzBody(f, a, x)).append("); })");
+    return o.toString();
+  }
+
   String memIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
     int k = enumKind(s, x.env, 0);
     if (k == 1) return "set_mem_u(" + ev(s, x) + ", " + ev(e, x) + ")";
@@ -1559,7 +1643,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (d.getInRecursive()) { c = letRec(d, c); continue; }
       if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
       if (d.getArity() == 0 && d.getBody() != null && letPrimed(n, d)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, null))); continue; }
-      Lay sk = d.getArity() == 0 && strict(n.getBody()).contains(d) ? shapeOf(d.getBody(), c, 0) : null;
+      Lay sk = d.getArity() == 0 && strict(n.getBody()).contains(d) && !(lzRes(d.getBody(), c.env, 0) != null && appliedUse(n.getBody(), d)) ? shapeOf(d.getBody(), c, 0) : null;
       if (sk != null) {
         String m = nm("_Lg"), f = m + "f";
         Lay ul = emitAggTmp(sk, m, d.getBody(), c, o, f);
@@ -2030,6 +2114,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case OPCODE_fa: {
       String rfa = recFnApply(n, x);
       if (rfa != null) return rfa;
+      String lz = lazyApply(g[0], g[1], x);
+      if (lz != null) return lz;
       if (!NOFAST && g[1] instanceof OpApplNode ga && ga.getOperator() instanceof FormalParamNode fp && ga.getArgs().length == 0
           && x.env.get(fp) instanceof BVal bv && bv.domV() != null && bv.domPrimed() == x.primed
           && sameExpr(g[0], bv.domFn(), x.env, bv.domEnv()))
