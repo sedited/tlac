@@ -4819,9 +4819,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       else {
         String raw = rawOfT(L.t, e, x, "_sd");
         if (raw.contains("_sd"))
-          o.append("{ V _sd = VNONE; ").append(p).append("[0] = ").append(raw).append("; if (").append(p).append("[0] == VOOT) ").append(f).append(" = 1; }\n");
+          o.append("if (!").append(f).append(") { V _sd = VNONE; ").append(p).append("[0] = ").append(raw).append("; if (").append(p).append("[0] == VOOT) ").append(f).append(" = 1; }\n");
         else
-          o.append(p).append("[0] = ").append(raw).append(";\n");
+          o.append("if (!").append(f).append(") ").append(p).append("[0] = ").append(raw).append(";\n");
       }
       return;
     }
