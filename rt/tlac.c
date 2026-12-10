@@ -73,6 +73,9 @@ __thread int tl_phase, tl_curk;
 __thread const V *tl_phstate;
 int tl_oskip;
 
+static __thread const char *tl_wrap;
+static int is_fin(V s);
+
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
   char *m = NULL;
@@ -81,6 +84,7 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_start(ap, fmt);
   if (vasprintf(&m, fmt, ap) < 0) m = (char *)fmt;
   va_end(ap);
+  if (tl_wrap) { char *w = NULL; if (asprintf(&w, "%s%s", tl_wrap, m) >= 0) m = w; }
   fflush(stdout);
   const char *pre = code == 14 ? "The first argument of Assert evaluated to FALSE; the second argument was:\n" : "";
   int ex = code == 256 ? 255 : code == 14 || code == 255 || code == 175 ? 75 : code;
@@ -860,6 +864,24 @@ static int ts_str(V a, V b, int eq) {
   return ts_rel(a, t, strlen(t), eq);
 }
 
+enum { RC_REC, RC_TUP, RC_FD };
+
+static int fcls(V v) { return VN(v) == 0 || VSEQ(v) ? RC_TUP : is_rec(v) ? RC_REC : RC_FD; }
+
+static _Noreturn void icmp_fail(V d, int colon) { tl_fail(75, colon ? "Attempted to compare integer with non-integer:\n%s." : "Attempted to compare integer with non-integer\n%s.", vstr(d)); }
+
+static int fcmp_cls(V a, V b, int ca) {
+  uint32_t n = VN(a), *k = ca == RC_TUP ? fkeys(b) : fkeys(a), *xa = fvals(a), *xb = fvals(b);
+  for (uint32_t i = 0; i < n; i++) {
+    if (VK(k[i]) != K_INT) icmp_fail(k[i], ca == RC_TUP);
+    int64_t d = ca == RC_TUP ? (int64_t)i + 1 - ival(k[i]) : ival(k[i]) - (int64_t)i - 1;
+    if (d) return d < 0 ? -1 : 1;
+    int c = vcmp(xa[i], xb[i]);
+    if (c) return c;
+  }
+  return 0;
+}
+
 int vcmp(V a, V b) {
 #ifdef TLAC_NOFAST
   uint32_t ka = VK(a), kb = VK(b);
@@ -891,14 +913,21 @@ int vcmp(V a, V b) {
   }
   case K_FCN: {
     uint32_t na = VN(a), nb = VN(b);
-    if (na != nb) return na < nb ? -1 : 1;
 #ifndef TLAC_NOFAST
-    if (is_rec(a) && is_rec(b) && rec_shape(a) == rec_shape(b)) {
+    if (na == nb && is_rec(a) && is_rec(b) && rec_shape(a) == rec_shape(b)) {
       uint32_t *xa = fvals(a), *xb = fvals(b);
       for (uint32_t i = 0; i < na; i++) { int c = vcmp(xa[i], xb[i]); if (c) return c; }
       return 0;
     }
 #endif
+    int ca = fcls(a), cb = fcls(b);
+    if (ca != cb && !(ca == RC_FD && cb == RC_REC)) {
+      if (ca == RC_REC) { if (cb == RC_TUP && nb == 0) return na != 0; cmp_fail(a, b); }
+      if (na != nb) return na < nb ? -1 : 1;
+      if (cb == RC_REC) icmp_fail(fkeys(b)[0], 1);
+      return fcmp_cls(a, b, ca);
+    }
+    if (na != nb) return na < nb ? -1 : 1;
     uint32_t *ka = fkeys(a), *kb = fkeys(b), *xa = fvals(a), *xb = fvals(b);
     for (uint32_t i = 0; i < na; i++) {
       int c = vcmp(ka[i], kb[i]); if (c) return c;
@@ -909,10 +938,6 @@ int vcmp(V a, V b) {
   }
   return 0;
 }
-
-enum { RC_REC, RC_TUP, RC_FD };
-
-static int fcls(V v) { return VN(v) == 0 || VSEQ(v) ? RC_TUP : is_rec(v) ? RC_REC : RC_FD; }
 
 static _Noreturn void int_fail(V d) { tl_fail(75, "Attempted to compare an integer with non-integer:\n%s.", vstr(d)); }
 
@@ -969,6 +994,7 @@ int veq_fr(V a, V b) {
 int veq_slow(V a, V b) {
   if (a == b) return 1;
   if (a == VNONE || b == VNONE) return 0;
+  if (VK(a) == K_SET && VK(b) == K_LAZY && !is_fin(b)) eq_fail(a, b);
   if (VK(a) == K_LAZY) a = v_norm(a);
   if (VK(b) == K_LAZY) b = v_norm(b);
   if (a == b) return 1;
@@ -989,12 +1015,31 @@ static int cmp_qs(const void *x, const void *y) { return vcmp(*(const V *)x, *(c
 
 V mk_set_sorted(V *e, size_t n) { TLC(TLC_SETMK); return n == 0 ? VEMPTY_SET : mkv(K_SET, (uint32_t)n, e); }
 
+static int set_mixed(const V *e, size_t n) {
+  uint32_t k = K_MV;
+  int cls = -1, tmv = 0;
+  for (size_t i = 0; i < n; i++) {
+    uint32_t ki = VK(e[i]);
+    if (ki == K_MV) { tmv |= mv_any_typed && mv_type(e[i]); continue; }
+    if (k == K_MV) k = ki;
+    else if (ki != k) return 1;
+    if (ki == K_FCN) {
+      int c = fcls(e[i]);
+      if (c == RC_TUP && VN(e[i]) == 0) continue;
+      if (cls < 0) cls = c;
+      else if (c != cls) return 1;
+    }
+  }
+  return tmv && k != K_MV;
+}
+
 V mk_set(V *e, size_t n) {
   TLC(TLC_SETMK);
   if (n == 0) return VEMPTY_SET;
   for (size_t i = 0; i < n; i++) if (VK(e[i]) == K_LAZY) e[i] = v_norm(e[i]);
+  if (n > 1 && set_mixed(e, n)) return mk_lazy(L_ENUM, e, n);
   int sorted = 1;
-  for (size_t i = 1; i < n; i++) if (vcmp(e[i - 1], e[i]) >= 0) { sorted = 0; break; }
+  for (size_t i = 1; i < n; i++) if (vcmp(e[i], e[i - 1]) <= 0) { sorted = 0; break; }
   if (!sorted) {
     qsort(e, n, sizeof(V), cmp_qs);
     size_t m = 0;
@@ -1286,6 +1331,30 @@ static V set_force_raw(V s) {
   case L_CUP: return set_union(set_force(a[0]), set_force(a[1]));
   case L_DIFF: return set_diff(set_force(a[0]), a[1]);
   case L_CAP: return VK(a[0]) == K_SET ? set_inter(a[0], a[1]) : VK(a[1]) == K_SET ? set_inter(a[1], a[0]) : set_inter(set_force(a[0]), a[1]);
+  case L_ENUM: {
+    size_t m = tmp_mark(), c = 1;
+    V *o = tmp_alloc(n);
+    o[0] = VD(s)[0];
+    for (uint32_t i = 1; i < n; i++) {
+      V x = VD(s)[i];
+      int cmp = 0;
+      size_t idx = 0, lo = 0, hi = c;
+      while (lo < hi) {
+        idx = (lo + hi) >> 1;
+        cmp = vcmp(x, o[idx]);
+        if (cmp == 0) break;
+        if (cmp < 0) hi = idx; else lo = idx + 1;
+      }
+      if (cmp == 0) continue;
+      if (cmp > 0) idx++;
+      memmove(o + idx + 1, o + idx, (c - idx) * sizeof(V));
+      o[idx] = x;
+      c++;
+    }
+    V r = mk_set_sorted(o, c);
+    tmp_release(m);
+    return r;
+  }
   case L_INTV: tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate a very large interval");
   default: tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.", vstr(s));
   }
@@ -1467,7 +1536,8 @@ static int set_mem_e(V s, V x) {
       if (!is_rec(x) || rec_shape(x) != a[0]) {
 #endif
         uint32_t *xk = fkeys(x), *dk = VD(a[0]);
-        for (uint32_t i = 0; i < nx; i++) if (!veq(xk[i], dk[i])) return 0;
+        int tx = is_tup(x);
+        for (uint32_t i = 0; i < nx; i++) if (!(tx ? veq(xk[i], dk[i]) : veq(dk[i], xk[i]))) return 0;
       }
     } else if (!veq(fcn_domain(x), a[0])) return 0;
     uint32_t *xv = fvals(x);
@@ -1503,6 +1573,19 @@ static int set_mem_e(V s, V x) {
   case L_DIFF: return set_mem(a[0], x) && !set_mem(a[1], x);
   case L_CAP: return set_mem(a[0], x) && set_mem(a[1], x);
   case L_INTV: return VK(x) == K_INT && ival(x) >= ival(a[0]) && ival(x) <= ival(a[1]);
+  case L_ENUM: for (uint32_t i = 0; i < n; i++) if (veq(a[i], x)) return 1; return 0;
+  }
+  return 0;
+}
+
+int set_mem_n(V s, V x) {
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  uint32_t lo = 0, hi = VN(s), *d = VD(s);
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) >> 1;
+    int c = vcmp(x, d[mid]);
+    if (c == 0) return 1;
+    if (c < 0) hi = mid; else lo = mid + 1;
   }
   return 0;
 }
@@ -1532,8 +1615,11 @@ static int set_mem_eager(V a, V b, V x, int ua) {
   return 0;
 }
 
+static int is_enum(V s) { return VK(s) == K_SET || (VK(s) == K_LAZY && VSUB(s) == L_ENUM); }
+
 int set_mem_cup(V a, V b, V x, int ua, int ub) {
   need_set(a); need_set(b);
+  if (is_enum(a) && is_enum(b) && (VK(a) == K_LAZY || VK(b) == K_LAZY)) return set_mem(set_union(a, b), x);
   if (set_red(a)) {
     if (set_none(a)) return set_mem_k(b, x, ub);
     if (set_red(b)) return set_mem_eager(a, b, x, ua);
@@ -1556,7 +1642,7 @@ static int is_fin(V s) {
   case L_SUBSET: case L_DIFF: return is_fin(a[0]);
   case L_CUP: return is_fin(a[0]) && is_fin(a[1]);
   case L_CAP: return is_fin(a[0]) || is_fin(a[1]);
-  case L_INTV: return 1;
+  case L_INTV: case L_ENUM: return 1;
   default: return 0;
   }
 }
@@ -1576,15 +1662,46 @@ V tl_isfinite(V s) {
 int64_t set_card_lazy(V s) {
   if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
   if (VK(s) == K_LAZY && !is_fin(s)) tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
+  if (VSUB(s) == L_ENUM) {
+    tl_wrap = "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),\nbut it produced the following error:\n";
+    s = set_force(s);
+    tl_wrap = NULL;
+  }
   return (int64_t)VN(set_force(s));
+}
+
+static int kmix(V x, V y) {
+  uint32_t kx = VK(x), ky = VK(y);
+  return kx != ky && kx != K_MV && ky != K_MV;
+}
+
+static V cup_scan(V a, const V *b, uint32_t nb) {
+  uint32_t na = VN(a);
+  size_t m = tmp_mark(), w = 0;
+  V *o = tmp_alloc(na + nb);
+  for (uint32_t i = 0; i < na; i++) o[w++] = VD(a)[i];
+  for (uint32_t j = 0; j < nb; j++) {
+    uint32_t i = 0;
+    while (i < na && !veq(VD(a)[i], b[j])) i++;
+    if (i == na) o[w++] = b[j];
+  }
+  V r = mk_lazy(L_ENUM, o, w);
+  tmp_release(m);
+  return r;
 }
 
 V set_union(V a, V b) {
   need_set(a); need_set(b);
+  if (is_enum(a) && is_enum(b) && (VK(a) == K_LAZY || VK(b) == K_LAZY)) {
+    if (!VN(a)) return b;
+    b = set_force(b);
+    return cup_scan(a, VD(b), VN(b));
+  }
   if (VK(a) == K_LAZY || VK(b) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_CUP, x, 2); }
   uint32_t na = VN(a), nb = VN(b), i = 0, j = 0;
   if (na == 0) return b;
   if (nb == 0) return a;
+  if (kmix(VD(a)[na - 1], VD(b)[nb - 1])) return cup_scan(a, VD(b), nb);
   size_t m = tmp_mark(), w = 0;
   V *o = tmp_alloc(na + nb);
   uint32_t *da = VD(a), *db = VD(b);
@@ -1612,6 +1729,7 @@ static V set_add_k(V s, V x, int er) {
     if (mr != VNONE) return mr;
   }
   uint32_t n = VN(s), *d = VD(s);
+  if (!er && n && kmix(d[n - 1], x)) return cup_scan(s, &x, 1);
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
     uint32_t mid = (lo + hi) / 2;
@@ -1772,7 +1890,7 @@ V set_bigunion(V s) {
 }
 
 V set_subset(V s) { need_set(s); return mk_lazy(L_SUBSET, &s, 1); }
-V set_fcns(V d, V r) { need_set(d); need_set(r); V a[2] = {set_force(d), r}; return mk_lazy(L_FCNS, a, 2); }
+V set_fcns(V d, V r) { need_set(d); need_set(r); V a[2] = {is_fin(d) ? set_force(d) : d, r}; return mk_lazy(L_FCNS, a, 2); }
 V set_seqs(V s) { need_set(s); return mk_lazy(L_SEQ, &s, 1); }
 V set_prod(V *s, size_t n) { return mk_lazy(L_PROD, s, n); }
 
@@ -1827,7 +1945,7 @@ V fcn_apply_pos(V f, V x, uint32_t *pos) {
   TLC(TLC_APPLY);
   need_fcn(f);
   if (VK(x) == K_LAZY) x = v_norm(x);
-  if (!fcn_find(f, x, pos)) apply_fail(f, x);
+  if ((VK(x) != K_STR && VN(f) && is_rec(f)) || !fcn_find(f, x, pos)) apply_fail(f, x);
   return fvals(f)[*pos];
 }
 
@@ -2289,7 +2407,13 @@ V tl_merge(V f, V g) {
   for (uint32_t i = 0; i < nf; i++) { k[w] = fk[i]; v[w++] = fv[i]; }
   for (uint32_t i = 0; i < ng; i++) {
     uint32_t pos;
-    if (fcn_find(f, gk[i], &pos)) continue;
+    if (nf && (kmix(gk[i], fk[0]) || kmix(gk[i], fk[nf - 1]))) {
+      tl_wrap = "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.TLC.CombineFcn(tlc2.value.impl.Value,tlc2.value.impl.Value),\nbut it produced the following error:\n";
+      uint32_t j = 0;
+      while (j < nf && !veq(gk[i], fk[j])) j++;
+      tl_wrap = NULL;
+      if (j < nf) continue;
+    } else if (fcn_find(f, gk[i], &pos)) continue;
     k[w] = gk[i]; v[w++] = gv[i];
   }
   V r = mk_fcn(k, v, w);

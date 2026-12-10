@@ -605,3 +605,13 @@ eq_r26	75	Error: Attempted to check equality of integer 2 with non-integer:
 eq_r27	75	Error: Attempted to check equality of record:
 eq_r28	75	Error: Attempted to compare an integer with non-integer:
 eq_r30	0	Model checking completed. No error has been found.
+mx_1	75	Error: Attempted to apply the operator overridden by the Java method
+mx_2	75	Error: Attempted to compare string "a" with non-string:
+mx_3	75	Error: Attempted to compare string "a" with non-string:
+mx_4	75	Error: Attempted to check equality of string "a" with non-string:
+mx_5	75	Error: Attempted to compare record:
+mx_6	0	Model checking completed. No error has been found.
+mx_7	75	Error: Attempted to compare string "a" with non-string:
+mx_8	75	Error: Attempted to check equality of string "a" with non-string:
+mx_9	75	Error: Attempted to compare record:
+mx_10	75	Error: Attempted to compare boolean TRUE with non-boolean:

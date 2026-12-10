@@ -637,3 +637,13 @@ eq_r26	sharp/SEq	Error: Attempted to check equality of integer 2 with non-intege
 eq_r27	sharp/SEq	Error: Attempted to check equality of record:	1	0	same
 eq_r28	sharp/SEq	Error: Attempted to compare an integer with non-integer:	1	0	same
 eq_r30	sharp/SEq	Model checking completed. No error has been found.	2	0	same
+mx_1	sharp/SMix	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+mx_2	sharp/SMix	Error: Attempted to compare string "a" with non-string:	1	0	same
+mx_3	sharp/SMix	Error: Attempted to compare string "a" with non-string:	1	0	same
+mx_4	sharp/SMix	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+mx_5	sharp/SMix	Error: Attempted to compare record:	1	0	same
+mx_6	sharp/SMix	Model checking completed. No error has been found.	2	0	same
+mx_7	sharp/SMix	Error: Attempted to compare string "a" with non-string:	1	0	same
+mx_8	sharp/SMix	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+mx_9	sharp/SMix	Error: Attempted to compare record:	1	0	same
+mx_10	sharp/SMix	Error: Attempted to compare boolean TRUE with non-boolean:	1	0	same

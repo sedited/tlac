@@ -470,6 +470,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   static final String JAVA_OV = "Attempted to apply the operator overridden by the Java method";
+  static final String NB_SSO = "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was %s.";
 
   static String cq(String m) { return "\"" + m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""; }
 
@@ -823,6 +824,26 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return oc == OPCODE_se && a.getArgs().length > 0 ? new Object[] {a, env} : null;
   }
 
+  String constKind(ExprOrOpArgNode[] g) {
+    String k = null;
+    for (ExprOrOpArgNode e : g) {
+      String ek = null;
+      if (e instanceof StringNode) ek = "K_STR";
+      else if (e instanceof NumeralNode nn && nn.bigVal() == null) ek = "K_INT";
+      else if (e instanceof OpApplNode ea && ea.getArgs().length == 0) {
+        if (ea.getOperator() instanceof OpDefNode ed && ed.getKind() == BuiltInKind && (ed.getName().toString().equals("TRUE") || ed.getName().toString().equals("FALSE"))) ek = "K_BOOL";
+        else if (ea.getOperator() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+          Object o = tool.lookup(cd, Context.Empty, false);
+          if (o instanceof ModelValue) ek = "K_MV";
+          else if (o instanceof StringValue) ek = "K_STR";
+        }
+      }
+      if (ek == null || (k != null && !k.equals(ek))) return null;
+      k = ek;
+    }
+    return k;
+  }
+
   boolean frRepr(ExprOrOpArgNode e, Env env, int depth) {
     if (depth > 8) return false;
     if (e instanceof LetInNode l) {
@@ -870,6 +891,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String memIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
+    if (s instanceof OpApplNode sa && sa.getArgs().length == 0 && sa.getOperator() instanceof OpDefNode sd && sd.getKind() == BuiltInKind && sd.getName().toString().equals("BOOLEAN"))
+      return "set_mem_n(VBOOL_SET, " + ev(e, x) + ")";
     Object[] ls = litSet(s, x.env, 0);
     if (ls != null) {
       ExprOrOpArgNode[] g = ((OpApplNode) ls[0]).getArgs();
@@ -878,8 +901,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder fr = new StringBuilder();
       for (int j = 0; j < g.length; j++) if (frRepr(g[j], le, 0)) fr.append(fr.length() == 0 ? "" : " || ").append(i).append(" == ").append(j);
       String eq = fr.length() == 0 ? "veq(" : "(" + fr + " ? veq_fr : veq)(";
-      return "({ V " + v + " = " + ev(e, x) + "; V " + arr + "[" + g.length + "]; " + list(g, x.env(le), arr) + "int " + r + " = 0; for (int " + i + " = 0; " + i + " < " + g.length
+      String scan = "({ V " + arr + "[" + g.length + "]; " + list(g, x.env(le), arr) + "int " + r + " = 0; for (int " + i + " = 0; " + i + " < " + g.length
           + "; " + i + "++) if (" + eq + arr + "[" + i + "], " + v + ")) { " + r + " = 1; break; } " + r + "; })";
+      String ck = fr.length() == 0 ? constKind(g) : null;
+      if (ck != null) return "({ V " + v + " = " + ev(e, x) + "; (" + v + " >> VKSHIFT) == " + ck + " ? set_mem(" + ev(s, x) + ", " + v + ") : " + scan + "; })";
+      return "({ V " + v + " = " + ev(e, x) + "; " + scan + "; })";
     }
     int k = enumKind(s, x.env, 0);
     if (k == 1) return "set_mem_u(" + ev(s, x) + ", " + ev(e, x) + ")";
@@ -968,7 +994,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (fs == null) return null;
     String r = nm("_q");
     StringBuilder o = new StringBuilder("({ " + fs.prelude() + "int " + r + " = " + (isEq ? "1" : "0") + "; ");
-    filterLoop(o, fs, c -> "if (" + bo(fs.pred(), c) + ") " + r + " = " + (isEq ? "0" : "1") + "; ");
+    filterLoop(o, fs, c -> "if (" + bc(fs.pred(), c, NB_SSO) + ") " + r + " = " + (isEq ? "0" : "1") + "; ");
     return o.append(r).append("; })").toString();
   }
 
@@ -977,7 +1003,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (fs == null) return null;
     String c = nm("_fc");
     StringBuilder o = new StringBuilder("({ " + fs.prelude() + "int64_t " + c + " = 0; ");
-    filterLoop(o, fs, cx -> "if (" + bo(fs.pred(), cx) + ") " + c + "++; ");
+    filterLoop(o, fs, cx -> "if (" + bc(fs.pred(), cx, NB_SSO) + ") " + c + "++; ");
     return o.append("i_chk(").append(c).append("); })").toString();
   }
 
@@ -998,7 +1024,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   boolean filterScan(StringBuilder o, FilterSpec fs) {
     if (!pure(fs.bound(), new HashSet<>(), SIDE_EFFECTS) || !pure(fs.pred(), new HashSet<>(), SIDE_EFFECTS)) return false;
-    filterLoop(o, fs, c -> "(void)(" + bo(fs.pred(), c) + "); ");
+    filterLoop(o, fs, c -> "(void)(" + bc(fs.pred(), c, NB_SSO) + "); ");
     return true;
   }
 
@@ -1012,7 +1038,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         Ctx saved = cx[0];
         o.append("{ ").append(fs.prelude()).append(sc);
         filterLoop(o, fs, fc -> {
-          StringBuilder t = new StringBuilder("if (" + bo(fs.pred(), fc) + ") { ");
+          StringBuilder t = new StringBuilder("if (" + bc(fs.pred(), fc, NB_SSO) + ") { ");
           cx[0] = saved.env(saved.env.with(ps[gi][0], fc.env.get(fs.param()))).merge(fc);
           loops(t, ps, bs, tup, gi + 1, 0, cx, null, body);
           cx[0] = saved;
@@ -1058,7 +1084,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Ctx saved = cx[0];
     if (tup[gi]) {
       FormalParamNode[] t = ps[gi];
-      o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"tuple pattern mismatch\"); ");
+      o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"Argument mismatch in operator application.%%1\"); ");
       Ctx c = cx[0].live(e);
       for (int k = 0; k < t.length; k++) {
         String tv = nm("_t");
@@ -2083,9 +2109,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
           filterLoop(o, fs, fc -> {
             Bind fb = fc.env.get(fs.param());
             String evar = ((BVal) fb).c();
-            if (ct) return "if (" + bo(fs.pred(), fc) + " && " + r + " == VNONE) " + r + " = " + evar + "; ";
+            if (ct) return "if (" + bc(fs.pred(), fc, NB_SSO) + " && " + r + " == VNONE) " + r + " = " + evar + "; ";
             Ctx qc = x.env(x.env.with(ps[0][0], fb)).merge(fc);
-            return "if (" + bo(fs.pred(), fc) + " && " + bc(g[0], qc, nbAt(n)) + ") { " + r + " = " + evar + "; goto " + r + "_d; } ";
+            return "if (" + bc(fs.pred(), fc, NB_SSO) + " && " + bc(g[0], qc, nbAt(n)) + ") { " + r + " = " + evar + "; goto " + r + "_d; } ";
           });
           o.append(r).append("_d: if (").append(r).append(" == VNONE) tl_fail(75, \"Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.\"); ").append(r).append("; })");
           return o.toString();
@@ -2125,7 +2151,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + boundCard(bs[0], x) + " + 1); size_t " + w + " = 0; ");
       Ctx[] cx = {x};
       String[] elemVar = new String[1];
-      loopsCapture(o, ps, bs, tup, cx, elemVar, new String[0], () -> "if (" + bc(g[0], cx[0], "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was %s.") + ") " + buf + "[" + w + "++] = " + elemVar[0] + "; ");
+      loopsCapture(o, ps, bs, tup, cx, elemVar, new String[0], () -> "if (" + bc(g[0], cx[0], NB_SSO) + ") " + buf + "[" + w + "++] = " + elemVar[0] + "; ");
       o.append("V ").append(buf).append("_r = mk_set_sorted(").append(buf).append(", ").append(w).append("); tmp_release(").append(mk).append("); ").append(buf).append("_r; })");
       return o.toString();
     }
@@ -2329,7 +2355,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Ctx saved = cx[0];
     if (tup[0]) {
       FormalParamNode[] t = ps[0];
-      o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"tuple pattern mismatch\"); ");
+      o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"Argument mismatch in operator application.%%1\"); ");
       Ctx c = cx[0].live(e);
       for (int k = 0; k < t.length; k++) {
         String tv = nm("_t");

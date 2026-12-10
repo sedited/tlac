@@ -11,7 +11,7 @@ typedef uint32_t V;
 #define VTRUE 1u
 
 enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY, K_MV };
-enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING, L_DIFF, L_CAP };
+enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING, L_DIFF, L_CAP, L_ENUM };
 #define F_SEQ 0x100u
 #define F_REC 0x200u
 
@@ -167,6 +167,7 @@ V v_interval(int64_t lo, int64_t hi);
 
 int set_mem(V s, V x);
 int set_mem_u(V s, V x);
+int set_mem_n(V s, V x);
 int set_mem_cup(V a, V b, V x, int ua, int ub);
 extern V tl_chr[128];
 V set_union(V a, V b);
