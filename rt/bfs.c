@@ -2479,6 +2479,7 @@ int main(void) {
     GB0 = tl_spec.nfair + 3 * tl_spec.nlive;
     if (tl_spec.glive) { GSP = tl_spec.glive->nsp; GAP = tl_spec.glive->nap; }
     SW = (GB0 + GSP + GAP + 63) / 64;
+    if (!SW) SW = 1;
     ES = 1 + (tl_spec.nfair + GAP + 31) / 32;
     sbits = reserve((size_t)SW << 35);
     eix = reserve((size_t)1 << 35);

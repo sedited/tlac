@@ -698,6 +698,14 @@ RandomSubsetNextTuples	75	Error: Attempted to apply the operator overridden by t
 RandomSubsetSetOfFcns	10	Error: Evaluating assumption line 22, col 8 to line 22, col 54 of module RandomSubsetSetOfFcns failed.
 SetPredValue	0	Model checking completed. No error has been found.
 SubsetEq	0	Model checking completed. No error has been found.
+TemporalDoubleNegationAlwaysDoubleNegation	13	Error: Temporal properties were violated.
+TemporalDoubleNegationAlwaysDual	13	Error: Temporal properties were violated.
+TemporalDoubleNegationEventuallyDoubleNegation	13	Error: Temporal properties were violated.
+TemporalDoubleNegationFairEventuallyDoubleNegation	13	Error: Temporal properties were violated.
+TemporalDoubleNegationFairLeadsToDual	13	Error: Temporal properties were violated.
+TemporalDoubleNegationImplicationDoubleNegation	13	Error: Temporal properties were violated.
+TemporalDoubleNegationImplicationTautology	13	Error: Temporal properties were violated.
+TemporalDoubleNegationLeadsToDual	13	Error: Temporal properties were violated.
 Test2a	13	Error: Temporal properties were violated.
 Test4	10	Error: Assumption line 4, col 8 to line 4, col 19 of module Test4 is false.
 TraceWithLargeSetOfInitialStatesTest	12	Error: Invariant Inv is violated.

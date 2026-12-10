@@ -812,6 +812,14 @@ TLCGetLevel	tlcsuite/TLCGetLevel	Error: The action constraint POSTCONDITION spec
 TLCGetNamedUndefined	tlcsuite/TLCGetNamedUndefined	Error: The configuration file substitutes constant A with non-constant diameter	0	0	refused
 TLCGetNonDeterminism	tlcsuite/TLCGetNonDeterminism	Error: Temporal properties were violated.	4	5	refused
 TLCSet	tlcsuite/TLCSet	Error: Evaluating assumption line 4, col 8 to line 4, col 36 of module TLCSet failed.	0	0	refused
+TemporalDoubleNegationAlwaysDoubleNegation	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
+TemporalDoubleNegationAlwaysDual	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
+TemporalDoubleNegationEventuallyDoubleNegation	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
+TemporalDoubleNegationFairEventuallyDoubleNegation	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
+TemporalDoubleNegationFairLeadsToDual	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
+TemporalDoubleNegationImplicationDoubleNegation	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
+TemporalDoubleNegationImplicationTautology	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
+TemporalDoubleNegationLeadsToDual	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
 Test2	tlcsuite/Test2	Error: The property POSTCONDITION specified in the configuration file	0	0	refused
 Test2PostCondition	tlcsuite/Test2	Error: The property POSTCONDITION specified in the configuration file	0	0	refused
 Test2a	tlcsuite/Test2a	Error: Temporal properties were violated.	5	5	same
