@@ -1,7 +1,6 @@
 # tlac
 
-Compiles a TLA+ spec and TLC config to a native checker with TLC's verdicts and distinct state counts. Experimental;
-TLC is the reference.
+Compiles a TLA+ spec and TLC config to a native checker with TLC's verdicts and distinct state counts.
 
     ./fetch-tlc.sh
     ./tlac.sh <specdir> <Module> <config> [cap s]
