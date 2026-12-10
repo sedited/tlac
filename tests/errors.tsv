@@ -645,6 +645,7 @@ Empty	0	Model checking completed. No error has been found.
 EmptySetEqStatesRcd	0	Model checking completed. No error has been found.
 EvaluatingValueTest	76	Error: Evaluating invariant Inv failed.
 FingerprintExceptionHang	75	Error: Evaluating invariant TypeOK failed.
+FingerprintExceptionInit	75	Error: Overflow when computing the number of elements in:
 Github1037	0	Model checking completed. No error has been found.
 Github1145	10	Error: Assumption line 8, col 8 to line 9, col 49 of module Github1145 is false.
 Github1198a	0	Model checking completed. No error has been found.
@@ -835,6 +836,7 @@ M	0	Model checking completed. No error has been found.
 O	0	Model checking completed. No error has been found.
 SystemLoop	13	Error: Temporal properties were violated.
 SystemLoopWeakFair	0	Model checking completed. No error has been found.
+DoInitFunctorEvalException	75	Error: TLC expected a boolean value, but did not find one. line 15, col 15 to line 15, col 18 of module DoInitFunctorEvalException
 DoInitFunctorInvariant	12	Error: Invariant NotNine is violated by the initial state:
 DoInitFunctorInvariantContinue	12	Error: Invariant Inv is violated by the initial state:
 DoInitFunctorMinimalErrorStack	75	Error: The first argument of > should be an integer, but instead it is:

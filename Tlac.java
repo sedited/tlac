@@ -6644,6 +6644,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
           for (int i = 0; i < iv.size(); i++) {
             TLCState t = iv.elementAt(i);
             if (!t.allAssigned()) return true;
+            t.deepNormalize();
+            t.fingerPrint();
+            tool.isInModel(t);
             firstFalse(tool.getInvariants(), t, null);
             firstFalse(tool.getImpliedInits(), t, null);
           }
@@ -6652,6 +6655,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
         Map<Long, TLCState> n = next(s);
         firstFalse(tool.getInvariants(), s, null);
         for (TLCState t : n.values()) {
+          tool.isInModel(t);
+          tool.isInActions(s, t);
           firstFalse(tool.getInvariants(), t, null);
           firstFalse(tool.getImpliedActions(), s, t);
         }

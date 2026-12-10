@@ -691,6 +691,7 @@ Empty	tlcsuite/Empty	Model checking completed. No error has been found.	0	0	same
 EmptySetEqStatesRcd	tlcsuite/EmptySetEqStates	Model checking completed. No error has been found.	1	0	same
 EvaluatingValueTest	tlcsuite/EvaluatingValueTest	Error: Evaluating invariant Inv failed.	2	2	same
 FingerprintExceptionHang	tlcsuite/FingerprintExceptionHang	Error: Evaluating invariant TypeOK failed.	3	2	same
+FingerprintExceptionInit	tlcsuite/FingerprintExceptionInit	Error: Overflow when computing the number of elements in:	0	0	same
 Github1037	tlcsuite/Github1037	Model checking completed. No error has been found.	5	0	same
 Github1145	tlcsuite/Github1145	Error: Assumption line 8, col 8 to line 9, col 49 of module Github1145 is false.	0	0	same
 Github1198a	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
@@ -994,6 +995,7 @@ M	tlcsuite/coverage/M	Model checking completed. No error has been found.	192	0	s
 O	tlcsuite/coverage/O	Model checking completed. No error has been found.	4	0	same
 SystemLoop	tlcsuite/Loop/SystemLoop	Error: Temporal properties were violated.	4	4	same
 SystemLoopWeakFair	tlcsuite/Loop/SystemLoop	Model checking completed. No error has been found.	4	0	same
+DoInitFunctorEvalException	tlcsuite/DoInitFunctor/DoInitFunctorEvalException	Error: TLC expected a boolean value, but did not find one. line 15, col 15 to line 15, col 18 of module DoInitFunctorEvalException	0	0	same
 DoInitFunctorInvariant	tlcsuite/DoInitFunctor/DoInitFunctorInvariant	Error: Invariant NotNine is violated by the initial state:	0	0	same
 DoInitFunctorInvariantContinue	tlcsuite/DoInitFunctor/DoInitFunctorInvariantContinue	Error: Invariant Inv is violated by the initial state:	0	0	same
 DoInitFunctorMinimalErrorStack	tlcsuite/DoInitFunctor/DoInitFunctorMinimalErrorStack	Error: The first argument of > should be an integer, but instead it is:	1	0	same
