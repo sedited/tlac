@@ -2942,7 +2942,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         continue;
       }
       String memo = null;
-      if (!NOFAST && levelOfNode(g[i]) < 2) {
+      if (!NOFAST && levelOfNode(g[i]) < (x.init ? 1 : 2)) {
         memo = nm("_A");
         o.append("V ").append(memo).append(" = VNONE;\n");
         c = c.live(memo);

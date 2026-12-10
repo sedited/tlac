@@ -617,6 +617,7 @@ mx_9	75	Error: Attempted to compare record:
 mx_10	75	Error: Attempted to compare boolean TRUE with non-boolean:
 AssertExpressionStack	14	Error: The first argument of Assert evaluated to FALSE; the second argument was:
 AssignmentInitExpensive	0	Model checking completed. No error has been found.
+AssignmentInitNeg	0	Model checking completed. No error has been found.
 AssignmentNext	0	Model checking completed. No error has been found.
 AssignmentNext2	0	Model checking completed. No error has been found.
 AssignmentNext3	0	Model checking completed. No error has been found.

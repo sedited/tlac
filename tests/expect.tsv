@@ -654,6 +654,7 @@ ActionLevelPropC	tlcsuite/ActionLevelProp	Error: The property ActionLivePropC is
 ActionLevelPropE	tlcsuite/ActionLevelProp	Error: The property ActionLivePropE is not correctly defined.	0	0	refused
 AssertExpressionStack	tlcsuite/AssertExpressionStack	Error: The first argument of Assert evaluated to FALSE; the second argument was:	2	2	same
 AssignmentInitExpensive	tlcsuite/AssignmentInitExpensive	Model checking completed. No error has been found.	1	0	same
+AssignmentInitNeg	tlcsuite/AssignmentInitNeg	Model checking completed. No error has been found.	1	0	same
 AssignmentNext	tlcsuite/AssignmentNext	Model checking completed. No error has been found.	2	0	same
 AssignmentNext2	tlcsuite/AssignmentNext2	Model checking completed. No error has been found.	2	0	same
 AssignmentNext3	tlcsuite/AssignmentNext3	Model checking completed. No error has been found.	5	0	same
