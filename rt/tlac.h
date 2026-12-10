@@ -88,6 +88,8 @@ extern V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 #define VINT_MAX (67108863ll)
 V v_int_slow(int64_t x);
 int64_t int_of_slow(V v);
+int64_t int_of_m_slow(V v, const char *msg);
+int truth_m_slow(V v, const char *msg);
 static inline V v_int(int64_t x) {
   if (__builtin_expect(x >= VINT_MIN && x <= VINT_MAX, 1))
     return (K_INT << VKSHIFT) | ((uint32_t)x & 0x07FFFFFFu);
@@ -98,11 +100,20 @@ static inline int64_t int_of(V v) {
     return (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);
   return int_of_slow(v);
 }
+static inline int64_t int_of_m(V v, const char *msg) {
+  if (__builtin_expect((v >> 27) == (K_INT << 1), 1))
+    return (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);
+  return int_of_m_slow(v, msg);
+}
 static inline V v_bool(int b) { return b ? VTRUE : VFALSE; }
 int truth_slow(V v);
 static inline int truth(V v) {
   if (__builtin_expect(v <= VTRUE, 1)) return (int)v;
   return truth_slow(v);
+}
+static inline int truth_m(V v, const char *msg) {
+  if (__builtin_expect(v <= VTRUE, 1)) return (int)v;
+  return truth_m_slow(v, msg);
 }
 V v_str(uint32_t rank, const char *name);
 V v_mv(uint32_t rank, const char *name);
@@ -166,7 +177,8 @@ V set_del_first(V s);
 V set_inter(V a, V b);
 V set_diff(V a, V b);
 int set_subseteq(V a, V b);
-static inline int64_t set_card(V s) { return (int64_t)VN(set_force(s)); }
+int64_t set_card_lazy(V s);
+static inline int64_t set_card(V s) { return VK(s) == K_SET ? (int64_t)VN(s) : set_card_lazy(s); }
 V set_bigunion(V s);
 V set_subset(V s);
 V set_fcns(V d, V r);
@@ -282,33 +294,37 @@ V seq_concat(V a, V b);
 V seq_subseq(V s, int64_t m, int64_t n);
 
 static inline int64_t i_chk(int64_t x) {
-  if (__builtin_expect(x > 2147483647ll || x < -2147483648ll, 0)) tl_fail(75, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
+  if (__builtin_expect(x > 2147483647ll || x < -2147483648ll, 0)) tl_fail(255, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
   return x;
 }
-static inline int64_t i_add(int64_t a, int64_t b) { return i_chk(a + b); }
-static inline int64_t i_sub(int64_t a, int64_t b) { return i_chk(a - b); }
-static inline int64_t i_mul(int64_t a, int64_t b) { return i_chk(a * b); }
-static inline int64_t i_neg(int64_t a) { return i_chk(-a); }
+_Noreturn void tl_ovf(const char *op, int64_t a, int64_t b);
+static inline int64_t i_ovck(int64_t r, const char *op, int64_t a, int64_t b) {
+  if (__builtin_expect(r > 2147483647ll || r < -2147483648ll, 0)) tl_ovf(op, a, b);
+  return r;
+}
+static inline int64_t i_add(int64_t a, int64_t b) { return i_ovck(a + b, "+", a, b); }
+static inline int64_t i_sub(int64_t a, int64_t b) { return i_ovck(a - b, "-", a, b); }
+static inline int64_t i_mul(int64_t a, int64_t b) { return i_ovck(a * b, "*", a, b); }
+static inline int64_t i_neg(int64_t a) { return i_ovck(-a, NULL, a, 0); }
 static inline int64_t i_div(int64_t x, int64_t y) {
-  if (y == 0) tl_fail(75, "The second argument of \\div is 0");
+  if (y == 0) tl_fail(255, "The second argument of \\div is 0.");
   int64_t q = x / y;
   if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
-  return i_chk(q);
+  return i_ovck(q, " \\div ", x, y);
 }
 static inline int64_t i_mod(int64_t x, int64_t y) {
-  if (y <= 0) tl_fail(75, "The second argument of %% should be a positive number");
+  if (y <= 0) tl_fail(255, "The second argument of %% should be a positive number, but instead it is:\n%lld", (long long)y);
   int64_t r = x % y;
   if (r < 0) r += y;
   return r;
 }
 static inline int64_t i_pow(int64_t x, int64_t y) {
   int64_t r = 1;
-  if (y < 0) tl_fail(75, "Negative exponent");
-  if (y == 0 && x == 0) tl_fail(75, "0^0 is undefined.");
-  while (y--) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_fail(75, "Overflow in ^"); }
+  if (y < 0) tl_fail(255, "The second argument of ^ should be a natural number, but instead it is:\n%lld", (long long)y);
+  if (y == 0 && x == 0) tl_fail(255, "0^0 is undefined.");
+  for (int64_t i = 0; i < y; i++) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_ovf("^", x, y); }
   return r;
 }
-
 typedef struct tl_th { V (*f)(struct tl_th *); V *s0, *s1; V memo; V *c; void **p; } tl_th;
 #define tl_val(v) (&(tl_th){NULL, NULL, NULL, (v), NULL, NULL})
 #define TL_TH(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, NULL}; tl_th *n = &n##s;
@@ -395,5 +411,8 @@ static inline uint32_t *tl_fvals(V f) {
 _Noreturn void tl_dfail(V f, V k);
 int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(void);
+enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT };
+extern __thread int tl_phase, tl_curk;
+extern __thread const V *tl_phstate;
 extern void (*tl_flush_hook)(void);
 #endif

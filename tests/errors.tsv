@@ -1,0 +1,534 @@
+config	exit	first line
+R_F1_P1	13	Error: Temporal properties were violated.
+R_F1_P2	13	Error: Temporal properties were violated.
+R_F1_P3	13	Error: Temporal properties were violated.
+R_F1_P4	0	Model checking completed. No error has been found.
+R_F1_P5	13	Error: Temporal properties were violated.
+R_F1_P6	0	Model checking completed. No error has been found.
+R_F1_P7	0	Model checking completed. No error has been found.
+R_F1_P8	13	Error: Temporal properties were violated.
+R_F2_P4	0	Model checking completed. No error has been found.
+R_F3_P4	13	Error: Temporal properties were violated.
+R_Spec_P4	13	Error: Temporal properties were violated.
+Rng	12	Error: Invariant TypeOK is violated.
+SymT	0	Model checking completed. No error has been found.
+a_choose	12	Error: Invariant Inv is violated by the initial state:
+a_sym	0	Model checking completed. No error has been found.
+b_lazy	0	Model checking completed. No error has been found.
+c_short	0	Model checking completed. No error has been found.
+c_short2	76	Error: Evaluating invariant InvErr failed.
+d_except	12	Error: Invariant Inv is violated.
+e_prime	11	Error: Deadlock reached.
+f_div	12	Error: Invariant Inv is violated by the initial state:
+f_div2	75	Error: The second argument of % should be a positive number, but instead it is:
+f_int	255	Error: Overflow when computing 2147483647+1
+f_mul	255	Error: Overflow when computing 65536*65536
+g_assert	14	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+h_seq	12	Error: Invariant Inv is violated by the initial state:
+h_seq2	75	Error: The third argument of SubSeq must be in the domain of its first argument:
+h_seq3	75	Error: Attempted to apply Tail to the empty sequence.
+h_seq4	75	Error: The second argument of SubSeq must be in the domain of its first argument:
+i_mix1	75	Error: Attempted to check equality of integer 1 with non-integer:
+i_mix2	75	Error: Attempted to compare an integer with non-integer:
+i_mix4	75	Error: Attempted to check equality of integer 1 with non-integer:
+i_mix5	75	Error: Attempted to compare record:
+i_rec	0	Model checking completed. No error has been found.
+i_rec2	12	Error: Invariant Inv2 is violated by the initial state:
+j_live	13	Error: Temporal properties were violated.
+j_live2	0	Model checking completed. No error has been found.
+DieHard	12	Error: Invariant NotSolved is violated.
+MissionariesAndCannibals	12	Error: Invariant Solution is violated.
+DiningPhilosophers	0	Model checking completed. No error has been found.
+SpanTree	0	Model checking completed. No error has been found.
+TwoPhase	0	Model checking completed. No error has been found.
+TCommit	0	Model checking completed. No error has been found.
+2PCwithBTM	0	Model checking completed. No error has been found.
+MC	12	Error: Invariant NoSolutions is violated.
+Chameneos	0	Model checking completed. No error has been found.
+Prisoners	0	Model checking completed. No error has been found.
+CoffeeCan100Beans	0	Model checking completed. No error has been found.
+MCMajority	0	Model checking completed. No error has been found.
+MCMajorityDeadlock	11	Error: Deadlock reached.
+MCLeastCircularSubstringSmall	0	Model checking completed. No error has been found.
+MCChangRoberts	0	Model checking completed. No error has been found.
+CigaretteSmokers	0	Model checking completed. No error has been found.
+MCWriteThroughCache	0	Model checking completed. No error has been found.
+MCFlashWithMutex	0	Model checking completed. No error has been found.
+CatEvenBoxes	0	Model checking completed. No error has been found.
+ACP_NB_WRONG_TLC	12	Error: Invariant AC1 is violated.
+ABCorrectness	0	Model checking completed. No error has been found.
+VoucherLifeCycle	0	Model checking completed. No error has been found.
+VoucherLifeCycleDeadlock	11	Error: Deadlock reached.
+MCEcho	0	Model checking completed. No error has been found.
+LiveHourClock	0	Model checking completed. No error has been found.
+MCLiveInternalMemory	0	Model checking completed. No error has been found.
+MCRealTimeHourClock	13	Error: Temporal properties were violated.
+m_flight_le	0	Model checking completed. No error has been found.
+m_flight_lt	12	Error: Invariant FlightLt is violated.
+m_max_le	0	Model checking completed. No error has been found.
+m_max_lt	12	Error: Invariant LoadLt is violated.
+m_max_lt2	12	Error: Invariant NegLt is violated by the initial state:
+n_letrec	12	Error: Invariant Ok is violated.
+o_applazy	0	Model checking completed. No error has been found.
+o_domset	0	Model checking completed. No error has been found.
+p_scope	0	Model checking completed. No error has been found.
+q_letchain	0	Model checking completed. No error has been found.
+q_filt1	75	Error: Attempted to check equality of integer 2 with non-integer:
+q_filt2	75	Error: Attempted to check equality of integer 2 with non-integer:
+q_filt3	75	Error: Attempted to check equality of integer 2 with non-integer:
+q_filt4	75	Error: Attempted to check equality of integer 2 with non-integer:
+q_filt5	75	Error: Attempted to check equality of integer 2 with non-integer:
+q_filt6	75	Error: Attempted to check equality of integer 2 with non-integer:
+q_filt7	75	Error: TLC threw an unexpected exception.
+q_filt8	75	Error: Attempted to check equality of integer 2 with non-integer:
+q_filt9	75	Error: Attempted to check equality of string "a" with non-string:
+q_atom1	75	Error: Attempted to check equality of string "a" with non-string:
+q_atom2	75	Error: Attempted to check equality of string "a" with non-string:
+q_atom3	75	Error: Attempted to compare equality of boolean TRUE with non-boolean:
+q_atom4	75	Error: Attempted to check equality of string "a" with non-string:
+q_atom5	0	Model checking completed. No error has been found.
+q_add1	75	Error: TLC threw an unexpected exception.
+q_add2	0	Model checking completed. No error has been found.
+r_mullevel	0	Model checking completed. No error has been found.
+s_recfn	0	Model checking completed. No error has been found.
+s_recfn2	76	Error: Evaluating invariant Bad failed.
+s_inst1	0	Model checking completed. No error has been found.
+s_inst2	12	Error: Invariant Inv is violated.
+s_mod1	0	Model checking completed. No error has been found.
+s_mod2	12	Error: Invariant Inv is violated.
+s_uchoose	0	Model checking completed. No error has been found.
+s_uchoose2	75	Error: TLC threw an unexpected exception.
+s_uchoose3	75	Error: TLC attempted to evaluate an unbounded CHOOSE.
+s_opsubst	11	Error: Deadlock reached.
+MCInnerFIFO	0	Model checking completed. No error has been found.
+s_cons1	0	Model checking completed. No error has been found.
+s_cons2	12	Error: Invariant Inv2 is violated.
+s_cons3	12	Error: Invariant Inv3 is violated by the initial state:
+s_cons4	0	Model checking completed. No error has been found.
+s_cons5	13	Error: Action property Prop2 is violated.
+s_conslive_L2	0	Model checking completed. No error has been found.
+s_conslive_bL2	13	Error: Temporal properties were violated.
+s_conslive_bL3	13	Error: Temporal properties were violated.
+k_head	0	Model checking completed. No error has been found.
+k_reccache	0	Model checking completed. No error has been found.
+k_recintern	0	Model checking completed. No error has been found.
+k_symcanon	0	Model checking completed. No error has been found.
+AsyncTerminationDetection	0	Model checking completed. No error has been found.
+s_live1	13	Error: Temporal properties were violated.
+s_live2	13	Error: Temporal properties were violated.
+s_live3	0	Model checking completed. No error has been found.
+s_live4	13	Error: Temporal properties were violated.
+s_live5	0	Model checking completed. No error has been found.
+s_live6	13	Error: Temporal properties were violated.
+r_choose_aix	0	Model checking completed. No error has been found.
+r_en_thunk	0	Model checking completed. No error has been found.
+r_sym_union	0	Model checking completed. No error has been found.
+r_std_override	0	Model checking completed. No error has been found.
+CatOddBoxes	0	Model checking completed. No error has been found.
+Paxos	0	Model checking completed. No error has been found.
+MCReachable	0	Model checking completed. No error has been found.
+r_invlvl	12	Error: Invariant Inv is violated.
+r_invovr	12	Error: Invariant Inv is violated by the initial state:
+r_invinst	12	Error: Invariant Inv is violated.
+t_err	12	Error: Invariant Inv is violated.
+t_assert	12	Error: Invariant Inv is violated.
+t_act	12	Error: Invariant Inv is violated.
+t_out	12	Error: Invariant Inv is violated.
+t_two	12	Error: Invariant Inv is violated.
+t_cross_w1	12	Error: Invariant Inv is violated.
+t_dead_w1	12	Error: Invariant Inv is violated.
+t_cons	12	Error: Invariant Inv is violated.
+q_tstr1	0	Model checking completed. No error has been found.
+q_tstr2	0	Model checking completed. No error has been found.
+q_tstr3	75	Error: Evaluating invariant Lit failed.
+q_tstr4	75	Error: Evaluating invariant Eager failed.
+q_tstr5	0	Model checking completed. No error has been found.
+ar_div0	75	Error: The second argument of \div is 0.
+ar_mod0	75	Error: The second argument of % should be a positive number, but instead it is:
+ar_modneg	75	Error: The second argument of % should be a positive number, but instead it is:
+ar_addof	75	Error: Overflow when computing 2147483647+1
+ar_subof	75	Error: Overflow when computing -2147483647-2
+ar_mulof	75	Error: Overflow when computing 65536*65536
+ar_mulnegof	75	Error: Overflow when computing -65536*32769
+ar_powof	75	Error: Overflow when computing 2^31
+ar_powneg	75	Error: The second argument of ^ should be a natural number, but instead it is:
+ar_pow00neg	75	Error: The second argument of ^ should be a natural number, but instead it is:
+ar_negmin	75	Error: Overflow when computing --2147483648
+ar_divminneg	75	Error: Overflow when computing -2147483648 \div -1
+ar_ltstr	75	Error: The second argument of < should be an integer, but instead it is:
+ar_ltstr2	75	Error: The first argument of < should be an integer, but instead it is:
+ar_ltbool	75	Error: The first argument of < should be an integer, but instead it is:
+ar_addstr	75	Error: Attempted to apply the operator overridden by the Java method
+ar_addbool	75	Error: Attempted to apply the operator overridden by the Java method
+ar_addset	75	Error: Attempted to apply the operator overridden by the Java method
+ar_negstr	75	Error: Attempted to apply the operator overridden by the Java method
+ar_rngstr	75	Error: Attempted to apply the operator overridden by the Java method
+ar_enumnat	75	Error: TLC encountered a non-enumerable quantifier bound
+ar_allnat	75	Error: TLC encountered a non-enumerable quantifier bound
+ar_cardint	75	Error: Attempted to compute cardinality of the value
+ar_cardbig	75	Error: Attempted to apply the operator overridden by the Java method
+ar_filtnat	75	Error: Attempted to enumerate { x \in S : p(x) } when S:
+ar_mapnat	75	Error: TLC encountered a non-enumerable quantifier bound
+ar_subsetnat	75	Error: Attempted to compute the number of elements in the overridden value Nat.
+ar_eqnat	75	Error: Attempted to compare overridden value Nat with non-overridden value:
+ar_unionnat	75	Error: Attempted to enumerate S \cup T when S:
+ar_mininterval	75	Error: Attempted to apply the operator overridden by the Java method
+lz_ok	0	Model checking completed. No error has been found.
+lz_nextl	0	Model checking completed. No error has been found.
+lz_nexte	255	Error: The second argument of \div is 0.
+lz_nextif	255	Error: The second argument of \div is 0.
+lz_nextcase	75	Error: TLC threw an unexpected exception.
+lz_nextcasea	75	Error: TLC threw an unexpected exception.
+lz_nextex	255	Error: The second argument of \div is 0.
+lz_nextfilt	255	Error: The second argument of \div is 0.
+lz_nextnb	75	Error: TLC threw an unexpected exception.
+lz_inite	75	Error: In evaluation, the identifier x is either undefined or not an operator.
+lz_inite2	75	Error: The second argument of \div is 0.
+lz_initl	75	Error: The second argument of \div is 0.
+lz_fcndomain	75	Error: The second argument of \div is 0.
+lz_and	75	Error: The second argument of \div is 0.
+lz_or	75	Error: The second argument of \div is 0.
+lz_imp	75	Error: The second argument of \div is 0.
+lz_equiv	75	Error: The second argument of \div is 0.
+lz_ite	75	Error: The second argument of \div is 0.
+lz_case	75	Error: The second argument of \div is 0.
+lz_casenone	75	Error: Attempted to evaluate a CASE with no conditions true.
+lz_caseguard	75	Error: The second argument of \div is 0.
+lz_exists	75	Error: The second argument of \div is 0.
+lz_forall	75	Error: The second argument of \div is 0.
+lz_filter	75	Error: The second argument of \div is 0.
+lz_map	75	Error: The second argument of \div is 0.
+lz_fcneq	75	Error: The second argument of \div is 0.
+lz_fcnapp2	75	Error: The second argument of \div is 0.
+lz_letuse	75	Error: The second argument of \div is 0.
+lz_arguse	75	Error: The second argument of \div is 0.
+lz_choose	75	Error: The second argument of \div is 0.
+lz_andnb	75	Error: Attempted to evaluate an expression of form P /\ Q when Q was
+lz_andnb1	75	Error: Attempted to evaluate an expression of form P /\ Q when P was
+lz_ornb	75	Error: Attempted to evaluate an expression of form P \/ Q when Q was
+lz_notnb	75	Error: Attempted to apply the operator ~ to a non-boolean
+lz_impnb	75	Error: Attempted to evaluate an expression of form P => Q when P was
+lz_itenb	75	Error: A non-boolean expression (an integer) was used as the condition of an IF.
+lz_existsnb	75	Error: TLC expected a boolean value, but did not find one. line 96, col 15 to line 96, col 37 of module SLazy
+lz_forallnb	75	Error: TLC expected a boolean value, but did not find one. line 97, col 15 to line 97, col 37 of module SLazy
+lz_filternb	75	Error: Attempted to evaluate an expression of form {x \in S : P(x)} when P was an integer.
+lz_casenb	75	Error: A non-boolean expression (an integer) was used as a condition of a CASE. line 99, col 18 to line 99, col 22 of module SLazy
+lz_invnb	75	Error: TLC expected a boolean value, but did not find one. line 100, col 12 to line 100, col 16 of module SLazy
+lz_equivnb	75	Error: Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.
+lz_seqelem	75	Error: The second argument of \div is 0.
+lz_recfld	75	Error: The second argument of \div is 0.
+lz_setelem	75	Error: The second argument of \div is 0.
+st_ok	0	Model checking completed. No error has been found.
+st_eqint	75	Error: Attempted to check equality of the set {1} with the value:
+st_inint	75	Error: Attempted to check if the value:
+st_subint	75	Error: Attempted to check if the value:
+st_cupint	75	Error: Attempted to enumerate S \cup T when S:
+st_capint	75	Error: Attempted to check if the value:
+st_diffint	75	Error: Attempted to check if the value:
+st_subsetint	75	Error: Attempted to compute the number of elements in the integer 1.
+st_unionint	75	Error: Attempted to enumerate UNION(s), but some element of s is nonenumerable.
+st_unionint2	75	Error: Attempted to enumerate the nonenumerable set:
+st_cardint	75	Error: Attempted to compute cardinality of the value
+st_mapnonset	75	Error: TLC encountered a non-enumerable quantifier bound
+st_filtnonset	75	Error: Attempted to enumerate { x \in S : p(x) } when S:
+st_existsnonset	75	Error: TLC encountered a non-enumerable quantifier bound
+st_xint	75	Error: Attempted to enumerate a set of the form s1 \X s2 ... \X sn,
+st_eqmixed	75	Error: Attempted to check equality of integer 1 with non-integer:
+st_inmixed	75	Error: Attempted to check equality of integer 1 with non-integer:
+st_subsetbig	75	Error: Attempted to apply the operator overridden by the Java method
+st_notinint	75	Error: Attempted to check if the value:
+st_subseteqmix	75	Error: Attempted to check equality of integer 1 with non-integer:
+st_cupmix	75	Error: Attempted to check equality of string "a" with non-string:
+st_recset	75	Error: Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],
+st_infsubset	0	Model checking completed. No error has been found.
+fn_ok	0	Model checking completed. No error has been found.
+fn_mergemix	75	Error: Attempted to apply the operator overridden by the Java method
+fn_appdom	75	Error: In applying the function
+fn_apptup	75	Error: Attempted to apply tuple
+fn_apptup0	75	Error: Attempted to apply tuple
+fn_appstr	75	Error: Attempted to apply tuple to a non-integer argument.
+fn_appint	75	Error: A non-function (an integer) was applied as a function.
+fn_recmiss	75	Error: Attempted to select nonexistent field "b" from the record
+fn_recmiss2	75	Error: Attempted to apply the record
+fn_excmiss	0	Model checking completed. No error has been found.
+fn_excmissrec	0	Model checking completed. No error has been found.
+fn_excmissnest	0	Model checking completed. No error has been found.
+fn_fneqint	75	Error: Attempted to check equality of the function <<1>> with the value:
+fn_fneqset	75	Error: Attempted to check equality of the function <<1>> with the value:
+fn_recappint	75	Error: Attempted to apply record to a non-string value 1.
+fn_fcnsetint	75	Error: Attempted to enumerate a set of the form [D -> R],but the range R:
+fn_domint	75	Error: Attempted to apply the operator DOMAIN to a non-function
+fn_fcneqmix	75	Error: Attempted to check equality of record:
+fn_appseqmix	75	Error: Attempted to check equality of integer 1 with non-integer:
+fn_excnonfcn	75	Error: Attempted to apply EXCEPT construct to the value 1.
+fn_fcnsetbig	75	Error: Attempted to apply the operator overridden by the Java method
+fn_rectupeq	12	Error: Invariant E_rectupeq is violated by the initial state:
+fn_recfin	75	Error: In applying the function
+fn_recdom	75	Error: In applying the function
+fn_fcninfeq	75	Error: Attempted to compute the number of elements in the overridden value Nat.
+fn_atfirst	75	Error: Attempted to check equality of the set {1} with the value:
+fn_mergeint	75	Error: The first argument of @@ should be a function, but instead it is:
+str_ok	0	Model checking completed. No error has been found.
+str_strmix	75	Error: Attempted to check equality of string "a" with non-string:
+str_strbool	75	Error: Attempted to check equality of string "a" with non-string:
+str_strlt	75	Error: The first argument of < should be an integer, but instead it is:
+str_strint	75	Error: Attempted to check equality of string "a" with non-string:
+str_strplus	75	Error: Attempted to apply the operator overridden by the Java method
+str_enumstr	75	Error: TLC encountered a non-enumerable quantifier bound
+str_cardstr	75	Error: Attempted to compute cardinality of the value
+str_mvlt	75	Error: The first argument of < should be an integer, but instead it is:
+str_mvplus	75	Error: Attempted to apply the operator overridden by the Java method
+str_boolint	75	Error: Attempted to compare equality of boolean TRUE with non-boolean:
+str_boolstr	75	Error: Attempted to compare equality of boolean TRUE with non-boolean:
+str_mvapp	75	Error: A non-function (a model value) was applied as a function.
+str_strapp	75	Error: A non-function (a string) was applied as a function.
+str_strdom	75	Error: Attempted to apply the operator DOMAIN to a non-function
+str_strtup	75	Error: Attempted to check equality of string "ab" with non-string:
+str_tmv3	0	Model checking completed. No error has been found.
+sq_ok	0	Model checking completed. No error has been found.
+sq_headempty	75	Error: Attempted to apply Head to the empty sequence.
+sq_tailempty	75	Error: Attempted to apply Tail to the empty sequence.
+sq_subseqlo	75	Error: The second argument of SubSeq must be in the domain of its first argument:
+sq_subseqhi	75	Error: The third argument of SubSeq must be in the domain of its first argument:
+sq_subseqlo2	75	Error: The second argument of SubSeq must be in the domain of its first argument:
+sq_appendint	75	Error: Evaluating an expression of the form Append(v, s) when s is not a sequence:
+sq_concatint	75	Error: Evaluating an expression of the form t \o s when s is not a sequence:
+sq_concatint1	75	Error: Evaluating an expression of the form s \o t when s is not a sequence:
+sq_lenint	75	Error: The argument of Len should be a sequence, but instead it is:
+sq_lenset	75	Error: The argument of Len should be a sequence, but instead it is:
+sq_lenrec	75	Error: The argument of Len should be a sequence, but instead it is:
+sq_headint	75	Error: The argument of Head should be a sequence, but instead it is:
+sq_tailint	75	Error: The argument of Tail should be a sequence, but instead it is:
+sq_headrec	75	Error: The argument of Head should be a sequence, but instead it is:
+sq_enumseq	75	Error: TLC encountered a non-enumerable quantifier bound
+sq_cardseq	75	Error: Attempted to compute cardinality of the value
+sq_seqint	75	Error: Attempted to compare overridden value Seq(1) with non-overridden value:
+sq_seqmem	75	Error: Attempted to check if the value:
+sq_selnb	75	Error: The second argument of SelectSeq should be a boolean-valued operator, but instead it is:
+sq_selint	75	Error: The first argument of SelectSeq should be a sequence, but instead it is:
+sq_subseqstr	75	Error: The second argument of SubSeq should be a natural number, but instead it is:
+sq_subseqint	75	Error: The first argument of SubSeq should be a sequence, but instead it is:
+sq_seqeq	75	Error: Attempted to compare overridden value Seq({1}) with non-overridden value:
+sq_headfcn	75	Error: The argument of Head should be a sequence, but instead it is:
+sq_lenfcn	75	Error: The argument of Len should be a sequence, but instead it is:
+sq_appendfcn	75	Error: Evaluating an expression of the form Append(v, s) when s is not a sequence:
+sq_concatfcn	75	Error: Evaluating an expression of the form s \o t when s is not a sequence:
+tm_ok	0	Model checking completed. No error has been found.
+tm_nextassert	14	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+tm_initassert	75	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+tm_assert	75	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+tm_assertint	75	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+tm_isfinint	75	Error: Attempted to apply the operator overridden by the Java method
+tm_cardnat	75	Error: Attempted to compute cardinality of the value
+tm_permint	75	Error: Applying Permutations to the following value,
+tm_printeq	75	Error: TLC expected a boolean value, but did not find one. line 33, col 14 to line 33, col 28 of module STlc
+tm_mergeset	75	Error: The first argument of @@ should be a function, but instead it is:
+tm_colonint	75	Error: Attempted to apply function:
+tm_printstate	0	Model checking completed. No error has been found.
+tm_bags	0	Model checking completed. No error has been found.
+ch_ok	0	Model checking completed. No error has been found.
+ch_strorder	12	Error: Invariant C16 is violated by the initial state:
+ch_mixint	75	Error: Attempted to compare string "a" with non-string:
+ch_mixbool	75	Error: Attempted to compare integer 1 with non-integer:
+ch_nowit	75	Error: Attempted to compute the value of an expression of form
+ch_empty	75	Error: Attempted to compute the value of an expression of form
+ch_unbounded	75	Error: TLC attempted to evaluate an unbounded CHOOSE.
+ch_nat	75	Error: Attempted to compute the value of an expression of
+ch_nb	75	Error: TLC expected a boolean value, but did not find one. line 31, col 10 to line 31, col 33 of module SChoose
+ch_nonset	75	Error: Attempted to compute the value of an expression of
+ch_seq	75	Error: Attempted to compute the value of an expression of
+op_ok	0	Model checking completed. No error has been found.
+op_lamerr	75	Error: The second argument of \div is 0.
+op_recerr	75	Error: The second argument of \div is 0.
+qn_ok	0	Model checking completed. No error has been found.
+qn_nexttup	0	Model checking completed. No error has been found.
+qn_nextnat	75	Error: TLC threw an unexpected exception.
+qn_nextnested	0	Model checking completed. No error has been found.
+qn_tupmis	75	Error: Argument mismatch in operator application.%1
+qn_tupmis2	75	Error: Argument mismatch in operator application.%1
+qn_exseq	75	Error: TLC encountered a non-enumerable quantifier bound
+qn_exstr	75	Error: TLC encountered a non-enumerable quantifier bound
+qn_exint	75	Error: TLC encountered a non-enumerable quantifier bound
+ac_ok	11	Error: Deadlock reached.
+ac_nextu	0	Model checking completed. No error has been found.
+ac_nested	11	Error: Deadlock reached.
+ac_partial	75	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: y.
+ac_double	11	Error: Deadlock reached.
+ac_conflict	11	Error: Deadlock reached.
+ac_in	0	Model checking completed. No error has been found.
+ac_primeread	11	Error: Deadlock reached.
+ac_primebefore	75	Error: TLC threw an unexpected exception.
+ac_ex	0	Model checking completed. No error has been found.
+ac_guardprime	75	Error: TLC threw an unexpected exception.
+ac_ifact	0	Model checking completed. No error has been found.
+ac_caseact	0	Model checking completed. No error has been found.
+ac_letact	11	Error: Deadlock reached.
+ac_fcnvar	11	Error: Deadlock reached.
+ac_op	11	Error: Deadlock reached.
+ac_en	11	Error: Deadlock reached.
+ac_prop	11	Error: Deadlock reached.
+ac_propbad	13	Error: Action property ActBad is violated.
+ac_properr	255	Error: Evaluating action property ActErr failed.
+ac_propnb	75	Error: Evaluating action property ActNb failed.
+ac_dead	11	Error: Deadlock reached.
+ac_nodead	0	Model checking completed. No error has been found.
+ac_initpartial	255	Error: current state is not a legal state
+ac_partial_w1	75	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: y.
+ac_propbad_w1	13	Error: Action property ActBad is violated.
+ac_dead_w1	11	Error: Deadlock reached.
+ac_inv_w1	0	Model checking completed. No error has been found.
+tp_nofair	13	Error: Temporal properties were violated.
+tp_wf	0	Model checking completed. No error has been found.
+tp_wfa	0	Model checking completed. No error has been found.
+tp_wfa_y	13	Error: Temporal properties were violated.
+tp_safebad	12	Error: Invariant SafeBad is violated.
+tp_sf	0	Model checking completed. No error has been found.
+tp_rwf	0	Model checking completed. No error has been found.
+tp_rwf_y	13	Error: Temporal properties were violated.
+tp_wfx	0	Model checking completed. No error has been found.
+tp_ang	0	Model checking completed. No error has been found.
+tp_ang_y	0	Model checking completed. No error has been found.
+tp_evalw_nf	13	Error: Temporal properties were violated.
+tp_leads_nf	13	Error: Temporal properties were violated.
+tp_imp_nf	13	Error: Temporal properties were violated.
+tp_wfprop	0	Model checking completed. No error has been found.
+tp_initnext	13	Error: Temporal properties were violated.
+tp_nofair_w1	13	Error: Temporal properties were violated.
+tp_leads_w1	13	Error: Temporal properties were violated.
+tp_wfa_y_w1	13	Error: Temporal properties were violated.
+tp_sf_w1	13	Error: Temporal properties were violated.
+in_ok	0	Model checking completed. No error has been found.
+in_spec	0	Model checking completed. No error has been found.
+in_inv_w1	12	Error: Invariant InvI is violated.
+in_dead_w1	11	Error: Deadlock reached.
+cf_inv	0	Model checking completed. No error has been found.
+cf_invs	12	Error: Invariant Inv2 is violated.
+cf_inv1	12	Error: Invariant Inv1 is violated.
+cf_spec	0	Model checking completed. No error has been found.
+cf_props	0	Model checking completed. No error has been found.
+cf_prop	0	Model checking completed. No error has been found.
+cf_live	13	Error: Temporal properties were violated.
+cf_cons	0	Model checking completed. No error has been found.
+cf_conss	0	Model checking completed. No error has been found.
+cf_acons	0	Model checking completed. No error has been found.
+cf_aconss	0	Model checking completed. No error has been found.
+cf_sym	0	Model checking completed. No error has been found.
+cf_init2	0	Model checking completed. No error has been found.
+cf_init2sym	0	Model checking completed. No error has been found.
+cf_dead	0	Model checking completed. No error has been found.
+cf_override	0	Model checking completed. No error has been found.
+cf_overridedef	0	Model checking completed. No error has been found.
+cf_def	0	Model checking completed. No error has been found.
+cf_mvset	0	Model checking completed. No error has been found.
+cf_intset	0	Model checking completed. No error has been found.
+cf_strset	0	Model checking completed. No error has been found.
+cf_inv1_w1	12	Error: Invariant Inv1 is violated.
+cf_symcount	0	Model checking completed. No error has been found.
+cf_comments	0	Model checking completed. No error has been found.
+cf_nodead	0	Model checking completed. No error has been found.
+cf_modsub	0	Model checking completed. No error has been found.
+cf_nosub	12	Error: Invariant Inv is violated.
+mb_cupop	75	Error: Attempted to check equality of integer 1 with non-integer:
+mb_nestseq	75	Error: Attempted to check equality of integer 1 with non-integer:
+mb_nestsubset	75	Error: Attempted to check equality of integer 1 with non-integer:
+mb_nestfcns	75	Error: Attempted to check equality of integer 1 with non-integer:
+mb_tuprcds	75	Error: Attempted to check if non-record
+mb_rcdfcns	75	Error: Attempted to check equality of integer 1 with non-integer:
+mb_intbool	75	Error: Attempted to compare integer 1 with non-integer:
+mb_diffenum	75	Error: Attempted to apply the operator overridden by the Java method
+mb_capenum	75	Error: Attempted to apply the operator overridden by the Java method
+mb_diffint	75	Error: Attempted to check if the value:
+cx_inv_div	76	Error: Evaluating invariant Inv_div failed.
+cx_next_div	255	Error: The second argument of \div is 0.
+cx_inv_ovf	76	Error: Evaluating invariant Inv_ovf failed.
+cx_next_ovf	255	Error: Overflow when computing 2147483647+1
+cx_inv_mod	76	Error: Evaluating invariant Inv_mod failed.
+cx_next_mod	255	Error: The second argument of % should be a positive number, but instead it is:
+cx_inv_eq	76	Error: Evaluating invariant Inv_eq failed.
+cx_next_eq	75	Error: TLC threw an unexpected exception.
+cx_inv_app	76	Error: Evaluating invariant Inv_app failed.
+cx_next_app	75	Error: TLC threw an unexpected exception.
+cx_inv_fapp	76	Error: Evaluating invariant Inv_fapp failed.
+cx_next_fapp	75	Error: TLC threw an unexpected exception.
+cx_inv_rec	76	Error: Evaluating invariant Inv_rec failed.
+cx_next_rec	75	Error: TLC threw an unexpected exception.
+cx_inv_choose	76	Error: Evaluating invariant Inv_choose failed.
+cx_next_choose	75	Error: TLC threw an unexpected exception.
+cx_inv_head	76	Error: Evaluating invariant Inv_head failed.
+cx_next_head	255	Error: Attempted to apply Head to the empty sequence.
+cx_inv_len	76	Error: Evaluating invariant Inv_len failed.
+cx_next_len	255	Error: The argument of Len should be a sequence, but instead it is:
+cx_inv_lt	76	Error: Evaluating invariant Inv_lt failed.
+cx_next_lt	255	Error: The second argument of < should be an integer, but instead it is:
+cx_inv_case	76	Error: Evaluating invariant Inv_case failed.
+cx_next_case	75	Error: TLC threw an unexpected exception.
+cx_inv_nb	76	Error: Evaluating invariant Inv_nb failed.
+cx_next_nb	75	Error: TLC threw an unexpected exception.
+cx_inv_nbif	76	Error: Evaluating invariant Inv_nbif failed.
+cx_next_nbif	75	Error: TLC threw an unexpected exception.
+cx_next_assert	14	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+cx_inv_enum	76	Error: Evaluating invariant Inv_enum failed.
+cx_next_enum	75	Error: TLC threw an unexpected exception.
+cx_inv_nonfcn	76	Error: Evaluating invariant Inv_nonfcn failed.
+cx_next_nonfcn	75	Error: TLC threw an unexpected exception.
+cx_inv_cmpmix	76	Error: Evaluating invariant Inv_cmpmix failed.
+cx_next_cmpmix	75	Error: TLC threw an unexpected exception.
+cx_inv_subseq	76	Error: Evaluating invariant Inv_subseq failed.
+cx_next_subseq	255	Error: The third argument of SubSeq must be in the domain of its first argument:
+cx_inv_plusstr	76	Error: Evaluating invariant Inv_plusstr failed.
+cx_next_plusstr	75	Error: TLC threw an unexpected exception.
+cx_act_div	255	Error: Evaluating action property Act_div failed.
+cx_act_nb	75	Error: Evaluating action property Act_nb failed.
+cx_act_eq	75	Error: Evaluating action property Act_eq failed.
+cx_act_case	75	Error: Evaluating action property Act_case failed.
+cx_inv_div_w1	76	Error: Evaluating invariant Inv_div failed.
+cx_next_div_w1	255	Error: The second argument of \div is 0.
+cx_inv_eq_w1	76	Error: Evaluating invariant Inv_eq failed.
+cx_next_eq_w1	75	Error: TLC threw an unexpected exception.
+cx_inv_nb_w1	76	Error: Evaluating invariant Inv_nb failed.
+cx_next_nb_w1	75	Error: TLC threw an unexpected exception.
+cx_inv_case_w1	76	Error: Evaluating invariant Inv_case failed.
+cx_next_case_w1	75	Error: TLC threw an unexpected exception.
+cx_inv_app_w1	76	Error: Evaluating invariant Inv_app failed.
+cx_next_app_w1	75	Error: TLC threw an unexpected exception.
+ar_natstr	75	Error: Attempted to check if the value:
+ar_intstr	75	Error: Attempted to check if the value:
+sq_seqmemfcn	75	Error: Attempted to check if the value:
+sq_seqdiff	0	Model checking completed. No error has been found.
+sq_seqmemint	75	Error: Attempted to check if the value:
+sq_seqmemset	75	Error: Attempted to check if the value:
+tm_isfinnat	12	Error: Invariant E_isfinnat is violated by the initial state:
+tm_isfinseq	12	Error: Invariant E_isfinseq is violated by the initial state:
+mb_ok	0	Model checking completed. No error has been found.
+mb_fin	0	Model checking completed. No error has been found.
+mb_tupsubset	75	Error: Attempted to check if the non-enumerable value
+mb_fcns	75	Error: Attempted to check if 
+mb_rcds	75	Error: Attempted to check if non-record
+mb_prod	75	Error: Attempted to check if non-tuple
+mb_subset	75	Error: Attempted to check if the non-enumerable value
+mb_rcdprod	75	Error: Attempted to check if non-tuple
+mb_tupnat	75	Error: Attempted to check if the value:
+mb_boolint	75	Error: Attempted to check if the value:
+mb_intstring	75	Error: Attempted to check if the value:
+mb_rcdseq	75	Error: Attempted to check if the value:
+mb_setseq	75	Error: Attempted to check if the value:
+mb_setfcns	75	Error: Attempted to check if 
+mb_setprod	75	Error: Attempted to check if non-tuple
+mb_subsetmv	75	Error: Attempted to check if the non-enumerable value
+cx_inv_mem	76	Error: Evaluating invariant Inv_mem failed.
+cx_next_mem	255	Error: Attempted to check if the value:
+ar_ok	75	Error: 0^0 is undefined.
+fn_excint	75	Error: Attempted to apply EXCEPT construct to the value 1.
+str_tmv	75	Error: Attempted to check equality of typed model value n_x and non-model value
+str_tmv2	75	Error: Attempted to check equality of typed model value n_x and non-model value
+str_tmvset	75	Error: Attempted to check equality of the typed model value n_x and the non-model value
+cf_assume	10	Error: Assumption line 27, col 8 to line 27, col 12 of module SCfg is false.
+cx_inv_except	76	Error: Evaluating invariant Inv_except failed.
+cx_next_except	75	Error: TLC threw an unexpected exception.
+u_noact	75	Error: No next state actions defined to generate successor states from.
+u_noact0	0	Model checking completed. No error has been found.
+u_actdisj	255	Error: Overflow when computing 65535*65535
+u_actdisj_Let	255	Error: Overflow when computing 65535*65535
+u_actdisj_C	255	Error: Overflow when computing 65535*65535
+u_actdisj_Ex	0	Model checking completed. No error has been found.
+u_exceptoot	0	Model checking completed. No error has been found.

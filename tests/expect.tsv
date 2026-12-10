@@ -561,3 +561,6 @@ str_tmvset	sharp/SStr	Error: Attempted to check equality of the typed model valu
 cf_assume	sharp/SCfg	Error: Assumption line 27, col 8 to line 27, col 12 of module SCfg is false.	0	0	same
 cx_inv_except	sharp/SCtx	Error: Evaluating invariant Inv_except failed.	2	2	same
 cx_next_except	sharp/SCtx	Error: TLC threw an unexpected exception.	2	2	same
+tm_assertnb	sharp/STlc	Error: The first argument of Assert evaluated to FALSE; the second argument was:	1	0	same
+cx_inv_assert	sharp/SCtx	Error: Evaluating invariant Inv_assert failed.	2	2	same
+cx_act_assert	sharp/SCtx	Error: Evaluating action property Act_assert failed.	2	3	same

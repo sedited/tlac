@@ -316,6 +316,8 @@ static uint64_t queued(void) {
   return n > lo ? n - lo : 0;
 }
 
+#define PHC(p, st, e) ({ int _sp = tl_phase; const V *_ss = tl_phstate; tl_phase = (p); tl_phstate = (st); int _r = (e); tl_phase = _sp; tl_phstate = _ss; _r; })
+
 static void print_vars(int k, const V *b, int init) {
   printf("State %d:%s\n", k, init ? " <Initial predicate>" : "");
   for (int i = 0; i < NV; i++) {
@@ -553,8 +555,8 @@ static void on_error(void) {
   busy = 1;
   atomic_store(&halt, 1);
   if (in_search) {
-    printf("The behavior up to this point is:\n");
-    print_trace((int64_t)head_ix, NULL);
+    printf("Error: The behavior up to this point is:\n");
+    print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_ACT) ? tl_phstate : NULL);
   }
   stats_line();
   fflush(stdout);
@@ -625,9 +627,9 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, uint32_
     int k;
     if (par != 0xFFFFFFFFu && (!tl_spec.nsym || parent[par] != 0xFFFFFFFFu)) {
       unpack(states + (uint64_t)par * (uint64_t)nw, pst);
-      k = tl_spec.invc(st, pst);
+      k = PHC(PH_INV, st, tl_spec.invc(st, pst));
     } else {
-      k = tl_spec.inv(st);
+      k = PHC(PH_INV, st, tl_spec.inv(st));
     }
     if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)par, st); }
     if (NMAX) max_eval(st, (int64_t)ix);
@@ -679,7 +681,7 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     unpack(states + ix * (uint64_t)nw, st);
     head_ix = parent[ix];
     uint64_t m = TL_MARK();
-    int k = tl_spec.inv(st);
+    int k = PHC(PH_INV, st, tl_spec.inv(st));
     if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)parent[ix], st); }
     if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
@@ -713,7 +715,7 @@ static void close_chunk(void) {
 
 void tl_emit_init(V *s0) {
   tstat[tid].gen++;
-  for (int i = 0; i < NS; i++) if (s0[i] == VNONE) tl_fail(75, "The initial state is not completely specified: %s", tl_spec.slotnames[i]);
+  for (int i = 0; i < NS; i++) if (s0[i] == VNONE) tl_fail(256, "current state is not a legal state");
   V tmp[NS];
   uint32_t w[NW];
   if (tl_spec.canon_pack) {
@@ -793,15 +795,15 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
-  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) { no_trunc = 1; tl_fail(75, "Successor state is not completely specified by the next-state action: %s", tl_spec.slotnames[i]); }
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) { no_trunc = 1; tl_phase = PH_INV; tl_phstate = s1; tl_fail(175, "Successor state is not completely specified by the next-state action. The following variable is not assigned: %s.", tl_spec.slotnames[i]); }
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     no_trunc = 1;
     if (!tl_spec.cons(s1) || !tl_spec.acons(s0, s1)) {
       for (int i = 0; i < NS; i++) if (s1[i] == VOOT) outside(s1, 0);
-      int k = tl_spec.inv(s1);
+      int k = PHC(PH_INV, s1, tl_spec.inv(s1));
       if (k >= 0) { eflush(0); violated_inv(k, (int64_t)head_ix, s1); }
-      k = tl_spec.act(s0, s1);
+      k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
       if (k >= 0) { eflush(0); violated_act(k, (int64_t)head_ix, s1); }
       no_trunc = 0;
       TL_REL0(m);
@@ -890,7 +892,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     if (tl_spec.nact) {
       uint64_t m = TL_MARK();
       no_trunc = 1;
-      int k = tl_spec.act(s0, s1);
+      int k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
       no_trunc = 0;
       if (k >= 0) {
         eflush(0);
@@ -904,12 +906,12 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   idx = insert(w, (uint32_t)head_ix, &isnew);
   uint64_t m = TL_MARK();
   if (isnew && tl_spec.ninv) {
-    int k = tl_spec.inv(ps);
+    int k = PHC(PH_INV, ps, tl_spec.inv(ps));
     if (k >= 0) violated_inv(k, (int64_t)head_ix, ps);
   }
   if (isnew && NMAX) max_eval(ps, idx);
   if (tl_spec.nact) {
-    int k = tl_spec.act(s0, s1);
+    int k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
     if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
   }
   if (LIVE && (uint64_t)idx != head_ix) {
@@ -988,7 +990,9 @@ static void expand(uint64_t i, const uint32_t *st) {
     l->p[l->n++] = 0;
     eix[i] = ((uint64_t)tid << 48) | cur_rec;
   }
+  tl_phase = PH_NEXT;
   tl_spec.next(cur, s1);
+  tl_phase = PH_NONE;
   if (cur_succ == 0 && tl_spec.deadlock) {
     eflush(0);
     tl_err_lock();

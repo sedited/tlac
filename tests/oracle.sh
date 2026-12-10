@@ -20,7 +20,7 @@ while read -r SD MM C; do
 done < "$W/list"
 M=$(ls "$W"/tlac/*/q_tstr3/model | head -1)
 TLAC_ORACLE=1 TLAC_THREADS=2 TLAC_ORACLE_CMD='cat > /dev/null' timeout 30 env --ignore-signal=CHLD "$M" > /dev/null
-if [ $? = 75 ]; then P=$((P + 1)); echo "ok   sidecar wait with SIGCHLD ignored"; else F=$((F + 1)); echo "FAIL sidecar wait with SIGCHLD ignored"; fi
+if [ $? = 76 ]; then P=$((P + 1)); echo "ok   sidecar wait with SIGCHLD ignored"; else F=$((F + 1)); echo "FAIL sidecar wait with SIGCHLD ignored"; fi
 if [ "$(uname)" = Linux ]; then
   TLAC_ORACLE=1 TLAC_THREADS=2 TLAC_ORACLE_CMD='sleep 60' "$M" > /dev/null &
   K=$!

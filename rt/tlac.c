@@ -69,20 +69,39 @@ static inline void spin_lock(atomic_int *l) {
 }
 static inline void spin_unlock(atomic_int *l) { atomic_store_explicit(l, 0, memory_order_release); }
 
+__thread int tl_phase, tl_curk;
+__thread const V *tl_phstate;
+
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
+  char *m = NULL;
   pre_fail();
   tl_err_lock();
   va_start(ap, fmt);
-  fflush(stdout);
-  if (code == 14) printf("Error: The first argument of Assert evaluated to FALSE; the second argument was: ");
-  else printf("Error: ");
-  vprintf(fmt, ap);
-  printf("\n");
+  if (vasprintf(&m, fmt, ap) < 0) m = (char *)fmt;
   va_end(ap);
+  fflush(stdout);
+  const char *pre = code == 14 ? "The first argument of Assert evaluated to FALSE; the second argument was:\n" : "";
+  int ex = code == 256 ? 255 : code == 14 || code == 255 || code == 175 ? 75 : code;
+  switch (code == 175 || code == 256 ? PH_NONE : tl_phase) {
+  case PH_INV:
+    printf("Error: Evaluating invariant %s failed.\n%s%s\n", tl_spec.invnames[tl_curk], pre, m);
+    ex = 76;
+    break;
+  case PH_ACT:
+    printf("Error: Evaluating action property %s failed.\n%s%s\n", tl_spec.actnames[tl_curk], pre, m);
+    ex = code == 14 ? 14 : code == 255 ? 255 : 75;
+    break;
+  case PH_NEXT:
+    if (code == 75) printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.RuntimeException\n: %s\n", m);
+    else { printf("Error: %s%s\n", pre, m); ex = code; }
+    break;
+  default:
+    printf("Error: %s%s\n", pre, m);
+  }
   if (tl_error_hook) tl_error_hook();
   fflush(stdout);
-  _exit(code);
+  _exit(ex);
 }
 
 static uint32_t plen_of(uint32_t w0, uint32_t n) {
@@ -600,14 +619,18 @@ void tl_rt_init(void) {
   VBOOL_SET = intern(K_SET, 2, bb);
 }
 
+static _Noreturn void val_fail(const char *head, V v);
+static int is_seqv(V v);
+static const char *kindw(V v);
+
 V v_int_slow(int64_t x) {
-  if (x > 2147483647ll || x < -2147483648ll) tl_fail(75, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
+  if (x > 2147483647ll || x < -2147483648ll) tl_fail(255, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
   uint32_t p[2] = {(uint32_t)x, (uint32_t)((uint64_t)x >> 32)};
   return intern(K_INT, 0, p);
 }
 
 int64_t int_of_slow(V v) {
-  if (VK(v) != K_INT) { pre_fail(); printf("non-integer: "); tl_print(stdout, v); tl_fail(75, "Attempted to use a non-integer as an integer"); }
+  if (VK(v) != K_INT) val_fail("Attempted to use a non-integer as an integer:", v);
   uint32_t *d = VD(v);
   return (int64_t)(((uint64_t)d[1] << 32) | d[0]);
 }
@@ -615,9 +638,7 @@ int64_t int_of_slow(V v) {
 int truth_slow(V v) {
   if (v == VTRUE) return 1;
   if (v == VFALSE) return 0;
-  pre_fail();
-  printf("non-boolean: "); tl_print(stdout, v);
-  tl_fail(75, "Attempted to use a non-Boolean as a Boolean");
+  val_fail("Attempted to use a non-Boolean as a Boolean:", v);
 }
 
 V v_str(uint32_t rank, const char *name) {
@@ -660,24 +681,78 @@ static inline uint32_t *fvals(V f) {
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
 }
 
+static char *vstr(V v) {
+  char *t = NULL;
+  size_t n = 0;
+  FILE *f = open_memstream(&t, &n);
+  tl_print(f, v);
+  fclose(f);
+  return t;
+}
+
+static int is_seqv(V v) { return VK(v) == K_FCN && (VSEQ(v) || VN(v) == 0); }
+
+static const char *kindw(V v) {
+  switch (VK(v)) {
+  case K_BOOL: return "a boolean";
+  case K_INT: return "an integer";
+  case K_STR: return "a string";
+  case K_MV: return "a model value";
+  case K_SET: case K_LAZY: return "a set of the form {e1, ... ,eN}";
+  default: return is_rec(v) && VN(v) ? "a record" : is_seqv(v) ? "a tuple" : "a function  of the form (d1 :> e1 @@ ... @@ dN :> eN)";
+  }
+}
+
+_Noreturn void tl_ovf(const char *op, int64_t a, int64_t b) {
+  if (!op) tl_fail(255, "Overflow when computing -%lld", (long long)a);
+  tl_fail(255, "Overflow when computing %lld%s%lld", (long long)a, op, (long long)b);
+}
+
+static _Noreturn void val_fail(const char *head, V v) { tl_fail(75, "%s\n%s", head, vstr(v)); }
+static _Noreturn void val_fail_ec(const char *head, V v) { tl_fail(255, "%s\n%s", head, vstr(v)); }
+
+int64_t int_of_m_slow(V v, const char *msg) {
+  if (VK(v) != K_INT) { if (!strncmp(msg, "The ", 4)) val_fail_ec(msg, v); val_fail(msg, v); }
+  return int_of_slow(v);
+}
+
+int truth_m_slow(V v, const char *msg) {
+  if (v == VTRUE) return 1;
+  if (v == VFALSE) return 0;
+  tl_fail(75, msg, kindw(v));
+}
+
 static _Noreturn void mem_fail(const char *head, V x, const char *tail) {
   char *t = NULL;
   size_t n = 0;
   FILE *f = open_memstream(&t, &n);
   tl_print(f, x);
   fclose(f);
-  tl_fail(75, "%s\n%s\n%s", head, t, tail);
+  tl_fail(255, "%s\n%s\n%s", head, t, tail);
 }
 
 static _Noreturn void cmp_fail(V a, V b) {
-  char *t = NULL;
-  size_t n = 0;
-  FILE *f = open_memstream(&t, &n);
-  tl_print(f, a);
-  fputs(" with ", f);
-  tl_print(f, b);
-  fclose(f);
-  tl_fail(75, "Attempted to compare %s", t);
+  const char *x = vstr(a), *y = vstr(b);
+  switch (VK(a)) {
+  case K_INT: tl_fail(75, "Attempted to compare integer %s with non-integer:\n%s", x, y);
+  case K_STR: tl_fail(75, "Attempted to compare string %s with non-string:\n%s", x, y);
+  case K_BOOL: tl_fail(75, "Attempted to compare boolean %s with non-boolean:\n%s", x, y);
+  case K_SET: tl_fail(75, "Attempted to compare the set %s with the value:\n%s", x, y);
+  default: if (is_rec(a)) tl_fail(75, "Attempted to compare record:\n%s\nwith non-record\n%s", x, y);
+    tl_fail(75, "Attempted to compare the function %s with the value:\n%s", x, y);
+  }
+}
+
+static _Noreturn void eq_fail(V a, V b) {
+  const char *x = vstr(a), *y = vstr(b);
+  switch (VK(a)) {
+  case K_INT: tl_fail(75, "Attempted to check equality of integer %s with non-integer:\n%s", x, y);
+  case K_STR: tl_fail(75, "Attempted to check equality of string %s with non-string:\n%s", x, y);
+  case K_BOOL: tl_fail(75, "Attempted to compare equality of boolean %s with non-boolean:\n%s", x, y);
+  case K_SET: tl_fail(75, "Attempted to check equality of the set %s with the value:\n%s", x, y);
+  default: if (is_rec(a) && VN(a)) tl_fail(75, "Attempted to check equality of record:\n%s\nwith non-record\n%s", x, y);
+    tl_fail(75, "Attempted to check equality of the function %s with the value:\n%s", x, y);
+  }
 }
 
 static char mv_type(V v) {
@@ -794,7 +869,7 @@ int veq_slow(V a, V b) {
   if (ka != kb) {
     if (ka == K_MV || kb == K_MV) { mv_check(a, b, 1); return 0; }
     if (kb == K_STR && is_tup(a)) return ts_str(a, b, 1);
-    cmp_fail(a, b);
+    eq_fail(a, b);
   }
   if (ka == K_MV && mv_any_typed) mv_check(a, b, 1);
   if ((ka == K_SET || ka == K_FCN) && VN(a) == VN(b)) vcmp(a, b);
@@ -963,7 +1038,7 @@ V v_interval(int64_t lo, int64_t hi) {
 }
 
 static void need_set(V s) {
-  if (VK(s) != K_SET && VK(s) != K_LAZY) { pre_fail(); printf("value: "); tl_print(stdout, s); tl_fail(75, "Attempted to use a non-set as a set"); }
+  if (VK(s) != K_SET && VK(s) != K_LAZY) val_fail("Attempted to use a non-set as a set:", s);
 }
 
 static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int perkey) {
@@ -971,7 +1046,7 @@ static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int per
   for (size_t i = 0; i < nk; i++) {
     uint64_t c = VN(perkey ? ranges[i] : r);
     total *= c;
-    if (total > ENUM_LIMIT) tl_fail(75, "Attempted to enumerate a function set with more than 2^28 elements");
+    if (total > ENUM_LIMIT) tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate a function set with more than 2^28 elements");
   }
   size_t m = tmp_mark();
   V *out = tmp_alloc(total ? total : 1);
@@ -1086,7 +1161,7 @@ static V set_force_raw(V s) {
   case L_SUBSET: {
     V b = set_force(a[0]);
     uint32_t nb = VN(b);
-    if (nb > 28) tl_fail(75, "Attempted to enumerate SUBSET of a set with more than 28 elements");
+    if (nb > 28) tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate SUBSET of a set with more than 28 elements");
     uint64_t total = 1ull << nb;
     size_t m = tmp_mark();
     V *out = tmp_alloc(total), *el = tmp_alloc(nb + 1);
@@ -1102,8 +1177,8 @@ static V set_force_raw(V s) {
   case L_CUP: return set_union(set_force(a[0]), set_force(a[1]));
   case L_DIFF: return set_diff(set_force(a[0]), a[1]);
   case L_CAP: return VK(a[0]) == K_SET ? set_inter(a[0], a[1]) : VK(a[1]) == K_SET ? set_inter(a[1], a[0]) : set_inter(set_force(a[0]), a[1]);
-  case L_INTV: tl_fail(75, "Attempted to enumerate a very large interval");
-  default: tl_fail(75, "Attempted to enumerate an infinite set (Seq, Nat, Int or STRING)");
+  case L_INTV: tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate a very large interval");
+  default: tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.", vstr(s));
   }
 }
 
@@ -1222,9 +1297,19 @@ int set_mem(V s, V x) {
   return set_mem_e(s, x);
 }
 
+static void mem_kind(V s, V x, V dm) {
+  uint32_t kd = VK(dm), kx = VK(x);
+  if (kd == kx || kd == K_MV || kx == K_MV || kd == K_LAZY || kx == K_LAZY || (kd == K_STR && is_tup(x)) || (kx == K_STR && is_tup(dm))) return;
+  for (uint32_t i = 0; i < VN(s); i++) {
+    V e = VD(s)[i];
+    if (VK(e) == kx || VK(e) == K_MV) { if (veq(e, x)) return; continue; }
+    eq_fail(e, x);
+  }
+}
+
 static int set_mem_e(V s, V x) {
   TLC(TLC_SETMEM);
-  need_set(s);
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(255, "Attempted to check if the value:\n%s\nis an element of %s", vstr(x), vstr(s));
   if (VK(s) == K_SET) {
     uint32_t lo = 0, hi = VN(s);
     uint32_t *d = VD(s);
@@ -1238,6 +1323,7 @@ static int set_mem_e(V s, V x) {
       int c = -vcmp(x, dm);
 #else
       if (dm == x) return 1;
+      if (__builtin_expect((dm >> VKSHIFT) != xk, 0)) mem_kind(s, x, dm);
       int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1) : -vcmp(x, dm);
 #endif
       if (c == 0) return 1;
@@ -1373,6 +1459,12 @@ V tl_isfinite(V s) {
   return is_fin(s) ? VTRUE : VFALSE;
 }
 
+int64_t set_card_lazy(V s) {
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
+  if (VK(s) == K_LAZY && !is_fin(s)) tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
+  return (int64_t)VN(set_force(s));
+}
+
 V set_union(V a, V b) {
   need_set(a); need_set(b);
   if (VK(a) == K_LAZY || VK(b) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_CUP, x, 2); }
@@ -1476,13 +1568,13 @@ V set_del_at(V s, uint32_t idx) {
 
 V set_first(V s) {
   s = set_force(s);
-  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form CHOOSE x \\in S: P, but no element of S satisfied P");
+  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.");
   return VD(s)[0];
 }
 
 V set_del_first(V s) {
   s = set_force(s);
-  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form CHOOSE x \\in S: P, but no element of S satisfied P");
+  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.");
   return set_del_at(s, 0);
 }
 
@@ -1586,18 +1678,34 @@ V set_rcds(V *k, V *s, size_t n) {
 }
 
 static void need_fcn(V f) {
-  if (VK(f) != K_FCN) { pre_fail(); printf("value: "); tl_print(stdout, f); tl_fail(75, "Attempted to apply a non-function"); }
+  if (VK(f) != K_FCN) tl_fail(75, "A non-function (%s) was applied as a function.\n%s", kindw(f), vstr(f));
+}
+
+static _Noreturn void apply_fail(V f, V x) {
+  if (is_seqv(f)) {
+    if (VK(x) != K_INT) tl_fail(75, "Attempted to apply tuple to a non-integer argument.");
+    tl_fail(75, "Attempted to apply tuple\n%s\nto integer %s which is out of domain.", vstr(f), vstr(x));
+  }
+  if (is_rec(f)) {
+    if (VK(x) != K_STR) tl_fail(75, "Attempted to apply record to a non-string value %s.", vstr(x));
+    tl_fail(75, "Attempted to apply the record\n%s\nto nonexistent record field %s.", vstr(f), vstr(x));
+  }
+  tl_fail(75, "In applying the function\n%s,\nthe first argument is:\n%s\nwhich is not in its domain.", vstr(f), vstr(x));
+}
+
+V rec_sel_fail(V r, V field) {
+  if (VK(r) == K_FCN && is_rec(r) && VK(field) == K_STR) {
+    uint32_t pos;
+    if (!fcn_find(r, field, &pos)) tl_fail(75, "Attempted to select nonexistent field %s from the record\n%s", vstr(field), vstr(r));
+  }
+  return fcn_apply(r, field);
 }
 
 V fcn_apply_pos(V f, V x, uint32_t *pos) {
   TLC(TLC_APPLY);
   need_fcn(f);
   if (VK(x) == K_LAZY) x = v_norm(x);
-  if (!fcn_find(f, x, pos)) {
-    pre_fail();
-    printf("function: "); tl_print(stdout, f); printf("\nargument: "); tl_print(stdout, x); printf("\n");
-    tl_fail(75, "Attempted to apply function to an argument not in its domain");
-  }
+  if (!fcn_find(f, x, pos)) apply_fail(f, x);
   return fvals(f)[*pos];
 }
 
@@ -1631,7 +1739,7 @@ slow:;
   return fcn_apply(f, mk_seq(t, 2));
 }
 
-V rec_get(V r, V field) { return fcn_apply(r, field); }
+V rec_get(V r, V field) { return rec_sel_fail(r, field); }
 
 V rec_get_slow(V r, V field, uint64_t *ic) {
   need_fcn(r);
@@ -1640,11 +1748,11 @@ V rec_get_slow(V r, V field, uint64_t *ic) {
     if (is_rec(r)) __atomic_store_n(ic, ((uint64_t)rec_shape(r) << 32) | pos, __ATOMIC_RELAXED);
     return fvals(r)[pos];
   }
-  return fcn_apply(r, field);
+  return rec_sel_fail(r, field);
 }
 
 V fcn_domain(V f) {
-  need_fcn(f);
+  if (VK(f) != K_FCN) tl_fail(75, "Attempted to apply the operator DOMAIN to a non-function\n(%s)\n%s", kindw(f), vstr(f));
   if (is_rec(f)) return rec_shape(f);
   return mk_set_sorted(VD(f), VN(f));
 }
@@ -1766,18 +1874,19 @@ V fcn_update(V f, V *path, int plen, V nv) {
   return fcn_update1_pos(f, pos, sub);
 }
 
-static void need_seq(V s) {
-  if (VK(s) != K_FCN || !(VSEQ(s) || VN(s) == 0)) { pre_fail(); printf("value: "); tl_print(stdout, s); tl_fail(75, "Attempted to use a non-sequence as a sequence"); }
+static void need_seq_m(V s, const char *msg) {
+  if (!is_seqv(s)) val_fail_ec(msg, s);
 }
+#define need_seq(s) need_seq_m((s), "Attempted to use a non-sequence as a sequence:")
 
-int64_t seq_len_slow(V s) { need_seq(s); return VN(s); }
-V seq_head_slow(V s) { need_seq(s); if (!VN(s)) tl_fail(75, "Attempted to apply Head to the empty sequence"); return VD(s)[VN(s)]; }
+int64_t seq_len_slow(V s) { need_seq_m(s, "The argument of Len should be a sequence, but instead it is:"); return VN(s); }
+V seq_head_slow(V s) { need_seq_m(s, "The argument of Head should be a sequence, but instead it is:"); if (!VN(s)) tl_fail(255, "Attempted to apply Head to the empty sequence."); return VD(s)[VN(s)]; }
 
 V seq_tail(V s) {
   TLC(TLC_SEQ);
-  need_seq(s);
+  need_seq_m(s, "The argument of Tail should be a sequence, but instead it is:");
   uint32_t n = VN(s);
-  if (!n) tl_fail(75, "Attempted to apply Tail to the empty sequence");
+  if (!n) tl_fail(255, "Attempted to apply Tail to the empty sequence.");
   if (n == 1) return VEMPTY_SEQ;
   int can_m = tl_transient && !(s & VT);
   uint64_t mk = (uint64_t)s;
@@ -1806,7 +1915,7 @@ V seq_tail(V s) {
 
 V seq_tail_append(V s, V x) {
   TLC(TLC_SEQ);
-  need_seq(s);
+  need_seq_m(s, "Evaluating an expression of the form Append(v, s) when s is not a sequence:");
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   if (!n) return VEMPTY_SEQ;
@@ -1843,7 +1952,7 @@ V seq_tail_append(V s, V x) {
 
 V seq_append(V s, V x) {
   TLC(TLC_SEQ);
-  need_seq(s);
+  need_seq_m(s, "Evaluating an expression of the form Append(v, s) when s is not a sequence:");
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   int can_m = tl_transient && !((s | x) & VT);
@@ -1880,7 +1989,8 @@ V seq_append(V s, V x) {
 
 V seq_concat(V a, V b) {
   TLC(TLC_SEQ);
-  need_seq(a); need_seq(b);
+  need_seq_m(a, "Evaluating an expression of the form s \\o t when s is not a sequence:");
+  need_seq_m(b, "Evaluating an expression of the form t \\o s when s is not a sequence:");
   uint32_t na = VN(a), nb = VN(b);
   if (!na) return b;
   if (!nb) return a;
@@ -1895,25 +2005,16 @@ V seq_concat(V a, V b) {
 
 V seq_subseq(V s, int64_t lo, int64_t hi) {
   TLC(TLC_SEQ);
-  need_seq(s);
+  need_seq_m(s, "The first argument of SubSeq should be a sequence, but instead it is:");
   int64_t n = VN(s);
   if (lo > hi) return VEMPTY_SEQ;
-  if (lo < 1) tl_fail(75, "The second argument of SubSeq must be in the domain of its first argument");
-  if (hi > n) tl_fail(75, "The third argument of SubSeq must be in the domain of its first argument");
+  if (lo < 1 || lo > n) tl_fail(255, "The second argument of SubSeq must be in the domain of its first argument:\n%lld", (long long)lo);
+  if (hi > n) tl_fail(255, "The third argument of SubSeq must be in the domain of its first argument:\n%lld", (long long)hi);
   return mk_seq(VD(s) + n + lo - 1, (size_t)(hi - lo + 1));
 }
 
 void tl_assert(V cond, V msg) {
-  if (!truth(cond)) {
-    pre_fail();
-    fflush(stdout);
-    printf("Error: The first argument of Assert evaluated to FALSE; the second argument was:\n");
-    tl_print(stdout, msg);
-    printf("\n");
-    if (tl_error_hook) tl_error_hook();
-    fflush(stdout);
-    exit(14);
-  }
+  if (cond != VTRUE) tl_fail(14, "%s", vstr(msg));
 }
 
 static void pstr(FILE *f, const char *s, int q) {
@@ -2003,7 +2104,8 @@ void tl_unassigned(V *s, int nvars) {
 }
 
 V tl_merge(V f, V g) {
-  need_fcn(f); need_fcn(g);
+  if (VK(f) != K_FCN) val_fail("The first argument of @@ should be a function, but instead it is:", f);
+  if (VK(g) != K_FCN) val_fail("The second argument of @@ should be a function, but instead it is:", g);
   uint32_t nf = VN(f), ng = VN(g);
   size_t m = tmp_mark();
   V *k = tmp_alloc(nf + ng), *v = tmp_alloc(nf + ng);

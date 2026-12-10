@@ -387,17 +387,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
       switch (oc) {
       case OPCODE_cl: case OPCODE_land: {
         StringBuilder b = new StringBuilder("(");
-        for (int i = 0; i < g.length; i++) { if (i > 0) b.append(" && "); b.append(bo(g[i], x)); }
+        for (int i = 0; i < g.length; i++) { if (i > 0) b.append(" && "); b.append(bc(g[i], x, i == 0 ? NB_AND_P : NB_AND_Q)); }
         return b.append(")").toString();
       }
       case OPCODE_dl: case OPCODE_lor: {
         StringBuilder b = new StringBuilder("(");
-        for (int i = 0; i < g.length; i++) { if (i > 0) b.append(" || "); b.append(bo(g[i], x)); }
+        for (int i = 0; i < g.length; i++) { if (i > 0) b.append(" || "); b.append(bc(g[i], x, i == 0 ? NB_OR_P : NB_OR_Q)); }
         return b.append(")").toString();
       }
-      case OPCODE_lnot: return "(!" + bo(g[0], x) + ")";
-      case OPCODE_implies: return "(!" + bo(g[0], x) + " || " + bo(g[1], x) + ")";
-      case OPCODE_equiv: return "(" + bo(g[0], x) + " == " + bo(g[1], x) + ")";
+      case OPCODE_lnot: return "(!" + bc(g[0], x, "Attempted to apply the operator ~ to a non-boolean\n(%s)") + ")";
+      case OPCODE_implies: return "(!" + bc(g[0], x, NB_IMP_P) + " || " + bc(g[1], x, NB_IMP_Q) + ")";
+      case OPCODE_equiv: return "(" + bc(g[0], x, NB_EQUIV) + " == " + bc(g[1], x, NB_EQUIV) + ")";
       case OPCODE_eq: {
         String t = tvEq(g[0], g[1], x);
         if (t != null) return t;
@@ -441,17 +441,53 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (op instanceof OpDefNode d && oc == 0 && isStd(d)) {
         String nmS = d.getName().toString();
         switch (nmS) {
-        case "<": return "(" + iv(g[0], x) + " < " + iv(g[1], x) + ")";
-        case ">": return "(" + iv(g[0], x) + " > " + iv(g[1], x) + ")";
-        case "\\leq": case "=<": case "<=": return "(" + iv(g[0], x) + " <= " + iv(g[1], x) + ")";
-        case "\\geq": case ">=": return "(" + iv(g[0], x) + " >= " + iv(g[1], x) + ")";
+        case "<": return cmpIv(g, x, "<", "<");
+        case ">": return cmpIv(g, x, ">", ">");
+        case "\\leq": case "=<": case "<=": return cmpIv(g, x, "<=", "<=");
+        case "\\geq": case ">=": return cmpIv(g, x, ">=", ">=");
         default:
         }
       }
     }
     TX t = tv(n, x);
     if (t != null && t.t.k == TB) return t.c;
-    return "truth(" + ev(n, x) + ")";
+    return boolCtx == null ? "truth(" + ev(n, x) + ")" : "truth_m(" + ev(n, x) + ", " + cq(boolCtx) + ")";
+  }
+
+  String boolCtx;
+  static final String NB_AND_P = "Attempted to evaluate an expression of form P /\\ Q when P was\n%s.", NB_AND_Q = "Attempted to evaluate an expression of form P /\\ Q when Q was\n%s.";
+  static final String NB_OR_P = "Attempted to evaluate an expression of form P \\/ Q when P was\n%s.", NB_OR_Q = "Attempted to evaluate an expression of form P \\/ Q when Q was\n%s.";
+  static final String NB_IMP_P = "Attempted to evaluate an expression of form P => Q when P was\n%s.", NB_IMP_Q = "Attempted to evaluate an expression of form P => Q when Q was\n%s.";
+  static final String NB_IF = "A non-boolean expression (%s) was used as the condition of an IF.", NB_CASE = "A non-boolean expression (%s) was used as a condition of a CASE. ";
+  static final String NB_EQUIV = "Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.";
+
+  static String nbAt(SemanticNode n) { return "TLC expected a boolean value, but did not find one. " + n.getLocation(); }
+
+  String bc(SemanticNode n, Ctx x, String ctx) {
+    String sv = boolCtx;
+    boolCtx = ctx;
+    try { return bo(n, x); } finally { boolCtx = sv; }
+  }
+
+  static final String JAVA_OV = "Attempted to apply the operator overridden by the Java method";
+
+  static String cq(String m) { return "\"" + m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""; }
+
+  String ivm(SemanticNode n, Ctx x, String msg) {
+    String r = iv(n, x);
+    if (!r.startsWith("int_of(") || !r.endsWith(")")) return r;
+    int d = 0;
+    for (int i = 6; i < r.length(); i++) {
+      char c = r.charAt(i);
+      if (c == '(') d++;
+      else if (c == ')' && --d == 0 && i != r.length() - 1) return r;
+    }
+    return "int_of_m(" + r.substring(7, r.length() - 1) + ", " + cq(msg) + ")";
+  }
+
+  String cmpIv(ExprOrOpArgNode[] g, Ctx x, String op, String shown) {
+    return "(" + ivm(g[0], x, "The first argument of " + shown + " should be an integer, but instead it is:") + " " + op + " "
+        + ivm(g[1], x, "The second argument of " + shown + " should be an integer, but instead it is:") + ")";
   }
 
   static final Set<String> IARITH = Set.of("+", "-", "*", "\\div", "%", "^", "-.");
@@ -505,13 +541,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
     OpDefNode d = stdOp(n);
     if (d != null) {
       switch (d.getName().toString()) {
-      case "+": return "i_add(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
-      case "-": return "i_sub(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
-      case "*": return "i_mul(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
-      case "\\div": return "i_div(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
-      case "%": return "i_mod(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
-      case "^": return "i_pow(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
-      case "-.": return "i_neg(" + iv(g[0], x) + ")";
+      case "+": return "i_add(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
+      case "-": return "i_sub(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
+      case "*": return "i_mul(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
+      case "\\div": return "i_div(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
+      case "%": return "i_mod(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
+      case "^": return "i_pow(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
+      case "-.": return "i_neg(" + ivm(g[0], x, JAVA_OV) + ")";
       case "Len": return "seq_len(" + ev(g[0], x) + ")";
       case "Cardinality": {
         TX t = tv(n, x);
@@ -535,7 +571,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     StringBuilder o = new StringBuilder("({ int " + r + " = " + (exists ? "0" : "1") + "; ");
     Ctx[] cx = {x};
     loops(o, ps, bs, tup, 0, 0, cx, null, () -> {
-      String test = bo(a.getArgs()[0], cx[0]);
+      String test = bc(a.getArgs()[0], cx[0], nbAt(a));
       return exists ? "if (" + test + ") { " + r + " = 1; goto " + r + "_d; } " : "if (!(" + test + ")) { " + r + " = 0; goto " + r + "_d; } ";
     });
     o.append(r).append("_d: ; ").append(r).append("; })");
@@ -1480,7 +1516,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         sig.append(", V ").append(pn);
         be.m.put(p, bv(pn));
         blv.add(pn);
-        chk.append("  if (!set_mem(").append(dm).append(", ").append(pn).append(")) tl_fail(75, \"In applying the function ").append(where).append(", an argument is not in its domain\");\n");
+        chk.append("  if (!set_mem(").append(dm).append(", ").append(pn).append(")) tl_fail(75, \"In applying the function\\n").append(where).append(",\\nan argument is not in its domain.\");\n");
       }
     }
     sig.append(")");
@@ -1769,7 +1805,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     switch (s) {
     case "+": case "-": case "*": case "\\div": case "%": case "^": case "-.": return "v_int(" + iv(n, x) + ")";
     case "<": case ">": case "\\leq": case "=<": case "<=": case "\\geq": case ">=": return "v_bool(" + bo(n, x) + ")";
-    case "..": return "v_interval(" + iv(g[0], x) + ", " + iv(g[1], x) + ")";
+    case "..": return "v_interval(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
     case "Nat": return "mk_lazy(L_NAT, NULL, 0)";
     case "Int": return "mk_lazy(L_INT, NULL, 0)";
     case "Seq": return "set_seqs(" + ev(g[0], x) + ")";
@@ -1781,7 +1817,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (!NOFAST && g[0] instanceof OpApplNode ta && ta.getOperator() instanceof OpDefNode td && isStd(td) && td.getName().toString().equals("Append"))
         return "seq_tail_append(" + ev(ta.getArgs()[0], x) + ", " + ev(ta.getArgs()[1], x) + ")";
       return "seq_tail(" + ev(g[0], x) + ")";
-    case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", " + iv(g[1], x) + ", " + iv(g[2], x) + ")";
+    case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", " + ivm(g[1], x, "The second argument of SubSeq should be a natural number, but instead it is:") + ", " + ivm(g[2], x, "The third argument of SubSeq should be a natural number, but instead it is:") + ")";
     case "SelectSeq": {
       String sq = nm("_sq"), i = nm("_i"), w = nm("_w"), buf = nm("_b"), mk = nm("_m"), e = nm("_x");
       BOpArg oa = new BOpArg(g[1], x.env);
@@ -1850,7 +1886,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (l != null && l.lay.kind == LFCN) return "U" + l.lay.dom.id + "s";
       return "fcn_domain(" + ev(g[0], x) + ")";
     }
-    case OPCODE_ite: return "(" + bo(g[0], x) + " ? " + ev(g[1], x) + " : " + ev(g[2], x) + ")";
+    case OPCODE_ite: return "(" + bc(g[0], x, NB_IF + "\n" + n.getLocation()) + " ? " + ev(g[1], x) + " : " + ev(g[2], x) + ")";
     case OPCODE_case: {
       StringBuilder b = new StringBuilder();
       String other = null;
@@ -1858,10 +1894,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (ExprOrOpArgNode p : g) {
         ExprOrOpArgNode[] pa = ((OpApplNode) p).getArgs();
         if (pa[0] == null) { other = ev(pa[1], x); continue; }
-        b.append("(").append(bo(pa[0], x)).append(" ? ").append(ev(pa[1], x)).append(" : ");
+        b.append("(").append(bc(pa[0], x, NB_CASE + pa[0].getLocation())).append(" ? ").append(ev(pa[1], x)).append(" : ");
         open++;
       }
-      b.append(other != null ? other : "({ tl_fail(75, \"CASE with no conditions true\"); VNONE; })");
+      b.append(other != null ? other : "({ tl_fail(75, \"Attempted to evaluate a CASE with no conditions true.\\n" + n.getLocation() + "\"); VNONE; })");
       for (int i = 0; i < open; i++) b.append(")");
       return b.toString();
     }
@@ -1883,9 +1919,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
             String evar = ((BVal) fb).c();
             if (ct) return "if (" + bo(fs.pred(), fc) + " && " + r + " == VNONE) " + r + " = " + evar + "; ";
             Ctx qc = x.env(x.env.with(ps[0][0], fb)).merge(fc);
-            return "if (" + bo(fs.pred(), fc) + " && " + bo(g[0], qc) + ") { " + r + " = " + evar + "; goto " + r + "_d; } ";
+            return "if (" + bo(fs.pred(), fc) + " && " + bc(g[0], qc, nbAt(n)) + ") { " + r + " = " + evar + "; goto " + r + "_d; } ";
           });
-          o.append(r).append("_d: if (").append(r).append(" == VNONE) tl_fail(75, \"Attempted to compute the value of an expression of form CHOOSE x \\\\in S: P, but no element of S satisfied P\"); ").append(r).append("; })");
+          o.append(r).append("_d: if (").append(r).append(" == VNONE) tl_fail(75, \"Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.\"); ").append(r).append("; })");
           return o.toString();
         }
         if (!NOFAST && isConstTrue(g[0])) return "set_first(" + ev(bs[0], x) + ")";
@@ -1894,8 +1930,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder o = new StringBuilder("({ V " + r + " = VNONE; ");
       Ctx[] cx = {x};
       String[] elemVar = new String[1];
-      loopsCapture(o, ps, bs, tup, cx, elemVar, new String[0], () -> "if (" + bo(g[0], cx[0]) + ") { " + r + " = " + elemVar[0] + "; goto " + r + "_d; } ");
-      o.append(r).append("_d: if (").append(r).append(" == VNONE) tl_fail(75, \"Attempted to compute the value of an expression of form CHOOSE x \\\\in S: P, but no element of S satisfied P\"); ").append(r).append("; })");
+      loopsCapture(o, ps, bs, tup, cx, elemVar, new String[0], () -> "if (" + bc(g[0], cx[0], nbAt(n)) + ") { " + r + " = " + elemVar[0] + "; goto " + r + "_d; } ");
+      o.append(r).append("_d: if (").append(r).append(" == VNONE) tl_fail(75, \"Attempted to compute the value of an expression of form\\nCHOOSE x \\\\in S: P, but no element of S satisfied P.\"); ").append(r).append("; })");
       return o.toString();
     }
     case OPCODE_soa: {
@@ -1923,7 +1959,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + boundCard(bs[0], x) + " + 1); size_t " + w + " = 0; ");
       Ctx[] cx = {x};
       String[] elemVar = new String[1];
-      loopsCapture(o, ps, bs, tup, cx, elemVar, new String[0], () -> "if (" + bo(g[0], cx[0]) + ") " + buf + "[" + w + "++] = " + elemVar[0] + "; ");
+      loopsCapture(o, ps, bs, tup, cx, elemVar, new String[0], () -> "if (" + bc(g[0], cx[0], "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was %s.") + ") " + buf + "[" + w + "++] = " + elemVar[0] + "; ");
       o.append("V ").append(buf).append("_r = mk_set_sorted(").append(buf).append(", ").append(w).append("); tmp_release(").append(mk).append("); ").append(buf).append("_r; })");
       return o.toString();
     }
@@ -2345,7 +2381,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case OPCODE_ite: {
       K kk = lift(k, x);
-      o.append("if (").append(bo(g[0], x)).append(") {\n");
+      o.append("if (").append(bc(g[0], x, NB_IF + "\n" + n.getLocation())).append(") {\n");
       act(g[1], x, kk, o);
       o.append("} else {\n");
       act(g[2], x, kk, o);
@@ -2359,14 +2395,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (ExprOrOpArgNode p : g) {
         ExprOrOpArgNode[] pa = ((OpApplNode) p).getArgs();
         if (pa[0] == null) { other = pa[1]; continue; }
-        o.append(first ? "if (" : "else if (").append(bo(pa[0], x)).append(") {\n");
+        o.append(first ? "if (" : "else if (").append(bc(pa[0], x, NB_CASE + pa[0].getLocation())).append(") {\n");
         act(pa[1], x, kk, o);
         o.append("}\n");
         first = false;
       }
       o.append(first ? "{\n" : "else {\n");
       if (other != null) act(other, x, kk, o);
-      else o.append("tl_fail(75, \"In computing next states, TLC encountered a CASE with no conditions true.\");\n");
+      else o.append("tl_fail(75, \"In computing next states, TLC encountered a CASE with no conditions true.\\n" + n.getLocation() + "\");\n");
       o.append("}\n");
       return;
     }
@@ -5504,7 +5540,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       } catch (Throwable e) {
         m = "Evaluating assumption " + as[i].getLocation() + " failed.\n" + e.getMessage(); code = 75;
       }
-      return "  tl_fail(" + code + ", \"%s\", \"" + m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\");\n";
+      return "  tl_fail(" + code + ", \"%s\", " + cq(m) + ");\n";
     }
     return "";
   }
@@ -5986,13 +6022,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (int i = 0; i < invs.length; i++) {
         Ctx ci = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
         invcB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
+        invcB.append("  tl_curk = ").append(i).append(";\n");
+        boolCtx = nbAt(unsub(invs[i].pred));
         invcB.append("  if (!(").append(invIncBo(unsub(invs[i].pred), ci, allMask, new HashSet<>())).append(")) return ").append(i).append(";\n");
+        boolCtx = null;
       }
     } else {
       for (int i = 0; i < invs.length; i++) {
         Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
         invB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
-        invB.append("  if (!(").append(bo(unsub(invs[i].pred), c)).append(")) return ").append(i).append(";\n");
+        invB.append("  tl_curk = ").append(i).append(";\n");
+        invB.append("  if (!(").append(bc(unsub(invs[i].pred), c, nbAt(unsub(invs[i].pred)))).append(")) return ").append(i).append(";\n");
       }
     }
     StringBuilder maxB = new StringBuilder();
@@ -6017,6 +6057,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     for (int i = 0; i < acts.length; i++) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
       actB.append("  TL_SITE(").append(site("property " + actNames[i])).append(");\n");
+      actB.append("  tl_curk = ").append(i).append(";\n");
       actB.append("  if (!(").append(bo(unsub(acts[i].pred), c)).append(")) return ").append(i).append(";\n");
     }
     StringBuilder consB = new StringBuilder(), aconsB = new StringBuilder();
