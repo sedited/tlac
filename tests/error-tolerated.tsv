@@ -1,37 +1,5 @@
 config	field	reason
-q_tstr3	exit	TLC exits 75 for this invariant evaluation failure and 76 for others of the same message; the code follows TLC's Java exception class
-q_tstr4	exit	TLC exits 75 for this invariant evaluation failure and 76 for others of the same message; the code follows TLC's Java exception class
-ar_filtnat	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-ar_subsetnat	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-ar_eqnat	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-ar_unionnat	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-lz_inite	line	unassigned variable read: TLC reports an undefined identifier
-st_subint	line	non-set operand of a set operator: TLC words it by operator, tlac reports a non-set
-st_cupint	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-st_capint	line	non-set operand of a set operator: TLC words it by operator, tlac reports a non-set
-st_diffint	line	non-set operand of a set operator: TLC words it by operator, tlac reports a non-set
-st_subsetint	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-st_unionint	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-st_unionint2	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-st_mapnonset	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-st_filtnonset	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-st_existsnonset	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-st_xint	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-st_recset	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-fn_fcnsetint	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-fn_fcninfeq	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-sq_seqint	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-sq_seqmem	line	non-set operand of a set operator: TLC words it by operator, tlac reports a non-set
-sq_selnb	line	SelectSeq is inlined by tlac and reports the failing sequence operation
-sq_selint	line	SelectSeq is inlined by tlac and reports the failing sequence operation
-sq_seqeq	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-tm_permint	line	non-set operand of a set operator: TLC words it by operator, tlac reports a non-set
-ch_nat	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-ch_nonset	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-ch_seq	line	TLC words enumeration failures by the construct that enumerates; tlac reports them where it forces the set
-mb_diffenum	line	TLC reports the failing Java override of the operator; tlac reports the failure itself
-mb_capenum	line	TLC reports the failing Java override of the operator; tlac reports the failure itself
-mb_diffint	line	non-set operand of a set operator: TLC words it by operator, tlac reports a non-set
+fn_fcninfeq	line	TLC compares two functions over Nat by the size of their lazy domains; tlac enumerates the domain while building the function
 FingerprintExceptionHang	exit	TLC exits 75 for this invariant evaluation failure and 76 for others of the same message; the code follows TLC's Java exception class
 FingerprintExceptionInit	line	TLC reports the overflow of the cardinality it computes for the fingerprint; tlac fails earlier, applying the overridden operator
 Github179b	line	TLC names the overridden operator whose evaluation failed; tlac reports the comparison inside it

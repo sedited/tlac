@@ -44,6 +44,7 @@ void (*tl_error_hook)(void);
 void (*tl_flush_hook)(void);
 void (*tl_liveinit_hook)(int code, const char *pre, const char *m);
 int tl_exit_override = -1;
+void (*tl_nested_hook)(int code);
 static void pre_fail(void) { if (tl_flush_hook) tl_flush_hook(); }
 #define ENUM_LIMIT (1ull << 28)
 
@@ -82,6 +83,7 @@ static int is_fin(V s);
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
   char *m = NULL;
+  if (tl_nested_hook) tl_nested_hook(code);
   pre_fail();
   va_start(ap, fmt);
   if (vasprintf(&m, fmt, ap) < 0) m = (char *)fmt;
@@ -775,6 +777,16 @@ _Noreturn void tl_ovf(const char *op, int64_t a, int64_t b) {
 
 static _Noreturn void val_fail(const char *head, V v) { tl_fail(75, "%s\n%s", head, vstr(v)); }
 static _Noreturn void val_fail_ec(const char *head, V v) { tl_fail(255, "%s\n%s", head, vstr(v)); }
+static int is_fin(V s);
+static int can_enum(V s) { return VK(s) == K_SET || (VK(s) == K_LAZY && is_fin(s)); }
+static char *tdesc(V v) {
+  char *t = NULL;
+  const char *w = VK(v) == K_INT ? "the integer " : VK(v) == K_BOOL ? "the boolean " : VK(v) == K_STR ? "the string " : VK(v) == K_MV ? "the model value " : VK(v) == K_FCN ? "the function " : VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ) ? "the overridden value " : "the value ";
+  if (asprintf(&t, "%s%s", w, vstr(v)) < 0) t = (char *)w;
+  return t;
+}
+static _Noreturn void cup_fail(V a, V b) { tl_fail(75, "Attempted to enumerate S \\cup T when S:\n%s\nand T:\n%s\nare not both enumerable", vstr(a), vstr(b)); }
+__thread int tl_bctx;
 
 int64_t int_of_m_slow(V v, const char *msg) {
   if (VK(v) != K_INT) { if (!strncmp(msg, "The ", 4)) val_fail_ec(msg, v); val_fail(msg, v); }
@@ -999,11 +1011,13 @@ int veq_fr(V a, V b) {
   if (VK(b) != K_FCN) tl_fail(75, "Attempted to check equality of the function %s with the value:\n%s", vstr(a), vstr(b));
   return a == b || teq_f(a, b, RC_FD);
 }
+static int ovr(V v) { return VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ); }
 
 int veq_slow(V a, V b) {
   if (a == b) return 1;
   if (a == VNONE || b == VNONE) return 0;
   if (VK(a) == K_SET && VK(b) == K_LAZY && !is_fin(b)) eq_fail(a, b);
+  if (ovr(a) && !ovr(b)) { tl_fail(75, "Attempted to compare overridden value %s with non-overridden value:\n%s", vstr(a), vstr(b)); }
   if (VK(a) == K_LAZY) a = v_norm(a);
   if (VK(b) == K_LAZY) b = v_norm(b);
   if (a == b) return 1;
@@ -1302,13 +1316,23 @@ static V set_force_raw(V s) {
   for (uint32_t i = 0; i < n && i < 8; i++) a[i] = VD(s)[i];
   switch (VSUB(s)) {
   case L_FCNS: {
+    if (!can_enum(a[0])) tl_fail(75, "Attempted to enumerate a set of the form [D -> R],but the domain D:\n%s\ncannot be enumerated.", vstr(a[0]));
+    if (!can_enum(a[1])) tl_fail(75, "Attempted to enumerate a set of the form [D -> R],but the range R:\n%s\ncannot be enumerated.", vstr(a[1]));
     V d = set_force(a[0]), r = set_force(a[1]);
     return force_fcns(d, r, VD(d), VN(d), NULL, 0);
   }
   case L_RCDS: {
     size_t nf = n / 2, m = tmp_mark();
     V *keys = tmp_alloc(nf), *rs = tmp_alloc(nf);
-    for (size_t i = 0; i < nf; i++) { keys[i] = VD(s)[i]; rs[i] = set_force(VD(s)[nf + i]); }
+    for (size_t i = 0; i < nf; i++) {
+      if (!can_enum(VD(s)[nf + i])) {
+        char *k = vstr(VD(s)[i]);
+        size_t kl = strlen(k);
+        if (kl >= 2 && k[0] == '"') { k[kl - 1] = 0; k++; }
+        tl_fail(75, "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `%s' field:\n%s", k, vstr(VD(s)[nf + i]));
+      }
+      keys[i] = VD(s)[i]; rs[i] = set_force(VD(s)[nf + i]);
+    }
     V res = force_fcns(VNONE, VNONE, keys, nf, rs, 1);
     tmp_release(m);
     return res;
@@ -1316,12 +1340,16 @@ static V set_force_raw(V s) {
   case L_PROD: {
     size_t m = tmp_mark();
     V *keys = tmp_alloc(n), *rs = tmp_alloc(n);
-    for (uint32_t i = 0; i < n; i++) { keys[i] = v_int(i + 1); rs[i] = set_force(VD(s)[i]); }
+    for (uint32_t i = 0; i < n; i++) {
+      if (!can_enum(VD(s)[i])) tl_fail(75, "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s%u:\n%s", i, vstr(VD(s)[i]));
+      keys[i] = v_int(i + 1); rs[i] = set_force(VD(s)[i]);
+    }
     V res = force_fcns(VNONE, VNONE, keys, n, rs, 1);
     tmp_release(m);
     return res;
   }
   case L_SUBSET: {
+    if (!can_enum(a[0]) && (VK(a[0]) != K_LAZY || ovr(a[0]))) tl_fail(75, "Attempted to compute the number of elements in %s.", tdesc(a[0]));
     V b = set_force(a[0]);
     uint32_t nb = VN(b);
     if (nb > 28) tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate SUBSET of a set with more than 28 elements");
@@ -1337,7 +1365,7 @@ static V set_force_raw(V s) {
     tmp_release(m);
     return res;
   }
-  case L_CUP: return set_union(set_force(a[0]), set_force(a[1]));
+  case L_CUP: if (!can_enum(a[0]) || !can_enum(a[1])) cup_fail(a[0], a[1]); return set_union(set_force(a[0]), set_force(a[1]));
   case L_DIFF: return set_diff(set_force(a[0]), a[1]);
   case L_CAP: return VK(a[0]) == K_SET ? set_inter(a[0], a[1]) : VK(a[1]) == K_SET ? set_inter(a[1], a[0]) : set_inter(set_force(a[0]), a[1]);
   case L_ENUM: {
@@ -1365,8 +1393,24 @@ static V set_force_raw(V s) {
     return r;
   }
   case L_INTV: tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate a very large interval");
-  default: tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.", vstr(s));
+  default:
+    if (tl_bctx == 1) tl_fail(75, "Attempted to enumerate { x \\in S : p(x) } when S:\n%s\nis not enumerable", vstr(s));
+    if (tl_bctx == 2) tl_fail(75, "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.");
+    tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.", vstr(s));
   }
+}
+
+V set_bound_slow(V s, int c) {
+  if (VK(s) != K_LAZY) {
+    if (c == 1) tl_fail(75, "Attempted to enumerate { x \\in S : p(x) } when S:\n%s\nis not enumerable", vstr(s));
+    if (c == 2) tl_fail(75, "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.");
+    tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.", vstr(s));
+  }
+  int sv = tl_bctx;
+  tl_bctx = c;
+  s = set_force(s);
+  tl_bctx = sv;
+  return s;
 }
 
 static int fcn_find(V f, V x, uint32_t *pos) {
@@ -1526,7 +1570,7 @@ static void mem_kind(V s, V x, V dm) {
 
 static int set_mem_e(V s, V x) {
   TLC(TLC_SETMEM);
-  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(255, "Attempted to check if the value:\n%s\nis an element of %s", vstr(x), vstr(s));
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(255, "Attempted to check if the value:\n%s\nis an element of %s", vstr(x), tdesc(s));
   if (VK(s) == K_SET) {
     uint32_t lo = 0, hi = VN(s);
     uint32_t *d = VD(s);
@@ -1701,7 +1745,14 @@ V tl_isfinite(V s) {
 
 int64_t set_card_lazy(V s) {
   if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
-  if (VK(s) == K_LAZY && !is_fin(s)) tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
+  if (VK(s) == K_LAZY && !is_fin(s)) {
+    const char *jm = "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),\nbut it produced the following error:\n";
+    V *a = VD(s);
+    if (VSUB(s) == L_DIFF) tl_fail(75, "%sAttempted to enumerate S \\ T when S:\n%s\nis not enumerable.", jm, vstr(a[0]));
+    if (VSUB(s) == L_CAP) tl_fail(75, "%sAttempted to enumerate S \\cap T when neither S:\n%s\nnor T:\n%s\nis enumerable", jm, vstr(a[0]), vstr(a[1]));
+    if (VSUB(s) == L_CUP) tl_fail(75, "%sAttempted to enumerate S \\cup T when S:\n%s\nand T:\n%s\nare not both enumerable", jm, vstr(a[0]), vstr(a[1]));
+    tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
+  }
   if (VSUB(s) == L_ENUM) {
     tl_wrap = "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),\nbut it produced the following error:\n";
     s = set_force(s);
@@ -1731,7 +1782,7 @@ static V cup_scan(V a, const V *b, uint32_t nb) {
 }
 
 V set_union(V a, V b) {
-  need_set(a); need_set(b);
+  if ((VK(a) != K_SET && VK(a) != K_LAZY) || (VK(b) != K_SET && VK(b) != K_LAZY)) cup_fail(a, b);
   if (is_enum(a) && is_enum(b) && (VK(a) == K_LAZY || VK(b) == K_LAZY)) {
     if (!VN(a)) return b;
     b = set_force(b);
@@ -1759,7 +1810,7 @@ V set_union(V a, V b) {
 }
 
 static V set_add_k(V s, V x, int er) {
-  need_set(s);
+  if (VK(s) != K_SET && VK(s) != K_LAZY) cup_fail(mk_set(&x, 1), s);
   if (VK(s) == K_LAZY) { V e = x; return set_union(s, mk_set(&e, 1)); }
   if (VK(x) == K_LAZY) x = v_norm(x);
   int can_m = tl_transient && !((s | x) & VT);
@@ -1865,7 +1916,7 @@ V set_del(V s, V x) {
 }
 
 V set_inter(V a, V b) {
-  need_set(a); need_set(b);
+  if (VK(a) != K_SET && VK(a) != K_LAZY) { need_set(b); V t = a; a = b; b = t; }
   if (VK(a) == K_LAZY && VK(b) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_CAP, x, 2); }
   if (VK(a) == K_LAZY) { V t = a; a = b; b = t; }
   uint32_t na = VN(a);
@@ -1890,7 +1941,7 @@ V set_inter(V a, V b) {
 }
 
 V set_diff(V a, V b) {
-  need_set(a); need_set(b);
+  need_set(a);
   if (VK(a) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_DIFF, x, 2); }
   uint32_t na = VN(a);
   if (na == 0) return VEMPTY_SET;
@@ -1917,21 +1968,26 @@ V set_diff(V a, V b) {
 
 int set_subseteq(V a, V b) {
   if (VK(a) == K_LAZY && VSUB(a) == L_SUBSET && VK(b) == K_LAZY && VSUB(b) == L_SUBSET) return set_subseteq(VD(a)[0], VD(b)[0]);
-  a = set_force(a); need_set(b);
+  a = set_force(a);
   for (uint32_t i = 0; i < VN(a); i++) if (!set_mem(b, VD(a)[i])) return 0;
   return 1;
 }
 
 V set_bigunion(V s) {
+  if (!can_enum(s)) tl_fail(75, "Attempted to enumerate the nonenumerable set:\n%s", vstr(s));
   s = set_force(s);
+  for (uint32_t i = 0; i < VN(s); i++) if (!can_enum(VD(s)[i])) tl_fail(75, "Attempted to enumerate UNION(s), but some element of s is nonenumerable.");
   V r = mk_set_sorted(NULL, 0);
   for (uint32_t i = 0; i < VN(s); i++) r = set_union(r, set_force(VD(s)[i]));
   return r;
 }
 
-V set_subset(V s) { need_set(s); return mk_lazy(L_SUBSET, &s, 1); }
-V set_fcns(V d, V r) { need_set(d); need_set(r); V a[2] = {is_fin(d) ? set_force(d) : d, r}; return mk_lazy(L_FCNS, a, 2); }
-V set_seqs(V s) { need_set(s); return mk_lazy(L_SEQ, &s, 1); }
+V set_subset(V s) { if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "Attempted to compute the number of elements in %s.", tdesc(s)); return mk_lazy(L_SUBSET, &s, 1); }
+V set_fcns(V d, V r) {
+  V a[2] = {can_enum(d) ? set_force(d) : d, r};
+  return mk_lazy(L_FCNS, a, 2);
+}
+V set_seqs(V s) { return mk_lazy(L_SEQ, &s, 1); }
 V set_prod(V *s, size_t n) { return mk_lazy(L_PROD, s, n); }
 
 V set_rcds(V *k, V *s, size_t n) {
@@ -2197,6 +2253,7 @@ static V str_cat(V a, V b, const char *form) {
   free(t);
   return r;
 }
+int64_t seq_len_m(V s, const char *m) { if (VK(s) == K_FCN && (VSEQ(s) || VN(s) == 0)) return (int64_t)VN(s); need_seq_m(s, m); return VN(s); }
 
 V seq_tail(V s) {
   TLC(TLC_SEQ);
@@ -2462,6 +2519,7 @@ V tl_merge(V f, V g) {
 }
 
 V tl_permutations(V s) {
+  if (!can_enum(s)) tl_fail(255, "Applying Permutations to the following value,\nwhich is not a finite set:\n%s", vstr(s));
   s = set_force(s);
   uint32_t n = VN(s);
   if (n > 11) tl_fail(75, "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.TLC.Permutations(tlc2.value.impl.Value),\nbut it produced the following error:\nJava heap space");

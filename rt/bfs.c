@@ -96,6 +96,10 @@ static void dmax_print(void);
 static void disk_emit(V *s0, V *s1, int chk);
 static void ddead(void);
 static void dfinish(void);
+static __thread const uint64_t *rlate;
+static __thread uint32_t rnlate;
+static __thread jmp_buf rjb;
+static void replay_emit(V *s0, V *s1, int chk);
 
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
@@ -573,6 +577,55 @@ static _Noreturn void finish(int code) {
   _exit(code);
 }
 
+static void replay_nested(int code) { if (ocap == 3) longjmp(rjb, code == 255 ? 255 : code == 14 ? 14 : 75); }
+
+static void replay_emit(V *s0, V *s1, int chk) {
+  tstat[tid].gen++;
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) longjmp(rjb, 75);
+  int unseen = 1;
+  V psb[NS], tmp[NS];
+  V *ps = s1;
+  if (!ALL_TYPED) {
+    ps = psb;
+    const unsigned char *ty = tl_spec.typed;
+    for (int i = 0; i < NS; i++) ps[i] = (ty && ty[i]) || s1[i] == VOOT ? s1[i] : tl_persist(s1[i]);
+  }
+  if (!tl_spec.cons || (tl_spec.cons(s1) && tl_spec.acons(s0, s1))) {
+    uint32_t w[NW];
+    if (tl_spec.canon_pack) { if (!tl_spec.canon_pack(ps, w)) longjmp(rjb, 1); }
+    else {
+      if ((!tl_spec.nsym || tl_spec.pack) && !pack(ps, w)) longjmp(rjb, 1);
+      if (tl_spec.nsym) { memcpy(tmp, ps, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
+    }
+    int isnew;
+    int64_t idx = insert(w, (uint32_t)head_ix, &isnew);
+    unseen = isnew;
+    for (uint32_t i = 0; i < rnlate && !unseen; i++) unseen = rlate[i] == (uint64_t)idx;
+  }
+  if (unseen && tl_spec.ninv && PHC(PH_INV, ps, tl_spec.inv(ps)) >= 0) longjmp(rjb, 1);
+  if (tl_spec.nact && PHC(PH_ACT, s1, tl_spec.act(s0, s1)) >= 0) longjmp(rjb, 1);
+}
+
+static void inv_replay(void) {
+  V cur[2 * NS], s1[2 * NS];
+  uint64_t p = head_ix;
+  int sv = ocap;
+  ocap = 3;
+  tl_nested_hook = replay_nested;
+  int r = setjmp(rjb);
+  if (r == 0) {
+    tl_transient_begin();
+    unpack(states + p * NW, cur);
+    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+    tl_phase = PH_NEXT;
+    tl_spec.next(cur, s1);
+  }
+  tl_nested_hook = NULL;
+  ocap = sv;
+  tl_phase = PH_INV;
+  if (r > 1) tl_exit_override = r;
+}
+
 static void on_error(void) {
   static int busy;
   if (busy) return;
@@ -582,6 +635,7 @@ static void on_error(void) {
     printf("Error: The behavior up to this point is:\n");
     print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_ACT) ? tl_phstate : NULL);
   }
+  if (in_search && tl_phase == PH_INV && !DISK) inv_replay();
   stats_line();
   fflush(stdout);
   if (ofp && !odone && !tl_oskip && (in_search || !bfsdone)) {
@@ -648,6 +702,8 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const u
     uint32_t par = parent[ix];
     unpack(states + ix * (uint64_t)nw, st);
     head_ix = par;
+    rlate = nw_ix + i + 1;
+    rnlate = nn - 1 - i;
     uint64_t m = TL_MARK();
     int k;
     if (par != 0xFFFFFFFFu && (!tl_spec.nsym || parent[par] != 0xFFFFFFFFu)) {
@@ -705,6 +761,8 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     uint64_t ix = nw_ix[i];
     unpack(states + ix * (uint64_t)nw, st);
     head_ix = parent[ix];
+    rlate = nw_ix + i + 1;
+    rnlate = nn - 1 - i;
     uint64_t m = TL_MARK();
     int k = PHC(PH_INV, st, tl_spec.inv(st));
     if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; vact = nact[i]; violated_inv(k, (int64_t)parent[ix], st); }
@@ -825,7 +883,7 @@ static inline int rflt_hit(const uint32_t *w, uint64_t h) {
 }
 
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
-  if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else disk_emit(s0, s1, chk); return; }
+  if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 3) replay_emit(s0, s1, chk); else disk_emit(s0, s1, chk); return; }
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
@@ -941,6 +999,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   idx = insert(w, (uint32_t)head_ix, &isnew);
   uint64_t m = TL_MARK();
   if (isnew && tl_spec.ninv) {
+    rnlate = 0;
     int k = PHC(PH_INV, ps, tl_spec.inv(ps));
     if (k >= 0) violated_inv(k, (int64_t)head_ix, ps);
   }

@@ -135,6 +135,11 @@ static inline V set_force(V s) {
   if (__builtin_expect(VK(s) == K_SET, 1)) return s;
   return set_force_slow(s);
 }
+V set_bound_slow(V s, int c);
+static inline V set_bound(V s, int c) {
+  if (__builtin_expect(VK(s) == K_SET, 1)) return s;
+  return set_bound_slow(s, c);
+}
 static inline V v_norm(V v) {
   if (__builtin_expect(VK(v) != K_LAZY, 1)) return v;
   return set_force_slow(v);
@@ -275,6 +280,7 @@ static inline V tl_memo_put(tl_mc *c, V *e, int n, const V *k, V r) {
 }
 
 int64_t seq_len_slow(V s);
+int64_t seq_len_m(V s, const char *m);
 V seq_head_slow(V s);
 static inline int64_t seq_len(V s) {
 #ifdef TLAC_NOFAST
@@ -425,4 +431,5 @@ extern int tl_oskip;
 extern void (*tl_flush_hook)(void);
 extern void (*tl_liveinit_hook)(int code, const char *pre, const char *m);
 extern int tl_exit_override;
+extern void (*tl_nested_hook)(int code);
 #endif

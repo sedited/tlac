@@ -1,0 +1,6 @@
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 5, col 9 to line 5, col 21 of module RP>
+x = 1
+

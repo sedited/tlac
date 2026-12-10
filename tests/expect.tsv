@@ -1161,3 +1161,16 @@ t_allas_m4	t_allas	Model checking completed. No error has been found.	2	0	same
 t_allas_m5	t_allas	Error: The second argument of \div is 0.	2	1	same
 t_allas_ig	t_allas	Model checking completed. No error has been found.	2	0	same
 t_allas_ip	t_allas	Error: The second argument of \div is 0.	1	0	same
+rp_invd	rp/RP	Error: Evaluating invariant InvD failed.	3	2	same
+rp_inve	rp/RP	Error: Evaluating invariant InvE failed.	3	2	same
+rp_inva	rp/RP	Error: Evaluating invariant InvA failed.	3	2	same
+rp_invm	rp/RP	Error: Evaluating invariant InvM failed.	3	2	same
+rp_inv1	rp/RP	Error: Evaluating invariant Inv1 failed.	3	2	same
+rp_inve_w1	rp/RP	Error: Evaluating invariant InvE failed.	3	2	same
+rp_inv1_w1	rp/RP	Error: Evaluating invariant Inv1 failed.	3	2	same
+bq_q1	bq/BQ	Error: Attempted to enumerate S \cup T when S:	1	0	same
+bq_q2	bq/BQ	Error: Attempted to enumerate a set of the form [D -> R],but the range R:	1	0	same
+bq_q3	bq/BQ	Error: Attempted to enumerate a set of the form s1 \X s2 ... \X sn,	1	0	same
+bq_q4	bq/BQ	Error: Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],	1	0	same
+bq_q5	bq/BQ	Error: Attempted to enumerate S \cup T when S:	1	0	same
+bq_q7	bq/BQ	Error: Attempted to compute the number of elements in the integer 1.	1	0	same
