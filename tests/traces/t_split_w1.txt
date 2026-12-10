@@ -1,0 +1,6 @@
+State 1: <Initial predicate>
+x = 0
+
+State 2: <NextSplit line 20, col 32 to line 20, col 70 of module t_eflush>
+x = 1
+

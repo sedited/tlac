@@ -1150,3 +1150,7 @@ op_deeprec	sharp/SOps	Error: This was a Java StackOverflowError. It was probably
 op_recfcnloop	sharp/SOps	Error: This was a Java StackOverflowError. It was probably the result	1	0	same
 tm_permbig	sharp/STlc	Error: Invariant E_permbig is violated by the initial state:	0	0	same
 tm_perm12	sharp/STlc	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+t_two_w1	t_eflush	Error: Invariant Inv is violated.	2	2	same
+t_err_w1	t_eflush	Error: Invariant Inv is violated.	2	1	same
+t_split_w1	t_eflush	Error: Invariant Inv is violated.	2	2	same
+t_splitop_w1	t_eflush	Error: Invariant Inv is violated.	2	2	same

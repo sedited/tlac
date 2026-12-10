@@ -2493,7 +2493,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String target(Ctx x) { return x.init ? "s0" : "s1"; }
 
+  Set<SemanticNode> actPreds;
+
   void act(SemanticNode n, Ctx x, K k, StringBuilder o) {
+    if (actPreds != null && actPreds.contains(n)) o.append("tl_actseq++;\n");
     if (n.getKind() == LetInKind) {
       LetInNode l = (LetInNode) n;
       Ctx c = x;
@@ -6246,8 +6249,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Ctx nx = new Ctx(new Env(null), false, false, null, new ArrayList<>(), 0L, 0L).knownS0();
     if (next != null && next.con != Context.Empty) throw refuse("next-state action with a context", next.pred);
     curSite = site("Next");
+    actPreds = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    for (Action ac : tool.getActions()) { actPreds.add(ac.pred); actPreds.add(unsub(ac.pred)); }
     long fullMask = vars.length < 63 ? (1L << vars.length) - 1L : Long.MAX_VALUE;
     if (next != null) act(unsub(next.pred), nx, simpleK((o, y) -> o.append(!NOFAST && vars.length <= 63 && y.mustAssign == fullMask ? "tl_emit_full(s0, s1);\n" : "tl_emit(s0, s1);\n")), nextB);
+    actPreds = null;
 
     StringBuilder invB = new StringBuilder();
     StringBuilder invcB = new StringBuilder();

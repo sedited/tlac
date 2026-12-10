@@ -940,3 +940,7 @@ op_deeprec	75	Error: This was a Java StackOverflowError. It was probably the res
 op_recfcnloop	75	Error: This was a Java StackOverflowError. It was probably the result
 tm_permbig	12	Error: Invariant E_permbig is violated by the initial state:
 tm_perm12	75	Error: Attempted to apply the operator overridden by the Java method
+t_two_w1	12	Error: Invariant Inv is violated.
+t_err_w1	12	Error: Invariant Inv is violated.
+t_split_w1	12	Error: Invariant Inv is violated.
+t_splitop_w1	12	Error: Invariant Inv is violated.

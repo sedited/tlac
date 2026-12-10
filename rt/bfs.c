@@ -49,7 +49,7 @@ static uint64_t CHUNK_IX;
 #define RFLT4_N 1024u
 #define RFLT4_M (RFLT4_N - 1u)
 static int BATCH;
-static __thread uint32_t *bw, *bpr, bn;
+static __thread uint32_t *bw, *bpr, *bact, bn, vact, trunc_act;
 static __thread uint64_t *bh;
 static __thread uint32_t *rflt1;
 static __thread uint64_t *rflt2;
@@ -595,7 +595,7 @@ static void on_error(void) {
 static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   tl_err_lock();
   printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
-  print_trace(idx, (uint64_t)idx == trunc_ix ? NULL : extra);
+  print_trace(idx, (uint64_t)idx == trunc_ix && vact == trunc_act ? NULL : extra);
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(extra); fputc('\n', ofp); }
   finish(12);
 }
@@ -640,7 +640,7 @@ static _Noreturn void outside(const V *s, int init) {
   finish(12);
 }
 
-static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, uint32_t nn, int nw) {
+static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const uint32_t *nact, uint32_t nn, int nw) {
   uint64_t hx = head_ix;
   for (uint32_t i = 0; i < nn; i++) {
     V st[2 * NS], pst[2 * NS];
@@ -656,7 +656,7 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, uint32_
     } else {
       k = PHC(PH_INV, st, tl_spec.inv(st));
     }
-    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)par, st); }
+    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; vact = nact[i]; violated_inv(k, (int64_t)par, st); }
     if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
@@ -684,7 +684,7 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
       __builtin_prefetch(states + (uint64_t)(atomic_load_explicit(&tb[i]->tab[j], memory_order_relaxed) - 1) * (uint64_t)nw);
   }
   uint64_t nw_ix[BK];
-  uint32_t nn = 0;
+  uint32_t nact[BK], nn = 0;
   for (uint32_t i = 0; i < n; i++) {
     const uint32_t *w = bw + (size_t)i * (size_t)nw;
     uint64_t h = bh[i], slot = 0;
@@ -695,10 +695,10 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     lock(lk);
     int64_t r = insert_locked_nw(w, h, bpr[i], tb[i], slot, &isnew, nw);
     unlock(lk);
-    if (isnew) nw_ix[nn++] = (uint64_t)r;
+    if (isnew) { nact[nn] = bact[i]; nw_ix[nn++] = (uint64_t)r; }
   }
   if (!nn || !(tl_spec.ninv || NMAX)) return;
-  if (tl_spec.invc) { bflush_invc(nw_ix, nn, nw); return; }
+  if (tl_spec.invc) { bflush_invc(nw_ix, nact, nn, nw); return; }
   uint64_t hx = head_ix;
   for (uint32_t i = 0; i < nn; i++) {
     V st[2 * NS];
@@ -707,7 +707,7 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     head_ix = parent[ix];
     uint64_t m = TL_MARK();
     int k = PHC(PH_INV, st, tl_spec.inv(st));
-    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)parent[ix], st); }
+    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; vact = nact[i]; violated_inv(k, (int64_t)parent[ix], st); }
     if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
@@ -725,7 +725,7 @@ static inline void bflush(void) { bflush_fn(); }
 static void eflush(int trunc) {
   if (!BATCH || !in_search || !bn || ocap) return;
   uint64_t hx = head_ix;
-  if (trunc && !no_trunc) trunc_ix = hx;
+  if (trunc && !no_trunc) { trunc_ix = hx; trunc_act = tl_actseq; }
   bflush();
   trunc_ix = UINT64_MAX;
   head_ix = hx;
@@ -916,6 +916,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
       h = shash(w);
     }
     bpr[bn] = (uint32_t)head_ix;
+    bact[bn] = tl_actseq;
     bh[bn++] = h;
     if (bn == BK) {
       uint64_t hx = head_ix;
@@ -1181,8 +1182,9 @@ static void *worker(void *arg) {
   if (BATCH) {
     bw = malloc((size_t)BK * (size_t)(NW ? NW : 1) * 4);
     bpr = malloc(BK * 4);
+    bact = malloc(BK * 4);
     bh = malloc(BK * 8);
-    if (!bw || !bpr || !bh) { perror("malloc"); exit(75); }
+    if (!bw || !bpr || !bact || !bh) { perror("malloc"); exit(75); }
 #ifdef TLAC_NOFAST
     if (0) {
 #else

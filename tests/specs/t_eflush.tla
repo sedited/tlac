@@ -17,4 +17,7 @@ NextCross == \/ x = 0 /\ x' = 1
 NextDead == x = 0 /\ x' = 1
 NextTwo == \/ x' = 1
            \/ x' = 1 \div (x - x)
+NextSplit == \E z \in {1, 2} : x' = z /\ (z = 1 \/ 1 \div (z - z) = 0)
+NextOp(z) == x' = z /\ (z = 1 \/ 1 \div (z - z) = 0)
+NextSplitOp == \E z \in {1, 2} : NextOp(z)
 ====

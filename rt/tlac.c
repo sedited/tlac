@@ -72,6 +72,7 @@ static inline void spin_lock(atomic_int *l) {
 static inline void spin_unlock(atomic_int *l) { atomic_store_explicit(l, 0, memory_order_release); }
 
 __thread int tl_phase, tl_curk;
+__thread uint32_t tl_actseq;
 __thread const V *tl_phstate;
 int tl_oskip;
 

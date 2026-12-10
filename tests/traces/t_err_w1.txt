@@ -1,0 +1,3 @@
+State 1: <Initial predicate>
+x = 0
+

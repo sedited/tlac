@@ -419,6 +419,7 @@ int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(void);
 enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT };
 extern __thread int tl_phase, tl_curk;
+extern __thread uint32_t tl_actseq;
 extern __thread const V *tl_phstate;
 extern int tl_oskip;
 extern void (*tl_flush_hook)(void);
