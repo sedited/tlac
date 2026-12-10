@@ -6199,15 +6199,15 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     Ctx ix = new Ctx(new Env(null), false, true, null, new ArrayList<>(), 0L, 0L);
     curSite = site("Init");
-    conj(ig, 0, ix, simpleK((o, y) -> o.append("tl_emit_init(s0);\n")), initB);
+    if (ig.length > 0) conj(ig, 0, ix, simpleK((o, y) -> o.append("tl_emit_init(s0);\n")), initB);
 
     Action next = tool.getNextStateSpec();
     StringBuilder nextB = new StringBuilder();
     Ctx nx = new Ctx(new Env(null), false, false, null, new ArrayList<>(), 0L, 0L).knownS0();
-    if (next.con != Context.Empty) throw refuse("next-state action with a context", next.pred);
+    if (next != null && next.con != Context.Empty) throw refuse("next-state action with a context", next.pred);
     curSite = site("Next");
     long fullMask = vars.length < 63 ? (1L << vars.length) - 1L : Long.MAX_VALUE;
-    act(unsub(next.pred), nx, simpleK((o, y) -> o.append(!NOFAST && vars.length <= 63 && y.mustAssign == fullMask ? "tl_emit_full(s0, s1);\n" : "tl_emit(s0, s1);\n")), nextB);
+    if (next != null) act(unsub(next.pred), nx, simpleK((o, y) -> o.append(!NOFAST && vars.length <= 63 && y.mustAssign == fullMask ? "tl_emit_full(s0, s1);\n" : "tl_emit(s0, s1);\n")), nextB);
 
     StringBuilder invB = new StringBuilder();
     StringBuilder invcB = new StringBuilder();
