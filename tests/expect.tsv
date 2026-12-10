@@ -149,3 +149,5 @@ u_actdisj	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
 u_actdisj_Let	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
 u_actdisj_C	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
 u_actdisj_Ex	u_actdisj	Model checking completed. No error has been found.	1	0	same
+u_livestart	u_livestart	Error: TLC threw an unexpected exception.	0	0	refused
+u_livestart2	u_livestart	Error: In evaluation, the identifier x is either undefined or not an operator.	0	0	refused

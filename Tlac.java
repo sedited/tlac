@@ -5788,6 +5788,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Action[] its = tool.getImpliedTemporals();
     if (its.length > 0) {
       if (!symInit.isEmpty()) throw new Refuse("SYMMETRY with temporal properties");
+      tlc2.tool.liveness.OrderOfSolution[] tlcOss;
+      try {
+        tlcOss = tlc2.tool.liveness.Liveness.processLiveness(tool);
+      } catch (RuntimeException e) {
+        throw new Refuse("temporal formula TLC cannot check: " + e.getMessage());
+      }
       try {
         for (Action f : tool.getTemporals()) fairness(unsub(f.pred), f.con);
         String[] names = tool.getImpliedTemporalNames();
@@ -5796,11 +5802,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       } catch (Refuse r) {
         fairs.clear();
         lives.clear();
-        try {
-          gOss = tlc2.tool.liveness.Liveness.processLiveness(tool);
-        } catch (RuntimeException e) {
-          throw new Refuse("temporal formula TLC cannot check: " + e.getMessage());
-        }
+        gOss = tlcOss;
       }
     }
 
