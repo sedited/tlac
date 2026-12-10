@@ -153,3 +153,7 @@ u_livestart	u_livestart	Error: TLC threw an unexpected exception.	0	0	refused
 u_livestart2	u_livestart	Error: In evaluation, the identifier x is either undefined or not an operator.	0	0	refused
 u_exceptoot	u_exceptoot	Model checking completed. No error has been found.	9	0	same
 s_modv	s_modv	Model checking completed. No error has been found.	1	0	same
+p_prime_param	p_prime	Model checking completed. No error has been found.	4	0	same
+p_prime_let	p_prime	Model checking completed. No error has been found.	4	0	same
+p_prime_op	p_prime	Model checking completed. No error has been found.	4	0	same
+p_prime_alias	p_prime	Model checking completed. No error has been found.	4	0	same

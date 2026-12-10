@@ -949,6 +949,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (lb instanceof BLoc l && g.length == 0) return locBox(l.l());
       if (lb instanceof BVal v && g.length == 0) return useBind(v, x, n);
       if (lb instanceof BLet l && g.length == 0) return useBind(l, x, n);
+      if (lb instanceof BExpr l && g.length == 0) return useBind(l, x, n);
       if (lb instanceof BLetFn lf) return inlineCall(lf.def(), lf.env(), g, x, n);
       if (lb instanceof BLetRec lr) {
         List<String> pre = new ArrayList<>(List.of(x.primed ? "s1" : "s0", x.primed ? "NULL" : "s1"));
@@ -976,6 +977,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return inlineCall(d, new Env(null), g, x, n);
     }
     if (g.length == 0 && constDef(d)) return cdef(d) + "()";
+    if (!d.getInRecursive()) for (int i = 0; i < g.length; i++) if (d.getParams()[i].getArity() == 0 && paramPrimed(d, i)) return inlineCall(d, new Env(null), g, x, n);
     if (!d.getInRecursive() && !boxedMode && vlay != null && true) {
       boolean anyLoc = false;
       for (ExprOrOpArgNode a : g) { Loc l = loc(a, x); if (l != null && l.lay.kind != LLEAF) anyLoc = true; }
@@ -1017,6 +1019,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Loc gl;
       if (ps[i].getArity() > 0) {
         e.m.put(ps[i], new BOpArg(g[i], x.env));
+      } else if (!d.getInRecursive() && paramPrimed(d, i)) {
+        e.m.put(ps[i], new BExpr(g[i], x.env, null));
       } else if ((gl = loc(g[i], x)) != null && gl.lay.kind != LLEAF) {
         e.m.put(ps[i], new BLoc(gl));
       } else if (!st[i] && !safe(g[i], x) && (t = thunk(g[i], x, o)) != null) {
@@ -1255,6 +1259,98 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   static final Set<String> STD_LAZY = Set.of("SelectSeq", "Assert", "TLCEval");
 
+  final Map<FormalParamNode, Boolean> primedParams = new HashMap<>();
+
+  boolean paramPrimed(OpDefNode d, int i) {
+    FormalParamNode p = d.getParams()[i];
+    Boolean r = primedParams.get(p);
+    if (r != null) return r;
+    primedParams.put(p, false);
+    r = d.getBody() != null && d.getBody().getLevel() >= 2 && primedUse(d.getBody(), p, false, 0);
+    primedParams.put(p, r);
+    return r;
+  }
+
+  boolean refers(SemanticNode n, SymbolNode p, int depth) {
+    if (depth > 200) return true;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (d.getBody() != null && refers(d.getBody(), p, depth + 1)) return true;
+      return refers(l.getBody(), p, depth + 1);
+    }
+    if (n instanceof SubstInNode) return refers(unsub(n), p, depth + 1);
+    if (n instanceof OpArgNode oa) return oa.getOp() == p || oa.getOp() instanceof OpDefNode od && od.getBody() != null && refers(od.getBody(), p, depth + 1);
+    if (!(n instanceof OpApplNode a)) return false;
+    if (a.getOperator() == p) return true;
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && refers(g, p, depth + 1)) return true;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (refers(b, p, depth + 1)) return true;
+    return false;
+  }
+
+  boolean primedUse(SemanticNode n, SymbolNode p, boolean pr, int depth) {
+    if (depth > 200) return true;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) {
+        if (d.getBody() == null) continue;
+        if (primedUse(d.getBody(), p, pr, depth + 1)) return true;
+        if (refers(d.getBody(), p, 0) && primedUse(l, d, pr, depth + 1)) return true;
+      }
+      return primedUse(l.getBody(), p, pr, depth + 1);
+    }
+    if (n instanceof SubstInNode) return primedUse(unsub(n), p, pr, depth + 1);
+    if (n instanceof OpArgNode) return refers(n, p, 0);
+    if (!(n instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if (op == p) return pr;
+    ExprOrOpArgNode[] g = a.getArgs();
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (primedUse(b, p, pr, depth + 1)) return true;
+    OpDefNode dd = null;
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_prime || oc == OPCODE_unchanged) {
+        for (ExprOrOpArgNode x : g) if (x != null && primedUse(x, p, true, depth + 1)) return true;
+        return false;
+      }
+      if (oc == OPCODE_sa || oc == OPCODE_aa) return primedUse(g[0], p, pr, depth + 1) || primedUse(g[1], p, true, depth + 1);
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && g.length > 0) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        dd = o instanceof OpDefNode od ? od : d;
+      }
+    }
+    for (int i = 0; i < g.length; i++) {
+      if (g[i] == null) continue;
+      if (primedUse(g[i], p, pr, depth + 1)) return true;
+      if ((op instanceof FormalParamNode || dd != null) && refers(g[i], p, 0)) {
+        if (dd != null && dd.getBody() != null && dd.getBody().getLevel() < 2) continue;
+        if (dd == null || dd.getInRecursive() || dd.getBody() == null || i >= dd.getParams().length || dd.getParams()[i].getArity() > 0) return true;
+        if (pr || paramPrimed(dd, i)) return true;
+      }
+    }
+    return false;
+  }
+
+  boolean letPrimed(LetInNode l, OpDefNode d) {
+    return l.getLevel() >= 2 && primedUse(l, d, false, 0);
+  }
+
+  OpDeclNode aliasVar(ExprOrOpArgNode e, Env env, int depth) {
+    if (depth > 32 || !(e instanceof OpApplNode a) || a.getArgs().length != 0) return null;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDeclNode d) return d.getKind() == VariableDeclKind ? d : null;
+    Bind b = env.get(op);
+    if (b instanceof BExpr be) return aliasVar(be.e(), be.env(), depth + 1);
+    if (b instanceof BLet bl) return bl.env() != null && bl.def().getArity() == 0 ? aliasVar(bl.def().getBody(), bl.env(), depth + 1) : null;
+    OpDefNode dd = aliasDef(op, b);
+    return dd == null ? null : aliasVar(dd.getBody(), new Env(null), depth + 1);
+  }
+
+  OpDefNode aliasDef(SymbolNode op, Bind b) {
+    if (b != null || !(op instanceof OpDefNode d) || d.getKind() != UserDefinedOpKind || BuiltInOPs.getOpCode(d.getName()) != 0 || isStd(d)) return null;
+    Object o = tool.lookup(d, Context.Empty, false);
+    return o instanceof OpDefNode dd && !dd.getInRecursive() && dd.getBody() != null && dd.getArity() == 0 ? dd : null;
+  }
+
   String applyOpArg(BOpArg oa, ExprOrOpArgNode[] g, Ctx x, SemanticNode n) {
     StringBuilder o = new StringBuilder("({ ");
     String[] vals = new String[g.length];
@@ -1422,6 +1518,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     for (OpDefNode d : n.getLets()) {
       if (d.getInRecursive()) { c = letRec(d, c); continue; }
       if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
+      if (d.getArity() == 0 && d.getBody() != null && letPrimed(n, d)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, null))); continue; }
       Lay sk = d.getArity() == 0 && strict(n.getBody()).contains(d) ? shapeOf(d.getBody(), c, 0) : null;
       if (sk != null) {
         String m = nm("_Lg"), f = m + "f";
@@ -2096,16 +2193,23 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   OpDeclNode assignTarget(ExprOrOpArgNode lhs, Ctx x) {
-    if (!(lhs instanceof OpApplNode a)) return null;
-    if (a.getOperator() instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be) return assignTarget(be.e(), x.env(be.env()));
+    return assignTarget(lhs, x, 0);
+  }
+
+  OpDeclNode assignTarget(ExprOrOpArgNode lhs, Ctx x, int depth) {
+    if (depth > 32 || !(lhs instanceof OpApplNode a)) return null;
+    if (a.getArgs().length == 0) {
+      Bind b = x.env.get(a.getOperator());
+      if (b instanceof BExpr be) return assignTarget(be.e(), x.env(be.env()), depth + 1);
+      if (b instanceof BLet bl && bl.env() != null && bl.def().getArity() == 0) return assignTarget(bl.def().getBody(), x.env(bl.env()), depth + 1);
+      OpDefNode dd = aliasDef(a.getOperator(), b);
+      if (dd != null) return assignTarget(dd.getBody(), x.env(new Env(null)), depth + 1);
+    }
     if (x.init) {
       if (a.getOperator() instanceof OpDeclNode d && d.getKind() == VariableDeclKind && a.getArgs().length == 0) return d;
       return null;
     }
-    if (a.getOperator() instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == OPCODE_prime) {
-      ExprOrOpArgNode in = a.getArgs()[0];
-      if (in instanceof OpApplNode b && b.getOperator() instanceof OpDeclNode d && d.getKind() == VariableDeclKind) return d;
-    }
+    if (a.getOperator() instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == OPCODE_prime) return aliasVar(a.getArgs()[0], x.env, 0);
     return null;
   }
 
@@ -2121,6 +2225,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (OpDefNode d : l.getLets()) {
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
         if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
+        if (d.getArity() == 0 && d.getBody() != null && !actRef(l.getBody(), d) && letPrimed(l, d)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, null))); continue; }
         if (d.getArity() == 0 && !actRef(l.getBody(), d)) {
           Lay sk = noBr && stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 ? shapeOf(d.getBody(), c, 0) : null;
           if (sk != null && sk.kind != LLEAF) {
@@ -2569,6 +2674,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Set<SymbolNode> stParams = !x.init ? strict(d.getBody()) : Set.of();
     for (int i = 0; i < ps.length; i++) {
       if (ps[i].getArity() > 0) { e.m.put(ps[i], new BOpArg(g[i], x.env)); continue; }
+      if (paramPrimed(d, i)) { e.m.put(ps[i], new BExpr(g[i], x.env, null)); continue; }
       if (g[i] instanceof OpApplNode ga && ga.getArgs().length == 0 && ga.getOperator() instanceof FormalParamNode fp && x.env.get(fp) instanceof BVal bv) {
         e.m.put(ps[i], bv);
         continue;
