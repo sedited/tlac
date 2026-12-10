@@ -1139,3 +1139,12 @@ InitialLivenessEvaluationError	tlcsuite/InitialLivenessEvaluationError	Error: In
 Github1515Liveness	tlcsuite/Github1515Liveness	Error: Temporal properties were violated.	1	2	same
 Github1515DoubleEval	tlcsuite/Github1515DoubleEval	Error: Temporal properties were violated.	1	2	same
 Github1515LivenessSafe	tlcsuite/Github1515LivenessSafe	Error: Temporal properties were violated.	1	2	same
+so_inv	so/SO	Error: TLC threw an unexpected exception.	2	0	same
+so_init	so/SO	Error: This was a Java StackOverflowError. It was probably the result	0	0	same
+so_next	so/SO	Error: TLC threw an unexpected exception.	2	0	same
+so_prop	so/SO	Error: TLC threw an unexpected exception.	3	0	same
+so_invf	so/SO	Error: TLC threw an unexpected exception.	2	0	same
+so_inv_w1	so/SO	Error: TLC threw an unexpected exception.	2	0	same
+so_next_w1	so/SO	Error: TLC threw an unexpected exception.	2	0	same
+op_deeprec	sharp/SOps	Error: This was a Java StackOverflowError. It was probably the result	1	0	same
+op_recfcnloop	sharp/SOps	Error: This was a Java StackOverflowError. It was probably the result	1	0	same

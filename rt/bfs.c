@@ -1132,8 +1132,50 @@ static void expand(uint64_t i, const uint32_t *st) {
   if (LIVE) live_after(i, cur);
 }
 
+static __thread char *stk_lo;
+
+static void oracle_abort(void) {
+  if (!ofp || odone) return;
+  odone = 1;
+  fflush(ofp);
+  close(fileno(ofp));
+  int st;
+  while (waitpid(opid, &st, 0) < 0 && errno == EINTR) {}
+}
+
+static void on_segv(int sig, siginfo_t *si, void *uc) {
+  (void)uc;
+  char *a = si->si_addr;
+  if (!stk_lo || a < stk_lo - (64 << 20) || a >= stk_lo + 65536) { signal(sig, SIG_DFL); return; }
+  atomic_store(&halt, 1);
+  if (!in_search) {
+    printf("Error: This was a Java StackOverflowError. It was probably the result\nof an incorrect recursive function definition that caused TLC to enter\nan infinite loop when trying to compute the function or its application\nto an element in its putative domain.\n");
+    fflush(stdout);
+    oracle_abort();
+    _exit(75);
+  }
+  printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.StackOverflowError\n\n");
+  stats_line();
+  fflush(stdout);
+  oracle_abort();
+  _exit(tl_phase == PH_NEXT || tl_phase == PH_ACT ? 75 : 255);
+}
+
+static void stack_guard(void) {
+  pthread_attr_t at;
+  void *a;
+  size_t n;
+  if (pthread_getattr_np(pthread_self(), &at) == 0) {
+    if (pthread_attr_getstack(&at, &a, &n) == 0) stk_lo = a;
+    pthread_attr_destroy(&at);
+  }
+  stack_t ss = {.ss_sp = malloc(1 << 16), .ss_size = 1 << 16, .ss_flags = 0};
+  if (ss.ss_sp) sigaltstack(&ss, NULL);
+}
+
 static void *worker(void *arg) {
   tid = (int)(intptr_t)arg;
+  if (tid) stack_guard();
   tl_thread_init();
   in_search = 1;
   if (BATCH) {
@@ -2580,6 +2622,14 @@ int main(void) {
   if (NT < 1) NT = 1;
   tstat = calloc((size_t)NT, sizeof(tstat_t));
   tl_rt_init();
+  {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_segv;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGSEGV, &sa, NULL);
+    stack_guard();
+  }
   oracle_start();
   states = reserve((size_t)1 << 39);
   parent = reserve((size_t)1 << 34);
