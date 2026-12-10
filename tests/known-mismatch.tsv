@@ -1,6 +1,5 @@
 config	TLC	tlac	reason
 lz_fcnletdom	exit 0: Model checking completed. No error has been found.	exit 75: Error: The second argument of \div is 0	TLC caches a LET-bound [x \in S |-> e] as a lazy function once f[a] applied it, so a later DOMAIN f does not force it; tlac evaluates DOMAIN f by building the function
-tm_permbig	exit 12: Error: Invariant E_permbig is violated by the initial state:	exit 75: Error: Permutations of a set with more than 9 elements	tlac limits Permutations to sets of at most 9 elements
 AssignmentInit	exit 0: Model checking completed. No error has been found.	exit 75: Error: variable s is not assigned	TLC treats \A v \in S : x = v in an initial predicate as assignments to x; tlac evaluates the \A as a predicate and reads the unassigned x
 EmptyOrderOfSolutions	exit 77: Error: Temporal formula is a tautology (its negation is unsatisfiable).	exit 0: Model checking completed. No error has been found.	TLC rejects a property whose negation is unsatisfiable (exit 77); tlac checks it and finds no violation
 EmptySetEqStates	exit 12: Error: Invariant Inv is violated by the initial state:	exit 0: Model checking completed. No error has been found.	TLC 1.7.4 fingerprints equal empty-component sets differently (tlaplus#1407) and reports Inv violated; tlac finds 4 states and no violation

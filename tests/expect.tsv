@@ -1148,3 +1148,5 @@ so_inv_w1	so/SO	Error: TLC threw an unexpected exception.	2	0	same
 so_next_w1	so/SO	Error: TLC threw an unexpected exception.	2	0	same
 op_deeprec	sharp/SOps	Error: This was a Java StackOverflowError. It was probably the result	1	0	same
 op_recfcnloop	sharp/SOps	Error: This was a Java StackOverflowError. It was probably the result	1	0	same
+tm_permbig	sharp/STlc	Error: Invariant E_permbig is violated by the initial state:	0	0	same
+tm_perm12	sharp/STlc	Error: Attempted to apply the operator overridden by the Java method	1	0	same

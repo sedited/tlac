@@ -34,6 +34,7 @@ E_printeq == Print(Z, 1 + Z)
 E_mergeset == {1 + Z} @@ <<1>> = <<1>>
 E_colonint == (1 :> 2)[2 + Z] = 0
 E_permbig == Cardinality(Permutations(1 .. 10 + Z)) = 0
+E_perm12 == Cardinality(Permutations(1 .. 12 + Z)) = 0
 R_tostring == ToString(1 + Z) = "1"
 R_tlcget == TLCGet("level") > Z
 R_tlcset == TLCSet(1, Z)

@@ -2463,7 +2463,7 @@ V tl_merge(V f, V g) {
 V tl_permutations(V s) {
   s = set_force(s);
   uint32_t n = VN(s);
-  if (n > 9) tl_fail(75, "Permutations of a set with more than 9 elements");
+  if (n > 11) tl_fail(75, "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.TLC.Permutations(tlc2.value.impl.Value),\nbut it produced the following error:\nJava heap space");
   uint64_t total = 1;
   for (uint32_t i = 2; i <= n; i++) total *= i;
   size_t m = tmp_mark();

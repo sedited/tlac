@@ -938,3 +938,5 @@ so_inv_w1	255	Error: TLC threw an unexpected exception.
 so_next_w1	75	Error: TLC threw an unexpected exception.
 op_deeprec	75	Error: This was a Java StackOverflowError. It was probably the result
 op_recfcnloop	75	Error: This was a Java StackOverflowError. It was probably the result
+tm_permbig	12	Error: Invariant E_permbig is violated by the initial state:
+tm_perm12	75	Error: Attempted to apply the operator overridden by the Java method
