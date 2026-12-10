@@ -2681,7 +2681,8 @@ int main(void) {
   const char *e = getenv("TLAC_THREADS");
   NT = e && atoi(e) > 0 ? atoi(e) : (int)sysconf(_SC_NPROCESSORS_ONLN);
   if (NT < 1) NT = 1;
-  tstat = calloc((size_t)NT, sizeof(tstat_t));
+  tstat = aligned_alloc(64, (size_t)NT * sizeof(tstat_t));
+  memset(tstat, 0, (size_t)NT * sizeof(tstat_t));
   tl_rt_init();
   {
     struct sigaction sa;
