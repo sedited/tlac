@@ -1362,7 +1362,7 @@ static V set_force_raw(V s) {
 
 static int fcn_find(V f, V x, uint32_t *pos) {
   uint32_t n = VN(f);
-  if (n == 0) return 0;
+  if (n == 0 || (VSEQ(f) && VK(x) != K_INT)) return 0;
 #ifdef TLAC_NOFAST
   {
     uint32_t *d = fkeys(f), lo = 0, hi = n;
@@ -1498,6 +1498,7 @@ static int set_mem_e(V s, V x) {
       V dm = d[mid];
 #ifdef TLAC_NOFAST
       (void)fast;
+      if (VK(dm) != VK(x)) mem_kind(s, x, dm);
       int c = -vcmp(x, dm);
 #else
       if (dm == x) return 1;
