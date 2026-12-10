@@ -1,3 +1,3 @@
 config	reason
-tp_leads_w1	lasso order: TLC's liveness search reaches the violating cycle through A first here and through B first in tp_nofair_w1; tlac's search takes the other branch, both lassos are valid
-tp_nofair_w1	lasso order: TLC's liveness search reaches the violating cycle through B first; tlac takes A first, both lassos are valid
+tp_leads_w1	TLC draws its fingerprint polynomial at random per run and orders its liveness graph by fingerprint; repeated TLC runs print either lasso
+tp_nofair_w1	TLC draws its fingerprint polynomial at random per run and orders its liveness graph by fingerprint; repeated TLC runs print either lasso
