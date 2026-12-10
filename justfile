@@ -13,6 +13,9 @@ oracle:
 nofast:
     tests/nofast.sh
 
+disk:
+    tests/disk.sh
+
 determinism:
     tests/determinism.sh
 
