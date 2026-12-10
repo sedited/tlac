@@ -647,3 +647,422 @@ mx_7	sharp/SMix	Error: Attempted to compare string "a" with non-string:	1	0	same
 mx_8	sharp/SMix	Error: Attempted to check equality of string "a" with non-string:	1	0	same
 mx_9	sharp/SMix	Error: Attempted to compare record:	1	0	same
 mx_10	sharp/SMix	Error: Attempted to compare boolean TRUE with non-boolean:	1	0	same
+ActionLevelPropB	tlcsuite/ActionLevelProp	Error: The property line 12, col 8 to line 12, col 17 of module ActionLevelProp is not correctly defined.	0	0	refused
+ActionLevelPropA	tlcsuite/ActionLevelProp	Error: The property ActionLivePropA is not correctly defined.	0	0	refused
+ActionLevelPropD	tlcsuite/ActionLevelProp	Error: The property ActionLivePropD is not correctly defined.	0	0	refused
+ActionLevelPropC	tlcsuite/ActionLevelProp	Error: The property ActionLivePropC is not correctly defined.	0	0	refused
+ActionLevelPropE	tlcsuite/ActionLevelProp	Error: The property ActionLivePropE is not correctly defined.	0	0	refused
+AssertExpressionStack	tlcsuite/AssertExpressionStack	Error: The first argument of Assert evaluated to FALSE; the second argument was:	2	2	same
+AssignmentInitExpensive	tlcsuite/AssignmentInitExpensive	Model checking completed. No error has been found.	1	0	same
+AssignmentNext	tlcsuite/AssignmentNext	Model checking completed. No error has been found.	2	0	same
+AssignmentNext2	tlcsuite/AssignmentNext2	Model checking completed. No error has been found.	2	0	same
+AssignmentNext3	tlcsuite/AssignmentNext3	Model checking completed. No error has been found.	5	0	same
+BagsTest	tlcsuite/BagsTest	Model checking completed. No error has been found.	0	0	same
+BidirectionalTransitions1	tlcsuite/BidirectionalTransitions	Model checking completed. No error has been found.	3	0	same
+BidirectionalTransitions1Bx	tlcsuite/BidirectionalTransitions	Error: Temporal properties were violated.	3	3	same
+BidirectionalTransitions1By	tlcsuite/BidirectionalTransitions	Error: Temporal properties were violated.	3	3	same
+BidirectionalTransitions2	tlcsuite/BidirectionalTransitions	Model checking completed. No error has been found.	4	0	same
+BidirectionalTransitions2Cx	tlcsuite/BidirectionalTransitions	Error: Temporal properties were violated.	4	4	same
+BidirectionalTransitions2Cy	tlcsuite/BidirectionalTransitions	Error: Temporal properties were violated.	4	4	same
+Continue	tlcsuite/Continue	Error: Invariant Inv1 is violated.	2	2	same
+DepthFirstErrorTrace	tlcsuite/DepthFirstErrorTrace	Error: Invariant Inv is violated.	8	8	same
+DepthFirstTerminate	tlcsuite/DepthFirstTerminate	Model checking completed. No error has been found.	349	0	same
+DieHardAliasSub	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+tlcs_DieHard	tlcsuite/DieHard	Error: Invariant Inv is violated.	54	7	same
+DieHardAliasSub2	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+DieHardAliasSup	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+DiffTraceAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+DiffTrace	tlcsuite/DiffTrace	Error: Invariant InvD is violated.	5	5	same
+DiffTraceAliasLasso	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused
+DiffTraceAliasSafetyProp	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused
+DiffTraceFailingAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+DiffTraceMixedAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+DiffTraceLasso	tlcsuite/DiffTraceAlias	Error: Temporal properties were violated.	5	6	same
+DiffTraceMixedAliasLasso	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused
+DiffTraceSafetyProp	tlcsuite/DiffTraceAlias	Error: Temporal properties were violated.	5	6	same
+DiffTraceThreeStates	tlcsuite/DiffTrace	Error: Invariant InvB is violated.	3	3	same
+DiffTraceTwoStates	tlcsuite/DiffTrace	Error: Invariant InvA is violated.	2	2	same
+DiffTraceTypeChange	tlcsuite/DiffTraceTypeChange	Error: Invariant Inv is violated.	4	4	same
+DiffTraceTypeChangeLasso	tlcsuite/DiffTraceTypeChange	Error: Temporal properties were violated.	4	5	same
+DistributedTrace	tlcsuite/DistributedTrace	Error: Invariant Inv is violated.	20	11	same
+EmptySetEqStatesRcd	tlcsuite/EmptySetEqStates	Model checking completed. No error has been found.	1	0	same
+EvaluatingValueTest	tlcsuite/EvaluatingValueTest	Error: Evaluating invariant Inv failed.	2	2	same
+FingerprintExceptionHang	tlcsuite/FingerprintExceptionHang	Error: Evaluating invariant TypeOK failed.	3	2	same
+Github1037	tlcsuite/Github1037	Model checking completed. No error has been found.	5	0	same
+Github1198a	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
+Github1198b	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
+Github1198c	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
+Github1198d	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
+Github1198e	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
+Github1198f	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
+Github1198g	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
+Github1198h	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
+Github1244c	tlcsuite/Github1244	Model checking completed. No error has been found.	2	0	same
+Github1389StateGuard	tlcsuite/Github1389StateGuard	Error: TLC cannot handle the temporal formula line 20, col 9 to line 20, col 13 of module Github1389StateGuard	0	0	refused
+Github1394a	tlcsuite/Github1394	Error: The property BoxTypeOK specified in the configuration file	0	0	refused
+Github1394b	tlcsuite/Github1394	Error: The property SpecTypeOK specified in the configuration file	0	0	refused
+Github1394c	tlcsuite/Github1394	Error: The property SpecSmall specified in the configuration file	0	0	refused
+Github1394d	tlcsuite/Github1394	Error: The property SpecReachesTwo specified in the configuration file	0	0	refused
+Github1394e	tlcsuite/Github1394	Error: The property SpecReachesFive specified in the configuration file	0	0	refused
+Github1394f	tlcsuite/Github1394Ext	Error: The property SpecTypeOK specified in the configuration file	0	0	refused
+Github1394g	tlcsuite/Github1394	Error: The invariant Small specified in the configuration file	0	0	refused
+Github1394h	tlcsuite/Github1394	Error: The operator SpecTypeOK, which equals line 13, col 1 to line 13, col 38 of module Github1394,	0	0	refused
+Github1394i	tlcsuite/Github1394	Error: The property SpecTypeOK specified in the configuration file	0	0	refused
+Github1394j	tlcsuite/Github1394	Error: The invariant SpecTypeOK specified in the configuration file	0	0	refused
+Github1394k	tlcsuite/Github1394Inst	Error: The property SpecTypeOK specified in the configuration file	0	0	refused
+Github1394l	tlcsuite/Github1394Inst	Error: The property SpecSmall specified in the configuration file	0	0	refused
+Github1394m	tlcsuite/Github1394Ext	Error: The operator A!SpecSmall, which equals line 3, col 1 to line 3, col 40 of module Github1394Ext,	0	0	refused
+Github1394n	tlcsuite/Github1394	Error: The property SmallAP specified in the configuration file	0	0	refused
+Github1445b	tlcsuite/Github1445	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+Github1445c	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
+Github1445d	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
+Github1445f	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
+Github1445g	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
+Github1445e	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
+Github1445i	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
+Github1445j	tlcsuite/Github1445	Error: Evaluating invariant AllCache failed.	10	2	refused
+Github1445k	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
+Github1445l	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
+Github1455	tlcsuite/Github1455	Model checking completed. No error has been found.	1	0	same
+Github1487	tlcsuite/Github1487	Model checking completed. No error has been found.	256	0	refused
+Github1487Infinite	tlcsuite/Github1487Infinite	Model checking completed. No error has been found.	256	0	refused
+Github1497	tlcsuite/Github1497	Error: Temporal properties were violated.	2	3	same
+Github1515Successor	tlcsuite/Github1515Successor	Model checking completed. No error has been found.	2	0	refused
+Github1515SuccessorSafe	tlcsuite/Github1515SuccessorSafe	Error: Invariant Inv is violated.	3	3	refused
+Github1521	tlcsuite/Github1521	Model checking completed. No error has been found.	3	0	same
+Github1521A	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521B	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521C	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521D	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521E	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521F	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521G	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521H	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521I	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521J	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521K	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521L	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1524GotoDone	tlcsuite/Github1524GotoDone	Error: Invariant Inv is violated.	3	3	same
+Github179b	tlcsuite/Github179b	Error: Attempted to apply the operator overridden by the Java method	0	0	same
+Github361	tlcsuite/Github361	Model checking completed. No error has been found.	1	0	same
+Github1445h	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
+Github407	tlcsuite/Github407	Model checking completed. No error has been found.	4	0	same
+Github461	tlcsuite/Github461	Error: The first argument of Assert evaluated to FALSE; the second argument was:	5	5	same
+Github525	tlcsuite/Github525	Model checking completed. No error has been found.	5	0	same
+Github648	tlcsuite/Github648	Error: Invariant Inv is violated by the initial state:	0	0	refused
+Github687specA	tlcsuite/Github687spec	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+Github687specB	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	refused
+Github687specC	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	refused
+Github687specD	tlcsuite/Github687spec	Error: The spec is trivially false because ModInsanityCheck is false.	0	0	refused
+Github687specInitNext	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	refused
+Github687specPrime	tlcsuite/Github687spec	Error: Temporal properties were violated.	7	7	refused
+Github710d	tlcsuite/Github710d	Error: Temporal properties were violated.	4	5	same
+Github710dFair	tlcsuite/Github710d	Error: Temporal properties were violated.	4	5	same
+Github710e	tlcsuite/Github710e	Error: Temporal properties were violated.	3	4	same
+Github710eFair	tlcsuite/Github710e	Error: Temporal properties were violated.	3	4	same
+Github715	tlcsuite/Github715	Error: The operator x, which equals line 2, col 10 to line 2, col 10 of module Github715,	0	0	refused
+Github715b	tlcsuite/Github715	Error: The operator x, which equals line 2, col 10 to line 2, col 10 of module Github715,	0	0	refused
+Github715c	tlcsuite/Github715	Model checking completed. No error has been found.	2	0	same
+Github715d	tlcsuite/Github715	Model checking completed. No error has been found.	2	0	same
+Github725b	tlcsuite/Github725b	Model checking completed. No error has been found.	4	0	same
+Github725d	tlcsuite/Github725d	Error: In evaluation, the identifier a is either undefined or not an operator.	1	0	same
+Github746	tlcsuite/Github746	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+Github790	tlcsuite/Github790	Model checking completed. No error has been found.	1	0	same
+Github971a	tlcsuite/Github971	Error: Temporal properties were violated.	2	6	same
+Github971b	tlcsuite/Github971	Error: Temporal properties were violated.	3	6	same
+Github971c	tlcsuite/Github971	Error: Temporal properties were violated.	4	5	same
+IncompleteNext	tlcsuite/IncompleteNext	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: y.	1	2	same
+IncompleteNextMultipleActions	tlcsuite/IncompleteNextMultipleActions	Error: Successor state is not completely specified by action A1 of the next-state relation. The following variables are not assigned: y, z.	1	2	same
+InitialLivenessEvaluationErrorInvariantOnly	tlcsuite/InitialLivenessEvaluationError	Error: Invariant Inv is violated.	2	2	same
+LazySetPredDiskStateQueue	tlcsuite/LazySetPredDiskStateQueue	Model checking completed. No error has been found.	256	0	refused
+LazySetPredDiskStateQueueb	tlcsuite/LazySetPredDiskStateQueue	Error: Invariant Violated is violated.	193	4	refused
+LetDef1Boxedb	tlcsuite/LetDef1Boxed	Error: TLC cannot handle the temporal formula line 19, col 10 to line 19, col 22 of module LetDef1Boxed	0	0	refused
+LazyValueDiskStateQueue	tlcsuite/LazyValueDiskStateQueue	Model checking completed. No error has been found.	256	0	refused
+LetDef1Boxedc	tlcsuite/LetDef1Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+LetDef1Boxedd	tlcsuite/LetDef1Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+LetDef2Boxedb	tlcsuite/LetDef2Boxed	Error: TLC cannot handle the temporal formula line 20, col 10 to line 20, col 15 of module LetDef2Boxed	0	0	refused
+LetDef2Boxedc	tlcsuite/LetDef2Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+LetDef2Boxedd	tlcsuite/LetDef2Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+LivenessConstraintWarning	tlcsuite/LivenessConstraintWarning	Model checking completed. No error has been found.	5	0	same
+MinimalSetOfInitStates	tlcsuite/MinimalSetOfInitStates	Model checking completed. No error has been found.	6	0	same
+MinimalSetOfNextStates	tlcsuite/MinimalSetOfNextStates	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+MinimumDiameter	tlcsuite/MinimumDiameter	Model checking completed. No error has been found.	1	0	same
+NormalizationLiveness	tlcsuite/NormalizationLiveness	Error: Temporal properties were violated.	2	2	refused
+NormalizationTLCSet	tlcsuite/NormalizationTLCSet	Model checking completed. No error has been found.	2	0	refused
+PrintTraceException	tlcsuite/PrintTraceException	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+RandomElement	tlcsuite/RandomElement	Error: Invariant Inv is violated.	782	11	refused
+RandomElementXandY	tlcsuite/RandomElementXandY	Model checking completed. No error has been found.	1	0	refused
+RandomSubsetNextTuples	tlcsuite/RandomSubsetNextTuples	Error: Attempted to apply the operator overridden by the Java method	0	0	same
+StandardModules	tlcsuite/StandardModules	Model checking completed. No error has been found.	0	0	refused
+SubseteqNextState	tlcsuite/SubseteqNextState	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+SubsetEq	tlcsuite/SubsetEq	Model checking completed. No error has been found.	1	0	same
+TLCGetLevel	tlcsuite/TLCGetLevel	Error: The action constraint POSTCONDITION specified in the configuration file	0	0	refused
+TLCGetNamedUndefined	tlcsuite/TLCGetNamedUndefined	Error: The configuration file substitutes constant A with non-constant diameter	0	0	refused
+TLCGetNonDeterminism	tlcsuite/TLCGetNonDeterminism	Error: Temporal properties were violated.	4	5	refused
+TLCSet	tlcsuite/TLCSet	Error: Evaluating assumption line 4, col 8 to line 4, col 36 of module TLCSet failed.	0	0	refused
+Test2	tlcsuite/Test2	Error: The property POSTCONDITION specified in the configuration file	0	0	refused
+Test2PostCondition	tlcsuite/Test2	Error: The property POSTCONDITION specified in the configuration file	0	0	refused
+Test2a	tlcsuite/Test2a	Error: Temporal properties were violated.	5	5	same
+Test4	tlcsuite/Test4	Error: Assumption line 4, col 8 to line 4, col 19 of module Test4 is false.	0	0	same
+TraceWithLargeSetOfInitialStatesTest	tlcsuite/TraceWithLargeSetOfInitialStatesTest	Error: Invariant Inv is violated.	12	2	same
+UnicodeStringDiskStateQueue	tlcsuite/UnicodeStringDiskStateQueue	Model checking completed. No error has been found.	22	0	refused
+testinvalidinvariant	tlcsuite/testinvalidinvariant	Error: The invariant Invariant is not a state predicate (one with no primes or temporal operators).	0	0	refused
+Bakery	tlcsuite/pcal/Bakery	Error: The constraint _POSSIBLE specified in the configuration file	0	0	refused
+CBakery	tlcsuite/pcal/CBakery	Model checking completed. No error has been found.	486	0	same
+CDiningPhilosophers	tlcsuite/pcal/CDiningPhilosophers	Model checking completed. No error has been found.	118	0	same
+DetlefSpec	tlcsuite/pcal/DetlefSpec	Model checking completed. No error has been found.	15	0	same
+Dijkstra1	tlcsuite/pcal/Dijkstra1	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+tlcs_pcal_DiningPhilosophers	tlcsuite/pcal/DiningPhilosophers	Model checking completed. No error has been found.	118	0	same
+Euclid	tlcsuite/pcal/Euclid	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+Euclid3	tlcsuite/pcal/Euclid3	Model checking completed. No error has been found.	94	0	same
+FairSeq	tlcsuite/pcal/FairSeq	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+FastMutex	tlcsuite/pcal/FastMutex	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+FastMutex2	tlcsuite/pcal/FastMutex2	Model checking completed. No error has been found.	1415	0	same
+FastMutex3	tlcsuite/pcal/FastMutex3	Model checking completed. No error has been found.	1415	0	same
+FastMutexWithGoto	tlcsuite/pcal/FastMutexWithGoto	Model checking completed. No error has been found.	1415	0	same
+FastMutexWithGoto2	tlcsuite/pcal/FastMutexWithGoto2	Model checking completed. No error has been found.	15900	0	same
+Fischer	tlcsuite/pcal/Fischer	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+Github136	tlcsuite/pcal/Github136	Model checking completed. No error has been found.	2	0	same
+Github1524	tlcsuite/pcal/Github1524	Error: Invariant Inv is violated.	4	4	same
+Github776	tlcsuite/pcal/Github776	Model checking completed. No error has been found.	7	0	same
+MacroQuicksort	tlcsuite/pcal/MacroQuicksort	Model checking completed. No error has been found.	31092	0	same
+MacroRealQuicksort	tlcsuite/pcal/MacroRealQuicksort	Model checking completed. No error has been found.	27336	0	same
+MergeSort	tlcsuite/pcal/MergeSort	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+PcalPaxos	tlcsuite/pcal/PcalPaxos	Error: Deadlock reached.	299	5	same
+Peterson	tlcsuite/pcal/Peterson	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+Quicksort	tlcsuite/pcal/Quicksort	Model checking completed. No error has been found.	933	0	same
+Quicksort2Procs	tlcsuite/pcal/Quicksort2Procs	Model checking completed. No error has been found.	361	0	same
+QuicksortMacro	tlcsuite/pcal/QuicksortMacro	Model checking completed. No error has been found.	306	0	same
+RAB	tlcsuite/pcal/RAB	Error: Invariant Consistency is violated.	350	7	same
+RealQuicksort	tlcsuite/pcal/RealQuicksort	Model checking completed. No error has been found.	495	0	same
+RealQuicksort2	tlcsuite/pcal/RealQuicksort2	Model checking completed. No error has been found.	612	0	same
+SBB	tlcsuite/pcal/SBB	Error: Invariant Immutability is violated.	1617	15	same
+Detlefs	tlcsuite/pcal/Detlefs	Model checking completed. No error has been found.	952912	0	same
+SemaphoreMutex	tlcsuite/pcal/SemaphoreMutex	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+SyncCons	tlcsuite/pcal/SyncCons	Model checking completed. No error has been found.	8754	0	same
+TreeBarrier	tlcsuite/pcal/TreeBarrier	Model checking completed. No error has been found.	2095	0	same
+ULEuclid	tlcsuite/pcal/ULEuclid	Model checking completed. No error has been found.	6352	0	same
+ULEvenOdd	tlcsuite/pcal/ULEvenOdd	Model checking completed. No error has been found.	13	0	same
+StarkMutex	tlcsuite/pcal/StarkMutex	Model checking completed. No error has been found.	23168	0	same
+ULQuicksortMacro	tlcsuite/pcal/ULQuicksortMacro	Model checking completed. No error has been found.	258	0	same
+etest1	tlcsuite/suite/etest1	Error: Parsing or semantic analysis failed.	0	0	refused
+etest10	tlcsuite/suite/etest10	Error: Attempted to check if the value:	0	0	same
+etest11	tlcsuite/suite/etest11	Error: Attempted to check if the value:	0	0	same
+etest16	tlcsuite/suite/etest16	Error: Parsing or semantic analysis failed.	0	0	refused
+etest2	tlcsuite/suite/etest2	Error: Parsing or semantic analysis failed.	0	0	refused
+etest3	tlcsuite/suite/etest3	Error: Deadlock reached.	2	2	same
+etest4	tlcsuite/suite/etest4	Error: A non-function (a model value) was applied as a function.	0	0	same
+etest5	tlcsuite/suite/etest5	Error: Parsing or semantic analysis failed.	0	0	refused
+etest7	tlcsuite/suite/etest7	Error: The configuration file substitutes constant C with non-constant Foo - specifically: In evaluation, the identifier x is either undefined or not an operator.	0	0	refused
+etest8	tlcsuite/suite/etest8	Error: The first argument of Assert evaluated to FALSE; the second argument was:	4	3	same
+etest9	tlcsuite/suite/etest9	Error: Attempted to check if the value:	0	0	same
+test1	tlcsuite/suite/test1	Model checking completed. No error has been found.	1	0	same
+test10	tlcsuite/suite/test10	Model checking completed. No error has been found.	1	0	same
+test11	tlcsuite/suite/test11	Model checking completed. No error has been found.	1	0	same
+test12	tlcsuite/suite/test12	Model checking completed. No error has been found.	1	0	same
+test13	tlcsuite/suite/test13	Model checking completed. No error has been found.	1	0	same
+test14	tlcsuite/suite/test14	Model checking completed. No error has been found.	1	0	same
+test15	tlcsuite/suite/test15	Model checking completed. No error has been found.	1	0	same
+test16	tlcsuite/suite/test16	Model checking completed. No error has been found.	1	0	same
+test18	tlcsuite/suite/test18	Model checking completed. No error has been found.	1	0	same
+test2	tlcsuite/suite/test2	Model checking completed. No error has been found.	1	0	same
+test19	tlcsuite/suite/test19	Model checking completed. No error has been found.	400000	0	same
+test20	tlcsuite/suite/test20	Model checking completed. No error has been found.	1	0	refused
+test201a	tlcsuite/suite/test201a	Error: The constant parameter A is not assigned a value by the configuration file.	0	0	refused
+test203a	tlcsuite/suite/test203a	Error: The constant parameter A is not assigned a value by the configuration file.	0	0	refused
+test206a	tlcsuite/suite/test206a	Error: The constant parameter A5 is not assigned a value by the configuration file.	0	0	refused
+test21	tlcsuite/suite/test21	Model checking completed. No error has been found.	2	0	same
+test210	tlcsuite/suite/test210	Error: Parsing or semantic analysis failed.	0	0	refused
+test212	tlcsuite/suite/test212	Error: Parsing or semantic analysis failed.	0	0	refused
+test213	tlcsuite/suite/test213	Error: Parsing or semantic analysis failed.	0	0	refused
+test214	tlcsuite/suite/test214	Error: Parsing or semantic analysis failed.	0	0	refused
+test215	tlcsuite/suite/test215	Error: Parsing or semantic analysis failed.	0	0	refused
+test217	tlcsuite/suite/test217	Error: Parsing or semantic analysis failed.	0	0	refused
+test216	tlcsuite/suite/test216	Model checking completed. No error has been found.	7	0	refused
+test219a	tlcsuite/suite/test219a	Error: The constant parameter C is not assigned a value by the configuration file.	0	0	refused
+test22	tlcsuite/suite/test22	Model checking completed. No error has been found.	64	0	same
+test23	tlcsuite/suite/test23	Model checking completed. No error has been found.	1	0	same
+test24	tlcsuite/suite/test24	Model checking completed. No error has been found.	2	0	refused
+test25	tlcsuite/suite/test25	Model checking completed. No error has been found.	1	0	same
+test26	tlcsuite/suite/test26	Model checking completed. No error has been found.	1	0	same
+test28	tlcsuite/suite/test28	Model checking completed. No error has been found.	1	0	same
+test29	tlcsuite/suite/test29	Model checking completed. No error has been found.	1	0	same
+test27	tlcsuite/suite/test27	Model checking completed. No error has been found.	63504	0	same
+test30-true	tlcsuite/suite/test30-true	Error: Parsing or semantic analysis failed.	0	0	refused
+test3	tlcsuite/suite/test3	Model checking completed. No error has been found.	1	0	same
+test30	tlcsuite/suite/test30	Model checking completed. No error has been found.	1	0	refused
+test31	tlcsuite/suite/test31	Model checking completed. No error has been found.	3	0	same
+test32	tlcsuite/suite/test32	Model checking completed. No error has been found.	1	0	refused
+test33	tlcsuite/suite/test33	Model checking completed. No error has been found.	117649	0	same
+test34	tlcsuite/suite/test34	Model checking completed. No error has been found.	1	0	same
+test35	tlcsuite/suite/test35	Model checking completed. No error has been found.	1	0	same
+test36	tlcsuite/suite/test36	Model checking completed. No error has been found.	1	0	same
+test37	tlcsuite/suite/test37	Model checking completed. No error has been found.	1	0	same
+test38	tlcsuite/suite/test38	Model checking completed. No error has been found.	1	0	same
+test39	tlcsuite/suite/test39	Model checking completed. No error has been found.	3	0	same
+test4	tlcsuite/suite/test4	Model checking completed. No error has been found.	1	0	same
+test40	tlcsuite/suite/test40	Model checking completed. No error has been found.	1	0	same
+test41	tlcsuite/suite/test41	Model checking completed. No error has been found.	1	0	same
+test42	tlcsuite/suite/test42	Model checking completed. No error has been found.	1	0	same
+test43	tlcsuite/suite/test43	Model checking completed. No error has been found.	1	0	same
+test44	tlcsuite/suite/test44	Model checking completed. No error has been found.	1	0	same
+test45	tlcsuite/suite/test45	Model checking completed. No error has been found.	1	0	refused
+test46	tlcsuite/suite/test46	Model checking completed. No error has been found.	6	0	same
+test47	tlcsuite/suite/test47	Model checking completed. No error has been found.	3	0	same
+test48	tlcsuite/suite/test48	Model checking completed. No error has been found.	1	0	same
+test49	tlcsuite/suite/test49	Model checking completed. No error has been found.	1	0	same
+test49b	tlcsuite/suite/test49b	Error: Parsing or semantic analysis failed.	0	0	refused
+test49a	tlcsuite/suite/test49a	Model checking completed. No error has been found.	1	0	same
+test49c	tlcsuite/suite/test49c	Error: Parsing or semantic analysis failed.	0	0	refused
+test5	tlcsuite/suite/test5	Model checking completed. No error has been found.	1	0	same
+test50	tlcsuite/suite/test50	Model checking completed. No error has been found.	1	0	same
+test52	tlcsuite/suite/test52	Model checking completed. No error has been found.	2	0	refused
+test53	tlcsuite/suite/test53	Model checking completed. No error has been found.	1	0	same
+test54	tlcsuite/suite/test54	Model checking completed. No error has been found.	1	0	same
+test56	tlcsuite/suite/test56	Model checking completed. No error has been found.	6	0	same
+test59	tlcsuite/suite/test59	Model checking completed. No error has been found.	5	0	refused
+test6	tlcsuite/suite/test6	Model checking completed. No error has been found.	1	0	same
+test61	tlcsuite/suite/test61	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+test63	tlcsuite/suite/test63	Model checking completed. No error has been found.	216	0	same
+test63a	tlcsuite/suite/test63a	Model checking completed. No error has been found.	12	0	same
+test64	tlcsuite/suite/test64	Model checking completed. No error has been found.	2	0	same
+test64a	tlcsuite/suite/test64a	Model checking completed. No error has been found.	2	0	same
+test7	tlcsuite/suite/test7	Model checking completed. No error has been found.	1	0	same
+test8	tlcsuite/suite/test8	Model checking completed. No error has been found.	1	0	same
+test9	tlcsuite/suite/test9	Model checking completed. No error has been found.	1	0	same
+test99	tlcsuite/suite/test99	Model checking completed. No error has been found.	1	0	same
+test999	tlcsuite/suite/test999	Model checking completed. No error has been found.	1	0	refused
+A	tlcsuite/coverage/A	Model checking completed. No error has been found.	3	0	same
+B	tlcsuite/coverage/B	Model checking completed. No error has been found.	2	0	same
+C	tlcsuite/coverage/C	Model checking completed. No error has been found.	20	0	same
+CoverageStatistics	tlcsuite/coverage/CoverageStatistics	Model checking completed. No error has been found.	19	0	same
+D	tlcsuite/coverage/D	Model checking completed. No error has been found.	3	0	same
+E	tlcsuite/coverage/E	Model checking completed. No error has been found.	9	0	same
+F	tlcsuite/coverage/F	Model checking completed. No error has been found.	2	0	same
+G	tlcsuite/coverage/G	Model checking completed. No error has been found.	1	0	same
+Github314	tlcsuite/coverage/Github314	Error: Deadlock reached.	3	3	same
+Github377	tlcsuite/coverage/Github377	Model checking completed. No error has been found.	1	0	same
+H	tlcsuite/coverage/H	Model checking completed. No error has been found.	6	0	same
+Github649	tlcsuite/coverage/Github649	Model checking completed. No error has been found.	2	0	refused
+I	tlcsuite/coverage/I	Model checking completed. No error has been found.	5	0	refused
+Implied	tlcsuite/coverage/Implied	Model checking completed. No error has been found.	3	0	same
+J	tlcsuite/coverage/J	Model checking completed. No error has been found.	6	0	same
+K	tlcsuite/coverage/K	Model checking completed. No error has been found.	1	0	same
+L	tlcsuite/coverage/L	Model checking completed. No error has been found.	1	0	same
+M	tlcsuite/coverage/M	Model checking completed. No error has been found.	192	0	same
+O	tlcsuite/coverage/O	Model checking completed. No error has been found.	4	0	same
+SystemLoop	tlcsuite/Loop/SystemLoop	Error: Temporal properties were violated.	4	4	same
+SystemLoopWeakFair	tlcsuite/Loop/SystemLoop	Model checking completed. No error has been found.	4	0	same
+DoInitFunctorInvariant	tlcsuite/DoInitFunctor/DoInitFunctorInvariant	Error: Invariant NotNine is violated by the initial state:	0	0	same
+DoInitFunctorInvariantContinue	tlcsuite/DoInitFunctor/DoInitFunctorInvariantContinue	Error: Invariant Inv is violated by the initial state:	0	0	same
+DoInitFunctorMinimalErrorStack	tlcsuite/DoInitFunctor/DoInitFunctorMinimalErrorStack	Error: The first argument of > should be an integer, but instead it is:	1	0	same
+DoInitFunctorProperty	tlcsuite/DoInitFunctor/DoInitFunctorProperty	Error: Property NotNine is violated by the initial state:	0	0	same
+InitEvalOrder1	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	refused
+InitEvalOrder2	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	refused
+InitEvalOrder3	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	refused
+InitEvalOrder4	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	refused
+InitEvalOrderBasic	tlcsuite/EvalOrder/InitEvalOrderBasic	Model checking completed. No error has been found.	1	0	same
+MCa	tlcsuite/gh1134/MC	Error: Property Init is violated by the initial state:	0	0	refused
+InitStateBug	tlcsuite/Bug279/InitStateBug	Error: Deadlock reached.	3	3	same
+MCb	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+MCc	tlcsuite/gh1134/MC	Model checking completed. No error has been found.	4	0	refused
+MCd	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+MCe	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+MCf	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+TESpecDeadlockTest	tlcsuite/TESpecTest/TESpecDeadlockTest	Error: Deadlock reached.	5	5	same
+TESpecNoErrorTest	tlcsuite/TESpecTest/TESpecNoErrorTest	Model checking completed. No error has been found.	4	0	same
+TESpecPlusCalTest	tlcsuite/TESpecTest/TESpecPlusCalTest	Error: The first argument of Assert evaluated to FALSE; the second argument was:	4	4	same
+April20aMC	tlcsuite/symmetry/April20aMC	Error: Temporal properties were violated.	3	2	refused
+April20bMC	tlcsuite/symmetry/April20bMC	Error: Temporal properties were violated.	3	3	refused
+April21MC	tlcsuite/symmetry/April21MC	Error: Temporal properties were violated.	1	2	refused
+April22MC	tlcsuite/symmetry/April22MC	Error: Temporal properties were violated.	1	2	refused
+April25MC	tlcsuite/symmetry/April25MC	Error: Temporal properties were violated.	1	2	refused
+April29MC	tlcsuite/symmetry/April29MC	Error: Temporal properties were violated.	2	3	refused
+April29dMC	tlcsuite/symmetry/April29dMC	Error: Temporal properties were violated.	2	3	refused
+ChooseTableauSymmetryMC	tlcsuite/symmetry/ChooseTableauSymmetryMC	Error: Temporal properties were violated.	6	5	refused
+ChooseTableauSymmetryMCa	tlcsuite/symmetry/ChooseTableauSymmetryMCa	Error: Temporal properties were violated.	6	5	refused
+ErrorTraceConstructionMC	tlcsuite/symmetry/ErrorTraceConstructionMC	Error: Temporal properties were violated.	8	8	same
+LongMC	tlcsuite/symmetry/LongMC	Error: Temporal properties were violated.	5	5	refused
+LongMCa	tlcsuite/symmetry/LongMCa	Error: Temporal properties were violated.	5	5	refused
+tlcs_symmetry_MC	tlcsuite/symmetry/MC	Error: Temporal properties were violated.	2	2	refused
+tlcs_symmetry_MCa	tlcsuite/symmetry/MCa	Error: Temporal properties were violated.	2	2	refused
+May09MC	tlcsuite/symmetry/May09MC	Error: Temporal properties were violated.	6	6	refused
+May09dMC	tlcsuite/symmetry/May09dMC	Error: Temporal properties were violated.	6	6	refused
+NoSymmetryLivenessTableauMC	tlcsuite/symmetry/NoSymmetryLivenessTableauMC	Model checking completed. No error has been found.	1272	0	same
+SymmetryLivenessTableauMC	tlcsuite/symmetry/SymmetryLivenessTableauMC	Error: Temporal properties were violated.	168	9	refused
+TableauSymmetryMC	tlcsuite/symmetry/TableauSymmetryMC	Error: Temporal properties were violated.	6	6	refused
+UnsymmetricMCA	tlcsuite/symmetry/UnsymmetricMCA	Error: Temporal properties were violated.	2	2	refused
+UnsymmetricMCB	tlcsuite/symmetry/UnsymmetricMCB	Model checking completed. No error has been found.	2	0	refused
+tlcs_symmetry_NQ_MC	tlcsuite/symmetry/NQ/MC	Error: Temporal properties were violated.	363	5	refused
+tlcs_symmetry_TwoPhaseCommit_MC	tlcsuite/symmetry/TwoPhaseCommit/MC	Model checking completed. No error has been found.	601	0	refused
+OneBitMutexMC	tlcsuite/symmetry/OneBitMutex/OneBitMutexMC	Error: Temporal properties were violated.	68	15	refused
+tlcs_symmetry_NQ_MCa	tlcsuite/symmetry/NQ/MCa	Error: Temporal properties were violated.	363	6	refused
+MC02	tlcsuite/EWD840/MC02	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+MC03Sim	tlcsuite/EWD840/MC03Sim	Error: Deadlock reached.	3816	6	same
+MC06	tlcsuite/EWD840/MC06	Error: Deadlock reached.	78376	8	same
+tlcs_TSnapShot_MC	tlcsuite/TSnapShot/MC	Error: Evaluating invariant inv_1446808092494114000 failed.	10	4	same
+CdotWithContextB	tlcsuite/cdot/CdotWithContextB	Error: The current version of TLC does not support action composition.	1	0	refused
+CdotWithContextD	tlcsuite/cdot/CdotWithContextD	Error: The current version of TLC does not support action composition.	1	0	refused
+tlcs_PrintTraceRace_MC	tlcsuite/PrintTraceRace/MC	Error: Evaluating invariant inv_143958263807437000 failed.	2	2	same
+EWD840MC3	tlcsuite/CodePlexBug08/EWD840MC3	Error: Temporal properties were violated.	1566	8	same
+EWD840MC4	tlcsuite/CodePlexBug08/EWD840MC4	Error: Temporal properties were violated.	1566	3	same
+InlineMC	tlcsuite/CodePlexBug08/InlineMC	Model checking completed. No error has been found.	36990	0	same
+tlcs_CodePlexBug08_MC	tlcsuite/CodePlexBug08/MC	Error: Deadlock reached.	11	4	same
+SlushSmall	examples/SlushProtocol/Slush	Model checking completed. No error has been found.	274678	0	same
+nbacc_ray97	examples/nbacc_ray97/nbacc_ray97	Model checking completed. No error has been found.	3016	0	same
+ElevatorLivenessMedium	examples/MultiCarElevator/Elevator	Model checking completed. No error has been found.	4122	0	same
+ElevatorSafetySmall	examples/MultiCarElevator/Elevator	Model checking completed. No error has been found.	4122	0	same
+DiningPhilosophersPCal	examples/DiningPhilosophers/DiningPhilosophersPCal	Model checking completed. No error has been found.	67	0	same
+abstract	examples/SpecificationRefinement/abstract	Model checking completed. No error has been found.	4	0	same
+good	examples/SpecificationRefinement/good	Model checking completed. No error has been found.	9	0	refused
+kvstore	examples/btree/kvstore	Model checking completed. No error has been found.	2641	0	same
+SpanTreeTest4Nodes	examples/SpanningTree/SpanTreeTest	Model checking completed. No error has been found.	3984	0	same
+AllocatorImplementation	examples/allocator/AllocatorImplementation	Model checking completed. No error has been found.	17701	0	refused
+AllocatorRefinement	examples/allocator/AllocatorRefinement	Model checking completed. No error has been found.	1690	0	refused
+SchedulingAllocator	examples/allocator/SchedulingAllocator	Model checking completed. No error has been found.	1690	0	same
+SimpleAllocator	examples/allocator/SimpleAllocator	Model checking completed. No error has been found.	400	0	same
+clean	examples/glowingRaccoon/clean	Model checking completed. No error has been found.	63	0	same
+product	examples/glowingRaccoon/product	Model checking completed. No error has been found.	305	0	refused
+stages	examples/glowingRaccoon/stages	Model checking completed. No error has been found.	83	0	same
+CoffeeCan1000Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	501500	0	same
+GameOfLife	examples/GameOfLife/GameOfLife	Model checking completed. No error has been found.	65536	0	refused
+TokenRing	examples/ewd426/TokenRing	Error: The property ALIAS specified in the configuration file	0	0	refused
+MCInnerSequential	examples/SpecifyingSystems/AdvancedExamples/MCInnerSequential	Model checking completed. No error has been found.	3528	0	same
+AsynchInterface	examples/SpecifyingSystems/AsynchronousInterface/AsynchInterface	Model checking completed. No error has been found.	12	0	same
+Channel	examples/SpecifyingSystems/AsynchronousInterface/Channel	Model checking completed. No error has been found.	12	0	same
+MCInternalMemory	examples/SpecifyingSystems/CachingMemory/MCInternalMemory	Model checking completed. No error has been found.	4408	0	same
+HourClock	examples/SpecifyingSystems/HourClock/HourClock	Model checking completed. No error has been found.	12	0	same
+HourClock2	examples/SpecifyingSystems/HourClock/HourClock2	Model checking completed. No error has been found.	12	0	same
+MCLiveWriteThroughCache	examples/SpecifyingSystems/Liveness/MCLiveWriteThroughCache	Model checking completed. No error has been found.	5196	0	same
+MCAlternatingBit	examples/SpecifyingSystems/TLC/MCAlternatingBit	Model checking completed. No error has been found.	240	0	refused
+MCGermanCMPWithMutex	examples/GermanProtocol/MCGermanCMPWithMutex	Model checking completed. No error has been found.	1107	0	same
+MCGermanControl	examples/GermanProtocol/MCGermanControl	Model checking completed. No error has been found.	735	0	same
+MCGermanData	examples/GermanProtocol/MCGermanData	Model checking completed. No error has been found.	852	0	refused
+MultiPaxos_MC_small	examples/MultiPaxos-SMR/MultiPaxos_MC	Model checking completed. No error has been found.	343796	0	same
+FastPaxos	examples/SimplifiedFastPaxos/FastPaxos	Model checking completed. No error has been found.	25617	0	same
+Barrier	examples/barriers/Barrier	Model checking completed. No error has been found.	64	0	same
+StaleShrink	examples/StaleViewShrink/StaleShrink	Model checking completed. No error has been found.	16848	0	same
+StaleShrinkV6Wait2x	examples/StaleViewShrink/StaleShrink	Model checking completed. No error has been found.	43348	0	same
+Prisoner	examples/Prisoners_Single_Switch/Prisoner	Model checking completed. No error has been found.	16	0	same
+PrisonerLightUnknown	examples/Prisoners_Single_Switch/Prisoner	Model checking completed. No error has been found.	62	0	same
+PrisonerSolo	examples/Prisoners_Single_Switch/Prisoner	Model checking completed. No error has been found.	2	0	same
+PrisonerSoloLightUnknown	examples/Prisoners_Single_Switch/Prisoner	Model checking completed. No error has been found.	4	0	same
+ACP_NB_TLC	examples/acp/ACP_NB_TLC	Model checking completed. No error has been found.	4284	0	same
+ACP_SB_TLC	examples/acp/ACP_SB_TLC	Model checking completed. No error has been found.	54944	0	same
+MCDisruptor_MPMC	examples/Disruptor/MCDisruptor_MPMC	Model checking completed. No error has been found.	112929	0	refused
+MCDisruptor_MPMC_liveliness	examples/Disruptor/MCDisruptor_MPMC	Model checking completed. No error has been found.	14365	0	refused
+MCDisruptor_SPMC	examples/Disruptor/MCDisruptor_SPMC	Model checking completed. No error has been found.	8496	0	refused
+MCParReach	examples/MisraReachability/MCParReach	Model checking completed. No error has been found.	393	0	refused
+nbacg_guer01	examples/nbacg_guer01/nbacg_guer01	Model checking completed. No error has been found.	24922	0	same
+ReadersWriters_MC	examples/ReadersWriters/MC	Model checking completed. No error has been found.	21527	0	same
+TLCSailfish1	examples/dag-consensus/TLCSailfish1	Model checking completed. No error has been found.	109604	0	refused
+MCNanoMedium	examples/NanoBlockchain/MCNano	Model checking completed. No error has been found.	530587	0	refused
+MCNanoSmall	examples/NanoBlockchain/MCNano	Model checking completed. No error has been found.	3003	0	refused
+SingleLaneBridge_MC	examples/SingleLaneBridge/MC	Model checking completed. No error has been found.	3605	0	same
+MCLamportMutex	examples/lamport_mutex/MCLamportMutex	Model checking completed. No error has been found.	724274	0	same
+VoucherCancel	examples/byihive/VoucherCancel	Model checking completed. No error has been found.	4199	0	same
+VoucherIssue	examples/byihive/VoucherIssue	Model checking completed. No error has been found.	4199	0	same
+MCFlashWithMutexLive	examples/FlashProtocol/MCFlashWithMutexLive	Model checking completed. No error has been found.	8096	0	same
+VoucherRedeem	examples/byihive/VoucherRedeem	Model checking completed. No error has been found.	4199	0	same
+SyncTerminationDetection	examples/ewd840/SyncTerminationDetection	Model checking completed. No error has been found.	129	0	same
+VoucherTransfer	examples/byihive/VoucherTransfer	Model checking completed. No error has been found.	4197	0	same

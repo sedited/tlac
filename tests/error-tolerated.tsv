@@ -32,3 +32,8 @@ ch_seq	line	TLC words enumeration failures by the construct that enumerates; tla
 mb_diffenum	line	TLC reports the failing Java override of the operator; tlac reports the failure itself
 mb_capenum	line	TLC reports the failing Java override of the operator; tlac reports the failure itself
 mb_diffint	line	non-set operand of a set operator: TLC words it by operator, tlac reports a non-set
+FingerprintExceptionHang	exit	TLC exits 75 for this invariant evaluation failure and 76 for others of the same message; the code follows TLC's Java exception class
+Github179b	line	TLC names the overridden operator whose evaluation failed; tlac reports the comparison inside it
+Github725d	line	unassigned variable read: TLC reports an undefined identifier
+IncompleteNextMultipleActions	line	TLC names the action and every unassigned variable; tlac reports the first unassigned variable of the next-state action
+DoInitFunctorMinimalErrorStack	line	TLC 1.7.4 names > for a failing >= operand; tlac names >=
