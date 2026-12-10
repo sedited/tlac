@@ -201,6 +201,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   static final Map<OpDeclNode, ExprOrOpArgNode> substs = new HashMap<>();
   static final Set<OpDeclNode> badSubsts = new HashSet<>();
+  static final Set<OpDeclNode> aliasedVars = new HashSet<>();
 
   static OpDeclNode substVar(OpDeclNode d) {
     if (badSubsts.contains(d)) return null;
@@ -234,6 +235,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
     for (Map.Entry<OpDeclNode, ExprOrOpArgNode> e : substs.entrySet())
       if (e.getKey().getKind() == VariableDeclKind && substVar(e.getKey()) == null) badSubsts.add(e.getKey());
+    Map<OpDeclNode, List<OpDeclNode>> by = new HashMap<>();
+    for (OpDeclNode d : substs.keySet()) if (d.getKind() == VariableDeclKind && substVar(d) != null) by.computeIfAbsent(substVar(d), k -> new ArrayList<>()).add(d);
+    for (List<OpDeclNode> l : by.values()) if (l.size() > 1) aliasedVars.addAll(l);
     Set<OpDeclNode> done = new HashSet<>();
     for (OpDeclNode d : substs.keySet()) substConst(tool, id, d, done);
     for (OpDefNode d : defs) d.setBody(unsub(d.getBody()));
@@ -1507,6 +1511,31 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return r;
   }
 
+  boolean refsAliased(SemanticNode n, Env env, Set<Object> seen, int depth) {
+    if (depth > 200) return true;
+    if (n instanceof SubstInNode) return refsAliased(unsub(n), env, seen, depth + 1);
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (d.getBody() != null && refsAliased(d.getBody(), env, seen, depth + 1)) return true;
+      return refsAliased(l.getBody(), env, seen, depth + 1);
+    }
+    if (n instanceof OpArgNode oa) return refsAliasedOp(oa.getOp(), env, seen, depth);
+    if (!(n instanceof OpApplNode a)) return false;
+    if (refsAliasedOp(a.getOperator(), env, seen, depth)) return true;
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && refsAliased(g, env, seen, depth + 1)) return true;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (refsAliased(b, env, seen, depth + 1)) return true;
+    return false;
+  }
+
+  boolean refsAliasedOp(SymbolNode op, Env env, Set<Object> seen, int depth) {
+    if (op instanceof OpDeclNode d) return aliasedVars.contains(d);
+    if (op instanceof OpDefNode od) return od.getBody() != null && seen.add(od) && refsAliased(od.getBody(), env, seen, depth + 1);
+    Bind b = env == null ? null : env.get(op);
+    if (b instanceof BOpArg oa) return seen.add(oa.arg()) && refsAliased(oa.arg(), oa.env(), seen, depth + 1);
+    if (b instanceof BExpr be) return seen.add(be.e()) && refsAliased(be.e(), be.env(), seen, depth + 1);
+    return false;
+  }
+
   boolean refers(SemanticNode n, SymbolNode p, int depth) {
     if (depth > 200) return true;
     if (n instanceof LetInNode l) {
@@ -2318,6 +2347,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case OPCODE_nop: return ev(g[0], x);
     case OPCODE_enabled: {
       if (x.primed || x.init) throw refuse("ENABLED inside a primed or initial context", n);
+      if (!aliasedVars.isEmpty() && refsAliased(g[0], x.env, new HashSet<>(), 0)) throw refuse("ENABLED over INSTANCE variables substituted by the same variable", n);
       String f = "en" + (nen++);
       List<String> lv = new ArrayList<>(x.live);
       StringBuilder sig = new StringBuilder("static int " + f + "(V *s0");

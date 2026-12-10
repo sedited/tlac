@@ -953,7 +953,9 @@ test51	tlcsuite/suite/test51	Model checking completed. No error has been found.	
 test52	tlcsuite/suite/test52	Model checking completed. No error has been found.	2	0	refused
 test53	tlcsuite/suite/test53	Model checking completed. No error has been found.	1	0	same
 test54	tlcsuite/suite/test54	Model checking completed. No error has been found.	1	0	same
+test55	tlcsuite/suite/test55	Model checking completed. No error has been found.	2	0	refused
 test56	tlcsuite/suite/test56	Model checking completed. No error has been found.	6	0	same
+test57	tlcsuite/suite/test57	Error: Invariant Invariant1 is violated by the initial state:	0	0	refused
 test58	tlcsuite/suite/test58	Model checking completed. No error has been found.	0	0	same
 test59	tlcsuite/suite/test59	Model checking completed. No error has been found.	5	0	refused
 test6	tlcsuite/suite/test6	Model checking completed. No error has been found.	1	0	same
