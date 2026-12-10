@@ -2203,7 +2203,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   OpDeclNode assignTarget(ExprOrOpArgNode lhs, Ctx x) {
-    return assignTarget(lhs, x, 0);
+    OpDeclNode d = assignTarget(lhs, x, 0);
+    if (d != null && !varIndex.containsKey(d)) throw refuse("INSTANCE substitution for variable " + d.getName(), lhs);
+    return d;
   }
 
   OpDeclNode assignTarget(ExprOrOpArgNode lhs, Ctx x, int depth) {
@@ -3320,8 +3322,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (op instanceof OpDeclNode d) {
       if (g.length > 0) return null;
       if (d.getKind() == VariableDeclKind) {
-        int i = varIndex.get(d);
-        if (!typed(i)) return null;
+        Integer i = varIndex.get(d);
+        if (i == null || !typed(i)) return null;
         Ty t = vty[i];
         String c = readTyped(i, x);
         switch (t.k) {
