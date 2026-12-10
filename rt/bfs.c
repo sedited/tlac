@@ -58,7 +58,7 @@ static __thread uint64_t rflt_v[RFLT_N / 64u];
 static __thread int rflt_on;
 static __thread uint64_t head_ix;
 static __thread uint64_t cur_succ;
-static __thread int in_search;
+static __thread int in_search, dsearch;
 static __thread int no_trunc;
 static __thread uint64_t trunc_ix = UINT64_MAX;
 static int SW, ES, GB0, GSP, GAP;
@@ -99,6 +99,10 @@ static void dfinish(void);
 static __thread const uint64_t *rlate;
 static __thread uint32_t rnlate;
 static __thread jmp_buf rjb;
+static __thread uint8_t *dun;
+static __thread uint64_t dunn;
+static const uint32_t *dreplay_prep(uint64_t p);
+static void dseg_event(void);
 static void replay_emit(V *s0, V *s1, int chk);
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -581,6 +585,7 @@ static void replay_nested(int code) { if (ocap == 3) longjmp(rjb, code == 255 ? 
 
 static void replay_emit(V *s0, V *s1, int chk) {
   tstat[tid].gen++;
+  uint64_t rk = cur_succ++;
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) longjmp(rjb, 75);
   int unseen = 1;
   V psb[NS], tmp[NS];
@@ -597,10 +602,13 @@ static void replay_emit(V *s0, V *s1, int chk) {
       if ((!tl_spec.nsym || tl_spec.pack) && !pack(ps, w)) longjmp(rjb, 1);
       if (tl_spec.nsym) { memcpy(tmp, ps, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
     }
-    int isnew;
-    int64_t idx = insert(w, (uint32_t)head_ix, &isnew);
-    unseen = isnew;
-    for (uint32_t i = 0; i < rnlate && !unseen; i++) unseen = rlate[i] == (uint64_t)idx;
+    if (DISK) unseen = rk >= dunn || dun[rk];
+    else {
+      int isnew;
+      int64_t idx = insert(w, (uint32_t)head_ix, &isnew);
+      unseen = isnew;
+      for (uint32_t i = 0; i < rnlate && !unseen; i++) unseen = rlate[i] == (uint64_t)idx;
+    }
   }
   if (unseen && tl_spec.ninv && PHC(PH_INV, ps, tl_spec.inv(ps)) >= 0) longjmp(rjb, 1);
   if (tl_spec.nact && PHC(PH_ACT, s1, tl_spec.act(s0, s1)) >= 0) longjmp(rjb, 1);
@@ -609,13 +617,15 @@ static void replay_emit(V *s0, V *s1, int chk) {
 static void inv_replay(void) {
   V cur[2 * NS], s1[2 * NS];
   uint64_t p = head_ix;
+  const uint32_t *pw = DISK ? dreplay_prep(p) : states + p * NW;
   int sv = ocap;
   ocap = 3;
   tl_nested_hook = replay_nested;
   int r = setjmp(rjb);
   if (r == 0) {
     tl_transient_begin();
-    unpack(states + p * NW, cur);
+    unpack(pw, cur);
+    cur_succ = 0;
     memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
     tl_phase = PH_NEXT;
     tl_spec.next(cur, s1);
@@ -635,7 +645,7 @@ static void on_error(void) {
     printf("Error: The behavior up to this point is:\n");
     print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_ACT) ? tl_phstate : NULL);
   }
-  if (in_search && tl_phase == PH_INV && !DISK) inv_replay();
+  if (in_search && tl_phase == PH_INV) inv_replay();
   stats_line();
   fflush(stdout);
   if (ofp && !odone && !tl_oskip && (in_search || !bfsdone)) {
@@ -1211,8 +1221,9 @@ static void on_segv(int sig, siginfo_t *si, void *uc) {
   (void)uc;
   char *a = si->si_addr;
   if (!stk_lo || a < stk_lo - (64 << 20) || a >= stk_lo + 65536) { signal(sig, SIG_DFL); return; }
+  dseg_event();
   atomic_store(&halt, 1);
-  if (!in_search) {
+  if (!in_search && !dsearch) {
     printf("Error: This was a Java StackOverflowError. It was probably the result\nof an incorrect recursive function definition that caused TLC to enter\nan infinite loop when trying to compute the function or its application\nto an element in its putative domain.\n");
     fflush(stdout);
     oracle_abort();
@@ -1935,6 +1946,11 @@ typedef struct { int set; _Atomic int64_t v; uint64_t lvl, gen; uint32_t *w; } d
 static dmx_t *dmx;
 static atomic_int dmxlk;
 static __thread int djon, demit, dmerging, dperr;
+static __thread uint32_t dpact, dvact;
+static __thread int dcollect;
+static __thread uint64_t dcn, dccap;
+static __thread uint8_t *dcw;
+static __thread uint64_t dvk;
 static __thread uint64_t dk, dcur_key, dbn, dbcap, dnloc;
 static __thread const uint8_t *dcur_w;
 static __thread sigjmp_buf djb;
@@ -2087,7 +2103,7 @@ static void dev_record(uint64_t key, int type, const uint8_t *w) {
 static void disk_fail(void) {
   if (!djon) return;
   djon = 0;
-  if (dprobe) dperr = 1;
+  if (dprobe) { dperr = 1; dpact = tl_actseq; }
   else if (dmerging) dev_record(dcur_key, 1, dcur_w);
   else {
     uint64_t k = demit ? dk : cur_succ;
@@ -2155,6 +2171,17 @@ static void dmax_eval(V *st, uint64_t lvl, uint64_t g, const uint8_t *w) {
     }
     unlock(&dmxlk);
   }
+}
+
+static void dseg_event(void) {
+  if (!dmerging || !djon) return;
+  djon = 0;
+  dev_record(dcur_key, 1, dcur_w);
+  sigset_t m;
+  sigemptyset(&m);
+  sigaddset(&m, SIGSEGV);
+  pthread_sigmask(SIG_UNBLOCK, &m, NULL);
+  siglongjmp(djb, 1);
 }
 
 static __attribute__((noinline)) void dcheck(const uint8_t *w, uint64_t g) {
@@ -2306,6 +2333,91 @@ static __attribute__((noinline)) void dprobe_one(uint64_t p, const uint32_t *w) 
   djon = 0;
 }
 
+static __thread jmp_buf dcjb;
+static int dcmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static void dcoll_nested(int code) { (void)code; longjmp(dcjb, 1); }
+
+static int dvis_has(const uint8_t *w, uint64_t h) {
+  unsigned b = (unsigned)(h >> (64 - DKB));
+  uint64_t lo = 0, hi = vn[b], rb[(RS + 7) / 8];
+  while (lo < hi) {
+    uint64_t m = lo + (hi - lo) / 2;
+    dread(vfd[b], rb, VS, m * VS);
+    int c = dcmp(dhash((const uint8_t *)rb), (const uint8_t *)rb, h, w);
+    if (!c) return 1;
+    if (c < 0) lo = m + 1; else hi = m;
+  }
+  return 0;
+}
+
+static const uint32_t *dreplay_prep(uint64_t p) {
+  static __thread uint64_t *pb;
+  free(pb);
+  pb = dalloc(RS + 8);
+  dread(flfd[dtl], pb, RS, p * RS);
+  uint64_t vk = dk, g0 = tstat[tid].gen;
+  V cur[2 * NS], s1[2 * NS];
+  dcn = 0;
+  dcollect = 1;
+  int sv = ocap;
+  ocap = 2;
+  tl_nested_hook = dcoll_nested;
+  if (!setjmp(dcjb)) {
+    tl_transient_begin();
+    unpack((const uint32_t *)pb, cur);
+    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+    cur_succ = 0;
+    tl_phase = PH_NEXT;
+    tl_spec.next(cur, s1);
+  }
+  tl_nested_hook = NULL;
+  dcollect = 0;
+  ocap = sv;
+  tstat[tid].gen = g0;
+  uint64_t n = 0;
+  for (uint64_t i = 0; i < dcn; i++) { uint64_t k; memcpy(&k, dcw + i * RS + VS, 8); if (k + 1 > n) n = k + 1; }
+  free(dun);
+  dun = dalloc(n + 1);
+  memset(dun, 1, n + 1);
+  dunn = n;
+  uint64_t *ch = dalloc((dcn + 1) * 16), nc = 0;
+  for (uint64_t i = 0; i < dcn; i++) {
+    const uint8_t *r = dcw + i * RS;
+    uint64_t k, h = dhash(r);
+    memcpy(&k, r + VS, 8);
+    if (k == vk) { dun[k] = 0; continue; }
+    if (!dvis_has(r, h)) continue;
+    dun[k] = 0;
+    ch[2 * nc] = h; ch[2 * nc + 1] = i; nc++;
+  }
+  if (nc) {
+    qsort(ch, nc, 16, dcmp_u64);
+    size_t cap = ((1u << 20) / RS + 1) * RS;
+    uint8_t *b = dalloc(cap);
+    for (int r = 0; r < dP; r++) {
+      uint64_t len = atomic_load(&drlen[r]);
+      for (uint64_t off = 0; off < len; off += cap) {
+        size_t m = len - off < cap ? (size_t)(len - off) : cap;
+        dread(drfd[r], b, m, off);
+        for (size_t j = 0; j < m; j += RS) {
+          uint64_t h = dhash(b + j), lo = 0, hi = nc;
+          while (lo < hi) { uint64_t mid = (lo + hi) / 2; if (ch[2 * mid] < h) lo = mid + 1; else hi = mid; }
+          for (uint64_t c = lo; c < nc && ch[2 * c] == h; c++) {
+            const uint8_t *cw = dcw + ch[2 * c + 1] * RS;
+            if (memcmp(cw, b + j, VS)) continue;
+            uint64_t k;
+            memcpy(&k, cw + VS, 8);
+            dun[k] = dgen(b + j) >= (p << 24 | k);
+          }
+        }
+      }
+    }
+    free(b);
+  }
+  free(ch);
+  return (const uint32_t *)pb;
+}
+
 static _Noreturn void dreport(uint64_t E) {
   int t = ev_type;
   dshow = dprev + dcount_lt(t == 1 ? ((E >> 25) + 1) << 25 : E);
@@ -2318,18 +2430,21 @@ static _Noreturn void dreport(uint64_t E) {
     V st[2 * NS];
     tl_transient_begin();
     unpack((const uint32_t *)ev_rec, st);
+    dk = g & 0xFFFFFF;
     int k = tl_spec.ninv ? PHC(PH_INV, st, tl_spec.inv(st)) : -1;
     if (k >= 0) {
       dshow = dprev + dcount_lt(E) + 1;
       dread(flfd[dL], rb, RS, head_ix * RS);
       dprobe = 1;
       dperr = 0;
+      dvk = g & 0xFFFFFF;
+      dvact = UINT32_MAX;
       dprobe_one(head_ix, (const uint32_t *)rb);
       dprobe = 0;
       head_ix = g >> 24;
       tl_transient_begin();
       unpack((const uint32_t *)ev_rec, st);
-      if (dperr) trunc_ix = head_ix;
+      if (dperr && dpact == dvact) trunc_ix = head_ix;
       violated_inv(k, (int64_t)head_ix, st);
     }
     if (NMAX) { int64_t r[NMAX]; tl_spec.maxv(st, r); }
@@ -2478,6 +2593,8 @@ static void drelease(void) {
 
 static void *dworker(void *arg) {
   tid = (int)(intptr_t)arg;
+  if (tid) stack_guard();
+  dsearch = 1;
   tl_thread_init();
   ocap = 2;
   dbcap = dbcap0;
@@ -2613,16 +2730,21 @@ static void dinit(void) {
 static void disk_emit(V *s0, V *s1, int chk) {
   tstat[tid].gen++;
   uint64_t k = cur_succ++;
-  if (dprobe) return;
+  if (dprobe) { if (k == dvk) dvact = tl_actseq; return; }
   if (k >= DKMAX) tl_fail(75, "TLAC_DISK: a state has more than %llu successors", (unsigned long long)(DKMAX - 1));
   uint64_t g = (uint64_t)head_ix << 24 | k, key = g << 1;
-  if (!dimm && key >= atomic_load_explicit(&ev_key, memory_order_relaxed)) return;
-  dk = k;
+  if (dcollect) {
+    if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) return;
+  } else {
+    if (!dimm && key >= atomic_load_explicit(&ev_key, memory_order_relaxed)) return;
+    dk = k;
+  }
   demit = 1;
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) { tl_phase = PH_INV; tl_phstate = s1; tl_fail(175, "Successor state is not completely specified by the next-state action. The following variable is not assigned: %s.", tl_spec.slotnames[i]); }
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     if (!tl_spec.cons(s1) || !tl_spec.acons(s0, s1)) {
+      if (dcollect) goto rel;
       for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { if (dimm) outside(s1, 0); dev_record(key, 0, NULL); goto rel; }
       int kk = PHC(PH_INV, s1, tl_spec.inv(s1));
       if (kk >= 0) { if (dimm) violated_inv(kk, (int64_t)head_ix, s1); dev_record(key, 0, NULL); goto rel; }
@@ -2658,8 +2780,17 @@ static void disk_emit(V *s0, V *s1, int chk) {
     }
   }
   if (!ok) {
+    if (dcollect) { demit = 0; return; }
     if (dimm) outside(s1, 0);
     dev_record(key, 0, NULL);
+    demit = 0;
+    return;
+  }
+  if (dcollect) {
+    if (dcn == dccap) { dccap = dccap ? dccap * 2 : 64; dcw = realloc(dcw, dccap * RS); if (!dcw) dio_fail("realloc"); }
+    memcpy(dcw + dcn * RS, w, VS);
+    memcpy(dcw + dcn * RS + VS, &k, 8);
+    dcn++;
     demit = 0;
     return;
   }
