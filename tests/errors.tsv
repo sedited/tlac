@@ -906,3 +906,26 @@ VoucherRedeem	0	Model checking completed. No error has been found.
 SyncTerminationDetection	0	Model checking completed. No error has been found.
 VoucherTransfer	0	Model checking completed. No error has been found.
 ini_letmemo	0	Model checking completed. No error has been found.
+le_const	13	Error: Temporal properties were violated.
+le_ia1	0	Error: Attempted to apply tuple
+le_ia2	75	Error: The second argument of % should be a positive number, but instead it is:
+le_ia3	75	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+le_ia4	0	Error: Attempted to apply tuple
+le_ia5	0	Error: Attempted to apply tuple
+le_ia5inv	0	Error: Attempted to apply tuple
+le_ia6	75	Error: Attempted to apply tuple
+le_init	0	Error: Attempted to apply tuple
+le_sl1	255	Error: TLC threw an unexpected exception.
+le_sl1_w1	255	Error: TLC threw an unexpected exception.
+le_sl1inv	12	Error: Invariant Inv is violated.
+le_sl2	255	Error: TLC threw an unexpected exception.
+le_sl2_w1	255	Error: TLC threw an unexpected exception.
+le_sl2inv	12	Error: Invariant Inv is violated.
+le_sl3	255	Error: TLC threw an unexpected exception.
+le_sl4	255	Error: TLC threw an unexpected exception.
+le_sl5	255	Error: TLC threw an unexpected exception.
+le_sl6	255	Error: TLC threw an unexpected exception.
+InitialLivenessEvaluationError	0	Error: In evaluation, the identifier x is either undefined or not an operator.
+Github1515Liveness	13	Error: Temporal properties were violated.
+Github1515DoubleEval	13	Error: Temporal properties were violated.
+Github1515LivenessSafe	13	Error: Temporal properties were violated.

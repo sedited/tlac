@@ -5868,7 +5868,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode x : g) prop((ExprNode) x, c, init, name, top); return;
     case OPCODE_bf: each(a, c, k -> prop((ExprNode) g[0], k, init, name, top)); return;
     case OPCODE_implies: {
-      if (levelOfNode(g[0]) == 0) { if (constBool((ExprNode) g[0], c)) prop((ExprNode) g[1], c, init, name, top); return; }
+      if (levelOfNode(g[0]) == 0) throw refuse("constant premise in temporal property " + name, n);
       Leaf p = state(g[0], c);
       if (p == null || !top) throw refuse("implication in temporal property " + name, n);
       List<Leaf> i2 = new ArrayList<>(init);
@@ -5878,38 +5878,44 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case OPCODE_diamond: {
       Leaf p = state(g[0], c);
-      if (p != null) { lives.add(new Live(EV, p, null, init, name)); return; }
+      if (p != null) { addLive(new Live(EV, p, null, init, name)); return; }
       Leaf b = unfold((ExprNode) g[0], c);
-      if (opcode(b.e()) == OPCODE_box && (p = state(((OpApplNode) b.e()).getArgs()[0], b.c())) != null) { lives.add(new Live(EVALW, p, null, init, name)); return; }
+      if (opcode(b.e()) == OPCODE_box && (p = state(((OpApplNode) b.e()).getArgs()[0], b.c())) != null) { addLive(new Live(EVALW, p, null, init, name)); return; }
       throw refuse("<> over a formula that is neither a state predicate nor []P in temporal property " + name, n);
     }
     case OPCODE_leadto: {
       Leaf p = state(g[0], c), q = state(g[1], c);
       if (p == null || q == null) throw refuse("~> between temporal formulas in temporal property " + name, n);
-      lives.add(new Live(LEADSTO, p, q, init, name));
+      addLive(new Live(LEADSTO, p, q, init, name));
       return;
     }
     case OPCODE_box: {
       Leaf p = state(g[0], c);
-      if (p != null) { lives.add(new Live(ALW, p, null, init, name)); return; }
+      if (p != null) { addLive(new Live(ALW, p, null, init, name)); return; }
       Leaf b = unfold((ExprNode) g[0], c);
       ExprOrOpArgNode[] h = b.e() instanceof OpApplNode ba ? ba.getArgs() : null;
       int bo = opcode(b.e());
       if (bo == OPCODE_diamond) {
         if ((p = state(h[0], b.c())) == null) throw refuse("[]<> over a formula that is not a state predicate in temporal property " + name, n);
-        lives.add(new Live(INFOFTEN, p, null, init, name));
+        addLive(new Live(INFOFTEN, p, null, init, name));
         return;
       }
       if (bo == OPCODE_leadto) { prop(b.e(), b.c(), init, name, false); return; }
       if (bo == OPCODE_implies && (p = state(h[0], b.c())) != null) {
         Leaf d = unfold((ExprNode) h[1], b.c()), q;
-        if (opcode(d.e()) == OPCODE_diamond && (q = state(((OpApplNode) d.e()).getArgs()[0], d.c())) != null) { lives.add(new Live(LEADSTO, p, q, init, name)); return; }
+        if (opcode(d.e()) == OPCODE_diamond && (q = state(((OpApplNode) d.e()).getArgs()[0], d.c())) != null) { addLive(new Live(LEADSTO, p, q, init, name)); return; }
       }
       throw refuse("[] over a formula other than a state predicate, <>P, P ~> Q or P => <>Q in temporal property " + name, n);
     }
     default:
       throw refuse("temporal operator " + a.getOperator().getName() + " in temporal property " + name, n);
     }
+  }
+
+  void addLive(Live l) {
+    for (Leaf x : l.init()) if (levelOfNode(x.e()) == 0) throw refuse("constant predicate in temporal property " + l.name(), x.e());
+    if (levelOfNode(l.p().e()) == 0 || (l.q() != null && levelOfNode(l.q().e()) == 0)) throw refuse("constant predicate in temporal property " + l.name(), l.p().e());
+    lives.add(l);
   }
 
   String statePred(Leaf l) {
@@ -6060,6 +6066,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       en.add(tb == null ? -1 : nt);
       en.add(tb == null ? 0 : tb.getInitCnt());
       en.add(pr.length);
+      en.add(cs.length);
+      for (int v : csi) en.add(v);
+      en.add(ca.length);
+      for (int v : cai) en.add(v);
       for (int t = 0; t < nt; t++) {
         tlc2.tool.liveness.LiveExprNode[] ps = (tlc2.tool.liveness.LiveExprNode[]) rf(tb.getNode(t), "statePreds");
         if (ps.length == 0) { en.add(-1); continue; }

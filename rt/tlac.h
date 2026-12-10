@@ -417,9 +417,11 @@ _Noreturn void tl_dfail(V f, V k);
 _Noreturn void tl_lzfail(V d, V k);
 int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(void);
-enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT };
+enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT };
 extern __thread int tl_phase, tl_curk;
 extern __thread const V *tl_phstate;
 extern int tl_oskip;
 extern void (*tl_flush_hook)(void);
+extern void (*tl_liveinit_hook)(int code, const char *pre, const char *m);
+extern int tl_exit_override;
 #endif

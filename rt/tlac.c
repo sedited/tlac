@@ -42,6 +42,8 @@ static uint32_t nmvnames;
 V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 void (*tl_error_hook)(void);
 void (*tl_flush_hook)(void);
+void (*tl_liveinit_hook)(int code, const char *pre, const char *m);
+int tl_exit_override = -1;
 static void pre_fail(void) { if (tl_flush_hook) tl_flush_hook(); }
 #define ENUM_LIMIT (1ull << 28)
 
@@ -80,15 +82,21 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
   char *m = NULL;
   pre_fail();
-  tl_err_lock();
   va_start(ap, fmt);
   if (vasprintf(&m, fmt, ap) < 0) m = (char *)fmt;
   va_end(ap);
   if (tl_wrap) { char *w = NULL; if (asprintf(&w, "%s%s", tl_wrap, m) >= 0) m = w; }
-  fflush(stdout);
   const char *pre = code == 14 ? "The first argument of Assert evaluated to FALSE; the second argument was:\n" : "";
+  if (tl_phase == PH_LIVEINIT && tl_liveinit_hook) tl_liveinit_hook(code, pre, m);
+  tl_err_lock();
+  fflush(stdout);
   int ex = code == 256 ? 255 : code == 14 || code == 255 || code == 175 ? 75 : code;
   switch (code == 175 || code == 256 ? PH_NONE : tl_phase) {
+  case PH_LIVE:
+    tl_oskip = 1;
+    printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a %s\n: %s%s\n", code == 75 ? "java.lang.RuntimeException" : "tlc2.tool.EvalException", pre, m);
+    ex = 255;
+    break;
   case PH_INV:
     printf("Error: Evaluating invariant %s failed.\n%s%s\n", tl_spec.invnames[tl_curk], pre, m);
     ex = 76;
@@ -106,7 +114,7 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   }
   if (tl_error_hook) tl_error_hook();
   fflush(stdout);
-  _exit(ex);
+  _exit(tl_exit_override >= 0 ? tl_exit_override : ex);
 }
 
 static uint32_t plen_of(uint32_t w0, uint32_t n) {

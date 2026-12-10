@@ -66,6 +66,15 @@ static uint64_t ninit, *sbits, *eix;
 typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
 static elog_t *elogs;
 static __thread uint64_t cur_rec;
+static _Atomic uint64_t *ipend;
+static __thread uint32_t *nsuc;
+static __thread uint64_t nsn, nscap;
+static __thread V *fbuf;
+static __thread uint64_t fcap;
+static jmp_buf ljb;
+static int lreplay;
+static void live_init(uint64_t ix, V *s);
+static void npush(uint64_t j);
 static int ALL_TYPED;
 #define NONE 0xFFFFFFFFu
 typedef struct { _Atomic uint64_t best; int64_t ref; } max_t;
@@ -569,7 +578,7 @@ static void on_error(void) {
   if (busy) return;
   busy = 1;
   atomic_store(&halt, 1);
-  if (in_search) {
+  if (in_search && tl_phase != PH_LIVE) {
     printf("Error: The behavior up to this point is:\n");
     print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_ACT) ? tl_phstate : NULL);
   }
@@ -743,14 +752,18 @@ void tl_emit_init(V *s0) {
   int isnew = 1;
   int out = tl_spec.cons && !tl_spec.cons(s0);
   int64_t ix = out ? 0 : insert(w, 0xFFFFFFFFu, &isnew);
-  if (!isnew) return;
+  if (!isnew && !lreplay) return;
+  if (LIVE && isnew && !out) {
+    if (lreplay) PHC(PH_LIVEINIT, s0, (live_init((uint64_t)ix, s0), 0));
+    else if (!setjmp(ljb)) PHC(PH_LIVEINIT, s0, (live_init((uint64_t)ix, s0), 0));
+  }
   int k = tl_spec.inv(s0);
   if (k >= 0) {
     tl_err_lock();
     printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
     print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(s0); fputc('\n', ofp); }
-    finish(12);
+    finish(lreplay ? 0 : 12);
   }
   k = tl_spec.initprop(s0);
   if (k >= 0) {
@@ -758,9 +771,14 @@ void tl_emit_init(V *s0) {
     printf("Error: Property %s is violated by the initial state:\n", tl_spec.initnames[k]);
     print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "P\t%d", k); oslots(s0); fputc('\n', ofp); }
-    finish(13);
+    finish(lreplay ? 0 : 13);
   }
   if (NMAX && !out) max_eval(s0, ix);
+}
+
+static void npush(uint64_t j) {
+  if (nsn == nscap) { nscap = nscap ? 2 * nscap : 64; nsuc = realloc(nsuc, nscap * 4); if (!nsuc) { perror("realloc"); exit(75); } }
+  nsuc[nsn++] = (uint32_t)j;
 }
 
 static inline int rflt_hit(const uint32_t *w, uint64_t h) {
@@ -936,19 +954,10 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     uint32_t *e = l->p + l->n;
     e[0] = (uint32_t)idx;
     for (int w = 1; w < ES; w++) e[w] = 0;
-    for (int f = 0; f < tl_spec.nfair; f++) {
-      uint64_t m2 = TL_MARK();
-      if (tl_spec.fstep[f](s0, s1)) e[1 + (f >> 5)] |= 1u << (f & 31);
-      TL_REL0(m2);
-    }
-    for (int a = 0, f = tl_spec.nfair; a < GAP; a++, f++) {
-      uint64_t m2 = TL_MARK();
-      if (tl_spec.glive->ap[a](s0, s1)) e[1 + (f >> 5)] |= 1u << (f & 31);
-      TL_REL0(m2);
-    }
     l->n += (uint64_t)ES;
     l->p[cur_rec]++;
   }
+  if (LIVE && isnew) npush((uint64_t)idx);
   TL_REL0(m);
   TL_LEAVE();
 }
@@ -961,35 +970,137 @@ void tl_emit_full(V *s0, V *s1) {
   tl_emit_impl(s0, s1, 0);
 }
 
-static void live_bits(uint64_t i, V *s) {
-  uint64_t *b = sbits + i * (uint64_t)SW;
+static inline void sset(uint64_t v, int b) {
+  atomic_fetch_or_explicit((_Atomic uint64_t *)&sbits[v * (uint64_t)SW + (uint64_t)(b >> 6)], 1ull << (b & 63), memory_order_relaxed);
+}
+
+static inline int ltab(const tl_live *L) { return L->kind == 0 || L->kind == 1 || L->kind == 3 || L->init; }
+
+#define LEV(e) ({ uint64_t m_ = TL_MARK(); int r_ = (e); TL_REL0(m_); r_; })
+
+static const int *gos_next(const int *P, int *nt, int *ni, int *np, const int **cs, const int **ca, const int **cons) {
+  *nt = *P++; *ni = *P++; *np = *P++;
+  *cs = P; P += 1 + P[0];
+  *ca = P; P += 1 + P[0];
+  int t = *nt < 0 ? 0 : *nt;
+  *cons = P; P += t;
+  for (int k = 0; k < t; k++) P += 1 + P[0];
+  P += (size_t)t * (size_t)*np;
+  int npem = *P++;
+  for (int i = 0; i < npem; i++) for (int k = 0; k < 3; k++) P += 1 + P[0];
+  return P;
+}
+
+static void live_init(uint64_t ix, V *s) {
+  int nf = tl_spec.nfair, pend = 0;
+  for (int l = 0; l < tl_spec.nlive; l++) {
+    const tl_live *L = &tl_spec.lives[l];
+    int kb = nf + 3 * l;
+    if (!ltab(L)) { sset(ix, kb + 2); continue; }
+    pend = 1;
+    if (L->init && !LEV(L->init(s))) continue;
+    sset(ix, kb + 2);
+    if (L->kind == 2 || L->kind == 4) continue;
+    if (LEV(L->p(s))) {
+      sset(ix, kb);
+      if (L->kind == 1 && LEV(L->q(s))) sset(ix, kb + 1);
+    }
+  }
+  if (tl_spec.glive) {
+    const int *P = tl_spec.glive->os;
+    int nos = *P++;
+    for (int o = 0; o < nos; o++) {
+      int nt, ni, np;
+      const int *cs, *ca, *cons;
+      P = gos_next(P, &nt, &ni, &np, &cs, &ca, &cons);
+      if (nt < 0) continue;
+      pend = 1;
+      for (int t = 0; t < ni; t++) if (cons[t] >= 0 && LEV(tl_spec.glive->sp[cons[t]](s))) sset(ix, GB0 + cons[t]);
+    }
+  }
+  if (pend) atomic_fetch_or_explicit(&ipend[ix >> 6], 1ull << (ix & 63), memory_order_relaxed);
+}
+
+static inline int claim(uint64_t j) {
+  if (j >= ninit) return 0;
+  uint64_t b = 1ull << (j & 63);
+  return (atomic_fetch_and_explicit(&ipend[j >> 6], ~b, memory_order_relaxed) & b) != 0;
+}
+
+static void live_after(uint64_t i, V *s0) {
   int nf = tl_spec.nfair;
-  for (int f = 0; f < nf; f++) {
-    uint64_t m = TL_MARK();
-    if (tl_spec.fen[f](s)) b[f >> 6] |= 1ull << (f & 63);
-    TL_REL0(m);
+  const uint32_t *rec = elogs[tid].p + cur_rec;
+  uint32_t n = rec[0];
+  V sv[2 * NS];
+  tl_phase = PH_LIVE;
+  for (int f = 0; f < nf; f++) if (LEV(tl_spec.fen[f](s0))) sset(i, f);
+  if (nf) for (uint32_t x = 0; x < n; x++) {
+    uint32_t *e = (uint32_t *)rec + 1 + (uint64_t)x * ES;
+    unpack(states + (uint64_t)e[0] * NW, sv);
+    for (int f = 0; f < nf; f++) if (sbit(i, f) && LEV(tl_spec.fstep[f](s0, sv))) e[1 + (f >> 5)] |= 1u << (f & 31);
   }
   for (int l = 0; l < tl_spec.nlive; l++) {
     const tl_live *L = &tl_spec.lives[l];
-    int k = nf + 3 * l;
-    uint64_t m = TL_MARK();
-    if (L->p(s)) b[k >> 6] |= 1ull << (k & 63);
-    k++;
-    if (L->q && L->q(s)) b[k >> 6] |= 1ull << (k & 63);
-    k++;
-    if (i < ninit && (!L->init || L->init(s))) b[k >> 6] |= 1ull << (k & 63);
-    TL_REL0(m);
+    if ((L->kind == 2 || L->kind == 4) && LEV(L->p(s0))) sset(i, nf + 3 * l);
   }
-  for (int a = 0, k = GB0; a < GSP; a++, k++) {
-    uint64_t m = TL_MARK();
-    if (tl_spec.glive->sp[a](s)) b[k >> 6] |= 1ull << (k & 63);
-    TL_REL0(m);
+  if (claim(i)) npush(i);
+  for (uint32_t x = 0; x < n; x++) {
+    uint32_t j = rec[1 + (uint64_t)x * ES];
+    if (claim(j)) npush(j);
   }
-  for (int a = 0, k = GB0 + GSP; a < GAP; a++, k++) {
-    uint64_t m = TL_MARK();
-    if (tl_spec.glive->ap[a](s, s)) b[k >> 6] |= 1ull << (k & 63);
-    TL_REL0(m);
+  if (nsn > fcap) { fcap = nsn * 2; fbuf = realloc(fbuf, fcap * 2 * (size_t)NS * sizeof(V)); if (!fbuf) { perror("realloc"); exit(75); } }
+  for (uint64_t k = 0; k < nsn; k++) unpack(states + (uint64_t)nsuc[k] * NW, fbuf + k * 2 * (size_t)NS);
+  for (int l = 0; l < tl_spec.nlive; l++) {
+    const tl_live *L = &tl_spec.lives[l];
+    if (!ltab(L)) continue;
+    int kb = nf + 3 * l;
+    for (uint64_t k = 0; k < nsn; k++) {
+      V *sj = fbuf + k * 2 * (size_t)NS;
+      if (L->init) (void)LEV(L->init(sj));
+      if (L->kind == 2 || L->kind == 4) continue;
+      if (LEV(L->p(sj))) sset(nsuc[k], kb);
+      if (L->kind == 1 && LEV(L->q(sj))) sset(nsuc[k], kb + 1);
+    }
   }
+  if (tl_spec.glive) {
+    const int *P = tl_spec.glive->os;
+    int nos = *P++;
+    for (int o = 0; o < nos; o++) {
+      int nt, ni, np;
+      const int *cs, *ca, *cons;
+      P = gos_next(P, &nt, &ni, &np, &cs, &ca, &cons);
+      if (ca[0]) {
+        for (uint32_t x = 0; x < n; x++) {
+          uint32_t *e = (uint32_t *)rec + 1 + (uint64_t)x * ES;
+          unpack(states + (uint64_t)e[0] * NW, sv);
+          for (int k = 0; k < ca[0]; k++) {
+            int a = ca[1 + k], f = nf + a;
+            if (LEV(tl_spec.glive->ap[a](s0, sv))) e[1 + (f >> 5)] |= 1u << (f & 31);
+          }
+        }
+        for (int k = 0; k < ca[0]; k++) if (LEV(tl_spec.glive->ap[ca[1 + k]](s0, s0))) sset(i, GB0 + GSP + ca[1 + k]);
+      }
+      for (int k = 0; k < cs[0]; k++) if (LEV(tl_spec.glive->sp[cs[1 + k]](s0))) sset(i, GB0 + cs[1 + k]);
+      for (int t = 0; t < nt; t++) {
+        if (cons[t] < 0) continue;
+        for (uint64_t k = 0; k < nsn; k++) if (LEV(tl_spec.glive->sp[cons[t]](fbuf + k * 2 * (size_t)NS))) sset(nsuc[k], GB0 + cons[t]);
+      }
+    }
+  }
+  nsn = 0;
+  tl_phase = PH_NONE;
+}
+
+static void liveinit_fail(int code, const char *pre, const char *m) {
+  tl_oskip = 1;
+  if (lreplay) { tl_exit_override = 75; return; }
+  printf("Error: %s%s\n", pre, m);
+  if (code == 75) { printf("While working on the initial state:\n"); print_state(0, tl_phstate, 1); }
+  fflush(stdout);
+  lreplay = 1;
+  tl_exit_override = 75;
+  tl_phase = PH_NONE;
+  longjmp(ljb, 1);
 }
 
 static void expand(uint64_t i, const uint32_t *st) {
@@ -1018,7 +1129,7 @@ static void expand(uint64_t i, const uint32_t *st) {
     if (ofp && !odone) { fputc('D', ofp); opacked(st); fputc('\n', ofp); }
     finish(11);
   }
-  if (LIVE) live_bits(i, cur);
+  if (LIVE) live_after(i, cur);
 }
 
 static void *worker(void *arg) {
@@ -1419,6 +1530,8 @@ static void gcheck(uint64_t N) {
   for (int o = 0; o < nos; o++) {
     int nt = *P++, ni = *P++, np = *P++, tab = nt >= 0;
     if (!tab) nt = 0;
+    P += 1 + P[0];
+    P += 1 + P[0];
     const int *cons = P;
     P += nt;
     const int **nx = malloc(((size_t)nt + 1) * sizeof(int *));
@@ -2482,6 +2595,8 @@ int main(void) {
     if (!SW) SW = 1;
     ES = 1 + (tl_spec.nfair + GAP + 31) / 32;
     sbits = reserve((size_t)SW << 35);
+    ipend = reserve((size_t)1 << 29);
+    tl_liveinit_hook = liveinit_fail;
     eix = reserve((size_t)1 << 35);
     elogs = calloc((size_t)NT, sizeof(elog_t));
   }
@@ -2506,6 +2621,7 @@ int main(void) {
   tl_spec.init(s0);
   close_chunk();
   ninit = atomic_load(&nalloc);
+  if (lreplay) finish(0);
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)distinct());
   if (tl_spec.noact && ninit) tl_oskip = 1, tl_fail(75, "No next state actions defined to generate successor states from.");
   lvl_lo = 0;

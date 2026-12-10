@@ -1,3 +1,1 @@
 config	module	verdict	distinct	trace	tlac
-o_liveeval	o_liveeval	Error: Attempted to check equality of integer 0 with non-integer:	1	0	same
-o_liveeval2	o_liveeval2	Error: Temporal properties were violated.	2	2	same

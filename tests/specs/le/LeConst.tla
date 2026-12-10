@@ -1,4 +1,4 @@
----- MODULE o_liveeval2 ----
+---- MODULE LeConst ----
 EXTENDS Integers
 VARIABLE x
 Init == x \in {0, 1}
