@@ -143,3 +143,5 @@ q_tstr2	q_tstr	Model checking completed. No error has been found.	7	0	same
 q_tstr3	q_tstr	Error: Evaluating invariant Lit failed	3	2	same
 q_tstr4	q_tstr	Error: Evaluating invariant Eager failed	3	2	same
 q_tstr5	q_tstr	Model checking completed. No error has been found.	7	0	same
+u_noact	u_noact	Error: No next state actions defined to generate successor states from.	1	0	same
+u_noact0	u_noact	Model checking completed. No error has been found.	0	0	same

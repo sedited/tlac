@@ -1569,6 +1569,7 @@ int main(void) {
   close_chunk();
   ninit = atomic_load(&nalloc);
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)distinct());
+  if (tl_spec.noact && ninit) tl_fail(75, "No next state actions defined to generate successor states from.");
   lvl_lo = 0;
   lvl_hi = ninit;
   lvl_chunk = calc_chunk(lvl_hi - lvl_lo);

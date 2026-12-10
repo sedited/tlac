@@ -353,6 +353,7 @@ typedef struct {
   int (*acons)(V *s0, V *s1);
   const tl_glive *glive;
   int (*invc)(V *s0, const V *p0);
+  int noact;
 } tl_model;
 
 extern const tl_model tl_spec;
