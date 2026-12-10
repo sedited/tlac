@@ -893,6 +893,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
   String memIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
     if (s instanceof OpApplNode sa && sa.getArgs().length == 0 && sa.getOperator() instanceof OpDefNode sd && sd.getKind() == BuiltInKind && sd.getName().toString().equals("BOOLEAN"))
       return "set_mem_n(VBOOL_SET, " + ev(e, x) + ")";
+    ExprOrOpArgNode sv = s instanceof OpApplNode sp && sp.getOperator() instanceof OpDefNode pd && BuiltInOPs.getOpCode(pd.getName()) == OPCODE_prime ? sp.getArgs()[0] : s;
+    if (sv instanceof OpApplNode so && so.getArgs().length == 0 && so.getOperator() instanceof OpDeclNode vd && vd.getKind() == VariableDeclKind) {
+      String v = nm("_mx");
+      return "({ V " + v + " = " + ev(e, x) + "; set_mem_v(" + ev(s, x) + ", " + v + "); })";
+    }
     Object[] ls = litSet(s, x.env, 0);
     if (ls != null) {
       ExprOrOpArgNode[] g = ((OpApplNode) ls[0]).getArgs();

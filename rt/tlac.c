@@ -1475,6 +1475,36 @@ int set_mem(V s, V x) {
   return set_mem_e(s, x);
 }
 
+int set_mem_v(V s, V x) {
+  if (VK(s) != K_SET) return set_mem(s, x);
+  if (VK(x) == K_LAZY) x = v_norm(x);
+  uint32_t kx = VK(x);
+  V key[2] = {s, x}, *e = NULL;
+#ifndef TLAC_NOFAST
+  if (kx == K_FCN || kx == K_SET) {
+    V r = tl_memo_get(&sm_mc, 2, key, &e);
+    if (r != VNONE) return (int)r;
+  }
+#endif
+  TLC(TLC_SETMEM);
+  uint32_t lo = 0, hi = VN(s), *d = VD(s), xk = x >> VKSHIFT;
+  int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL), b = 0;
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) >> 1;
+    V dm = d[mid];
+#ifdef TLAC_NOFAST
+    (void)fast;
+    int c = -vcmp(x, dm);
+#else
+    int c = dm == x ? 0 : fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : -vcmp(x, dm);
+#endif
+    if (c == 0) { b = 1; break; }
+    if (c < 0) lo = mid + 1; else hi = mid;
+  }
+  if (e) tl_memo_put(&sm_mc, e, 2, key, (V)b);
+  return b;
+}
+
 static void mem_kind(V s, V x, V dm) {
   uint32_t kd = VK(dm), kx = VK(x);
   if (kd == kx || kd == K_MV || kx == K_MV || kd == K_LAZY || kx == K_LAZY || (kd == K_STR && is_tup(x)) || (kx == K_STR && is_tup(dm))) return;
