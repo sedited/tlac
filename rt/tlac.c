@@ -71,6 +71,7 @@ static inline void spin_unlock(atomic_int *l) { atomic_store_explicit(l, 0, memo
 
 __thread int tl_phase, tl_curk;
 __thread const V *tl_phstate;
+int tl_oskip;
 
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;

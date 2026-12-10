@@ -5540,7 +5540,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       } catch (Throwable e) {
         m = "Evaluating assumption " + as[i].getLocation() + " failed.\n" + e.getMessage(); code = 75;
       }
-      return "  tl_fail(" + code + ", \"%s\", " + cq(m) + ");\n";
+      return "  tl_oskip = 1; tl_fail(" + code + ", \"%s\", " + cq(m) + ");\n";
     }
     return "";
   }

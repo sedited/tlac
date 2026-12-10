@@ -560,7 +560,7 @@ static void on_error(void) {
   }
   stats_line();
   fflush(stdout);
-  if (ofp && !odone && (in_search || !bfsdone)) {
+  if (ofp && !odone && !tl_oskip && (in_search || !bfsdone)) {
     fputc('E', ofp);
     if (in_search) opacked(states + head_ix * NW);
     fputc('\n', ofp);
@@ -1705,7 +1705,7 @@ int main(void) {
   close_chunk();
   ninit = atomic_load(&nalloc);
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)distinct());
-  if (tl_spec.noact && ninit) tl_fail(75, "No next state actions defined to generate successor states from.");
+  if (tl_spec.noact && ninit) tl_oskip = 1, tl_fail(75, "No next state actions defined to generate successor states from.");
   lvl_lo = 0;
   lvl_hi = ninit;
   lvl_chunk = calc_chunk(lvl_hi - lvl_lo);

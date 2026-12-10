@@ -414,5 +414,6 @@ extern void (*tl_error_hook)(void);
 enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT };
 extern __thread int tl_phase, tl_curk;
 extern __thread const V *tl_phstate;
+extern int tl_oskip;
 extern void (*tl_flush_hook)(void);
 #endif
