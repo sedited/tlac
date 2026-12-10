@@ -1154,3 +1154,10 @@ t_two_w1	t_eflush	Error: Invariant Inv is violated.	2	2	same
 t_err_w1	t_eflush	Error: Invariant Inv is violated.	2	1	same
 t_split_w1	t_eflush	Error: Invariant Inv is violated.	2	2	same
 t_splitop_w1	t_eflush	Error: Invariant Inv is violated.	2	2	same
+t_allas_m1	t_allas	Error: The second argument of \div is 0.	2	1	same
+t_allas_m2	t_allas	Model checking completed. No error has been found.	2	0	same
+t_allas_m3	t_allas	Error: The second argument of \div is 0.	1	1	same
+t_allas_m4	t_allas	Model checking completed. No error has been found.	2	0	same
+t_allas_m5	t_allas	Error: The second argument of \div is 0.	2	1	same
+t_allas_ig	t_allas	Model checking completed. No error has been found.	2	0	same
+t_allas_ip	t_allas	Error: The second argument of \div is 0.	1	0	same

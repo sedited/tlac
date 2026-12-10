@@ -944,3 +944,10 @@ t_two_w1	12	Error: Invariant Inv is violated.
 t_err_w1	12	Error: Invariant Inv is violated.
 t_split_w1	12	Error: Invariant Inv is violated.
 t_splitop_w1	12	Error: Invariant Inv is violated.
+t_allas_m1	255	Error: The second argument of \div is 0.
+t_allas_m2	0	Model checking completed. No error has been found.
+t_allas_m3	255	Error: The second argument of \div is 0.
+t_allas_m4	0	Model checking completed. No error has been found.
+t_allas_m5	255	Error: The second argument of \div is 0.
+t_allas_ig	0	Model checking completed. No error has been found.
+t_allas_ip	75	Error: The second argument of \div is 0.

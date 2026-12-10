@@ -2904,6 +2904,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   void conj(ExprOrOpArgNode[] g, int i, Ctx x, K k, StringBuilder o) {
     if (i == g.length) { k.emit(o, x); return; }
+    if (vars.length > 0 && vars.length < 63 && x.mustAssign == (1L << vars.length) - 1L) {
+      StringBuilder c = new StringBuilder();
+      for (int j = i; j < g.length; j++) c.append(j > i ? " && " : "").append("(").append(bo(g[j], x)).append(")");
+      o.append("if (").append(c).append(") {\n");
+      k.emit(o, x);
+      o.append("}\n");
+      return;
+    }
     if (!NOFAST && i + 1 < g.length && tryFuseNotInAdd(g[i], g[i + 1], x, (oo, y) -> conj(g, i + 2, x.merge(y), k, oo), o)) return;
     Ctx cx = x;
     if (!x.primed && !x.init && !boxedMode && i + 1 < g.length) {
