@@ -2118,7 +2118,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (OpDefNode d : l.getLets()) {
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
         if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
-        if (d.getArity() == 0) {
+        if (d.getArity() == 0 && !actRef(l.getBody(), d)) {
           Lay sk = noBr && stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 ? shapeOf(d.getBody(), c, 0) : null;
           if (sk != null && sk.kind != LLEAF) {
             String m = nm("_Lg"), f = m + "f";
@@ -2177,11 +2177,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
     int oc = BuiltInOPs.getOpCode(d.getName());
     if (oc == 0) {
       Bind lb = x.env.get(d);
-      if (lb instanceof BLetFn lf && Math.max(levelOf(lf.def()), a.getLevel()) >= (x.init ? 1 : 2)) { inlineAct(lf.def(), lf.env(), g, x, k, o, n); return; }
+      if (lb instanceof BLetFn lf && (!lf.def().getInRecursive() || Math.max(levelOf(lf.def()), a.getLevel()) >= (x.init ? 1 : 2))) { inlineAct(lf.def(), lf.env(), g, x, k, o, n); return; }
       if (lb != null || isStd(d)) { guard(n, x, k, o); return; }
       Object look = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = look instanceof OpDefNode od ? od : d;
-      if (Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2) && dd.getKind() == UserDefinedOpKind) {
+      if ((Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2) || look instanceof OpDefNode && !dd.getInRecursive()) && dd.getKind() == UserDefinedOpKind) {
         if (dd.getInRecursive()) throw refuse("recursive action operator " + dd.getName(), n);
         inlineAct(dd, new Env(null), g, x, k, o, n);
         return;
@@ -4672,6 +4672,25 @@ public class Tlac implements ToolGlobals, ASTConstants {
   final Map<String, String> aggRecFns = new HashMap<>();
   final Set<String> aggRecSafe = new HashSet<>();
   int nAggRec = 0;
+
+  boolean actRef(SemanticNode n, OpDefNode d) {
+    if (n instanceof LetInNode l) return actRef(l.getBody(), d);
+    if (!(n instanceof OpApplNode a)) return false;
+    if (a.getOperator() == d) return a.getArgs().length == 0;
+    if (!(a.getOperator() instanceof OpDefNode od)) return false;
+    ExprOrOpArgNode[] g = a.getArgs();
+    switch (BuiltInOPs.getOpCode(od.getName())) {
+    case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor:
+      for (ExprOrOpArgNode b : g) if (actRef(b, d)) return true;
+      return false;
+    case OPCODE_be: return actRef(g[0], d);
+    case OPCODE_ite: return actRef(g[1], d) || actRef(g[2], d);
+    case OPCODE_case:
+      for (ExprOrOpArgNode b : g) if (b instanceof OpApplNode p && p.getArgs().length == 2 && actRef(p.getArgs()[1], d)) return true;
+      return false;
+    default: return false;
+    }
+  }
 
   boolean hasActBranch(SemanticNode n) {
     if (n == null) return false;

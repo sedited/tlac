@@ -145,3 +145,7 @@ q_tstr4	q_tstr	Error: Evaluating invariant Eager failed	3	2	same
 q_tstr5	q_tstr	Model checking completed. No error has been found.	7	0	same
 u_noact	u_noact	Error: No next state actions defined to generate successor states from.	1	0	same
 u_noact0	u_noact	Model checking completed. No error has been found.	0	0	same
+u_actdisj	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
+u_actdisj_Let	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
+u_actdisj_C	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
+u_actdisj_Ex	u_actdisj	Model checking completed. No error has been found.	1	0	same
