@@ -1244,8 +1244,8 @@ static void stack_guard(void) {
     if (pthread_attr_getstack(&at, &a, &n) == 0) stk_lo = a;
     pthread_attr_destroy(&at);
   }
-  stack_t ss = {.ss_sp = malloc(1 << 16), .ss_size = 1 << 16, .ss_flags = 0};
-  if (ss.ss_sp) sigaltstack(&ss, NULL);
+  stack_t ss = {.ss_sp = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), .ss_size = 1 << 16, .ss_flags = 0};
+  if (ss.ss_sp != MAP_FAILED) sigaltstack(&ss, NULL);
 }
 
 static void *worker(void *arg) {
