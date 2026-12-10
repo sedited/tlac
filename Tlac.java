@@ -2515,7 +2515,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     int idx = vbase[vi];
     String sv = nm("_fs"), rv = nm("_fr");
     o.append("{ V ").append(sv).append(" = set_force(").append(ev(setE, x)).append("); V ").append(rv)
-     .append(" = set_add(").append(sv).append(", ").append(ev(elem, x)).append(");\n");
+     .append(" = set_add_in(").append(sv).append(", ").append(ev(elem, x)).append(");\n");
     o.append("if (").append(rv).append(" != ").append(sv).append(") { s1[").append(idx).append("] = ").append(rv).append(";\n");
     k.emit(o, x.live(rv).assign(vi));
     o.append("s1[").append(idx).append("] = VNONE; } }\n");

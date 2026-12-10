@@ -158,6 +158,7 @@ int set_mem_cup(V a, V b, V x, int ua, int ub);
 extern V tl_chr[128];
 V set_union(V a, V b);
 V set_add(V s, V x);
+V set_add_in(V s, V x);
 V set_del(V s, V x);
 V set_del_at(V s, uint32_t idx);
 V set_first(V s);

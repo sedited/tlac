@@ -1311,7 +1311,7 @@ V set_union(V a, V b) {
   return r;
 }
 
-V set_add(V s, V x) {
+static V set_add_k(V s, V x, int er) {
   need_set(s);
   if (VK(s) == K_LAZY) { V e = x; return set_union(s, mk_set(&e, 1)); }
   if (VK(x) == K_LAZY) x = v_norm(x);
@@ -1325,7 +1325,7 @@ V set_add(V s, V x) {
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
     uint32_t mid = (lo + hi) / 2;
-    int c = vcmp(d[mid], x);
+    int c = er ? -vcmp(x, d[mid]) : vcmp(d[mid], x);
     if (c == 0) return s;
     if (c < 0) lo = mid + 1; else hi = mid;
   }
@@ -1353,6 +1353,9 @@ V set_add(V s, V x) {
   tmp_release(m);
   return r;
 }
+
+V set_add(V s, V x) { return set_add_k(s, x, 0); }
+V set_add_in(V s, V x) { return set_add_k(s, x, 1); }
 
 V set_del_at(V s, uint32_t idx) {
   uint32_t n = VN(s);
