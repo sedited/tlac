@@ -649,6 +649,7 @@ static void on_error(void) {
 static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   tl_err_lock();
   printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
+  printf("Error: The behavior up to this point is:\n");
   print_trace(idx, (uint64_t)idx == trunc_ix && vact == trunc_act ? NULL : extra);
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(extra); fputc('\n', ofp); }
   finish(12);
@@ -657,6 +658,7 @@ static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
 static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   tl_err_lock();
   printf("Error: Action property %s is violated.\n", tl_spec.actnames[k]);
+  printf("Error: The behavior up to this point is:\n");
   print_trace(from, to);
   if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
   finish(13);
@@ -687,6 +689,7 @@ static _Noreturn void outside(const V *s, int init) {
     finish(12);
   }
   printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
+  printf("Error: The behavior up to this point is:\n");
   print_trace((int64_t)head_ix, NULL);
   uint64_t len = DISK ? (uint64_t)dtl + 1 : 0;
   if (!DISK) for (int64_t i = (int64_t)head_ix; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
@@ -1185,6 +1188,7 @@ static void expand(uint64_t i, const uint32_t *st) {
     eflush(0);
     tl_err_lock();
     printf("Error: Deadlock reached.\n");
+    printf("Error: The behavior up to this point is:\n");
     print_trace((int64_t)i, NULL);
     if (ofp && !odone) { fputc('D', ofp); opacked(st); fputc('\n', ofp); }
     finish(11);
