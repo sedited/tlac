@@ -4,6 +4,9 @@ default:
 fetch-tlc:
     ./fetch-tlc.sh
 
+run specdir module config *cap:
+    ./tlac.sh {{specdir}} {{module}} {{config}} {{cap}}
+
 test:
     tests/run.sh && tests/max.sh
 
