@@ -78,6 +78,7 @@ void tl_offline(void);
 void tl_retire(void *p, uint64_t bytes);
 typedef struct { uint64_t vals[8], slab, shapes, payload, headers, heap, tails, off, index, retired, ta_cur, ta_max, ta_sum, rss; } tl_mem;
 void tl_mem_stats(tl_mem *m);
+uint64_t tl_val_bytes(void);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 void tl_oprint(FILE *f, V v);

@@ -567,6 +567,20 @@ void tl_thread_init(void) {
 
 static int cmp_v32(const void *x, const void *y) { V a = *(const V *)x, b = *(const V *)y; return a < b ? -1 : a > b; }
 
+uint64_t tl_val_bytes(void) {
+  uint64_t b = atomic_load(&heap_top) * 4 + ret_bytes;
+  for (uint32_t k = 0; k < 8; k++) {
+    uint64_t n = atomic_load(&nvals[k]), start = k == K_INT ? VINT_HEAP : 0;
+    if (n > start) b += (n - start) * 8;
+  }
+  for (int i = 0; i < NTHR; i++) b += rs_words[i] * 4;
+  for (uint32_t i = 0; i < NSTRIPE; i++) {
+    itab_t *tb = atomic_load(&stripes[i].tab);
+    if (tb) b += itab_bytes(tb->cap);
+  }
+  return b;
+}
+
 void tl_mem_stats(tl_mem *m) {
   memset(m, 0, sizeof *m);
   for (uint32_t k = 0; k < 8; k++) {

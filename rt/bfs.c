@@ -1925,6 +1925,14 @@ static void live_check(void) {
 static int DW, ddone, nlev, flcap, dL;
 static size_t RS, VS;
 static uint64_t DMEM, dprev, dbcap0;
+static atomic_uint dvchk;
+static uint64_t dblim;
+
+static uint64_t davail(void) {
+  uint64_t v = tl_val_bytes();
+  return v < DMEM / 4 * 3 ? DMEM - v : DMEM / 4;
+}
+
 static const char *ddir;
 typedef struct { int fd; uint64_t off[DK + 1]; } drun_t;
 static drun_t *druns;
@@ -2246,7 +2254,7 @@ static void dmerge(unsigned b) {
   uint64_t R = druns_n;
   dr_t *cs = dalloc((R + 1) * sizeof(dr_t));
   int *hp = dalloc((R + 1) * sizeof(int));
-  uint64_t recs = DMEM / ((uint64_t)NT * (R + 2)) / RS;
+  uint64_t recs = davail() / ((uint64_t)NT * (R + 2)) / RS;
   if (recs > (4u << 20) / RS) recs = (4u << 20) / RS;
   if (recs < 16) recs = 16;
   size_t cap = (size_t)recs * RS;
@@ -2498,11 +2506,26 @@ static void dterm(void) {
   finish(143);
 }
 
+static void dvalcheck(void) {
+  if (atomic_fetch_add(&dvchk, 1) & 15) return;
+  uint64_t v = tl_val_bytes();
+  if (v <= DMEM / 4 * 3 || v <= (256ull << 20)) return;
+  if (atomic_exchange(&dtermed, 1)) { tl_offline(); for (;;) pause(); }
+  printf("TLAC_DISK: interned values need %llu MB, over three quarters of TLAC_DISK_MEM (%llu MB); disk mode keeps values in memory\n",
+         (unsigned long long)(v >> 20), (unsigned long long)(DMEM >> 20));
+  finish(75);
+}
+
 static __attribute__((noinline)) void dexp_one(uint64_t i, const uint32_t *w) {
   if (sigsetjmp(djb, 0)) { tl_phase = PH_NONE; demit = 0; return; }
   djon = 1;
   expand(i, w);
   djon = 0;
+}
+
+static void dset_blim(void) {
+  uint64_t b = davail() / (uint64_t)NT / (RS + 2 * sizeof(dkv_t));
+  dblim = b < 64 ? 64 : b > dbcap0 ? dbcap0 : b;
 }
 
 static void dlevel_alloc(uint64_t n) {
@@ -2526,7 +2549,8 @@ static void dpush_level(int fd, uint64_t n) {
 
 static void dsetup_ranges(void) {
   uint64_t nL = fln[dL], nb = (nL >> 10) + 1;
-  uint64_t T = DMEM / ((uint64_t)NT * (2 * RS + 2 * sizeof(dkv_t)));
+  uint64_t avail = davail();
+  uint64_t T = avail / ((uint64_t)NT * (2 * RS + 2 * sizeof(dkv_t)));
   if (T < 256) T = 256;
   free(drb);
   drb = dalloc((nb + 2) * sizeof(uint64_t));
@@ -2544,7 +2568,7 @@ static void dsetup_ranges(void) {
   droff = realloc(droff, (size_t)dP * sizeof(uint64_t));
   if (!drfd || !drlen || !droff) dio_fail("alloc");
   for (int r = 0; r < dP; r++) drfd[r] = dtmp();
-  uint64_t c = DMEM / (8 * (uint64_t)NT * (uint64_t)dP);
+  uint64_t c = avail / (8 * (uint64_t)NT * (uint64_t)dP);
   if (c < 64 * RS) c = 64 * RS;
   if (c > (1u << 20)) c = 1u << 20;
   dstcap = (size_t)(c / RS) * RS;
@@ -2573,6 +2597,7 @@ static void dlevel_next(void) {
   dL++;
   dqueue = fln[dL];
   dlevel_alloc(fln[dL]);
+  dset_blim();
   atomic_store(&dnext, 0);
   double t = elapsed();
   if (t - last_progress >= 60) {
@@ -2617,6 +2642,7 @@ static void *dworker(void *arg) {
       if (c >= nL) break;
       tl_qs();
       if (term) dterm();
+      dvalcheck();
       if (c > atomic_load(&ev_key) >> 25) continue;
       uint64_t e = c + DCH < nL ? c + DCH : nL;
       dread(fd, drbuf, (size_t)(e - c) * RS, c * RS);
@@ -2674,6 +2700,7 @@ static void dinit(void) {
   ev_rec = dalloc(RS);
   dbcap0 = DMEM / (uint64_t)NT / (RS + 2 * sizeof(dkv_t));
   if (dbcap0 < 64) dbcap0 = 64;
+  dset_blim();
   uint64_t n = ninit, k = 0;
   int fd = dtmp();
   dw_t w;
@@ -2795,7 +2822,7 @@ static void disk_emit(V *s0, V *s1, int chk) {
     return;
   }
   if (!dimm && !(rflt_on && rflt_hit(w, shash(w)))) {
-    if (dbn == dbcap) dspill();
+    if (dbn >= dblim) dspill();
     uint8_t *r = dbuf + dbn * RS;
     memcpy(r, w, VS);
     memcpy(r + VS, &g, 8);
