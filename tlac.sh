@@ -35,6 +35,17 @@ CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
 mkdir -p "$CACHE" 2> /dev/null && [ -w "$CACHE" ] || CACHE=$OUTD/tlac
 LIB=$CACHE/rt-$LK
 CLS=$CACHE/classes-$(sha256sum "$HERE/Tlac.java" | cut -c1-16)
+kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
+stop() {
+  trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
+  for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
+  wait
+  rm -rf "$LIB.tmp$$" "$CLS.tmp$$"
+  echo "$C | interrupted"
+  exit "$1"
+}
+trap 'stop 130' INT
+trap 'stop 143' TERM HUP
 classes() {
   [ -f "$CLS/Tlac.class" ] && return
   mkdir -p "$CLS.tmp$$"
@@ -62,7 +73,8 @@ else
     RTP=$!
   fi
   classes
-  java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1
+  java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
+  wait $!
   RC=$?
   [ -z "$RTP" ] || wait $RTP
   if [ $RC != 0 ]; then
@@ -71,7 +83,8 @@ else
   fi
   cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
   rm -f "$O"/rt?.log
-  $CC $MF -I "$RT" "$O/model.c" "$LIB/tlac.o" "$LIB/bfs.o" -o "$O/model" >> "$O/cc.log" 2>&1 || {
+  $CC $MF -I "$RT" "$O/model.c" "$LIB/tlac.o" "$LIB/bfs.o" -o "$O/model" >> "$O/cc.log" 2>&1 &
+  wait $! || {
     echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
   T1=$(date +%s.%N)
   BT=$(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")
@@ -80,7 +93,8 @@ fi
 [ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
 [ -n "$TLAC_ORACLE" ] && { classes; export TLAC_ORACLE_CMD="$(printf '%q ' java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac --oracle "$SPECS" "$M" "$C")"; }
 [ -n "$TLAC_DISK_MEM" ] && [ -z "$TLAC_DISK" ] && export TLAC_DISK="$O/tmp"
-timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1
+timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1 &
+wait $!
 RC=$?
 V=$(grep -m1 -oE "Model checking completed. No error has been found.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*" "$O/$C.out")
 S=$(grep -oE "[0-9,]+ distinct states found" "$O/$C.out" | tail -1)

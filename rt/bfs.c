@@ -2880,7 +2880,7 @@ int main(void) {
     for (int i = 0; i < NS; i++) if (!tl_spec.typed[i]) { ALL_TYPED = 0; break; }
   }
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
-  if (NMAX || ddir || getenv("TLAC_MEMSTATS")) signal(SIGTERM, on_term);
+  if (NMAX || ddir || getenv("TLAC_MEMSTATS")) { signal(SIGTERM, on_term); signal(SIGINT, on_term); }
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
   if (ddir) {
     dinit();
