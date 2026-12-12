@@ -958,10 +958,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (oc == OPCODE_nop) return lzRes(a.getArgs()[0], env, depth + 1);
     if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind) {
       if (env.get(d) instanceof BLet bl) return d.getArity() == 0 && bl.env() != null ? lzRes(d.getBody(), bl.env(), depth + 1) : null;
-      if (env.get(d) != null || constDef(d) || !(tool.lookup(d, Context.Empty, false) instanceof OpDefNode dd) || dd.getArity() != 0 || dd.getBody() == null || dd.getInRecursive()) return null;
-      return lzRes(dd.getBody(), new Env(null), depth + 1);
+      if (env.get(d) != null) return null;
+      Object lk = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = lk instanceof OpDefNode od ? od : constDef(d) ? d : null;
+      if (dd == null || dd.getArity() != 0 || dd.getBody() == null || dd.getInRecursive()) return null;
+      LzF r = lzRes(dd.getBody(), new Env(null), depth + 1);
+      if (r == null || !constDef(d)) return r;
+      tlc2.value.impl.Value dv = constEval(r.fc().getBdedQuantBounds()[0]);
+      return dv != null && !isFinVal(dv) ? r : null;
     }
-    if (oc == OPCODE_fc) {
+    if (oc == OPCODE_fc || oc == OPCODE_nrfs) {
       FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
       boolean[] tup = a.isBdedQuantATuple();
       return ps.length == 1 && !tup[0] && ps[0].length == 1 ? new LzF(a, env, new ArrayList<>()) : null;
@@ -2490,6 +2496,34 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   final Map<OpDefNode, BRecFn> topRecFns = new HashMap<>();
 
+  boolean isParamArg(ExprOrOpArgNode e, List<FormalParamNode> own) {
+    if (own.size() == 1) return e instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() == own.get(0);
+    if (!(e instanceof OpApplNode t && t.getOperator() instanceof OpDefNode td && BuiltInOPs.getOpCode(td.getName()) == OPCODE_tup && t.getArgs().length == own.size())) return false;
+    for (int i = 0; i < own.size(); i++) if (!(t.getArgs()[i] instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() == own.get(i))) return false;
+    return true;
+  }
+
+  boolean innerFcnRefers(SemanticNode n, Set<SymbolNode> self, List<FormalParamNode> own, boolean inFc, Set<String> seen, int depth) {
+    if (depth > 200) return true;
+    if (n instanceof LabelNode l) return innerFcnRefers(l.getBody(), self, own, inFc, seen, depth + 1);
+    if (n instanceof LetInNode l) {
+      for (OpDefNode ld : l.getLets()) if (ld.getBody() != null && innerFcnRefers(ld.getBody(), self, own, inFc, seen, depth + 1)) return true;
+      return innerFcnRefers(l.getBody(), self, own, inFc, seen, depth + 1);
+    }
+    if (n instanceof SubstInNode s) return innerFcnRefers(s.getBody(), self, own, inFc, seen, depth + 1);
+    if (!(n instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if (inFc && op instanceof OpDefNode fd && BuiltInOPs.getOpCode(fd.getName()) == OPCODE_fa && a.getArgs()[0] instanceof OpApplNode fa
+        && fa.getArgs().length == 0 && self.contains(fa.getOperator()) && isParamArg(a.getArgs()[1], own)) return true;
+    boolean fc = inFc || op instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == OPCODE_fc;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (innerFcnRefers(b, self, own, inFc, seen, depth + 1)) return true;
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && innerFcnRefers(g, self, own, fc, seen, depth + 1)) return true;
+    if (op instanceof OpDefNode ud && ud.getKind() == UserDefinedOpKind && !isStd(ud) && ud.getBody() != null && seen.add(ud.myUID + ":" + fc))
+      return innerFcnRefers(ud.getBody(), self, own, fc, seen, depth + 1);
+    return false;
+  }
+
   BRecFn recFn(OpDefNode d, Ctx c) {
     OpApplNode r = rfsBody(d);
     FormalParamNode[][] ps = r.getBdedQuantSymbolLists();
@@ -2500,6 +2534,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (tup[i]) throw refuse("recursive function " + d.getName() + " with a tuple parameter pattern", d);
       np += ps[i].length;
     }
+    Set<SymbolNode> self = new HashSet<>(List.of(r.getUnbdedQuantSymbols()));
+    self.add(d);
+    List<FormalParamNode> own = new ArrayList<>();
+    for (FormalParamNode[] pl : ps) own.addAll(List.of(pl));
+    if (innerFcnRefers(r.getArgs()[0], self, own, false, new HashSet<>(), 0)) throw refuse("recursive function " + d.getName() + " building a function that refers to it", d);
     String fn = "rf" + (nrec++) + "_" + safe(d.getName().toString());
     List<String> lv = new ArrayList<>(c.live);
     BRecFn rb = new BRecFn(d, fn, lv, np);
@@ -2751,6 +2790,41 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (BuiltInOPs.getOpCode(d.getName()) == OPCODE_subset) return tsElemSafe(a.getArgs()[0], x, ps, depth + 1);
     }
     return tsSafe(e, x, ps, depth + 1);
+  }
+
+  ExprOrOpArgNode lazyInfCtor(ExprOrOpArgNode e, int depth) {
+    if (depth > 32) return null;
+    if (e instanceof LabelNode l) return lazyInfCtor(unlabel(l), depth + 1);
+    if (e instanceof LetInNode l) return lazyInfCtor(l.getBody(), depth + 1);
+    if (!(e instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return null;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_fc || oc == OPCODE_sso) {
+      for (ExprNode b : a.getBdedQuantBounds())
+        if (levelOfNode(b) == 0 && stateFree(b, new HashSet<>()) && pure(b, new HashSet<>())) {
+          tlc2.value.impl.Value v = constEval(b);
+          if (v != null && !isFinVal(v)) return e;
+        }
+      return null;
+    }
+    if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && d.getBody() != null) return lazyInfCtor(d.getBody(), depth + 1);
+    return null;
+  }
+
+  void lazyInfWalk(SemanticNode n, boolean init, Set<OpDefNode> seen, int depth) {
+    if (depth > 400) return;
+    if (n instanceof LabelNode l) { lazyInfWalk(l.getBody(), init, seen, depth + 1); return; }
+    if (n instanceof LetInNode l) { lazyInfWalk(l.getBody(), init, seen, depth + 1); return; }
+    if (!(n instanceof OpApplNode a)) return;
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (a.getOperator() instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_eq && g.length == 2 && tsVarOf(g[0], !init) != null) {
+        ExprOrOpArgNode c = lazyInfCtor(g[1], 0);
+        if (c != null) throw refuse("state variable assigned a function or set filter over an infinite set, which TLC keeps lazy", c);
+      }
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && d.getBody() != null && seen.add(d)) lazyInfWalk(d.getBody(), init, seen, depth + 1);
+    }
+    for (ExprOrOpArgNode y : g) if (y != null) lazyInfWalk(y, init, seen, depth + 1);
   }
 
   void tsVarsFix() {
@@ -8242,6 +8316,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
     StringBuilder initB = new StringBuilder();
     Vect<Action> inits = tool.getInitStateSpec();
+    for (int i = 0; i < inits.size(); i++) lazyInfWalk(inits.elementAt(i).pred, true, new HashSet<>(), 0);
+    if (tool.getNextStateSpec() != null) lazyInfWalk(tool.getNextStateSpec().pred, false, new HashSet<>(), 0);
     ExprOrOpArgNode[] ig = new ExprOrOpArgNode[inits.size()];
     for (int i = 0; i < ig.length; i++) {
       Action ac = inits.elementAt(i);

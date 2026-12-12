@@ -1224,3 +1224,8 @@ tstr_iv	sharp/SToStr	Model checking completed. No error has been found.	6	0	refu
 tstr_fcn	sharp/SToStr	Model checking completed. No error has been found.	3	0	refused
 sst_ok	sharp/SSortStr	Model checking completed. No error has been found.	2	0	same
 sst_lt	sharp/SSortStr	Error: The first argument of < should be an integer, but instead it is:	1	0	same
+rfi_ok	sharp/SRecFnIn	Model checking completed. No error has been found.	2	0	same
+rfi_self	sharp/SRecFnIn	Model checking completed. No error has been found.	2	0	same
+test17	tlcsuite/suite/test17	Model checking completed. No error has been found.	2	0	same
+test45	tlcsuite/suite/test45	Model checking completed. No error has been found.	1	0	refused
+Github1487Infinite	tlcsuite/Github1487Infinite	Model checking completed. No error has been found.	256	0	refused
