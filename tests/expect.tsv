@@ -1201,3 +1201,15 @@ de_boxnext	sharp/SDeadErr	Error: TLC threw an unexpected exception.	1	1	same
 test203	tlcsuite/suite/test203	Model checking completed. No error has been found.	0	0	same
 test206	tlcsuite/suite/test206	Model checking completed. No error has been found.	0	0	same
 test219	tlcsuite/suite/test219	Model checking completed. No error has been found.	0	0	same
+vr_ab	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_ab_w1	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_ba	sharp/SViewRep	Error: Invariant Inv is violated.	4	4	same
+vr_ba_w1	sharp/SViewRep	Error: Invariant Inv is violated.	4	4	same
+vr_ex	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_ex_w1	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_init	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_init_w1	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_wrap	sharp/SViewRep	Model checking completed. No error has been found.	2	0	same
+vr_wrap_w1	sharp/SViewRep	Model checking completed. No error has been found.	2	0	same
+vr_wrapba	sharp/SViewRep	Model checking completed. No error has been found.	2	0	same
+vr_wrapba_w1	sharp/SViewRep	Model checking completed. No error has been found.	2	0	same

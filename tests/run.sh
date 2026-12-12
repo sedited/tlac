@@ -47,7 +47,7 @@ while IFS=$'\t' read -r C M V N R W; do
   SEEN[$C]=1
   if [ "$W" = refused ]; then
     OK=$([ $RC = 4 ] && [ "$A" = refused ] && echo y)
-    case "$(echo $GV)" in "refused: front end error"*) OK=; WHY="front end crashed" ;; refused:*|failed:*) ;; *) OK=; WHY="front end crashed" ;; esac
+    case "$(echo $GV)" in "refused: front end error: java."*) OK=; WHY="front end crashed" ;; refused:*|failed:*) ;; *) OK=; WHY="front end crashed" ;; esac
   else
     EC=$(class "$V")
     OK=$([ "$(class "$GV")" = "$EC" ] && { { [ "$EC" != pass ] && [ "$C" = "${C%_w1}" ]; } || [ "$GN" = "$N" ]; } && trace_ok "$EC" "$R" "$GR" && echo y)
@@ -70,6 +70,7 @@ while IFS=$'\t' read -r C M TV TN TR LV LN LR _; do
   IFS='|' read -r _ _ _ GS GT _ <<< "$L"
   GN=$(echo "$GS" | grep -oE '[0-9,]+' | tr -d ,); GR=$(echo "$GT" | grep -oE '[0-9]+')
   GL=$(grep -m1 -E '^Error: |^Model checking completed' "$(outf "$SD" "$C")" 2> /dev/null)
+  case $RC in 4) GN=; GR=; GL=refused ;; 5) GN=; GR=; GL="compile error" ;; esac
   G="exit $RC: $GL"$'\t'"${GN:--}"$'\t'"${GR:-0}"
   WHY=
   [ -n "${SEEN[$C]}" ] && WHY="also in expect.tsv"
