@@ -859,7 +859,7 @@ static int can_enum(V s) { return VK(s) == K_SET || (VK(s) == K_LAZY && is_fin(s
 static char *tdesc(V v) {
   char *t = NULL;
   size_t n = 0;
-  const char *w = VK(v) == K_INT ? "the integer " : VK(v) == K_BOOL ? "the boolean " : VK(v) == K_STR ? "the string " : VK(v) == K_MV ? "the model value " : VK(v) == K_FCN ? "the function " : VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ) ? "the overridden value " : "the value ";
+  const char *w = VK(v) == K_INT ? "the integer " : VK(v) == K_BOOL ? "the boolean " : VK(v) == K_STR ? "the string " : VK(v) == K_MV ? "the model value " : VK(v) == K_FCN ? "the function " : VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ || VSUB(v) == L_ANY) ? "the overridden value " : "the value ";
   FILE *f = open_memstream(&t, &n);
   if (!f) return (char *)w;
   fputs(w, f);
@@ -992,17 +992,30 @@ static inline __attribute__((always_inline)) int vcmp_fast(V a, V b) {
 #endif
 }
 
+static int ovr(V v) { return VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ || VSUB(v) == L_ANY); }
+
 int vcmp(V a, V b) {
 #ifdef TLAC_NOFAST
   uint32_t ka = VK(a), kb = VK(b);
-  if (ka == K_LAZY) { a = v_norm(a); ka = VK(a); }
-  if (kb == K_LAZY) { b = v_norm(b); kb = VK(b); }
 #else
   if (a == b) return 0;
   uint32_t ka = VK(a), kb = VK(b);
-  if (ka == K_LAZY) { a = v_norm(a); ka = VK(a); if (a == b) return 0; }
-  if (kb == K_LAZY) { b = v_norm(b); kb = VK(b); if (a == b) return 0; }
 #endif
+  if (__builtin_expect(ka == K_LAZY || kb == K_LAZY, 0)) {
+    if ((ka == K_LAZY && VSUB(a) == L_ANY) || (kb == K_LAZY && VSUB(b) == L_ANY)) {
+      if (ka == K_MV || kb == K_MV) { mv_check(a, b, 0); return ka == K_MV ? -1 : 1; }
+      if (ovr(a) && ovr(b)) tl_fail(75, "Attempted to compare ANY with the value\n%s", vstr(VSUB(a) == L_ANY ? b : a));
+      if (ka == K_LAZY && VSUB(a) == L_ANY) tl_fail(75, "Attempted to compare overridden value %s with non-overridden value:\n%s", vstr(a), vstr(b));
+      cmp_fail(a, b);
+    }
+#ifdef TLAC_NOFAST
+    if (ka == K_LAZY) { a = v_norm(a); ka = VK(a); }
+    if (kb == K_LAZY) { b = v_norm(b); kb = VK(b); }
+#else
+    if (ka == K_LAZY) { a = v_norm(a); ka = VK(a); if (a == b) return 0; }
+    if (kb == K_LAZY) { b = v_norm(b); kb = VK(b); if (a == b) return 0; }
+#endif
+  }
   if (ka != kb) {
     if (ka == K_MV || kb == K_MV) mv_check(a, b, 0);
     if (ka == K_MV) return -1;
@@ -1161,13 +1174,18 @@ int veq_fr(V a, V b) {
   if (VK(b) != K_FCN) tl_fail(75, "Attempted to check equality of the function %s with the value:\n%s", vstr(a), vstr(b));
   return a == b || teq_f(a, b, RC_FD);
 }
-static int ovr(V v) { return VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ); }
-
 int veq_slow(V a, V b) {
   if (a == b) return 1;
   if (a == VNONE || b == VNONE) return 0;
   if (VK(a) == K_SET && VK(b) == K_LAZY && !is_fin(b)) eq_fail(a, b);
-  if (ovr(a) && !ovr(b)) { tl_fail(75, "Attempted to compare overridden value %s with non-overridden value:\n%s", vstr(a), vstr(b)); }
+  if (ovr(a) && !ovr(b)) {
+    if (VK(b) == K_MV) { mv_check(a, b, 1); return 0; }
+    tl_fail(75, "Attempted to compare overridden value %s with non-overridden value:\n%s", vstr(a), vstr(b));
+  }
+  if ((VK(a) == K_LAZY && VSUB(a) == L_ANY) || (VK(b) == K_LAZY && VSUB(b) == L_ANY)) {
+    if (VK(a) == K_MV || VK(b) == K_MV) { mv_check(a, b, 1); return 0; }
+    if (ovr(a) && ovr(b)) tl_fail(75, "Attempted to compare ANY with the value\n%s", vstr(VSUB(a) == L_ANY ? b : a));
+  }
   if (VK(a) == K_LAZY) a = v_norm(a);
   if (VK(b) == K_LAZY) b = v_norm(b);
   if (a == b) return 1;
@@ -1715,7 +1733,10 @@ static int set_mem_e(V s, V x);
 static __thread tl_mc sm_mc;
 
 int set_mem(V s, V x) {
-  if (VK(x) == K_LAZY) x = v_norm(x);
+  if (__builtin_expect(VK(x) == K_LAZY, 0)) {
+    if (VK(s) == K_LAZY && VSUB(s) == L_ANY) return 1;
+    x = v_norm(x);
+  }
 #ifdef TLAC_NOFAST
   return set_mem_e(s, x);
 #endif
@@ -1856,6 +1877,7 @@ static int set_mem_e(V s, V x) {
   case L_NAT: if (xk != K_INT) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of Nat."); } return ival(x) >= 0;
   case L_INT: if (xk != K_INT) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of Int."); } return 1;
   case L_STRING: if (xk != K_STR) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of STRING."); } return 1;
+  case L_ANY: return 1;
   case L_CUP: return set_mem(a[0], x) || set_mem(a[1], x);
   case L_DIFF: return set_mem(a[0], x) && !set_mem(a[1], x);
   case L_CAP: return set_mem(a[0], x) && set_mem(a[1], x);
@@ -2167,6 +2189,7 @@ V set_diff(V a, V b) {
 
 int set_subseteq(V a, V b) {
   if (VK(a) == K_LAZY && VSUB(a) == L_SUBSET && VK(b) == K_LAZY && VSUB(b) == L_SUBSET) return set_subseteq(VD(a)[0], VD(b)[0]);
+  if (VK(a) == K_LAZY && !is_fin(a)) tl_fail(75, "Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.");
   a = set_force(a);
   for (uint32_t i = 0; i < VN(a); i++) if (!set_mem(b, VD(a)[i])) return 0;
   return 1;
@@ -2678,6 +2701,7 @@ static void pr(FILE *f, V v, int q) {
     case L_NAT: fputs("Nat", f); return;
     case L_INT: fputs("Int", f); return;
     case L_STRING: fputs("STRING", f); return;
+    case L_ANY: fputs("ANY", f); return;
     case L_SEQ: fputs("Seq(", f); pr(f, a[0], q); fputc(')', f); return;
     case L_SUBSET: fputs("SUBSET ", f); pr(f, a[0], q); return;
     case L_FCNS: fputc('[', f); pr(f, a[0], q); fputs(" -> ", f); pr(f, a[1], q); fputc(']', f); return;
@@ -2794,6 +2818,7 @@ static void pr_dot(FILE *f, V v) {
     case L_NAT: fputs("Nat", f); return;
     case L_INT: fputs("Int", f); return;
     case L_STRING: fputs("STRING", f); return;
+    case L_ANY: fputs("ANY", f); return;
     case L_SEQ: fputs("Seq(", f); pr_dot(f, a[0]); fputc(')', f); return;
     case L_SUBSET: fputs("SUBSET ", f); pr_dot(f, a[0]); return;
     case L_FCNS: fputc('[', f); pr_dot(f, a[0]); fputs(" -> ", f); pr_dot(f, a[1]); fputc(']', f); return;

@@ -456,6 +456,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
       return b.append("mk_fcn(_k, _v, ").append(n).append("); })").toString();
     }
+    if (v instanceof UserValue uv && uv.userObj instanceof tlc2.module.AnySet) return "mk_lazy(L_ANY, NULL, 0)";
     if (v instanceof Enumerable) return value((tlc2.value.impl.Value) v.toSetEnum(), where);
     throw refuse("constant value of kind " + v.getClass().getSimpleName(), where);
   }
@@ -2745,6 +2746,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return "({ V " + sq + " = " + ev(g[0], x) + "; int64_t " + i + "_n = seq_len_m(" + sq + ", \"The first argument of SortSeq should be a natural number, but instead it is:\"); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
     case "ToString": return "tl_tostring(" + ev(g[0], x) + ")";
+    case "Any": return "mk_lazy(L_ANY, NULL, 0)";
     default:
       throw refuse("standard operator " + s, n);
     }

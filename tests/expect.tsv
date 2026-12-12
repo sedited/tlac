@@ -363,7 +363,7 @@ tm_tostring	sharp/STlc	Model checking completed. No error has been found.	2	0	sa
 tm_tlcget	sharp/STlc	Error: Invariant R_tlcget is violated by the initial state:	0	0	refused
 tm_tlcset	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
 tm_random	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
-tm_any	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_any	sharp/STlc	Model checking completed. No error has been found.	2	0	same
 tm_javatime	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
 tm_sortseq	sharp/STlc	Model checking completed. No error has been found.	2	0	same
 tm_printstate	sharp/STlc	Model checking completed. No error has been found.	2	0	same
@@ -1186,3 +1186,9 @@ ss_ok	sharp/SSort	Model checking completed. No error has been found.	2	0	same
 ss_nonseq	sharp/SSort	Error: The first argument of SortSeq should be a natural number, but instead it is:	1	0	same
 ss_nonbool	sharp/SSort	Error: The second argument of SortSeq should be a boolean function, but instead it is:	1	0	same
 srd_ok	sharp/SRecDom	Model checking completed. No error has been found.	4	0	same
+any_ok	sharp/SAny	Model checking completed. No error has been found.	2	0	same
+any_eqint	sharp/SAny	Error: Attempted to compare overridden value ANY with non-overridden value:	1	0	same
+any_eqnat	sharp/SAny	Error: Attempted to compare ANY with the value	1	0	same
+any_card	sharp/SAny	Error: Attempted to compute cardinality of the value	1	0	same
+any_enum	sharp/SAny	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
+any_sub	sharp/SAny	Error: Attempted to evaluate an expression of form S \subseteq T, but S was not enumerable.	1	0	same
