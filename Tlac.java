@@ -209,7 +209,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   static ExprNode unsub(SemanticNode n) {
-    while (n instanceof SubstInNode s) n = s.getBody();
+    while (n instanceof SubstInNode || n instanceof LabelNode)
+      n = n instanceof SubstInNode s ? s.getBody() : ((LabelNode) n).getBody();
     return (ExprNode) n;
   }
 
@@ -372,7 +373,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return h != null ? h : evAppl((OpApplNode) n, x);
     }
     case LetInKind: return letIn((LetInNode) n, x, false);
-    case SubstInKind: return ev(unsub(n), x);
+    case SubstInKind: case LabelKind: return ev(unsub(n), x);
     case AtNodeKind:
       if (x.at == null) throw refuse("@ outside EXCEPT", n);
       usedAt.add(x.at);
@@ -383,6 +384,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String bo(SemanticNode n, Ctx x) {
+    if (n.getKind() == LabelKind) return bo(unsub(n), x);
     if (n.getKind() == OpApplKind) {
       OpApplNode a = (OpApplNode) n;
       SymbolNode op = a.getOperator();
@@ -517,6 +519,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   boolean isInt(SemanticNode n) {
+    if (n.getKind() == LabelKind) return isInt(unsub(n));
     if (n.getKind() == NumeralKind) return ((NumeralNode) n).bigVal() == null;
     if (n.getKind() == LetInKind) return isInt(((LetInNode) n).getBody());
     if (n.getKind() != OpApplKind) return false;
@@ -531,6 +534,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String iv(SemanticNode n, Ctx x) {
+    if (n.getKind() == LabelKind) return iv(unsub(n), x);
     if (n.getKind() == NumeralKind && ((NumeralNode) n).bigVal() == null) return Integer.toString(((NumeralNode) n).val());
     if (n.getKind() == LetInKind) return letIn((LetInNode) n, x, true);
     if (n.getKind() != OpApplKind) return "int_of(" + ev(n, x) + ")";
@@ -1401,6 +1405,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   boolean captures(SemanticNode n, Ctx x, Map<SymbolNode, Bind> caps, int pr) {
     switch (n.getKind()) {
     case NumeralKind: case StringKind: case DecimalKind: return true;
+    case LabelKind: return captures(unsub(n), x, caps, pr);
     case LetInKind: {
       LetInNode l = (LetInNode) n;
       for (OpDefNode d : l.getLets()) if (d.getBody() == null || !captures(d.getBody(), x, caps, pr)) return false;
@@ -1460,6 +1465,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   Set<SymbolNode> strict(SemanticNode n) {
+    if (n.getKind() == LabelKind) return strict(unsub(n));
     if (n.getKind() == LetInKind) return strict(((LetInNode) n).getBody());
     if (!(n instanceof OpApplNode a)) return Set.of();
     SymbolNode op = a.getOperator();
@@ -1519,7 +1525,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (OpDefNode d : l.getLets()) if (d.getBody() != null && hasEnabled(d.getBody(), depth + 1)) return true;
       return hasEnabled(l.getBody(), depth + 1);
     }
-    if (n instanceof SubstInNode) return hasEnabled(unsub(n), depth + 1);
+    if (n instanceof SubstInNode || n instanceof LabelNode) return hasEnabled(unsub(n), depth + 1);
     if (n instanceof OpArgNode oa) return oa.getOp() instanceof OpDefNode od && opHasEnabled(od);
     if (!(n instanceof OpApplNode a)) return false;
     SymbolNode op = a.getOperator();
@@ -1559,7 +1565,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   boolean refsAliased(SemanticNode n, Env env, Set<Object> seen, int depth) {
     if (depth > 200) return true;
-    if (n instanceof SubstInNode) return refsAliased(unsub(n), env, seen, depth + 1);
+    if (n instanceof SubstInNode || n instanceof LabelNode) return refsAliased(unsub(n), env, seen, depth + 1);
     if (n instanceof LetInNode l) {
       for (OpDefNode d : l.getLets()) if (d.getBody() != null && refsAliased(d.getBody(), env, seen, depth + 1)) return true;
       return refsAliased(l.getBody(), env, seen, depth + 1);
@@ -1588,7 +1594,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (OpDefNode d : l.getLets()) if (d.getBody() != null && refers(d.getBody(), p, depth + 1)) return true;
       return refers(l.getBody(), p, depth + 1);
     }
-    if (n instanceof SubstInNode) return refers(unsub(n), p, depth + 1);
+    if (n instanceof SubstInNode || n instanceof LabelNode) return refers(unsub(n), p, depth + 1);
     if (n instanceof OpArgNode oa) return oa.getOp() == p || oa.getOp() instanceof OpDefNode od && od.getBody() != null && refers(od.getBody(), p, depth + 1);
     if (!(n instanceof OpApplNode a)) return false;
     if (a.getOperator() == p) return true;
@@ -1608,7 +1614,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
       return primedUse(l.getBody(), p, pr, depth + 1);
     }
-    if (n instanceof SubstInNode) return primedUse(unsub(n), p, pr, depth + 1);
+    if (n instanceof SubstInNode || n instanceof LabelNode) return primedUse(unsub(n), p, pr, depth + 1);
     if (n instanceof OpArgNode) return refers(n, p, 0);
     if (!(n instanceof OpApplNode a)) return false;
     SymbolNode op = a.getOperator();
@@ -1896,6 +1902,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   boolean stateFree(SemanticNode n, Set<OpDefNode> seen) {
+    if (n instanceof LabelNode l) return stateFree(l.getBody(), seen);
     if (n instanceof LetInNode l) {
       for (OpDefNode d : l.getLets()) if (d.getBody() != null && !stateFree(d.getBody(), seen)) return false;
       return stateFree(l.getBody(), seen);
@@ -2019,6 +2026,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   boolean readVars(SemanticNode n, Set<OpDefNode> seen, Set<Integer> out) {
+    if (n instanceof LabelNode l) return readVars(l.getBody(), seen, out);
     if (n instanceof LetInNode l) {
       for (OpDefNode d : l.getLets()) if (d.getBody() != null && !readVars(d.getBody(), seen, out)) return false;
       return readVars(l.getBody(), seen, out);
@@ -2045,6 +2053,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   int work(SemanticNode n, Set<OpDefNode> seen, int depth) {
     if (depth > 40) return 100;
+    if (n instanceof LabelNode l) return work(l.getBody(), seen, depth + 1);
     if (n instanceof LetInNode l) {
       int w = work(l.getBody(), seen, depth + 1);
       for (OpDefNode d : l.getLets()) if (d.getBody() != null) w += work(d.getBody(), seen, depth + 1);
@@ -2598,6 +2607,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   void actBody(SemanticNode n, Ctx x, K k, StringBuilder o) {
+    if (n.getKind() == LabelKind) { act(unsub(n), x, k, o); return; }
     if (n.getKind() == LetInKind) {
       LetInNode l = (LetInNode) n;
       Ctx c = x;
@@ -3539,6 +3549,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   void collectTypes(SemanticNode n, Set<OpDefNode> seen) {
+    if (n instanceof LabelNode l) { collectTypes(l.getBody(), seen); return; }
     if (!(n instanceof OpApplNode a)) return;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
@@ -3720,6 +3731,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   static final Set<String> SIDE_EFFECTS = Set.of("Print", "PrintT", "TLCSet", "TLCGet", "RandomElement", "JavaTime");
 
   boolean pure(SemanticNode n, Set<OpDefNode> seen, Set<String> bad) {
+    if (n instanceof LabelNode l) return pure(l.getBody(), seen, bad);
     if (n instanceof LetInNode l) {
       for (OpDefNode d : l.getLets()) if (d.getBody() != null && !pure(d.getBody(), seen, bad)) return false;
       return pure(l.getBody(), seen, bad);
@@ -5386,6 +5398,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   int nAggRec = 0;
 
   boolean actRef(SemanticNode n, OpDefNode d) {
+    if (n instanceof LabelNode l) return actRef(l.getBody(), d);
     if (n instanceof LetInNode l) return actRef(l.getBody(), d);
     if (!(n instanceof OpApplNode a)) return false;
     if (a.getOperator() == d) return a.getArgs().length == 0;
@@ -5406,6 +5419,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   boolean hasActBranch(SemanticNode n) {
     if (n == null) return false;
+    if (n instanceof LabelNode l) return hasActBranch(l.getBody());
     if (n instanceof LetInNode l) return hasActBranch(l.getBody());
     if (!(n instanceof OpApplNode a)) return false;
     if (!(a.getOperator() instanceof OpDefNode d)) return false;
@@ -6196,7 +6210,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   Leaf unfold(ExprNode n, Context c) {
     for (;;) {
-      if (n instanceof SubstInNode) { n = unsub(n); continue; }
+      if (n instanceof SubstInNode || n instanceof LabelNode) { n = unsub(n); continue; }
       if (!(n instanceof OpApplNode a)) {
         if (n.getLevel() == 3) throw refuse("temporal expression kind " + n.getKind(), n);
         return new Leaf(n, c);
@@ -6529,6 +6543,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   int invIncWork(SemanticNode n, long allMask, Set<OpDefNode> seen) {
+    if (n instanceof LabelNode l) return invIncWork(l.getBody(), allMask, seen);
     if (n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
       ExprOrOpArgNode[] g = a.getArgs();
       int oc = BuiltInOPs.getOpCode(d.getName());
@@ -6562,6 +6577,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String invIncBo(SemanticNode n, Ctx c, long allMask, Set<OpDefNode> seen) {
+    if (n instanceof LabelNode l) return invIncBo(l.getBody(), c, allMask, seen);
     if (n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
       ExprOrOpArgNode[] g = a.getArgs();
       int oc = BuiltInOPs.getOpCode(d.getName());
