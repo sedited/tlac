@@ -2996,6 +2996,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return b.toString();
     }
     case OPCODE_uc: return "({ tl_fail(75, \"TLC attempted to evaluate an unbounded CHOOSE.\"); VNONE; })";
+    case OPCODE_ue: return "({ tl_fail(75, \"TLC attempted to evaluate an unbounded \\\\E.\"); VFALSE; })";
+    case OPCODE_uf: return "({ tl_fail(75, \"TLC attempted to evaluate an unbounded \\\\A.\"); VFALSE; })";
+    case OPCODE_cdot: return "({ tl_fail(75, \"The current version of TLC does not support action composition.\"); VFALSE; })";
+    case OPCODE_box: case OPCODE_diamond: case OPCODE_leadto: case OPCODE_arrow:
+    case OPCODE_wf: case OPCODE_sf: case OPCODE_te: case OPCODE_tf:
+      return "({ tl_fail(75, \"TLC encountered a temporal formula when evaluating a predicate or action.\"); VFALSE; })";
     case OPCODE_bc: {
       FormalParamNode[][] ps = n.getBdedQuantSymbolLists();
       ExprNode[] bs = n.getBdedQuantBounds();

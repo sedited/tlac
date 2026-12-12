@@ -383,12 +383,12 @@ op_ok	sharp/SOps	Model checking completed. No error has been found.	2	0	same
 op_lamerr	sharp/SOps	Error: The second argument of \div is 0.	1	0	same
 op_recerr	sharp/SOps	Error: The second argument of \div is 0.	1	0	same
 qn_ok	sharp/SQuant	Model checking completed. No error has been found.	2	0	same
-qn_nextunb	sharp/SQuant	Error: TLC threw an unexpected exception.	1	1	refused
+qn_nextunb	sharp/SQuant	Error: TLC threw an unexpected exception.	1	1	same
 qn_nexttup	sharp/SQuant	Model checking completed. No error has been found.	2	0	same
 qn_nextnat	sharp/SQuant	Error: TLC threw an unexpected exception.	1	1	same
 qn_nextnested	sharp/SQuant	Model checking completed. No error has been found.	2	0	same
-qn_unbex	sharp/SQuant	Error: TLC attempted to evaluate an unbounded \E.	1	0	refused
-qn_unbal	sharp/SQuant	Error: TLC attempted to evaluate an unbounded \A.	1	0	refused
+qn_unbex	sharp/SQuant	Error: TLC attempted to evaluate an unbounded \E.	1	0	same
+qn_unbal	sharp/SQuant	Error: TLC attempted to evaluate an unbounded \A.	1	0	same
 qn_tupmis	sharp/SQuant	Error: Argument mismatch in operator application.%1	1	0	same
 qn_tupmis2	sharp/SQuant	Error: Argument mismatch in operator application.%1	1	0	same
 qn_exseq	sharp/SQuant	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
@@ -809,7 +809,7 @@ RandomSubsetEmpty	tlcsuite/RandomSubsetEmpty	Error: Evaluating assumption line 1
 RandomSubsetNextTuples	tlcsuite/RandomSubsetNextTuples	Error: Attempted to apply the operator overridden by the Java method	0	0	same
 RandomSubsetSetOfFcns	tlcsuite/RandomSubsetSetOfFcns	Error: Evaluating assumption line 22, col 8 to line 22, col 54 of module RandomSubsetSetOfFcns failed.	0	0	same
 SetPredValue	tlcsuite/SetPredValue	Model checking completed. No error has been found.	0	0	same
-StandardModules	tlcsuite/StandardModules	Model checking completed. No error has been found.	0	0	refused
+StandardModules	tlcsuite/StandardModules	Model checking completed. No error has been found.	0	0	same
 SubseteqNextState	tlcsuite/SubseteqNextState	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
 SubsetEq	tlcsuite/SubsetEq	Model checking completed. No error has been found.	1	0	same
 TLCGetLevel	tlcsuite/TLCGetLevel	Error: The action constraint POSTCONDITION specified in the configuration file	0	0	refused
@@ -1046,8 +1046,8 @@ MC02	tlcsuite/EWD840/MC02	Error: The invariant ALIAS specified in the configurat
 MC03Sim	tlcsuite/EWD840/MC03Sim	Error: Deadlock reached.	3816	6	same
 MC06	tlcsuite/EWD840/MC06	Error: Deadlock reached.	78376	8	same
 tlcs_TSnapShot_MC	tlcsuite/TSnapShot/MC	Error: Evaluating invariant inv_1446808092494114000 failed.	10	4	same
-CdotWithContextB	tlcsuite/cdot/CdotWithContextB	Error: The current version of TLC does not support action composition.	1	0	refused
-CdotWithContextD	tlcsuite/cdot/CdotWithContextD	Error: The current version of TLC does not support action composition.	1	0	refused
+CdotWithContextB	tlcsuite/cdot/CdotWithContextB	Error: The current version of TLC does not support action composition.	1	0	same
+CdotWithContextD	tlcsuite/cdot/CdotWithContextD	Error: The current version of TLC does not support action composition.	1	0	same
 tlcs_PrintTraceRace_MC	tlcsuite/PrintTraceRace/MC	Error: Evaluating invariant inv_143958263807437000 failed.	2	2	same
 EWD840MC3	tlcsuite/CodePlexBug08/EWD840MC3	Error: Temporal properties were violated.	1566	8	same
 EWD840MC4	tlcsuite/CodePlexBug08/EWD840MC4	Error: Temporal properties were violated.	1566	3	same
@@ -1196,3 +1196,5 @@ li_ok	sharp/SLazyInf	Model checking completed. No error has been found.	4	0	same
 li_ood	sharp/SLazyInf	Error: In applying the function	1	0	same
 ra_ok	sharp/SRecAct	Model checking completed. No error has been found.	8	0	same
 ra_inv	sharp/SRecAct	Error: Invariant InvBad is violated.	8	5	same
+de_ok	sharp/SDeadErr	Model checking completed. No error has been found.	2	0	same
+de_boxnext	sharp/SDeadErr	Error: TLC threw an unexpected exception.	1	1	same

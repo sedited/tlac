@@ -1003,3 +1003,11 @@ li_ood	0	Error: In applying the function
 Github649	0	Model checking completed. No error has been found.
 ra_ok	0	Model checking completed. No error has been found.
 ra_inv	12	Error: Invariant InvBad is violated.
+StandardModules	0	Model checking completed. No error has been found.
+CdotWithContextB	75	Error: The current version of TLC does not support action composition.
+CdotWithContextD	75	Error: The current version of TLC does not support action composition.
+qn_unbex	75	Error: TLC attempted to evaluate an unbounded \E.
+qn_unbal	75	Error: TLC attempted to evaluate an unbounded \A.
+qn_nextunb	75	Error: TLC threw an unexpected exception.
+de_ok	0	Model checking completed. No error has been found.
+de_boxnext	75	Error: TLC threw an unexpected exception.
