@@ -1198,3 +1198,6 @@ ra_ok	sharp/SRecAct	Model checking completed. No error has been found.	8	0	same
 ra_inv	sharp/SRecAct	Error: Invariant InvBad is violated.	8	5	same
 de_ok	sharp/SDeadErr	Model checking completed. No error has been found.	2	0	same
 de_boxnext	sharp/SDeadErr	Error: TLC threw an unexpected exception.	1	1	same
+pm_x	sharp/SPrimeMem	Model checking completed. No error has been found.	3	0	same
+pm_f	sharp/SPrimeMem	Model checking completed. No error has been found.	9	0	same
+pm_init	sharp/SPrimeMem	Model checking completed. No error has been found.	3	0	same

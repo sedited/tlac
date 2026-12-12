@@ -1732,7 +1732,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     sig.append(")");
     protos.append(sig).append(";\n");
     Ctx x = new Ctx(e, false, false, null, lv, -1L, 0L, 0, false, Map.of(), Map.of(), closeSubst(subst), null);
-    String body = ev(d.getBody(), x);
+    String body = evFnBody(d.getBody(), x);
     bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  TL_ENTER(").append(site("operator " + d.getName())).append(");\n  return TL_RET(").append(body).append(");\n}\n");
     return f;
   }
@@ -1921,7 +1921,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     List<String> cp = new ArrayList<>();
     for (Bind b : caps.values()) if (b instanceof BThunk bt) cp.add(bt.p()); else if (b instanceof BLet bl && bl.th() != null) cp.add(bl.th());
     for (Bind b : caps.values()) if (b instanceof BLet bl && bl.th() != null) for (String dp : bl.deps()) if (!cp.contains(dp)) cp.add(dp);
-    StringBuilder key = new StringBuilder(((SemanticNode) g).myUID + (x.primed ? "p" : "u") + (x.init ? "i" : "n") + (boxedMode ? "b" : "t"));
+    StringBuilder key = new StringBuilder(((SemanticNode) g).myUID + (x.primed ? "p" : "u") + (x.init ? "i" : "n") + (boxedMode ? "b" : "t") + (s0Unsure > 0 ? "q" : ""));
     for (Bind b : caps.values()) key.append(b instanceof BVal bv ? "v" + (bv.t() == null ? "" : bv.t().key()) : b instanceof BLet bl ? (bl.th() == null ? "p" : "l" + bl.pr() + bl.in() + bl.s1() + bl.deps().stream().map(dp -> cp.indexOf(dp) + ",").reduce("", String::concat)) : b instanceof BExpr be ? "x" + ((SemanticNode) be.e()).myUID : "t");
     key.append("/").append(cp.size());
     String tn = thunkFns.get(key.toString());
@@ -2469,7 +2469,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     sig.append(")");
     protos.append(sig).append(";\n");
-    String body = ev(d.getBody(), new Ctx(be, false, false, null, blv, -1L, 0L, ++fnScope, false, Map.of(), Map.of(), c.subst, c.en));
+    String body = evFnBody(d.getBody(), new Ctx(be, false, false, null, blv, -1L, 0L, ++fnScope, false, Map.of(), Map.of(), c.subst, c.en));
     bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  return ").append(body).append(";\n}\n");
     return c.env(e);
   }
@@ -2515,7 +2515,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     sig.append(")");
     protos.append(sig).append(";\n");
-    String body = ev(r.getArgs()[0], new Ctx(be, false, false, null, blv, -1L, 0L, scope, false, Map.of(), Map.of(), c.subst, c.en));
+    String body = evFnBody(r.getArgs()[0], new Ctx(be, false, false, null, blv, -1L, 0L, scope, false, Map.of(), Map.of(), c.subst, c.en));
     bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n").append(chk).append("  return ").append(body).append(";\n}\n");
     return rb;
   }
@@ -2708,6 +2708,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
   int icCount;
   int nop;
 
+  int s0Unsure = 0;
+
+  String evFnBody(SemanticNode b, Ctx x) {
+    s0Unsure++;
+    try {
+      return ev(b, x);
+    } finally {
+      s0Unsure--;
+    }
+  }
+
   String opFn(OpDefNode d) {
     String f = opFns.get(d);
     if (f != null) return f;
@@ -2737,7 +2748,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     sig.append(")");
     protos.append(sig).append(";\n");
     Ctx x = new Ctx(e, false, false, null, lv);
-    String body = ev(d.getBody(), x);
+    String body = evFnBody(d.getBody(), x);
     bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  TL_ENTER(").append(site("operator " + d.getName())).append(");\n");
     if (ep) {
       String eg = "eg_" + f, evv = "ev_" + f;
@@ -3245,7 +3256,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
       protos.append(sig).append(";\n");
       StringBuilder b = new StringBuilder();
       EnScope en = new EnScope();
-      act(g[0], new Ctx(x.env, false, false, null, lv, 0L, 0L, ++fnScope, false, Map.of(), Map.of(), Env.branch(x.subst), en), simpleK((o, y) -> o.append("tl_en_flag = 1;\n")), b);
+      s0Unsure++;
+      try {
+        act(g[0], new Ctx(x.env, false, false, null, lv, 0L, 0L, ++fnScope, false, Map.of(), Map.of(), Env.branch(x.subst), en), simpleK((o, y) -> o.append("tl_en_flag = 1;\n")), b);
+      } finally {
+        s0Unsure--;
+      }
       int ne = en.slots.size();
       String s1decl = ne == 0 ? "V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);" : "V s1b[2 * NS + " + ne + "]; V *s1 = s1b; tl_unassigned(s1, NS); for (int _j = 0; _j < " + ne + "; _j++) s1[2 * NS + _j] = VNONE;";
       bodies.append(sig).append(" {\n  ").append(s1decl).append("\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
@@ -5318,7 +5334,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String tvIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
-    if (!boxedMode && !x.primed && !x.init && x.subst == null && e instanceof OpApplNode ea && ea.getOperator() instanceof OpDeclNode ed && ed.getKind() == VariableDeclKind && ea.getArgs().length == 0) {
+    if (!boxedMode && !x.primed && !x.init && s0Unsure == 0 && x.subst == null && e instanceof OpApplNode ea && ea.getOperator() instanceof OpDeclNode ed && ed.getKind() == VariableDeclKind && ea.getArgs().length == 0) {
       Integer vio = varIndex.get(ed);
       if (vio != null && agg(vio) && vsrc[vio] == s) { layIds(vlay[vio]); return "MK" + vlay[vio].id + "(s0 + " + vbase[vio] + ")"; }
       if (vio != null && vpack != null && vpack[vio] != null && vsrc[vio] == s)
@@ -6646,7 +6662,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     StringBuilder fb = new StringBuilder();
     fb.append(sig).append(" {\n  (void)s0; (void)s1;\n  int _af = 0;\n");
     Ctx bx = new Ctx(en, false, false, null, lv, -1L, 0L, ++fnScope, true);
-    assignInto(L, "_out", dd.getBody(), bx, fb, "_af");
+    s0Unsure++;
+    try {
+      assignInto(L, "_out", dd.getBody(), bx, fb, "_af");
+    } finally {
+      s0Unsure--;
+    }
     if (fb.indexOf("_af = 1") < 0) aggRecSafe.add(fn);
     fb.append("  return !_af;\n}\n");
     bodies.append(fb);
