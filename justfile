@@ -8,7 +8,14 @@ run specdir module config *cap:
     ./tlac.sh {{specdir}} {{module}} {{config}} {{cap}}
 
 test:
-    tests/run.sh && tests/max.sh && tests/library.sh
+    tests/run.sh && tests/max.sh && tests/library.sh && python3 tests/fuzz/repro.py
+
+check: test oracle nofast disk determinism
+    tests/fuzz_rt.sh
+    python3 tests/dump_dot.py
+    tests/validate_traces.sh 100 1
+    python3 tests/fuzz/fuzz.py 150 1 --parity --cross-mode --no-shrink --expect tests/fuzz/expected.tsv
+    python3 tests/fuzz/fuzz.py 150 1000 --profile struct --parity --cross-mode --no-shrink --expect tests/fuzz/expected.tsv
 
 oracle:
     tests/oracle.sh

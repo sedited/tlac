@@ -1,4 +1,4 @@
-import random, copy, argparse
+import os, re, random, copy, argparse
 
 INT, BOOL, STR, MV = ('int',), ('bool',), ('str',), ('mv',)
 BASE = [INT, BOOL, STR]
@@ -15,7 +15,37 @@ BIG = ['2147483647', '2147483646', '65536', '46341', '1073741824', '(-2147483647
 BIG64_INT = ['(0..64)', '(0..65)', '(1..65)', '(0..70)', '(-33..33)', '(0..80)']
 BIG64_STR = '{' + ', '.join('"s%d"' % i for i in range(66)) + '}'
 BIG64_STR_LITS = ['"s0"', '"s1"', '"s31"', '"s63"', '"s64"', '"s65"']
-PROFILES = ('all', 'base', 'big64', 'tupfcn', 'act', 'symcon', 'liveness', 'errprec')
+PROFILES = ('all', 'base', 'big64', 'tupfcn', 'act', 'symcon', 'liveness', 'errprec', 'struct')
+MIX = {
+    'im': ('{0, 3, MX}', ['0', '3', 'MX']),
+    'sm': ('{"a", "b", MX}', ['"a"', '"b"', 'MX']),
+    'bm': ('{TRUE, MX}', ['TRUE', 'MX']),
+    'iw': ('{0, 2147483647, MX}', ['0', '2147483647', 'MX']),
+    'ism': ('{0, "a", MX}', ['0', '"a"', 'MX']),
+}
+SUBR = {INT: ['(0..2)', '{0, 1, 3}', '(-1..2)'], STR: ['{"a", "b", "c"}']}
+INNER = '''---- MODULE FzI ----
+CONSTANT K
+VARIABLE a
+Get == a
+Pair(v) == <<a, v>>
+IsK(v) == v = K
+Keep == UNCHANGED a
+Set(v) == a' = v
+====
+'''
+LIB = '''---- MODULE FzL ----
+EXTENDS Naturals
+LibK == 2
+LibS == {"a", "b"}
+LibF(q) == <<q, q>>
+====
+'''
+FEATS = {
+    'view': (0.12, 0.4), 'inst': (0.15, 0.5), 'lib': (0.1, 0.35), 'recact': (0.12, 0.4), 'mixed': (0.12, 0.4),
+    'tprime': (0.1, 0.35), 'subr': (0.1, 0.35), 'any': (0.1, 0.3), 'sortseq': (0.1, 0.3), 'lazy': (0.12, 0.35),
+    'printt': (0.1, 0.3), 'actfn': (0.12, 0.4), 'initop': (0.1, 0.35), 'recdom': (0.12, 0.4), 'symlive': (0.06, 0.12),
+}
 
 
 class N:
@@ -116,6 +146,7 @@ def R(n):
 
 
 def sz(t):
+    if t[0] == 'mix': return len(MIX[t[1]][1])
     if t == INT: return 3
     if t in (BOOL, STR): return 2
     if t == MV: return 3
@@ -143,6 +174,11 @@ class Gen:
         if s.profile == name: return boost_p
         return base_p
 
+    def on(s, name):
+        if s.profile == 'base': return False
+        bp, xp = FEATS[name]
+        return s.p(xp if s.profile == 'struct' else bp)
+
     def fresh(s, b='v'):
         s.n += 1
         return b + str(s.n)
@@ -162,6 +198,7 @@ class Gen:
         return ('seq', s.ch([INT, STR]))
 
     def dom(s, t):
+        if t[0] == 'mix': return L(('set', t), MIX[t[1]][0])
         if t == INT: return L(('set', t), s.ch(['(0..2)', '(0..1)', '{0, 1, 3}', '(-1..1)']))
         if t == BOOL: return L(('set', t), 'BOOLEAN')
         if t == STR: return L(('set', t), s.ch(['{"a", "b"}', '{"a", "b", "c"}']))
@@ -173,6 +210,7 @@ class Gen:
         if t[0] == 'seq': return L(('set', t), 'UNION {[1..n -> ' + R(s.dom(t[1])) + '] : n \\in 0..2}')
 
     def lit(s, t):
+        if t[0] == 'mix': return L(t, s.ch(MIX[t[1]][1]))
         if t == INT:
             if s.p(s.feat('big64', 0.08, 0.35)):
                 return L(t, s.ch(['0', '1', '32', '63', '64', '65', '70', '(-33)']))
@@ -199,6 +237,9 @@ class Gen:
     def leaf(s, t, env):
         refs = [n for n, tt in env['b'] + env['v'] if tt == t]
         if refs and s.p(0.7): return N('ref', t, (), s.ch(refs))
+        if s.f_lib and t == INT and s.p(0.15): return N('call', INT, (), 'LibK')
+        ins = [i for i in s.insts if i['vt'] == t]
+        if ins and not env['c'] and s.p(0.25): return N('call', t, (), s.ch(ins)['ref'] + '!Get')
         consts = [d for d in s.defs if d.rt == t and not d.params and (d.level == 'const' or not env['c'])]
         if consts and s.p(0.3): return N('call', t, (), s.ch(consts).name)
         if t == INT and s.consts and s.p(0.2): return N('ref', t, (), s.ch(s.consts))
@@ -430,6 +471,14 @@ class Gen:
         return e
 
     def g_int(s, t, env, d):
+        if s.f_lazy and s.p(0.12):
+            v = s.fresh()
+            dmn = s.ch(['Nat', 'Int'])
+            f = N('fcn', ('fcn', dmn, INT), [L(('set', INT), dmn), s.g(INT, s.bind(env, v, INT), d - 1)], v)
+            return N('app', INT, [f, L(INT, s.ch(['0', '1', '3']) if dmn == 'Nat' else s.ch(['0', '(-2)', '5']))])
+        rfs = [x for x in s.defs if x.kind == 'recfn']
+        if rfs and s.f_recdom and s.p(0.15):
+            return N('fn', INT, [N('fn', ('set', rfs[0].params[0][1]), [N('ref', ('fcn',), (), s.ch(rfs).name)], 'DOMAIN ')], 'Cardinality')
         if s.p(s.feat('big64', 0.08, 0.3)):
             v = s.fresh()
             f = N('fcn', ('fcn', 'i01', INT), [L(('set', INT), s.ch(BIG64_INT)), N('bin', INT, [N('ref', INT, (), v), L(INT, '7')], '%')], v)
@@ -459,6 +508,33 @@ class Gen:
         return s.leaf(INT, env)
 
     def g_bool(s, t, env, d):
+        if s.f_sortseq and s.p(0.12):
+            st = ('seq', s.ch([INT, STR]))
+            q = s.g(st, env, d - 1)
+            cmp = 'a < b' if st[1] == INT else 'Len(a) <= Len(b)'
+            return N('bin', BOOL, [N('fn', st, [q, L(BOOL, 'LAMBDA a, b : ' + cmp)], 'SortSeq'), s.g(st, env, d - 1)], s.ch(['=', '#']))
+        if s.f_any and s.p(0.1):
+            u = s.rtype(1)
+            c = s.r.randrange(4)
+            if c == 0: return N('bin', BOOL, [s.g(u, env, d - 1), L(('set', u), 'Any')], s.ch(['\\in', '\\notin']))
+            if c == 1: return L(BOOL, s.ch(['(Any = Any)', '(Any # Any)', '({Any} = {Any})']))
+            if c == 2: return N('bin', BOOL, [N('setlit', ('set', u), [s.g(u, env, d - 1)]), L(('set', u), 'Any')], '\\subseteq')
+            return N('bin', BOOL, [L(('set', u), 'Any'), s.g(u, env, d - 1)], s.ch(['=', '#']))
+        ins = [i for i in s.insts if not env['c']]
+        if ins and s.p(0.12):
+            i = s.ch(ins)
+            return N('call', BOOL, [s.g(i['kt'], env, d - 1)], i['ref'] + '!IsK')
+        if s.f_lazy and s.p(0.06):
+            v = s.fresh()
+            return N('bin', BOOL, [s.g(INT, env, d - 1), N('fn', ('set', INT), [N('fcn', ('fcn', 'Nat', INT), [L(('set', INT), 'Nat'), N('ref', INT, (), v)], v)], 'DOMAIN ')], s.ch(['\\in', '\\notin']))
+        rfs = [x for x in s.defs if x.kind == 'recfn']
+        if rfs and s.f_recdom and s.p(0.08):
+            x = s.ch(rfs)
+            return N('bin', BOOL, [s.g(x.params[0][1], env, d - 1), N('fn', ('set', x.params[0][1]), [N('ref', ('fcn',), (), x.name)], 'DOMAIN ')], '\\in')
+        if s.f_printt and s.p(0.08):
+            u = s.rtype(1)
+            while len(u) == 1: u = s.rtype(1)
+            return N('bin', BOOL, [N('fn', STR, [s.g(u, env, d - 1)], 'ToString'), s.g(STR, env, d - 1)], s.ch(['=', '#']))
         if env.get('en') and s.sp_vars and s.p(s.feat('act', 0.08, 0.28)):
             return N('enabled', BOOL, [s.subact(env)])
         if s.p(s.feat('act', 0.05, 0.2)):
@@ -516,6 +592,8 @@ class Gen:
 
     def g_mv(s, t, env, d): return s.leaf(t, env)
 
+    def g_mix(s, t, env, d): return s.leaf(t, env)
+
     def g_set(s, t, env, d): return s.sset(t[1], env, d)
 
     def g_fcn(s, t, env, d):
@@ -565,6 +643,9 @@ class Gen:
         return s.leaf(t, env)
 
     def g_seq(s, t, env, d):
+        if s.f_sortseq and s.p(0.2):
+            cmp = s.ch(['a < b', 'a <= b', 'a > b']) if t[1] == INT else s.ch(['a < b', 'Len(a) < Len(b)', 'Len(a) <= Len(b)', 'a # b'])
+            return N('fn', t, [s.g(t, env, d - 1), L(BOOL, 'LAMBDA a, b : ' + cmp)], 'SortSeq')
         c = s.r.randrange(7)
         if c == 0: return N('tup', t, [s.g(t[1], env, d - 1) for _ in range(s.r.randrange(0, 3))])
         if c == 1: return N('fn', t, [s.g(t, env, d - 1), s.g(t[1], env, d - 1)], 'Append')
@@ -581,6 +662,13 @@ class Gen:
         return s.leaf(t, env)
 
     def vtype(s):
+        if s.f_mixed and s.p(0.45):
+            k = s.ch(list(MIX)) if s.p(0.85) else 'ism'
+            return ('mix', k), MIX[k][0], False
+        if s.f_subr and s.p(0.4):
+            rt = s.ch([INT, INT, STR])
+            k = s.ch(['ab', 'i01', 'bool'])
+            return ('fcn', k, ('set', rt)), '[' + FDOM[k][1] + ' -> SUBSET ' + s.ch(SUBR[rt]) + ']', False
         if s.profile == 'symcon' and s.hasM and s.p(0.45):
             k = s.r.randrange(3)
             if k == 0: return MV, 'M', False
@@ -608,7 +696,9 @@ class Gen:
     def build(s):
         sp = Spec()
         s.defs, s.consts = [], []
-        s.hasM = s.p(0.85 if s.profile == 'symcon' else 0.4)
+        s.insts = []
+        for f in FEATS: setattr(s, 'f_' + f, s.on(f))
+        s.hasM = s.f_symlive or s.p(0.85 if s.profile == 'symcon' else 0.4)
         s.seqpos = s.p(0.5)
         s.nonev = s.p(0.08)
         sp.hasM, sp.nonev = s.hasM, s.nonev
@@ -629,15 +719,29 @@ class Gen:
         sp.vars = []
         big_flags = []
         for i in range(nv):
-            t, dt, is_big = s.vtype()
+            t, dt, is_big = (MV, 'M', False) if i == 0 and s.f_symlive else s.vtype()
             sp.vars.append(('x' + str(i + 1), t, L(('set', t), dt) if dt else s.dom(t)))
             big_flags.append(is_big)
         s.sp_vars = sp.vars
+        sp.mx = any(t[0] == 'mix' for _, t, _ in sp.vars)
+        sp.lib = s.f_lib
+        sp.insts = []
+        if s.f_inst:
+            for i, (n, t, dm) in enumerate(sp.vars):
+                if i > 0 and s.p(0.5): continue
+                kt = s.ch([INT, STR, BOOL])
+                par = s.p(0.4)
+                nm = ('P' if par else 'I') + str(i + 1)
+                kx = R(s.lit(kt))
+                ref = nm + '(' + kx + ')' if par else nm
+                sp.insts.append({'name': nm, 'var': n, 'kt': kt, 'k': kx, 'par': par})
+                s.insts.append({'ref': ref, 'vt': t, 'kt': kt, 'var': n})
         venv = {'b': [], 'v': [(n, t) for n, t, _ in sp.vars], 'c': False, 'en': True}
         ienv = {'b': [], 'v': [(n, t) for n, t, _ in sp.vars], 'c': False, 'en': False}
         cenv = {'b': [], 'v': [], 'c': True, 'en': False}
         for _ in range(s.r.randrange(0, 5)):
             s.mkdef(ienv, cenv)
+        if s.f_recdom: s.mkdef(ienv, cenv, rec=s.ch([3, 4]))
         if s.p(0.15):
             s.defs.append(Def('Bound', [], INT, L(INT, '3'), 'const'))
             s.defs.append(Def('MCBound', [], INT, L(INT, s.ch(['1', '2'])), 'const'))
@@ -661,7 +765,35 @@ class Gen:
                 sp.init.append(N('bin', BOOL, [N('ref', t, (), n), N('filter', ('set', t), [dm, N('disj', BOOL, [s.g(BOOL, e2, 2), s.g(BOOL, e2, 2)])], v)], '\\in'))
         sp.init += sp.initchk
         if s.p(0.1): sp.init.append(s.g(BOOL, ienv, 2))
+        sp.initop = None
+        if s.f_initop:
+            k = min(len(sp.vars), s.ch([1, 2]))
+            ps = ['q' + str(j + 1) for j in range(k)]
+            body = ' /\\ '.join([sp.vars[j][0] + ' = ' + ps[j] for j in range(k)] + [R(x) for x in sp.init[k:]] or ['TRUE'])
+            sp.initop = ('InitOp(' + ', '.join(ps) + ') == ' + body,
+                         '\\E ' + ', '.join(ps[j] + ' \\in ' + R(sp.vars[j][2]) for j in range(k)) + ' : InitOp(' + ', '.join(ps) + ')')
         sp.actions = [s.action(sp, venv, big_flags) for _ in range(s.r.randrange(1, 5))]
+        sp.extra_defs = []
+        if s.f_actfn:
+            k = min(len(sp.vars), s.ch([1, 2, 2, 3]))
+            ps = ['p' + str(j + 1) for j in range(k)]
+            body = ' /\\ '.join([sp.vars[j][0] + "' = " + ps[j] for j in range(k)] + ['UNCHANGED ' + n for n, _, _ in sp.vars[k:]])
+            nm = 'Move' + str(len(sp.extra_defs) + 1)
+            sp.extra_defs.append(nm + '(' + ', '.join(ps) + ') == ' + body)
+            sp.actions.append(L(BOOL, '(\\E ' + ', '.join(ps[j] + ' \\in ' + R(sp.vars[j][2]) for j in range(k)) + ' : ' + nm + '(' + ', '.join(ps) + '))'))
+        if s.f_recact:
+            def alt():
+                return R(s.action(sp, venv, big_flags))
+            nm = 'RA' + str(len(sp.extra_defs) + 1)
+            if s.p(0.5):
+                sp.extra_defs.append('RECURSIVE ' + nm + '(_)\n' + nm + '(rn) == IF rn <= 0 THEN ' + alt() + ' ELSE (' + alt() + ' \\/ ' + nm + '(rn - 1))')
+            else:
+                nb = nm + 'b'
+                sp.extra_defs.append('RECURSIVE ' + nm + '(_), ' + nb + '(_)\n' + nm + '(rn) == IF rn <= 0 THEN ' + alt() + ' ELSE (' + alt() + ' \\/ ' + nb + '(rn - 1))\n'
+                                     + nb + '(rn) == IF rn <= 0 THEN ' + alt() + ' ELSE ' + nm + '(rn - 1)')
+            sp.actions.append(L(BOOL, nm + '(' + s.ch(['1', '2', '3']) + ')'))
+        sp.tprime = s.f_tprime
+        sp.view = None
         D = 3
         sp.invs = []
         probe = s.p(0.5)
@@ -680,9 +812,9 @@ class Gen:
         sp.constraint = s.stateexp(venv, 2) if s.p(0.55 if s.profile == 'symcon' else 0.14) else None
         sp.actcon = s.stateexp(penv, 2) if s.p(0.45 if s.profile == 'symcon' else 0.10) else None
         sp.deadlock = s.p(0.4)
-        sp.sym = s.hasM and s.p(0.8 if s.profile == 'symcon' else 0.5) and any('mv' in repr(t) for _, t, _ in sp.vars)
+        sp.sym = s.hasM and (s.f_symlive or s.p(0.8 if s.profile == 'symcon' else 0.5)) and any('mv' in repr(t) for _, t, _ in sp.vars)
         sp.live = None
-        if not sp.sym and s.p(0.85 if s.profile == 'liveness' else 0.3):
+        if (not sp.sym or s.f_symlive) and s.p(0.85 if s.profile == 'liveness' or s.f_symlive else 0.3):
             fair = []
             for i in range(len(sp.actions)):
                 if s.p(0.4): fair.append((s.ch(['WF', 'SF']), 'A' + str(i + 1)))
@@ -692,6 +824,11 @@ class Gen:
             P, Q = s.stateexp(venv, 2), s.stateexp(venv, 2)
             form = s.r.randrange(5 if s.profile == 'base' else 9)
             sp.live = (fair, form, P, Q)
+        if s.f_view and not sp.live and not sp.sym:
+            ks = s.r.sample(sp.vars, s.r.randrange(1, len(sp.vars) + 1))
+            parts = [N('ref', t, (), n) for n, t, _ in ks]
+            if s.p(0.3): parts.append(s.stateexp(venv, 1))
+            sp.view = N('tup', ('tup', tuple(x.t for x in parts)), parts)
         sp.spec = sp.live is not None or s.p(0.15)
         sp.defs = s.defs
         return sp
@@ -704,9 +841,9 @@ class Gen:
         n, t = s.ch(venv['v'])
         return N('conj', BOOL, [e, N('bin', BOOL, [N('ref', t, (), n), s.lit(t)], '#')])
 
-    def mkdef(s, venv, cenv):
+    def mkdef(s, venv, cenv, rec=None):
         i = len(s.defs) + 1
-        c = s.r.randrange(10)
+        c = 9 if rec is not None else s.r.randrange(10)
         lvl = 'const' if s.p(0.4) else 'state'
         env = cenv if lvl == 'const' else venv
         if c <= 2:
@@ -729,7 +866,7 @@ class Gen:
             if s.p(0.4): body = N('case', t, [N('ref', BOOL, (), ps[0][0]), N('ref', t, (), ps[1][0]), N('ref', t, (), ps[2][0])])
             s.defs.append(Def('Sel' + str(i), ps, t, body, 'const', 'lazy'))
         else:
-            k = s.r.randrange(5)
+            k = s.r.randrange(5) if rec is None else rec
             nm = 'R' + str(i)
             if k == 0:
                 txt = f'RECURSIVE {nm}(_)\n{nm}(S) == IF S = {{}} THEN 0 ELSE LET e == CHOOSE e \\in S : TRUE IN e + {nm}(S \\ {{e}})'
@@ -787,6 +924,15 @@ class Gen:
             else:
                 conj.append(L(BOOL, 'UNCHANGED ' + n))
         conj += checks
+        if s.f_printt and s.p(0.3):
+            u = s.rtype(1)
+            conj.insert(0, N('fn', BOOL, [N('tup', ('tup', (STR, u)), [L(STR, '"P"'), s.g(u, env, 2)])], 'PrintT'))
+        for i in s.insts:
+            un = L(BOOL, 'UNCHANGED ' + i['var'])
+            for j, c in enumerate(conj):
+                if c.op == 'lit' and c.d == un.d and s.p(0.6): conj[j] = L(BOOL, i['ref'] + '!Keep')
+                elif c.op == 'bin' and c.d == '=' and c.k[0].op == 'ref' and c.k[0].d == i['var'] + "'" and s.p(0.4):
+                    conj[j] = N('call', BOOL, [c.k[1]], i['ref'] + '!Set')
         if s.p(0.15):
             penv = dict(s.no_en(env))
             penv['v'] = env['v'] + [(n + "'", t) for n, t, _ in sp.vars]
@@ -799,22 +945,65 @@ class Gen:
         return body
 
 
+FEATURE_RE = [
+    ('view', r'^VIEW View$'), ('instance', r'== INSTANCE FzI'), ('instance_param', r'\(k\) == INSTANCE FzI'),
+    ('library', r'EXTENDS .*FzL'), ('recursive_action', r'^RECURSIVE RA\d+\(_\)$'),
+    ('mutual_action', r'^RECURSIVE RA\d+\(_\), RA\d+b'), ('recfn_domain', r'DOMAIN \(R\d+\)'),
+    ('symmetry_liveness', r'^SYMMETRY Sym$(?=(?:.|\n)*^PROPERTY Live$)|^PROPERTY Live$(?=(?:.|\n)*^SYMMETRY Sym$)'), ('mixed_universe', r'\bMX\b'),
+    ('int_string_mv', r'\{0, "a", MX\}'), ('typeok_prime', r"TypeOK'"), ('fcn_to_subset', r'-> SUBSET '),
+    ('any', r'\bAny\b'), ('sortseq', r'SortSeq\('), ('tostring', r'ToString\('), ('printt', r'PrintT\('),
+    ('lazy_fcn', r'\\in (Nat|Int) \|->'), ('action_fn', r'^Move\d+\('), ('action_fn_multi', r'^Move\d+\(p1, p2'),
+    ('init_op', r'^InitOp\('),
+]
+
+
+def features(sp):
+    t, c = render(sp)
+    txt = t + c
+    return [k for k, rx in FEATURE_RE if re.search(rx, txt, re.M)]
+
+
+def files(sp):
+    t, c = render(sp)
+    fs = {'Fz.tla': t, 'Fz.cfg': c}
+    if getattr(sp, 'insts', None): fs['FzI.tla'] = INNER
+    if getattr(sp, 'lib', False): fs[os.path.join('lib', 'FzL.tla')] = LIB
+    return fs
+
+
+def write(sp, d):
+    for k, v in files(sp).items():
+        os.makedirs(os.path.dirname(os.path.join(d, k)), exist_ok=True)
+        open(os.path.join(d, k), 'w').write(v)
+
+
 def render(sp, name='Fz'):
-    ext = 'EXTENDS Naturals, Integers, Sequences, FiniteSets, TLC'
+    ext = 'EXTENDS Naturals, Integers, Sequences, FiniteSets, TLC' + (', FzL' if getattr(sp, 'lib', False) else '')
     out = ['---- MODULE ' + name + ' ----', ext]
-    cs = list(sp.consts) + (['M'] if sp.hasM else [])
+    cs = list(sp.consts) + (['M'] if sp.hasM else []) + (['MX'] if getattr(sp, 'mx', False) else [])
     if cs: out.append('CONSTANTS ' + ', '.join(cs))
     vs = [n for n, _, _ in sp.vars]
     out.append('VARIABLES ' + ', '.join(vs))
     out.append('vars == <<' + ', '.join(vs) + '>>')
+    for i in getattr(sp, 'insts', []):
+        if i['par']: out.append(i['name'] + '(k) == INSTANCE FzI WITH K <- k, a <- ' + i['var'])
+        else: out.append(i['name'] + ' == INSTANCE FzI WITH K <- ' + i['k'] + ', a <- ' + i['var'])
     if sp.nonev: out.append('NoVal == CHOOSE v : v \\notin {"a", "b"}')
     for d in sp.defs:
         if d.pre: out.append(d.pre)
         else: out.append(d.name + ('(' + ', '.join(p for p, _ in d.params) + ')' if d.params else '') + ' == ' + R(d.body))
     out.append('TypeOK == ' + ' /\\ '.join(n + ' \\in ' + R(dm) for n, _, dm in sp.vars))
-    out.append('Init == ' + R(N('conj', BOOL, sp.init)))
+    io = getattr(sp, 'initop', None)
+    if io:
+        out.append(io[0])
+        out.append('Init == ' + io[1])
+    else: out.append('Init == ' + R(N('conj', BOOL, sp.init)))
+    out += getattr(sp, 'extra_defs', [])
     for i, a in enumerate(sp.actions): out.append('A' + str(i + 1) + ' == ' + R(a))
-    out.append('Next == ' + (' \\/ '.join('A' + str(i + 1) for i in range(len(sp.actions))) if sp.actions else 'FALSE'))
+    nx = ' \\/ '.join('A' + str(i + 1) for i in range(len(sp.actions))) if sp.actions else 'FALSE'
+    if getattr(sp, 'tprime', False): nx = '(' + nx + ") /\\ TypeOK'"
+    out.append('Next == ' + nx)
+    if getattr(sp, 'view', None) is not None: out.append('View == ' + R(sp.view))
     for i, e in enumerate(sp.invs): out.append('Inv' + str(i + 1) + ' == ' + R(e))
     if sp.actprop: out.append('ActProp == [][' + R(sp.actprop) + ']_vars')
     if sp.constraint: out.append('Constr == ' + R(sp.constraint))
@@ -851,6 +1040,7 @@ def render(sp, name='Fz'):
     cfg = []
     for c in sp.cfgconst: cfg.append('CONSTANT ' + c)
     if sp.hasM: cfg.append('CONSTANT M = {m1, m2, m3}')
+    if getattr(sp, 'mx', False): cfg.append('CONSTANT MX = MX')
     if sp.nonev and sp.nonev_override: cfg.append('CONSTANT NoVal = NoVal')
     if sp.spec: cfg.append('SPECIFICATION Spec')
     else: cfg += ['INIT Init', 'NEXT Next']
@@ -861,6 +1051,7 @@ def render(sp, name='Fz'):
     if sp.constraint: cfg.append('CONSTRAINT Constr')
     if sp.actcon: cfg.append('ACTION_CONSTRAINT ActConstr')
     if sp.sym: cfg.append('SYMMETRY Sym')
+    if getattr(sp, 'view', None) is not None: cfg.append('VIEW View')
     if not sp.deadlock: cfg.append('CHECK_DEADLOCK FALSE')
     return '\n'.join(out) + '\n', '\n'.join(cfg) + '\n'
 

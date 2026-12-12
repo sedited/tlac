@@ -4,6 +4,8 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen
 from gen import N, L, R, INT, BOOL, STR, MV
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import validate_trace
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 JAR = os.environ.get('TLA2TOOLS') or os.path.join(ROOT, 'tla2tools.jar')
@@ -18,6 +20,7 @@ STATS_DEAD_RE = re.compile(r'^Dead actions \((\d+)\):(.*)$')
 OBS_HDR_RE = re.compile(r'^Projected obs permissiveness \((\d+)/(\d+) vars, (\d+) obs states, (\d+) edges, (\d+) pairs, (\d+) det_pairs, [0-9.]+% det, max_branch=(\d+)\):$')
 OBS_ACT_RE = re.compile(r'^\s+obs_action (\S+): edges=(\d+) pairs=(\d+) nondet=(\d+) max_branch=(\d+) det=[0-9.]+%$')
 SAN_FLAGS = '-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1'
+UNION_EX = r'^(A\d+) == .*\\E v\d+ \\in UNION \('
 DRIVER_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fuzz_rt_driver.c')
 
 
@@ -79,6 +82,7 @@ def parse(out):
     r['trace'] = ['\n'.join(s) for s in states]
     r['ctrace'] = [canon_state_tuple(parse_state_label('\n'.join(s))) for s in raw_states]
     r['err_lines'] = {int(m) for m in re.findall(r'(?:line|Line) (\d+), col', out)}
+    r['prints'] = sorted(set(re.findall(r'^<<"P", .*$', out, re.M)))
     return r
 
 
@@ -432,10 +436,19 @@ def compare_dot_iso(dot_a, dot_b, union_acts=()):
     return None
 
 
+def libdir(d):
+    p = os.path.join(d, 'lib')
+    return p if os.path.isdir(p) else None
+
+
+def libenv(d):
+    return {'TLA_LIBRARY': libdir(d)} if libdir(d) else {}
+
+
 def tlc(d, work, dump_dot=False, max_dot_bytes=20000000):
     md = tempfile.mkdtemp(dir=work)
     dot_path = os.path.join(md, 'graph.dot')
-    cmd = ['java', '-Djava.io.tmpdir=' + md, '-XX:+UseSerialGC', '-Xmx1g', '-XX:TieredStopAtLevel=1', '-Xshare:auto',
+    cmd = ['java'] + (['-DTLA-Library=' + libdir(d)] if libdir(d) else []) + ['-Djava.io.tmpdir=' + md, '-XX:+UseSerialGC', '-Xmx1g', '-XX:TieredStopAtLevel=1', '-Xshare:auto',
            '-XX:SharedArchiveFile=' + os.environ.get('FUZZ_JSA', ''),
            '-cp', JAR, 'tlc2.TLC', '-workers', '1', '-metadir', md]
     if dump_dot:
@@ -446,6 +459,7 @@ def tlc(d, work, dump_dot=False, max_dot_bytes=20000000):
         shutil.rmtree(md, ignore_errors=True)
         return {'cls': 'timeout'}
     r = parse(out)
+    r['rc'] = rc
     r['dot'] = None
     if dump_dot and r['cls'] == 'pass' and os.path.isfile(dot_path):
         if os.path.getsize(dot_path) <= max_dot_bytes:
@@ -454,11 +468,23 @@ def tlc(d, work, dump_dot=False, max_dot_bytes=20000000):
     return r
 
 
+def front_crash(msg):
+    return not msg.startswith(('refused:', 'failed:')) or msg.startswith('refused: front end error: java.')
+
+
+def front_log(work, d):
+    p = os.path.join(work, 'tlac', os.path.basename(d), 'Fz', 'front.log')
+    return ' '.join(open(p).read().split('\n')[:2])[:200] if os.path.isfile(p) else ''
+
+
 def build_tlac(d, work, extra_env=None):
-    env = dict(os.environ, TLA_OUT=work, TLAC_BUILD_ONLY='1', TLA2TOOLS=JAR)
+    env = dict(os.environ, TLA_OUT=work, TLAC_BUILD_ONLY='1', TLA2TOOLS=JAR, **libenv(d))
     if extra_env: env.update(extra_env)
     rc, out = run([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz'], env=env)
-    if rc == 4: return None, {'cls': 'refused', 'msg': out.split('|')[2].strip() if out.count('|') > 2 else out[:200]}
+    if rc == 4:
+        msg = out.split('|')[2].strip() if out.count('|') > 2 else out[:200]
+        if front_crash(msg): return None, {'cls': 'frontcrash', 'msg': msg or front_log(work, d)}
+        return None, {'cls': 'refused', 'msg': msg}
     if rc != 0: return None, {'cls': 'compile', 'msg': out[:300]}
     return out.split('|')[2].strip(), None
 
@@ -480,6 +506,7 @@ def run_model(model, extra_env=None):
         if 'TLAC_DISK refused' in o: r['cls'], r['msg'] = 'disk_refused', o.strip()[:200]
         else: r['cls'], r['msg'] = 'crash', 'exit %s: %s' % (rc, o[-300:])
     r['rc'] = rc
+    r['out'] = o
     return r, o
 
 
@@ -494,14 +521,34 @@ def tlac(d, work, threads):
     return res
 
 
-def compare(a, b, single):
-    if a['cls'] in ('parse', 'timeout', 'none') or b['cls'] == 'refused': return None
-    if b['cls'] in ('timeout', 'compile', 'crash'): return b['cls']
+def compare(a, b, single, validate=None):
+    if b['cls'] == 'frontcrash': return 'frontcrash'
+    if a['cls'] in ('timeout', 'none') or b['cls'] == 'refused': return None
+    if a['cls'] == 'parse': return None if b['cls'] == 'disk_refused' else 'parse_accepted'
+    if b['cls'] in ('timeout', 'compile', 'crash', 'frontcrash'): return b['cls']
     if a['cls'] != b['cls'] or a.get('prop') != b.get('prop'): return 'verdict'
-    if a['cls'] == 'pass' and a['distinct'] != b['distinct']: return 'distinct'
-    if a['cls'] in ('invariant', 'property', 'deadlock', 'temporal') and len(b['trace']) > len(a['trace']): return 'tracelen'
-    if single and a['cls'] in ('invariant', 'property', 'deadlock') and a.get('ctrace', a['trace']) != b.get('ctrace', b['trace']): return 'trace'
+    if a.get('rc') is not None and b.get('rc') is not None and a['rc'] != b['rc']: return 'exit'
+    if a['cls'] == 'error' and a['msg'] != b['msg']: return 'errline'
+    if (a['cls'] == 'pass' or (single and a['distinct'] is not None)) and a['distinct'] != b['distinct']: return 'distinct'
+    if single and a['cls'] == 'pass' and a.get('prints') != b.get('prints'): return 'printt'
+    la, lb = len(a['trace']), len(b['trace'])
+    if a['cls'] == 'temporal':
+        if lb > la or (la > 0 and lb == 0): return 'tracelen'
+    elif la != lb: return 'tracelen'
+    if a['cls'] in ('invariant', 'property', 'deadlock', 'error') and a['ctrace'] != b['ctrace']:
+        if single: return 'trace'
+        if validate and not validate(b): return 'trace_invalid'
     return None
+
+
+def validator(d, opts):
+    vw = opts.get('val_work')
+    if not vw: return None
+
+    def v(b):
+        r = validate_trace.validate_trace(d, 'Fz', 'Fz', b.get('out', ''), work_dir=vw, jar=JAR, cls_dir=opts['val_cls'], jsa=opts.get('val_jsa') or '', lib=libdir(d))
+        return r['ok']
+    return v
 
 
 def parse_drv_state(rest):
@@ -571,7 +618,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
     cc = os.environ.get('CC') or ('clang' if shutil.which('clang') else 'cc')
     fwork = os.path.join(work, 'frt')
     os.makedirs(fwork, exist_ok=True)
-    env = dict(os.environ, TLA_OUT=fwork, TLAC_FUZZ_LIB='1', TLA2TOOLS=JAR, CC=cc)
+    env = dict(os.environ, TLA_OUT=fwork, TLAC_FUZZ_LIB='1', TLA2TOOLS=JAR, CC=cc, **libenv(d))
     if use_san: env['TLAC_FUZZ_CFLAGS'] = SAN_FLAGS
     rc, out = run([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz'], env=env)
     if rc == 4: return {'cls': 'refused'}, None
@@ -588,6 +635,8 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
         renv['UBSAN_OPTIONS'] = 'print_stacktrace=1:halt_on_error=1'
     rc, dout = run([binp, '10000', '50000', '12', '200', str(seed)], env=renv)
     if rc == 'timeout': return {'cls': 'timeout'}, 'fuzz_timeout'
+    prc, pout = run([binp, '10000', '50000', '12', '200', str(seed)], env=dict(renv, TLAC_BFS_JOBS='4'))
+    if prc != rc or pout != dout: return {'cls': 'crash', 'msg': 'TLAC_BFS_JOBS=4: exit %s: %s' % (prc, pout[-300:])}, 'fuzz_parallel'
     lsan_only = (rc != 0 and ('ERROR: LeakSanitizer' in dout or 'byte(s) leaked' in dout)
                  and 'ERROR: AddressSanitizer' not in dout and 'runtime error:' not in dout
                  and 'Assertion ' not in dout)
@@ -600,7 +649,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
     if a['cls'] in ('parse', 'timeout', 'none'): return {'cls': 'skip'}, None
     lsan_tag = 'fuzz_lsan' if lsan_only else None
     tla_src = open(os.path.join(d, 'Fz.tla')).read()
-    union_acts = set(re.findall(r'^(A\d+) == .*\\E .*UNION', tla_src, re.M))
+    union_acts = set(re.findall(UNION_EX, tla_src, re.M))
     live_line = next((i + 1 for i, ln in enumerate(tla_src.splitlines()) if ln.startswith('Live ==')), None)
     live_err = bool(sp.live and a['cls'] == 'error' and live_line is not None and live_line in a.get('err_lines', ()))
     if irc != 0:
@@ -675,7 +724,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
 
 def check_oracle(d, work, a, samples):
     if a['cls'] in ('parse', 'timeout', 'none'): return {'cls': 'skip'}, None
-    env = dict(os.environ, TLA_OUT=work, TLAC_ORACLE=str(samples), TLAC_THREADS='2', TLA2TOOLS=JAR)
+    env = dict(os.environ, TLA_OUT=work, TLAC_ORACLE=str(samples), TLAC_THREADS='2', TLA2TOOLS=JAR, **libenv(d))
     rc, out = run([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz', str(CAP)], env=env)
     if rc == 'timeout': return {'cls': 'timeout'}, 'oracle_timeout'
     if rc == 4: return {'cls': 'refused'}, None
@@ -701,9 +750,7 @@ def check(sp, work, threads=THREADS, opts=None):
     do_oracle = opts.get('oracle', False)
     need_dot = parity or cross
     d = tempfile.mkdtemp(dir=work, prefix='c')
-    t, c = gen.render(sp)
-    open(os.path.join(d, 'Fz.tla'), 'w').write(t)
-    open(os.path.join(d, 'Fz.cfg'), 'w').write(c)
+    gen.write(sp, d)
     tlist = [1, 4] if cross else list(threads)
     extra = {}
     with ThreadPoolExecutor(1) as ex:
@@ -715,7 +762,8 @@ def check(sp, work, threads=THREADS, opts=None):
                 r, _ = run_model(model, {'TLAC_THREADS': str(th)} if th else {})
                 bs.append(r)
         a = fa.result()
-    ks = [compare(a, b, th == 1) for b, th in zip(bs, tlist)]
+    val = validator(d, opts)
+    ks = [compare(a, b, th == 1, val) for b, th in zip(bs, tlist)]
 
     if not berr and a['cls'] not in ('parse', 'timeout', 'none'):
         if cross:
@@ -735,7 +783,7 @@ def check(sp, work, threads=THREADS, opts=None):
             if dk_r['cls'] == 'disk_refused':
                 extra['disk'] = (dk_r, None if sp.live else 'disk_unexpected_refuse')
             else:
-                extra['disk'] = (dk_r, compare(a, dk_r, False))
+                extra['disk'] = (dk_r, compare(a, dk_r, False, val))
 
         if parity or cross:
             st_work = os.path.join(work, 'st')
@@ -770,10 +818,10 @@ def check(sp, work, threads=THREADS, opts=None):
                     st_env['TLAC_DUMP_DOT'] = dot_out
                     st_env['TLAC_DUMP_ACTIONLABELS'] = '1'
                 st_r, st_o = run_model(st_m, st_env)
-                st_k = compare(a, st_r, False)
+                st_k = compare(a, st_r, False, val)
                 tla_src = open(os.path.join(d, 'Fz.tla')).read()
-                union_acts = set(re.findall(r'^(A\d+) == .*\\E .*UNION', tla_src, re.M))
-                if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None:
+                union_acts = set(re.findall(UNION_EX, tla_src, re.M))
+                if st_k is None and a['cls'] == 'pass' and a.get('dot') is not None:
                     gt = dot_ground_truth(a['dot'], anames, obs_sub)
                     parsed_st = parse_tlac_stats(st_o)
                     st_k = compare_stats(gt, parsed_st, check_obs=obs_cmp_ok, union_acts=union_acts)
@@ -781,7 +829,7 @@ def check(sp, work, threads=THREADS, opts=None):
                         tdot = parse_dot(dot_out)
                         st_k = compare_dot_iso(a['dot'], tdot, union_acts=union_acts)
                 extra['stats'] = (st_r, st_k)
-                if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None and len(vnames) >= 1:
+                if st_k is None and a['cls'] == 'pass' and a.get('dot') is not None and len(vnames) >= 1:
                     st_r2, st_o2 = run_model(st_m, {'TLAC_THREADS': '1', 'TLAC_OBS_VARS': ','.join(vnames)})
                     st_k2 = compare(a, st_r2, True)
                     if st_k2 is None:
@@ -826,7 +874,7 @@ def roots(sp):
     rs = []
     for d in sp.defs:
         if d.body is not None: rs.append((d.body, frozenset(p for p, _ in d.params)))
-    for x in sp.init + sp.actions + sp.invs + [sp.actprop, sp.constraint, sp.actcon] + (list(sp.live[2:]) if sp.live else []):
+    for x in sp.init + sp.actions + sp.invs + [sp.actprop, sp.constraint, sp.actcon, getattr(sp, 'view', None)] + (list(sp.live[2:]) if sp.live else []):
         if x is not None: rs.append((x, frozenset()))
     return rs
 
@@ -851,7 +899,7 @@ def minimal(t):
     if t[0] == 'rec':
         m = [minimal(x) for _, x in t[1]]
         return [N('rec', t, [x[0] for x in m], [f for f, _ in t[1]])] if all(m) else []
-    if t[0] == 'fcn':
+    if t[0] == 'fcn' and t[1] in gen.FDOM:
         m = minimal(t[2])
         dt, dtext, _ = gen.FDOM[t[1]]
         return [N('fcn', t, [L(('set', dt), dtext), m[0]], 'v0')] if m else []
@@ -1020,6 +1068,7 @@ def one(seed, out, threads, opts):
         'extra': ex_rec,
         'extra_kinds': ex_kinds,
         'tlctrace': len(a.get('trace', [])),
+        'feats': gen.features(sp),
         'tlactrace': [len(b.get('trace', [])) for b in bs],
     }
     if any(ks) or ex_kinds:
@@ -1030,9 +1079,7 @@ def one(seed, out, threads, opts):
 
 def save(d, sp, info):
     os.makedirs(d, exist_ok=True)
-    t, c = gen.render(sp)
-    open(os.path.join(d, 'Fz.tla'), 'w').write(t)
-    open(os.path.join(d, 'Fz.cfg'), 'w').write(c)
+    gen.write(sp, d)
     open(os.path.join(d, 'info.json'), 'w').write(json.dumps(info, indent=1) + '\n')
 
 
@@ -1067,9 +1114,12 @@ def warmup(out, opts):
     wd = os.path.join(out, 'warm')
     os.makedirs(wd, exist_ok=True)
     sp = gen.generate(0, 'base')
-    t, c = gen.render(sp)
-    open(os.path.join(wd, 'Fz.tla'), 'w').write(t)
-    open(os.path.join(wd, 'Fz.cfg'), 'w').write(c)
+    gen.write(sp, wd)
+    vw = os.path.join(out, 'val')
+    os.makedirs(vw, exist_ok=True)
+    opts['val_work'] = vw
+    opts['val_cls'] = validate_trace.ensure_java_validator(vw, JAR)
+    opts['val_jsa'] = validate_trace.ensure_cds_archive(vw, JAR)
     jsa = os.environ['FUZZ_JSA'] = os.path.join(out, 'tlc.jsa')
     if not os.path.exists(jsa):
         run(['java', '-Djava.io.tmpdir=' + wd, '-XX:+UseSerialGC', '-Xmx1g', '-XX:TieredStopAtLevel=1',
@@ -1115,6 +1165,7 @@ def main():
     ap.add_argument('--oracle-samples', type=int, default=200)
     ap.add_argument('--no-san', action='store_true')
     ap.add_argument('--max-dot-bytes', type=int, default=20000000)
+    ap.add_argument('--expect', metavar='TSV')
     a = ap.parse_args()
     if a.emit:
         save(a.emit, gen.generate(a.seed, a.profile), {'seed': a.seed, 'profile': a.profile})
@@ -1145,14 +1196,30 @@ def main():
                 recs.append(r)
                 rf.write(json.dumps(r) + '\n')
                 rf.flush()
+    exp = {}
+    if a.expect:
+        for l in open(a.expect).read().splitlines()[1:]:
+            f = l.split('\t')
+            if f[0] == a.profile: exp[(int(f[1]), f[2])] = (f[3], f[4] if len(f) > 4 else '')
+    seen = set()
+    ran = {r['seed'] for r in recs}
     divs = {}
     for r in sorted(recs, key=lambda r: r['seed']):
         for k, b, th in zip(r['kinds'], r['tlac'], tlist):
+            where = 't%s' % (th or 'n')
+            if k and exp.get((r['seed'], where), ('',))[0] == k.split(':')[0]:
+                seen.add((r['seed'], where))
+                print('expected %s %d %s: %s' % (where, r['seed'], k, exp[(r['seed'], where)][1]))
+                continue
             if k:
                 sg = sig(k, r['tlc'], b, th)
                 divs.setdefault(sg, []).append((r['seed'], k, th, (r['tlc']['cls'], b['cls']), sg, None))
         for mk, mkd in r.get('extra_kinds', {}).items():
             mv = r.get('extra', {}).get(mk, {})
+            if exp.get((r['seed'], mk), ('',))[0] == mkd.split(':')[0]:
+                seen.add((r['seed'], mk))
+                print('expected %s %d %s: %s' % (mk, r['seed'], mkd, exp[(r['seed'], mk)][1]))
+                continue
             sg = '%s-%s-%s-%s' % (mk, mkd.split(':')[0], r['tlc']['cls'], mv.get('cls', '?'))
             divs.setdefault(sg, []).append((r['seed'], mkd, 1, (r['tlc']['cls'], mv.get('cls', '?')), sg, mk))
     cnt = {}
@@ -1160,12 +1227,14 @@ def main():
     for r in recs:
         cnt['tlc ' + r['tlc']['cls']] = cnt.get('tlc ' + r['tlc']['cls'], 0) + 1
         for b in r['tlac'][:1]:
-            if b['cls'] == 'refused': cnt['refused'] = cnt.get('refused', 0) + 1
+            if b['cls'] in ('refused', 'frontcrash'): cnt[b['cls']] = cnt.get(b['cls'], 0) + 1
         for mk, mv in r.get('extra', {}).items():
             st = 'fail' if mk in r.get('extra_kinds', {}) else mv.get('cls', 'ok')
             k = mk + '_' + st
             mode_cnt[k] = mode_cnt.get(k, 0) + 1
     print('specs %d  %.1fs  %s' % (len(recs), time.time() - t0, ' '.join('%s=%d' % kv for kv in sorted(cnt.items()))))
+    fc = Counter(f for r in recs for f in r.get('feats', []))
+    print('features  %s' % ' '.join('%s=%d' % (k, fc[k]) for k, _ in gen.FEATURE_RE))
     if mode_cnt:
         print('modes  %s' % ' '.join('%s=%d' % kv for kv in sorted(mode_cnt.items())))
     for s, v in sorted(divs.items()):
@@ -1182,7 +1251,9 @@ def main():
                 d, info = f.result()
                 print('shrunk %s (%d tests%s)' % (d, info['tests'], '' if info['still'] else ', NOT reproduced'))
     shutil.rmtree(os.path.join(out, 'work'), ignore_errors=True)
-    sys.exit(1 if divs else 0)
+    fixed = sorted(k for k in exp if k[0] in ran and k not in seen)
+    for k in fixed: print('fixed %s %d %s: remove it from %s' % (k[1], k[0], exp[k][0], a.expect))
+    sys.exit(1 if divs or fixed else 0)
 
 
 if __name__ == '__main__':
