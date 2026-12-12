@@ -5869,11 +5869,20 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return b.val;
   }
 
-  String assumeFail() {
+  void assumeCode(StringBuilder pre, StringBuilder post) {
     ExprNode[] as = tool.getAssumptions();
     boolean[] ax = tool.getAssumptionIsAxiom();
     for (int i = 0; i < as.length; i++) {
       if (ax[i]) continue;
+      ExprNode n = unsub(as[i]);
+      if (!pure(n, new HashSet<>(), SIDE_EFFECTS)) {
+        Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
+        String m = "Assumption " + as[i].getLocation() + " is false.";
+        post.append("  { int _sv = tl_transient; tl_transient_begin(); V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1; if (!(")
+            .append(bo(n, c))
+            .append(")) { tl_oskip = 1; tl_fail(10, \"%s\", ").append(cq(m)).append("); } tl_transient = _sv; }\n");
+        continue;
+      }
       String m; int code;
       try {
         if (tool.isValid(as[i])) continue;
@@ -5881,9 +5890,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       } catch (Throwable e) {
         m = "Evaluating assumption " + as[i].getLocation() + " failed.\n" + e.getMessage(); code = 10;
       }
-      return "  tl_oskip = 1; tl_fail(" + code + ", \"%s\", " + cq(m) + ");\n";
+      (post.length() > 0 ? post : pre).append("  tl_oskip = 1; tl_fail(").append(code).append(", \"%s\", ").append(cq(m)).append(");\n");
+      break;
     }
-    return "";
   }
 
   int opcode(ExprNode n) {
@@ -6440,6 +6449,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       ipB.append("  if (!(").append(bo(unsub(ips[i].pred), c)).append(")) return ").append(i).append(";\n");
     }
 
+    StringBuilder assumePre = new StringBuilder(), assumePost = new StringBuilder();
+    assumeCode(assumePre, assumePost);
+
     String liveDefs = liveB() + (gOss != null ? gLive(gOss) : "");
     boolean anyTyped = false;
     for (int i = 0; i < vars.length; i++) anyTyped |= typed(i) || agg(i);
@@ -6480,7 +6492,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     StringBuilder tcon = new StringBuilder();
     out.append(typedPre(sorted, mvs, tcon));
     out.append(protos);
-    out.append("static void tl_consts(void) {\n").append(assumeFail()).append(strInit).append(tcon).append(consts).append(symInit).append("}\n");
+    out.append("static void tl_consts(void) {\n").append(assumePre).append(strInit).append(tcon).append(consts).append(symInit).append(assumePost).append("}\n");
     out.append(bodies);
     out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(initB).append("}\n");
     out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n").append(nextB).append("}\n");
