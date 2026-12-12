@@ -935,7 +935,7 @@ static int fcmp_cls(V a, V b, int ca) {
   return 0;
 }
 
-static inline int vcmp_fast(V a, V b) {
+static inline __attribute__((always_inline)) int vcmp_fast(V a, V b) {
 #ifdef TLAC_NOFAST
   return vcmp(a, b);
 #else
@@ -1591,6 +1591,31 @@ static int fcn_find(V f, V x, uint32_t *pos) {
     uint32_t *ex = vp(x);
     if (ex[0] & F_SEQ) {
       uint32_t nx = ex[1], *xv = ex + 4 + nx;
+      if (nx == 2 && (xv[0] >> 27) == (K_INT << 1) && (xv[1] >> 27) == (K_INT << 1)) {
+        int32_t x0 = (int32_t)((xv[0] & 0x07FFFFFFu) << 5) >> 5;
+        int32_t x1 = (int32_t)((xv[1] & 0x07FFFFFFu) << 5) >> 5;
+        uint32_t lo = 0, hi = n;
+        while (lo < hi) {
+          uint32_t mid = (lo + hi) >> 1;
+          V dm = d[mid];
+          if (dm == x) { *pos = mid; return 1; }
+          int c;
+          if (!VRS(dm) && ((dm >> VKSHIFT) & 7u) == K_FCN) {
+            uint32_t *em = vp(dm);
+            if ((em[0] & F_SEQ) && em[1] == 2 && (em[6] >> 27) == (K_INT << 1) && (em[7] >> 27) == (K_INT << 1)) {
+              int32_t m0 = (int32_t)((em[6] & 0x07FFFFFFu) << 5) >> 5;
+              if (m0 != x0) c = m0 < x0 ? -1 : 1;
+              else {
+                int32_t m1 = (int32_t)((em[7] & 0x07FFFFFFu) << 5) >> 5;
+                c = m1 < x1 ? -1 : m1 > x1 ? 1 : 0;
+              }
+            } else c = vcmp(dm, x);
+          } else c = vcmp(dm, x);
+          if (c == 0) { *pos = mid; return 1; }
+          if (c < 0) lo = mid + 1; else hi = mid;
+        }
+        return 0;
+      }
       uint32_t lo = 0, hi = n;
       while (lo < hi) {
         uint32_t mid = (lo + hi) >> 1;
@@ -1632,11 +1657,6 @@ static int fcn_find(V f, V x, uint32_t *pos) {
 
 V *tl_memo_slot(tl_mc *c, int n, const V *k) {
   if (c->off) return NULL;
-  for (int i = 0; i < n; i++) if ((k[i] & VT) || k[i] == VNONE) return NULL;
-  if (!c->t) {
-    c->cap = MCAP;
-    if (!(c->t = calloc((size_t)c->cap * (size_t)(n + 1), sizeof(V)))) { perror("calloc"); exit(75); }
-  }
   if (++c->look >= MWIN) {
     if (!c->keep && c->hit * 2 < MWIN) c->keep = 1;
     if (c->hit * 8 < MWIN) {
@@ -1644,6 +1664,11 @@ V *tl_memo_slot(tl_mc *c, int n, const V *k) {
       return NULL;
     }
     c->look = c->hit = 0;
+  }
+  for (int i = 0; i < n; i++) if ((k[i] & VT) || k[i] == VNONE) return NULL;
+  if (!c->t) {
+    c->cap = MCAP;
+    if (!(c->t = calloc((size_t)c->cap * (size_t)(n + 1), sizeof(V)))) { perror("calloc"); exit(75); }
   }
   return c->t + (size_t)(tl_mhash(n, k) & (c->cap - 1)) * (size_t)(n + 1);
 }
@@ -2181,7 +2206,7 @@ V fcn_apply_pos(V f, V x, uint32_t *pos) {
   return fvals(f)[*pos];
 }
 
-V fcn_apply(V f, V x) {
+V fcn_apply_slow(V f, V x) {
   uint32_t pos;
   return fcn_apply_pos(f, x, &pos);
 }

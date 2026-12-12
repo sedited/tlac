@@ -74,7 +74,7 @@ extern tl_rchunk tl_rch[];
 static inline int VRS(V v) { return (v >> VKSHIFT) == K_RS; }
 static inline const tl_rchunk *rchunk(V v) { return &tl_rch[(v & VIDX) >> RSHIFT]; }
 static inline uint32_t *rs_vals(V v) { const tl_rchunk *c = rchunk(v); return tl_heap + c->off + (uint64_t)(v & RMASK) * c->n; }
-static inline uint32_t *vp(V v) { return (v & VT) ? tl_ta + ((size_t)(v & VIDX) << 2) : tl_heap + tl_off[v]; }
+static inline __attribute__((always_inline)) uint32_t *vp(V v) { return (v & VT) ? tl_ta + ((size_t)(v & VIDX) << 2) : tl_heap + tl_off[v]; }
 static inline uint32_t VK(V v) { return VRS(v) ? K_FCN : (v >> VKSHIFT) & 7u; }
 static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }
 static inline uint32_t VN(V v) { return VRS(v) ? rchunk(v)->n : vp(v)[1]; }
@@ -171,7 +171,10 @@ static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : veq
 static inline int veq(V a, V b) {
   if (a == b) return 1;
   uint32_t ka = VK(a);
-  if (ka == VK(b) && (ka == K_STR || ka == K_MV || ka == K_BOOL || (ka == K_INT && !((a | b) & VINT_HEAP)))) return 0;
+  if (ka == VK(b)) {
+    if (ka == K_STR || ka == K_MV || ka == K_BOOL || (ka == K_INT && !((a | b) & VINT_HEAP))) return 0;
+    if (ka == K_SET && (a == VEMPTY_SET || b == VEMPTY_SET)) return VN(a) == VN(b);
+  }
   return veq_slow(a, b);
 }
 #endif
@@ -214,7 +217,22 @@ V set_seqs(V s);
 V set_prod(V *s, size_t n);
 V set_rcds(V *k, V *s, size_t n);
 
-V fcn_apply(V f, V x);
+V fcn_apply_slow(V f, V x);
+static inline V fcn_apply(V f, V x) {
+#ifdef TLAC_NOFAST
+  return fcn_apply_slow(f, x);
+#else
+  if (__builtin_expect(!VRS(f) && ((f >> VKSHIFT) & 7u) == K_FCN && (x >> 27) == (K_INT << 1), 0)) {
+    uint32_t *e = vp(f);
+    if (e[0] & F_SEQ) {
+      int32_t i = (int32_t)((x & 0x07FFFFFFu) << 5) >> 5;
+      uint32_t n = e[1];
+      if (__builtin_expect(i >= 1 && (uint32_t)i <= n, 1)) { TLC(TLC_APPLY); return e[4 + n + (uint32_t)(i - 1)]; }
+    }
+  }
+  return fcn_apply_slow(f, x);
+#endif
+}
 V fcn_apply_fr(V f, V x);
 V fcn_apply_pos(V f, V x, uint32_t *pos);
 V fcn_apply2(V f, V a, V b);
@@ -262,17 +280,18 @@ static inline uint64_t tl_mhash(int n, const V *k) {
 }
 static inline V tl_memo_get(tl_mc *c, int n, const V *k, V **slot) {
   V *e;
-  if (__builtin_expect(!c->off && c->t != NULL && c->look < 16383u, 1)) {
+  if (__builtin_expect(c->off, 0)) { *slot = NULL; return VNONE; }
+  if (__builtin_expect(c->t != NULL && c->look < 16383u, 1)) {
     if (n == 1) {
       V k0 = k[0];
-      if (__builtin_expect((k0 & VT) || k0 == VNONE, 0)) { *slot = NULL; return VNONE; }
       c->look++;
+      if (__builtin_expect((k0 & VT) || k0 == VNONE, 0)) { *slot = NULL; return VNONE; }
       e = *slot = c->t + (size_t)(tl_mhash1(k0) & (c->cap - 1)) * 2;
       if (e[1] && e[0] == k0) { c->hit++; TLC(TLC_MHIT); return e[1] - 1; }
       return VNONE;
     }
-    for (int i = 0; i < n; i++) if ((k[i] & VT) || k[i] == VNONE) { *slot = NULL; return VNONE; }
     c->look++;
+    for (int i = 0; i < n; i++) if ((k[i] & VT) || k[i] == VNONE) { *slot = NULL; return VNONE; }
     e = *slot = c->t + (size_t)(tl_mhash(n, k) & (c->cap - 1)) * (size_t)(n + 1);
   } else {
     e = *slot = tl_memo_slot(c, n, k);
