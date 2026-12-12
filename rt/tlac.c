@@ -498,6 +498,9 @@ void tl_release_slow(uint64_t m, V *const *roots, int n) {
     need = v != VNONE && (v & VT) && ((uint64_t)(v & VIDX) << 2) >= m;
   }
   if (!need) { tl_ta_top = m; pmemo_gen++; return; }
+#ifndef TLAC_NOFAST
+  if (tl_ta_top < 16384u) return;
+#endif
   V nv[n];
   ev_top = 0;
   for (int i = 0; i < n; i++) nv[i] = evac(*roots[i], m);
