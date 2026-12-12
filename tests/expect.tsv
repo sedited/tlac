@@ -987,7 +987,7 @@ G	tlcsuite/coverage/G	Model checking completed. No error has been found.	1	0	sam
 Github314	tlcsuite/coverage/Github314	Error: Deadlock reached.	3	3	same
 Github377	tlcsuite/coverage/Github377	Model checking completed. No error has been found.	1	0	same
 H	tlcsuite/coverage/H	Model checking completed. No error has been found.	6	0	same
-Github649	tlcsuite/coverage/Github649	Model checking completed. No error has been found.	2	0	refused
+Github649	tlcsuite/coverage/Github649	Model checking completed. No error has been found.	2	0	same
 I	tlcsuite/coverage/I	Model checking completed. No error has been found.	5	0	same
 Implied	tlcsuite/coverage/Implied	Model checking completed. No error has been found.	3	0	same
 J	tlcsuite/coverage/J	Model checking completed. No error has been found.	6	0	same
@@ -1194,3 +1194,5 @@ any_enum	sharp/SAny	Error: TLC encountered a non-enumerable quantifier bound	1	0
 any_sub	sharp/SAny	Error: Attempted to evaluate an expression of form S \subseteq T, but S was not enumerable.	1	0	same
 li_ok	sharp/SLazyInf	Model checking completed. No error has been found.	4	0	same
 li_ood	sharp/SLazyInf	Error: In applying the function	1	0	same
+ra_ok	sharp/SRecAct	Model checking completed. No error has been found.	8	0	same
+ra_inv	sharp/SRecAct	Error: Invariant InvBad is violated.	8	5	same

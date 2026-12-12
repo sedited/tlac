@@ -1000,3 +1000,6 @@ Github1445f	0	Model checking completed. No error has been found.
 Github1445k	0	Model checking completed. No error has been found.
 li_ok	0	Model checking completed. No error has been found.
 li_ood	0	Error: In applying the function
+Github649	0	Model checking completed. No error has been found.
+ra_ok	0	Model checking completed. No error has been found.
+ra_inv	12	Error: Invariant InvBad is violated.

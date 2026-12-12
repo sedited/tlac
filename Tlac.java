@@ -60,6 +60,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   record BThunk(String p) implements Bind {}
   record BSetPred(SetPredValue spv, Env env, Env subst) implements Bind {}
   record BFcnLambda(FcnLambdaValue flv, Env env, Env subst) implements Bind {}
+  record BRecAct(OpDefNode def, String fn, int[] valIdx, int[] staticIdx, FormalParamNode[] params, List<String> capLive) implements Bind {}
 
   static final class EnScope {
     final Map<OpDeclNode, Integer> slots = new LinkedHashMap<>();
@@ -3337,10 +3338,19 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return env;
   }
 
+  int recActDepth = 0, nra = 0;
+  static final class TailRecK implements K {
+    public void emit(StringBuilder o, Ctx x) { o.append("_kf(s0, s1, _kc);\n"); }
+    public boolean isSimple() { return true; }
+  }
+  static final K TAIL_REC_K = new TailRecK();
+
   K lift(K k, Ctx x) {
     if (k.isSimple()) return k;
     String f = "k" + (nk++);
+    boolean inRa = recActDepth > 0;
     StringBuilder sig = new StringBuilder("static void " + f + "(V *s0, V *s1");
+    if (inRa) sig.append(", void (*_kf)(V *, V *, void *), void *_kc");
     for (String v : x.live) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
     sig.append(")");
     protos.append(sig).append(";\n");
@@ -3350,9 +3360,182 @@ public class Tlac implements ToolGlobals, ASTConstants {
     final List<String> captured = new ArrayList<>(x.live);
     return simpleK((o, y) -> {
       o.append(f).append("(s0, s1");
+      if (inRa) o.append(", _kf, _kc");
       for (String v : captured) o.append(", ").append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
       o.append(");\n");
     });
+  }
+
+  static boolean isSameFormalParam(ExprOrOpArgNode arg, FormalParamNode fp) {
+    SemanticNode s = arg;
+    while (s instanceof LabelNode l) s = l.getBody();
+    while (s instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_nop) s = a.getArgs()[0];
+    if (s instanceof OpArgNode oa) return oa.getOp() == fp;
+    return s instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() == fp;
+  }
+
+  void emitRecActCall(String fn, List<String> capLive, int[] valIdx, ExprOrOpArgNode[] g, Ctx x, K k, StringBuilder o, int siteAfter) {
+    String[] vs = new String[valIdx.length];
+    o.append("{\n");
+    Ctx cx = x;
+    for (int i = 0; i < valIdx.length; i++) {
+      vs[i] = nm("_rv");
+      o.append("V ").append(vs[i]).append(" = ").append(ev(g[valIdx[i]], cx)).append(";\n");
+      cx = cx.live(vs[i]);
+    }
+    String kfName, kcExpr;
+    if (k instanceof TailRecK) {
+      kfName = "_kf";
+      kcExpr = "_kc";
+    } else {
+      kfName = "rk" + (nk++);
+      boolean inRa = recActDepth > 0;
+      List<String> lv = new ArrayList<>(x.live);
+      boolean needStruct = inRa || !lv.isEmpty();
+      String st = kfName + "_t";
+      if (needStruct) {
+        protos.append("typedef struct { ");
+        if (inRa) protos.append("void (*_kf)(V *, V *, void *); void *_kc; ");
+        for (int i = 0; i < lv.size(); i++) {
+          String v = lv.get(i);
+          protos.append(v.endsWith("->memo") ? "tl_th *f" + i + "; " : "V f" + i + "; ");
+        }
+        protos.append("} ").append(st).append(";\n");
+      }
+      protos.append("static void ").append(kfName).append("(V *s0, V *s1, void *_kc0);\n");
+      int savedSite = curSite;
+      curSite = siteAfter;
+      StringBuilder kb = new StringBuilder();
+      kb.append("  (void)s0; (void)s1; (void)_kc0;\n");
+      if (needStruct) {
+        kb.append("  ").append(st).append(" *_cs = (").append(st).append(" *)_kc0;\n");
+        if (inRa) kb.append("  void (*_kf)(V *, V *, void *) = _cs->_kf; void *_kc = _cs->_kc; (void)_kf; (void)_kc;\n");
+        for (int i = 0; i < lv.size(); i++) {
+          String v = lv.get(i);
+          if (v.endsWith("->memo")) {
+            String tn = v.substring(0, v.length() - 6);
+            kb.append("  tl_th *").append(tn).append(" = _cs->f").append(i).append("; (void)").append(tn).append(";\n");
+          } else {
+            kb.append("  V ").append(v).append(" = _cs->f").append(i).append("; (void)").append(v).append(";\n");
+          }
+        }
+      }
+      kb.append("  TL_SITE(").append(siteAfter).append(");\n");
+      k.emit(kb, x.unknownAssign(++fnScope));
+      curSite = savedSite;
+      bodies.append("static void ").append(kfName).append("(V *s0, V *s1, void *_kc0) {\n").append(kb).append("}\n");
+      if (needStruct) {
+        String ks = nm("_ks");
+        o.append(st).append(" ").append(ks).append(" = {");
+        boolean first = true;
+        if (inRa) { o.append("_kf, _kc"); first = false; }
+        for (String v : lv) {
+          if (!first) o.append(", ");
+          first = false;
+          o.append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
+        }
+        o.append("};\n");
+        kcExpr = "&" + ks;
+      } else {
+        kcExpr = "NULL";
+      }
+    }
+    o.append(fn).append("(s0, s1");
+    for (String v : capLive) o.append(", ").append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
+    for (String v : vs) o.append(", ").append(v);
+    o.append(", ").append(kfName).append(", ").append(kcExpr).append(");\n");
+    if (!(k instanceof TailRecK)) o.append("TL_SITE(").append(siteAfter).append(");\n");
+    o.append("}\n");
+  }
+
+  boolean recParamPrimed(SemanticNode n, FormalParamNode p, OpDefNode self, boolean pr, int depth) {
+    if (depth > 200 || n == null) return false;
+    if (n instanceof LabelNode l) return recParamPrimed(l.getBody(), p, self, pr, depth + 1);
+    if (n instanceof SubstInNode s) {
+      if (recParamPrimed(s.getBody(), p, self, pr, depth + 1)) return true;
+      for (Subst u : s.getSubsts()) if (recParamPrimed(u.getExpr(), p, self, pr, depth + 1) || (refers(u.getExpr(), p, 0) && (pr || u.getOp().getKind() == VariableDeclKind))) return true;
+      return false;
+    }
+    if (n instanceof LetInNode l) {
+      for (OpDefNode ld : l.getLets()) if (ld.getBody() != null && recParamPrimed(ld.getBody(), p, self, pr, depth + 1)) return true;
+      return recParamPrimed(l.getBody(), p, self, pr, depth + 1);
+    }
+    if (n instanceof OpArgNode) return refers(n, p, 0);
+    if (!(n instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if (op == p) return pr;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (recParamPrimed(b, p, self, pr, depth + 1)) return true;
+    ExprOrOpArgNode[] g = a.getArgs();
+    OpDefNode dd = null;
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_prime || oc == OPCODE_unchanged || oc == OPCODE_enabled) {
+        for (ExprOrOpArgNode x : g) if (recParamPrimed(x, p, self, true, depth + 1)) return true;
+        return false;
+      }
+      if (oc == OPCODE_sa || oc == OPCODE_aa) return recParamPrimed(g[0], p, self, pr, depth + 1) || recParamPrimed(g[1], p, self, true, depth + 1);
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && g.length > 0) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        dd = o instanceof OpDefNode od ? od : d;
+      }
+    }
+    for (int i = 0; i < g.length; i++) {
+      if (g[i] == null) continue;
+      if (recParamPrimed(g[i], p, self, pr, depth + 1)) return true;
+      if (dd != null && dd != self && refers(g[i], p, 0)) {
+        if (dd.getBody() != null && dd.getBody().getLevel() < 2 && !opHasEnabled(dd)) continue;
+        if (dd.getInRecursive() || dd.getBody() == null || i >= dd.getParams().length || dd.getParams()[i].getArity() > 0 || pr || paramPrimed(dd, i)) return true;
+      }
+    }
+    return false;
+  }
+
+  void callRecAct(OpDefNode d, Env base, Env baseSubst, ExprOrOpArgNode[] g, Ctx x, K k, StringBuilder o, SemanticNode n) {
+    FormalParamNode[] ps = d.getParams();
+    List<Integer> vl = new ArrayList<>(), sl = new ArrayList<>();
+    for (int i = 0; i < ps.length; i++) {
+      boolean isStatic = ps[i].getArity() > 0 || recParamPrimed(d.getBody(), ps[i], d, false, 0) || assignTarget(g[i], x) != null
+          || (x.init && levelOfNode(g[i]) >= 1) || (!x.init && levelOfNode(g[i]) >= 2);
+      if (isStatic) sl.add(i); else vl.add(i);
+    }
+    int[] valIdx = vl.stream().mapToInt(Integer::intValue).toArray();
+    int[] staticIdx = sl.stream().mapToInt(Integer::intValue).toArray();
+    List<String> capLive = (!sl.isEmpty() || base.up != null || !base.m.isEmpty()) ? new ArrayList<>(x.live) : List.of();
+    String fn = "ra" + (nra++) + "_" + safe(d.getName().toString());
+    BRecAct ra = new BRecAct(d, fn, valIdx, staticIdx, ps, capLive);
+    StringBuilder sig = new StringBuilder("static void " + fn + "(V *s0, V *s1");
+    for (String v : capLive) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
+    Env be = new Env(base);
+    be.m.put(d, ra);
+    for (int si : staticIdx) {
+      if (ps[si].getArity() > 0) be.m.put(ps[si], new BOpArg(g[si], x.env, x.subst));
+      else be.m.put(ps[si], new BExpr(g[si], x.env, x.subst, null));
+    }
+    List<String> blv = new ArrayList<>(capLive);
+    for (int vi : valIdx) {
+      String pn = "_rp" + (fresh++);
+      sig.append(", V ").append(pn);
+      be.m.put(ps[vi], bv(pn));
+      blv.add(pn);
+    }
+    sig.append(", void (*_kf)(V *, V *, void *), void *_kc)");
+    protos.append(sig).append(";\n");
+    int outer = curSite, id = site("action " + d.getName());
+    StringBuilder bb = new StringBuilder();
+    bb.append("  (void)s0; (void)s1; (void)_kf; (void)_kc;\n");
+    bb.append("  TL_SITE(").append(id).append(");\n");
+    curSite = id;
+    recActDepth++;
+    try {
+      Ctx bc = new Ctx(be, x.primed, x.init, null, blv, -1L, 0L, ++fnScope, false, Map.of(), Map.of(), baseSubst, x.en);
+      act(d.getBody(), bc, TAIL_REC_K, bb);
+    } finally {
+      recActDepth--;
+      curSite = outer;
+    }
+    bodies.append(sig).append(" {\n").append(bb).append("}\n");
+    emitRecActCall(fn, capLive, valIdx, g, x, k, o, outer);
   }
 
   OpDeclNode assignTarget(ExprOrOpArgNode lhs, Ctx x) {
@@ -3422,7 +3605,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Set<SymbolNode> stLets = !x.init ? strict(l.getBody()) : Set.of();
       boolean noBr = !x.init && !hasActBranch(l.getBody());
       for (OpDefNode d : l.getLets()) {
-        if (d.getInRecursive()) { c = letRec(d, c); continue; }
+        if (d.getInRecursive()) {
+          if (levelOf(d) >= (x.init ? 1 : 2) || actRef(l.getBody(), d)) {
+            Env e = c.env.with(d, null);
+            e.m.put(d, new BLetFn(d, e, c.subst));
+            c = c.env(e);
+            continue;
+          }
+          c = letRec(d, c);
+          continue;
+        }
         if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
         if (d.getArity() == 0 && d.getBody() != null && !actRef(l.getBody(), d) && letPrimed(l, d)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null))); continue; }
         if (d.getArity() == 0 && !actRef(l.getBody(), d)) {
@@ -3528,13 +3720,26 @@ public class Tlac implements ToolGlobals, ASTConstants {
     int oc = BuiltInOPs.getOpCode(d.getName());
     if (oc == 0) {
       Bind lb = x.env.get(d);
-      if (lb instanceof BLetFn lf && (!lf.def().getInRecursive() || Math.max(levelOf(lf.def()), a.getLevel()) >= (x.init ? 1 : 2))) { inlineAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, n); return; }
-      if (lb instanceof BSubstOpDef bsd && !bsd.def().getInRecursive() && bsd.def().getArity() == g.length) { inlineAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, n); return; }
+      if (lb instanceof BRecAct ra) {
+        for (int si : ra.staticIdx()) if (!isSameFormalParam(g[si], ra.params()[si])) throw refuse("recursive action operator with non-invariant parameter " + d.getName(), n);
+        emitRecActCall(ra.fn(), ra.capLive(), ra.valIdx(), g, x, k, o, curSite);
+        return;
+      }
+      if (lb instanceof BLetFn lf && (!lf.def().getInRecursive() || Math.max(levelOf(lf.def()), a.getLevel()) >= (x.init ? 1 : 2))) {
+        if (lf.def().getInRecursive()) { callRecAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, n); return; }
+        inlineAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, n);
+        return;
+      }
+      if (lb instanceof BSubstOpDef bsd && bsd.def().getArity() == g.length && (!bsd.def().getInRecursive() || Math.max(levelOf(bsd.def()), a.getLevel()) >= (x.init ? 1 : 2))) {
+        if (bsd.def().getInRecursive()) { callRecAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, n); return; }
+        inlineAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, n);
+        return;
+      }
       if (lb != null || isStd(d)) { guard(n, x, k, o); return; }
       Object look = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = look instanceof OpDefNode od ? od : d;
       if ((Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2) || look instanceof OpDefNode && !dd.getInRecursive()) && dd.getKind() == UserDefinedOpKind) {
-        if (dd.getInRecursive()) throw refuse("recursive action operator " + dd.getName(), n);
+        if (dd.getInRecursive()) { callRecAct(dd, new Env(null), x.subst, g, x, k, o, n); return; }
         inlineAct(dd, new Env(null), x.subst, g, x, k, o, n);
         return;
       }
