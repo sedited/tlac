@@ -2700,8 +2700,8 @@ static void live_check(void) {
 #define DROOT UINT64_MAX
 #define DHOLE (UINT64_MAX - 1)
 #define DCH 256u
-static int DW, ddone, nlev, flcap, dL;
-static size_t RS, VS;
+static int DW, DKW, ddone, nlev, flcap, dL;
+static size_t RS, VS, DWS, DWO, DGO;
 static uint64_t DMEM, dprev, dbcap0;
 static atomic_uint dvchk;
 static uint64_t dblim;
@@ -2803,8 +2803,8 @@ static void *dalloc(size_t n) {
   return p;
 }
 
-static inline uint64_t dhash(const uint8_t *w) { return shash_nw((const uint32_t *)w, DW); }
-static inline uint64_t dgen(const uint8_t *r) { uint64_t g; memcpy(&g, r + VS, 8); return g; }
+static inline uint64_t dhash(const uint8_t *w) { return shash_nw((const uint32_t *)w, DKW); }
+static inline uint64_t dgen(const uint8_t *r) { uint64_t g; memcpy(&g, r + DGO, 8); return g; }
 static inline int dcmp(uint64_t ha, const uint8_t *a, uint64_t hb, const uint8_t *b) {
   if (ha != hb) return ha < hb ? -1 : 1;
   return memcmp(a, b, VS);
@@ -2833,7 +2833,12 @@ static void dsort_words(dkv_t *a, uint64_t n, const uint8_t *base, size_t sz) {
     for (uint64_t x = i + 1; x < j; x++) {
       dkv_t v = a[x];
       uint64_t y = x;
-      while (y > i && memcmp(base + a[y - 1].i * sz, base + v.i * sz, VS) > 0) { a[y] = a[y - 1]; y--; }
+      while (y > i) {
+        const uint8_t *pa = base + a[y - 1].i * sz, *pb = base + v.i * sz;
+        int c = memcmp(pa, pb, VS);
+        if (c < 0 || (c == 0 && (!DWO || sz != RS || dgen(pa) <= dgen(pb)))) break;
+        a[y] = a[y - 1]; y--;
+      }
       a[y] = v;
     }
     i = j;
@@ -2880,7 +2885,7 @@ static void dev_record(uint64_t key, int type, const uint8_t *w) {
   lock(&evlk);
   if (key < atomic_load(&ev_key)) {
     ev_type = type;
-    if (w) { memcpy(ev_rec, w, VS); uint64_t g = key >> 1; memcpy(ev_rec + VS, &g, 8); }
+    if (w) { memcpy(ev_rec, w, DWS); uint64_t g = key >> 1; memcpy(ev_rec + DWS, &g, 8); }
     atomic_store(&ev_key, key);
   }
   unlock(&evlk);
@@ -2953,7 +2958,7 @@ static void dmax_eval(V *st, uint64_t lvl, uint64_t g, const uint8_t *w) {
     int64_t v = atomic_load(&m->v);
     if (!m->set || r[k] > v || (r[k] == v && (lvl < m->lvl || (lvl == m->lvl && g < m->gen)))) {
       m->set = 1; atomic_store(&m->v, r[k]); m->lvl = lvl; m->gen = g;
-      memcpy(m->w, w, VS);
+      memcpy(m->w, w, DWS);
     }
     unlock(&dmxlk);
   }
@@ -3004,15 +3009,15 @@ static void dst_flush(int r) {
   s->n = 0;
 }
 
-static void dnew(const uint8_t *w, uint64_t g) {
+static void dnew(const uint8_t *cur, uint64_t g) {
   if ((++dnloc & 4095) == 0) tl_qs();
-  if ((tl_spec.ninv || NMAX) && (g << 1) < atomic_load_explicit(&ev_key, memory_order_relaxed)) dcheck(w, g);
+  if ((tl_spec.ninv || NMAX) && (g << 1) < atomic_load_explicit(&ev_key, memory_order_relaxed)) dcheck(cur + DWO, g);
   int r = drange(g >> 24);
   dst_t *s = &dstage[r];
   if (!s->b) s->b = dalloc(dstcap);
   if (s->n + RS > dstcap) dst_flush(r);
-  memcpy(s->b + s->n, w, VS);
-  memcpy(s->b + s->n + VS, &g, 8);
+  memcpy(s->b + s->n, cur, DGO);
+  memcpy(s->b + s->n + DGO, &g, 8);
   s->n += RS;
 }
 
@@ -3055,10 +3060,10 @@ static void dmerge(unsigned b) {
   while (nh) {
     dr_t *c = &cs[hp[0]];
     uint64_t h = c->h, g = dgen(c->cur);
-    memcpy(cur, c->cur, VS);
+    memcpy(cur, c->cur, DGO);
     do {
       uint64_t g2 = dgen(c->cur);
-      if (g2 < g) g = g2;
+      if (g2 < g) { g = g2; if (DWO) memcpy(cur, c->cur, DGO); }
       if (dr_next(c)) dheap_down(cs, hp, nh, 0);
       else { hp[0] = hp[--nh]; dheap_down(cs, hp, nh, 0); }
       c = nh ? &cs[hp[0]] : NULL;
@@ -3141,7 +3146,7 @@ static const uint32_t *dread_state(uint64_t p) {
   free(pb);
   pb = dalloc(RS + 8);
   dread(flfd[dtl], pb, RS, p * RS);
-  return (const uint32_t *)pb;
+  return (const uint32_t *)((const uint8_t *)pb + DWO);
 }
 
 static const uint32_t *dreplay_prep(uint64_t p) {
@@ -3158,7 +3163,7 @@ static const uint32_t *dreplay_prep(uint64_t p) {
   tl_nested_hook = dcoll_nested;
   if (!setjmp(dcjb)) {
     tl_transient_begin();
-    unpack((const uint32_t *)pb, cur);
+    unpack((const uint32_t *)((const uint8_t *)pb + DWO), cur);
     memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
     cur_succ = 0;
     tl_phase = PH_NEXT;
@@ -3169,7 +3174,7 @@ static const uint32_t *dreplay_prep(uint64_t p) {
   ocap = sv;
   tstat[tid].gen = g0;
   uint64_t n = 0;
-  for (uint64_t i = 0; i < dcn; i++) { uint64_t k; memcpy(&k, dcw + i * RS + VS, 8); if (k + 1 > n) n = k + 1; }
+  for (uint64_t i = 0; i < dcn; i++) { uint64_t k; memcpy(&k, dcw + i * RS + DGO, 8); if (k + 1 > n) n = k + 1; }
   free(dun);
   dun = dalloc(n + 1);
   memset(dun, 1, n + 1);
@@ -3178,7 +3183,7 @@ static const uint32_t *dreplay_prep(uint64_t p) {
   for (uint64_t i = 0; i < dcn; i++) {
     const uint8_t *r = dcw + i * RS;
     uint64_t k, h = dhash(r);
-    memcpy(&k, r + VS, 8);
+    memcpy(&k, r + DGO, 8);
     if (k == vk) { dun[k] = 0; continue; }
     if (!dvis_has(r, h)) continue;
     dun[k] = 0;
@@ -3200,7 +3205,7 @@ static const uint32_t *dreplay_prep(uint64_t p) {
             const uint8_t *cw = dcw + ch[2 * c + 1] * RS;
             if (memcmp(cw, b + j, VS)) continue;
             uint64_t k;
-            memcpy(&k, cw + VS, 8);
+            memcpy(&k, cw + DGO, 8);
             dun[k] = dgen(b + j) >= (p << 24 | k);
           }
         }
@@ -3209,7 +3214,7 @@ static const uint32_t *dreplay_prep(uint64_t p) {
     free(b);
   }
   free(ch);
-  return (const uint32_t *)pb;
+  return (const uint32_t *)((const uint8_t *)pb + DWO);
 }
 
 static _Noreturn void dreport(uint64_t E) {
@@ -3219,7 +3224,8 @@ static _Noreturn void dreport(uint64_t E) {
   dtl = dL;
   uint64_t rb[(RS + 7) / 8];
   if (t == 1) {
-    uint64_t g = dgen(ev_rec);
+    uint64_t g;
+    memcpy(&g, ev_rec + DWS, 8);
     head_ix = g >> 24;
     V st[2 * NS];
     tl_transient_begin();
@@ -3233,7 +3239,7 @@ static _Noreturn void dreport(uint64_t E) {
       dperr = 0;
       dvk = g & 0xFFFFFF;
       dvact = UINT32_MAX;
-      dprobe_one(head_ix, (const uint32_t *)rb);
+      dprobe_one(head_ix, (const uint32_t *)((const uint8_t *)rb + DWO));
       dprobe = 0;
       head_ix = g >> 24;
       tl_transient_begin();
@@ -3246,17 +3252,17 @@ static _Noreturn void dreport(uint64_t E) {
     uint64_t p = E >> 25;
     dread(flfd[dL], rb, RS, p * RS);
     dimm = 1;
-    expand(p, (const uint32_t *)rb);
+    expand(p, (const uint32_t *)((const uint8_t *)rb + DWO));
   }
   tl_fail(75, "TLAC_DISK: a violation found on disk did not reproduce");
 }
 
 static void dprint_trace(int64_t last, const V *extra) {
-  uint32_t *ws = dalloc((size_t)(dtl + 1) * VS);
+  uint32_t *ws = dalloc((size_t)(dtl + 1) * DWS);
   uint64_t pos = (uint64_t)last, rb[(RS + 7) / 8];
   for (int l = dtl; l >= 0; l--) {
     dread(flfd[l], rb, RS, pos * RS);
-    memcpy(ws + (size_t)l * DW, rb, VS);
+    memcpy(ws + (size_t)l * DW, (const uint8_t *)rb + DWO, DWS);
     pos = dgen((const uint8_t *)rb) >> 24;
   }
   for (int l = 0; l <= dtl; l++) print_packed(l + 1, ws + (size_t)l * DW, l == 0);
@@ -3414,7 +3420,7 @@ static void *dworker(void *arg) {
   dkvt = dmap(dbcap * sizeof(dkv_t));
   drbuf = dalloc((size_t)DCH * RS);
 #ifndef TLAC_NOFAST
-  if (tl_spec.nsym || ALL_TYPED) {
+  if (!tl_spec.view && (tl_spec.nsym || ALL_TYPED)) {
     if (NW == 1) { rflt1 = dalloc(RFLT_N * 4); rflt_on = 1; }
     else if (NW == 2) { rflt2 = dalloc(RFLT_N * 8); rflt_on = 1; }
     else if (NW >= 1 && NW <= 4) { rflt4 = dalloc(RFLT4_N * 16); rflt_on = 1; }
@@ -3436,7 +3442,7 @@ static void *dworker(void *arg) {
         const uint8_t *rec = drbuf + (i - c) * RS;
         if (dgen(rec) == DHOLE) continue;
         if (i > atomic_load_explicit(&ev_key, memory_order_relaxed) >> 25) break;
-        dexp_one(i, (const uint32_t *)rec);
+        dexp_one(i, (const uint32_t *)(rec + DWO));
       }
     }
     dspill();
@@ -3481,9 +3487,10 @@ static void dinit(void) {
   DISK = 1;
   tl_flush_hook = disk_fail;
   DW = NW ? NW : 1;
-  VS = (size_t)DW * 4;
-  RS = VS + 8;
-  ev_rec = dalloc(RS);
+  DWS = (size_t)DW * 4;
+  if (tl_spec.view) { DKW = 1; VS = 4; DWO = 4; DGO = 4 + DWS; RS = DGO + 8; }
+  else { DKW = DW; VS = DWS; DWO = 0; DGO = DWS; RS = DWS + 8; }
+  ev_rec = dalloc(DWS + 8);
   dbcap0 = DMEM / (uint64_t)NT / (RS + 2 * sizeof(dkv_t));
   if (dbcap0 < 64) dbcap0 = 64;
   dset_blim();
@@ -3496,8 +3503,9 @@ static void dinit(void) {
   memset(rb, 0, sizeof rb);
   for (uint64_t i = 0; i < n; i++) {
     uint64_t g = parent[i] == HOLE ? DHOLE : DROOT;
-    if (NW) memcpy(rb, states + i * NW, VS);
-    memcpy((uint8_t *)rb + VS, &g, 8);
+    if (DWO) memcpy(rb, &views[i], 4);
+    if (NW) memcpy((uint8_t *)rb + DWO, states + i * NW, DWS);
+    memcpy((uint8_t *)rb + DGO, &g, 8);
     dw_put(&w, rb, RS);
     if (g != DHOLE) memcpy(vw + k++ * VS, rb, VS);
   }
@@ -3527,15 +3535,15 @@ static void dinit(void) {
     dmx = calloc((size_t)NMAX, sizeof(dmx_t));
     if (!dmx) dio_fail("calloc");
     for (int j = 0; j < NMAX; j++) {
-      dmx[j].w = dalloc(VS);
-      memset(dmx[j].w, 0, VS);
+      dmx[j].w = dalloc(DWS);
+      memset(dmx[j].w, 0, DWS);
       uint64_t b = atomic_load(&mx[j].best);
       if (!b) continue;
       dmx[j].set = 1;
       atomic_store(&dmx[j].v, (int32_t)((uint32_t)(b >> 32) ^ 0x80000000u));
       dmx[j].lvl = 0;
       dmx[j].gen = (uint64_t)mx[j].ref;
-      if (NW) memcpy(dmx[j].w, states + (uint64_t)mx[j].ref * NW, VS);
+      if (NW) memcpy(dmx[j].w, states + (uint64_t)mx[j].ref * NW, DWS);
     }
   }
 }
@@ -3603,10 +3611,17 @@ static void disk_emit(V *s0, V *s1, int chk) {
     demit = 0;
     return;
   }
+  V vw = 0;
+  if (tl_spec.view) {
+    uint64_t vm = TL_MARK();
+    vw = tl_persist(v_norm(PHC(PH_ACT, ps, tl_spec.view(ps))));
+    TL_REL0(vm);
+  }
   if (dcollect) {
     if (dcn == dccap) { dccap = dccap ? dccap * 2 : 64; dcw = realloc(dcw, dccap * RS); if (!dcw) dio_fail("realloc"); }
-    memcpy(dcw + dcn * RS, w, VS);
-    memcpy(dcw + dcn * RS + VS, &k, 8);
+    if (DWO) memcpy(dcw + dcn * RS, &vw, 4);
+    memcpy(dcw + dcn * RS + DWO, w, DWS);
+    memcpy(dcw + dcn * RS + DGO, &k, 8);
     dcn++;
     demit = 0;
     return;
@@ -3614,8 +3629,9 @@ static void disk_emit(V *s0, V *s1, int chk) {
   if (!dimm && !(rflt_on && rflt_hit(w, shash(w)))) {
     if (dbn >= dblim) dspill();
     uint8_t *r = dbuf + dbn * RS;
-    memcpy(r, w, VS);
-    memcpy(r + VS, &g, 8);
+    if (DWO) memcpy(r, &vw, 4);
+    memcpy(r + DWO, w, DWS);
+    memcpy(r + DGO, &g, 8);
     dbn++;
   }
   if (tl_spec.nact) {
@@ -3681,7 +3697,7 @@ int main(void) {
 #ifdef TLAC_DUMP_DOT
     if (dot_fp) { printf("TLAC_DISK refused: TLAC_DUMP_DOT needs the in-memory state table\n"); fflush(stdout); _exit(4); }
 #endif
-    const char *why = LIVE ? "temporal properties" : tl_spec.view ? "VIEW" : getenv("TLAC_ORACLE") && *getenv("TLAC_ORACLE") ? "TLAC_ORACLE" : NULL;
+    const char *why = LIVE ? "temporal properties" : getenv("TLAC_ORACLE") && *getenv("TLAC_ORACLE") ? "TLAC_ORACLE" : NULL;
     if (why) { printf("TLAC_DISK refused: %s need the in-memory state table\n", why); fflush(stdout); _exit(4); }
     const char *dm = getenv("TLAC_DISK_MEM");
     DMEM = (uint64_t)((dm && *dm ? atof(dm) : 4.0) * 1e9);
