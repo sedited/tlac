@@ -2675,8 +2675,7 @@ V tl_tostring(V v) {
   return r;
 }
 
-static void pstr(FILE *f, const char *s, int q) {
-  if (!q) { fprintf(f, "\"%s\"", s); return; }
+static void pstr(FILE *f, const char *s) {
   fputc('"', f);
   for (; *s; s++) {
     if (*s == '"' || *s == '\\') { fputc('\\', f); fputc(*s, f); }
@@ -2700,7 +2699,7 @@ static void pr(FILE *f, V v, int q) {
   switch (VK(v)) {
   case K_BOOL: fputs(v == VTRUE ? "TRUE" : "FALSE", f); return;
   case K_INT: fprintf(f, "%lld", (long long)ival(v)); return;
-  case K_STR: { uint32_t r = v & VIDX; pstr(f, r < nstrnames && strnames[r] ? strnames[r] : "?", q); return; }
+  case K_STR: { uint32_t r = v & VIDX; pstr(f, r < nstrnames && strnames[r] ? strnames[r] : "?"); return; }
   case K_SET:
     fputc('{', f);
     for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); pr(f, VD(v)[i], q); }
@@ -2718,7 +2717,7 @@ static void pr(FILE *f, V v, int q) {
         if (i) fputs(", ", f);
         uint32_t r = k[i] & VIDX;
         const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
-        if (q && !is_ident(nm)) pstr(f, nm, 1); else fputs(nm, f);
+        if (q && !is_ident(nm)) pstr(f, nm); else fputs(nm, f);
         fputs(" |-> ", f);
         pr(f, x[i], q);
       }

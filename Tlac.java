@@ -2718,6 +2718,187 @@ public class Tlac implements ToolGlobals, ASTConstants {
   int icCount;
   int nop;
 
+  static boolean tsValSafe(tlc2.value.impl.Value v) {
+    if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue) return true;
+    if (v instanceof IntervalValue iv) return iv.size() == 0;
+    if (v instanceof SetEnumValue se) { for (int i = 0; i < se.elems.size(); i++) if (!tsValSafe(se.elems.elementAt(i))) return false; return true; }
+    if (v instanceof TupleValue tv) { for (tlc2.value.impl.Value e : tv.elems) if (!tsValSafe(e)) return false; return true; }
+    if (v instanceof RecordValue rv) { for (tlc2.value.impl.Value e : rv.values) if (!tsValSafe(e)) return false; return true; }
+    return false;
+  }
+
+  static final Set<String> TS_SCALAR_OPS = Set.of("+", "-", "*", "\\div", "%", "^", "-.", "<", ">", "\\leq", "\\geq", "Len", "Cardinality", "IsFiniteSet");
+
+  boolean tsScalar(Ty t) { return t != null && (t.k == TB || t.k == TI || t.k == TE); }
+
+  boolean[] tsVars;
+  boolean tsAll;
+
+  boolean tsElemSafe(ExprOrOpArgNode e, Ctx x, Map<SymbolNode, Boolean> ps, int depth) {
+    if (depth > 64) return false;
+    if (e instanceof LabelNode l) return tsElemSafe(unlabel(l), x, ps, depth + 1);
+    if (!(e instanceof OpApplNode a)) return false;
+    if (x == null || x.subst == null) {
+      if (ps.isEmpty() && levelOfNode(e) == 0 && stateFree(e, new HashSet<>()) && pure(e, new HashSet<>())) {
+        tlc2.value.impl.Value sv = constEval(e);
+        if (sv instanceof IntervalValue) return true;
+        if (sv instanceof SetEnumValue se) { for (int i = 0; i < se.elems.size(); i++) if (!tsValSafe(se.elems.elementAt(i))) return false; return true; }
+      }
+    }
+    if (a.getOperator() instanceof OpDefNode d) {
+      String nm = d.getName().toString();
+      if (isStd(d) && nm.equals("..")) return true;
+      if (BuiltInOPs.getOpCode(d.getName()) == OPCODE_subset) return tsElemSafe(a.getArgs()[0], x, ps, depth + 1);
+    }
+    return tsSafe(e, x, ps, depth + 1);
+  }
+
+  void tsVarsFix() {
+    tsVars = new boolean[vars.length];
+    Arrays.fill(tsVars, true);
+    List<SemanticNode> roots = new ArrayList<>();
+    Vect<Action> inits = tool.getInitStateSpec();
+    for (int i = 0; i < inits.size(); i++) roots.add(inits.elementAt(i).pred);
+    Action next = tool.getNextStateSpec();
+    if (next != null) roots.add(next.pred);
+    for (int it = 0; it < vars.length + 2; it++) {
+      boolean[] nv = tsVars.clone();
+      tsAll = true;
+      Set<String> seen = new HashSet<>();
+      for (int r = 0; r < roots.size(); r++) tsWalk(roots.get(r), r < inits.size(), Map.of(), seen, nv, 0);
+      if (!tsAll) Arrays.fill(nv, false);
+      boolean same = Arrays.equals(nv, tsVars);
+      tsVars = nv;
+      if (same) return;
+    }
+    Arrays.fill(tsVars, false);
+  }
+
+  Integer tsVarOf(ExprOrOpArgNode e, boolean primed) {
+    if (e instanceof LabelNode l) return tsVarOf(unlabel(l), primed);
+    if (!(e instanceof OpApplNode a)) return null;
+    if (primed) {
+      if (!(a.getOperator() instanceof OpDefNode d) || BuiltInOPs.getOpCode(d.getName()) != OPCODE_prime) return null;
+      return tsVarOf(a.getArgs()[0], false);
+    }
+    return a.getArgs().length == 0 && a.getOperator() instanceof OpDeclNode od && od.getKind() == VariableDeclKind ? varIndex.get(od) : null;
+  }
+
+  void tsWalk(SemanticNode n, boolean init, Map<SymbolNode, Boolean> ps, Set<String> seen, boolean[] nv, int depth) {
+    if (!tsAll) return;
+    if (depth > 400) { tsAll = false; return; }
+    if (n instanceof LabelNode l) { tsWalk(l.getBody(), init, ps, seen, nv, depth + 1); return; }
+    if (n instanceof LetInNode l) { tsWalk(l.getBody(), init, ps, seen, nv, depth + 1); return; }
+    if (n instanceof SubstInNode) { tsAll = false; return; }
+    if (!(n instanceof OpApplNode a)) return;
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (op instanceof FormalParamNode && op.getArity() > 0) { tsAll = false; return; }
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_prime && tsVarOf(g[0], false) == null) { tsAll = false; return; }
+      if ((oc == OPCODE_eq || oc == OPCODE_in) && g.length == 2) {
+        Integer vi = tsVarOf(g[0], !init);
+        if (vi != null) {
+          if (!(oc == OPCODE_eq ? tsSafe(g[1], null, ps, 0) : tsElemSafe(g[1], null, ps, 0))) nv[vi] = false;
+        } else if (g[0] instanceof OpApplNode pa && (pa.getOperator() instanceof FormalParamNode
+            || init && pa.getOperator() instanceof OpDefNode pd && BuiltInOPs.getOpCode(pd.getName()) == 0 && pa.getArgs().length == 0 && pd.getKind() == UserDefinedOpKind)) {
+          tsAll = false;
+          return;
+        }
+      }
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && d.getBody() != null) {
+        Map<SymbolNode, Boolean> np = new HashMap<>(ps);
+        FormalParamNode[] fp = d.getParams();
+        for (int i = 0; i < fp.length && i < g.length; i++) {
+          if (fp[i].getArity() > 0) { tsAll = false; return; }
+          np.put(fp[i], tsSafe(g[i], null, ps, 0));
+        }
+        StringBuilder key = new StringBuilder(d.myUID + (init ? "i" : "n"));
+        np.entrySet().stream().map(en -> en.getKey().myUID + (en.getValue() ? "+" : "-")).sorted().forEach(key::append);
+        for (ExprOrOpArgNode y : g) tsWalk(y, init, ps, seen, nv, depth + 1);
+        if (seen.add(key.toString())) tsWalk(d.getBody(), init, np, seen, nv, depth + 1);
+        return;
+      }
+    }
+    FormalParamNode[][] qs = a.getBdedQuantSymbolLists();
+    ExprNode[] bs = a.getBdedQuantBounds();
+    Map<SymbolNode, Boolean> np = ps;
+    if (qs != null && bs != null) {
+      np = new HashMap<>(ps);
+      for (int i = 0; i < qs.length; i++) {
+        tsWalk(bs[i], init, ps, seen, nv, depth + 1);
+        boolean b = !a.isBdedQuantATuple()[i] && tsElemSafe(bs[i], null, ps, 0);
+        for (FormalParamNode q : qs[i]) np.put(q, b);
+      }
+    }
+    for (ExprOrOpArgNode y : g) if (y != null) tsWalk(y, init, np, seen, nv, depth + 1);
+  }
+
+  boolean tsSafe(ExprOrOpArgNode e, Ctx x, Map<SymbolNode, Boolean> ps, int depth) {
+    if (depth > 64) return false;
+    if (e instanceof LabelNode l) return tsSafe(unlabel(l), x, ps, depth + 1);
+    if (e instanceof LetInNode l) return tsSafe(l.getBody(), x, ps, depth + 1);
+    if (e instanceof NumeralNode || e instanceof StringNode) return true;
+    if (!(e instanceof OpApplNode a)) return false;
+    if ((x == null || x.subst == null) && ps.isEmpty() && levelOfNode(e) == 0 && stateFree(e, new HashSet<>()) && pure(e, new HashSet<>())) {
+      tlc2.value.impl.Value v = constEval(e);
+      if (v != null) return tsValSafe(v);
+    }
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (ps.containsKey(op)) return ps.get(op);
+    if (op instanceof OpDeclNode od && od.getKind() == VariableDeclKind) {
+      Integer i = varIndex.get(od);
+      if (i == null) return false;
+      if (tsVars == null) tsVarsFix();
+      return tsVars[i];
+    }
+    if (op instanceof FormalParamNode) {
+      if (x == null) return false;
+      Bind b = x.env.get(op);
+      if (b instanceof BVal bv) {
+        if (tsScalar(bv.t())) return true;
+        if (bv.setExpr() != null && x.subst == null && bv.setEnv() == null && levelOfNode(bv.setExpr()) == 0 && stateFree(bv.setExpr(), new HashSet<>()) && pure(bv.setExpr(), new HashSet<>())) {
+          tlc2.value.impl.Value sv = constEval(bv.setExpr());
+          if (sv instanceof SetEnumValue se) { for (int i = 0; i < se.elems.size(); i++) if (!tsValSafe(se.elems.elementAt(i))) return false; return true; }
+          if (sv instanceof IntervalValue) return true;
+        }
+        if (bv.setExpr() != null && bv.setEnv() == x.env) return tsElemSafe(bv.setExpr(), x, ps, depth + 1);
+      }
+      return false;
+    }
+    if (!(op instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    switch (oc) {
+    case OPCODE_eq: case OPCODE_noteq: case OPCODE_land: case OPCODE_lor: case OPCODE_lnot: case OPCODE_implies: case OPCODE_equiv:
+    case OPCODE_in: case OPCODE_notin: case OPCODE_subseteq: case OPCODE_cl: case OPCODE_dl: case OPCODE_be: case OPCODE_bf: case OPCODE_ue: case OPCODE_uf:
+      return true;
+    case OPCODE_tup: case OPCODE_se:
+      for (ExprOrOpArgNode y : g) if (!tsSafe(y, x, ps, depth + 1)) return false;
+      return true;
+    case OPCODE_rc:
+      for (ExprOrOpArgNode y : g) if (!(y instanceof OpApplNode p && p.getArgs().length == 2 && tsSafe(p.getArgs()[1], x, ps, depth + 1))) return false;
+      return true;
+    case OPCODE_ite: return tsSafe(g[1], x, ps, depth + 1) && tsSafe(g[2], x, ps, depth + 1);
+    case 0: break;
+    default: return false;
+    }
+    String nm = d.getName().toString();
+    if (isStd(d)) {
+      if (TS_SCALAR_OPS.contains(nm)) return true;
+      if ((nm.equals("\\o") || nm.equals("\\circ")) && g.length == 2) return tsSafe(g[0], x, ps, depth + 1) && tsSafe(g[1], x, ps, depth + 1);
+      return false;
+    }
+    Bind lb = x == null ? null : x.env.get(d);
+    if (lb instanceof BLet bl && bl.def().getArity() == 0 && bl.def().getBody() != null) return tsSafe(bl.def().getBody(), x, Map.of(), depth + 1);
+    if (d.getKind() != UserDefinedOpKind || d.getBody() == null || d.getInRecursive() || lb != null) return false;
+    Map<SymbolNode, Boolean> np = new HashMap<>(ps);
+    FormalParamNode[] fp = d.getParams();
+    for (int i = 0; i < fp.length && i < g.length; i++) { if (fp[i].getArity() > 0) return false; np.put(fp[i], tsSafe(g[i], x, ps, depth + 1)); }
+    return tsSafe(d.getBody(), x, np, depth + 1);
+  }
+
   int s0Unsure = 0;
   boolean anyUsed = false;
 
@@ -2922,7 +3103,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case "IsFiniteSet": return "tl_isfinite(" + ev(g[0], x) + ")";
     case "Assert": return "({ tl_assert(" + ev(g[0], x) + ", " + ev(g[1], x) + "); VTRUE; })";
-    case "Print": return "({ V _pv = " + ev(g[1], x) + "; tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); _pv; })";
+    case "Print": return "({ V _pv = " + ev(g[1], x) + "; tl_print(stdout, " + ev(g[0], x) + "); printf(\"  \"); tl_print(stdout, _pv); printf(\"\\n\"); _pv; })";
     case "PrintT": return "({ tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); VTRUE; })";
     case "TLCEval": return ev(g[0], x);
     case "Permutations": return "tl_permutations(" + ev(g[0], x) + ")";
@@ -2935,7 +3116,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       String cmp = "truth_m(" + applyOpArgVals(oa, new String[] {a, b}, c, n) + ", \"The second argument of SortSeq should be a boolean function, but instead it is:\")";
       return "({ V " + sq + " = " + ev(g[0], x) + "; int64_t " + i + "_n = seq_len_m(" + sq + ", \"The first argument of SortSeq should be a natural number, but instead it is:\"); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
-    case "ToString": return "tl_tostring(" + ev(g[0], x) + ")";
+    case "ToString": {
+      if (x.subst == null && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>()) && pure(g[0], new HashSet<>())) {
+        tlc2.value.impl.Value cv = constEval(g[0]);
+        if (cv != null) return str(UniqueString.uniqueStringOf(cv.toString()));
+      }
+      if (!tsSafe(g[0], x, Map.of(), 0)) throw refuse("ToString of a value whose TLC form tlac cannot determine", n);
+      return "tl_tostring(" + ev(g[0], x) + ")";
+    }
     case "Any": return anyVal();
     default:
       throw refuse("standard operator " + s, n);
