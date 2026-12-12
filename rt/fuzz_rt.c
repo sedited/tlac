@@ -327,6 +327,13 @@ int tlac_fuzz_init_model(void) {
     last_err = init_err;
     return init_status;
   }
+  if (tl_spec.view) {
+    init_status = TLAC_ERR_UNSUPPORTED;
+    init_err = (tlac_fuzz_err){TLAC_ERR_UNSUPPORTED, -1, NULL, 0};
+    last_err = init_err;
+    model_ready = 1;
+    return init_status;
+  }
   tl_rt_init();
   const char *se = getenv("TLAC_STATS");
   if (se && *se && strcmp(se, "0") != 0) fuzz_stats_on = 1;

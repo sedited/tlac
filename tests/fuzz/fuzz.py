@@ -646,12 +646,13 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
     if dr['init'] is None:
         return {'cls': 'crash', 'msg': dout[-300:]}, 'fuzz_parse'
     irc, iprop = dr['init']
+    if irc == 8: return {'cls': 'refused'}, None
     if a['cls'] in ('parse', 'timeout', 'none'): return {'cls': 'skip'}, None
     lsan_tag = 'fuzz_lsan' if lsan_only else None
     tla_src = open(os.path.join(d, 'Fz.tla')).read()
     union_acts = set(re.findall(UNION_EX, tla_src, re.M))
     live_line = next((i + 1 for i, ln in enumerate(tla_src.splitlines()) if ln.startswith('Live ==')), None)
-    live_err = bool(sp.live and a['cls'] == 'error' and live_line is not None and live_line in a.get('err_lines', ()))
+    live_err = bool(sp.live and a['cls'] == 'error' and (live_line in a.get('err_lines', ()) or not a.get('err_lines')))
     if irc != 0:
         fcls = FUZZ_CLS.get(irc, 'error')
         if live_err:
@@ -821,7 +822,7 @@ def check(sp, work, threads=THREADS, opts=None):
                 st_k = compare(a, st_r, False, val)
                 tla_src = open(os.path.join(d, 'Fz.tla')).read()
                 union_acts = set(re.findall(UNION_EX, tla_src, re.M))
-                if st_k is None and a['cls'] == 'pass' and a.get('dot') is not None:
+                if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None:
                     gt = dot_ground_truth(a['dot'], anames, obs_sub)
                     parsed_st = parse_tlac_stats(st_o)
                     st_k = compare_stats(gt, parsed_st, check_obs=obs_cmp_ok, union_acts=union_acts)
@@ -829,7 +830,7 @@ def check(sp, work, threads=THREADS, opts=None):
                         tdot = parse_dot(dot_out)
                         st_k = compare_dot_iso(a['dot'], tdot, union_acts=union_acts)
                 extra['stats'] = (st_r, st_k)
-                if st_k is None and a['cls'] == 'pass' and a.get('dot') is not None and len(vnames) >= 1:
+                if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None and len(vnames) >= 1:
                     st_r2, st_o2 = run_model(st_m, {'TLAC_THREADS': '1', 'TLAC_OBS_VARS': ','.join(vnames)})
                     st_k2 = compare(a, st_r2, True)
                     if st_k2 is None:

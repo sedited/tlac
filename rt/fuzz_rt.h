@@ -28,7 +28,8 @@ enum {
   TLAC_ERR_ACT = 4,
   TLAC_ERR_INITPROP = 5,
   TLAC_ERR_RUNTIME = 6,
-  TLAC_ERR_RANGE = 7
+  TLAC_ERR_RANGE = 7,
+  TLAC_ERR_UNSUPPORTED = 8
 };
 
 typedef struct {
