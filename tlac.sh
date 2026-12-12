@@ -28,6 +28,7 @@ CF="-O3 $ARCHF -std=gnu11 -pthread -w"
 MF="-O1 $ARCHF -std=gnu11 -pthread -w"
 [ -n "$TLAC_LTO" ] && $CC -flto=auto -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1 && { CF="$CF -flto=auto"; MF="$CF"; }
 [ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
+[ -n "$TLAC_STATS" ] && { CF="$CF -DTLAC_STATS"; MF="$MF -DTLAC_STATS"; }
 [ -n "$TLAC_NOFAST" ] && { CF="$CF -DTLAC_NOFAST"; MF="$MF -DTLAC_NOFAST"; }
 FUZZ_LIB=${TLAC_FUZZ_LIB:-$TLAC_LIB_ONLY}
 [ -n "$FUZZ_LIB" ] && { CF="$CF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; MF="$MF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; }

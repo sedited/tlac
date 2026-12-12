@@ -119,11 +119,22 @@ static int run_rich(void) {
   assert(bst.edges > 0 && bst.behaviours == bctx.resets && bst.steps == bctx.steps);
   assert(bctx.saw_push && bctx.saw_pop && bctx.saw_flip);
   uint64_t heap_bfs1 = tlac_fuzz_heap_bytes();
+  tlac_fuzz_stats_enable(1);
   rich_bfs_ctx bctx2 = {ix_cnt, 0, 0, 0, 0, 0};
   tlac_bfs_stats bst2;
   assert(tlac_bfs_replay(&bopts, rich_bfs_reset, rich_bfs_step, &bctx2, &bst2) == TLAC_OK);
   assert(bst2.states == bst.states && bst2.edges == bst.edges && bst2.steps == bst.steps);
   assert(tlac_fuzz_heap_bytes() == heap_bfs1);
+  assert(tlac_fuzz_nactions() == 3);
+  uint64_t sum_edges = 0;
+  for (int a = 0; a < tlac_fuzz_nactions(); a++) {
+    tlac_act_stat as;
+    assert(tlac_fuzz_stats_get(a, &as));
+    assert(as.hits > 0 && as.edges > 0 && as.pairs > 0 && as.max_branch == 1);
+    sum_edges += as.edges;
+  }
+  assert(sum_edges == bst2.edges);
+  tlac_fuzz_stats_enable(0);
   printf("rich bfs ok: states=%zu edges=%zu behaviours=%zu steps=%zu truncated=%d\n",
          bst.states, bst.edges, bst.behaviours, bst.steps, bst.truncated);
   return 0;
@@ -241,11 +252,24 @@ static int run_addrman(void) {
   assert(bst.truncated == 0);
   assert(bst.behaviours == bctx.resets && bst.steps == bctx.steps);
   uint64_t heap_bfs1 = tlac_fuzz_heap_bytes();
+  tlac_fuzz_stats_enable(1);
   am_bfs_ctx bctx2 = {ix_now, 0, 0};
   tlac_bfs_stats bst2;
   assert(tlac_bfs_replay(&bopts, am_bfs_reset, am_bfs_step, &bctx2, &bst2) == TLAC_OK);
   assert(bst2.states == bst.states && bst2.edges == bst.edges && bst2.steps == bst.steps);
   assert(tlac_fuzz_heap_bytes() == heap_bfs1);
+  assert(tlac_fuzz_nactions() == 14);
+  uint64_t sum_am_edges = 0;
+  int dead_cnt = 0;
+  for (int a = 0; a < tlac_fuzz_nactions(); a++) {
+    tlac_act_stat as;
+    assert(tlac_fuzz_stats_get(a, &as));
+    sum_am_edges += as.edges;
+    if (as.hits == 0) dead_cnt++;
+  }
+  assert(sum_am_edges == bst2.edges);
+  assert(dead_cnt == 5);
+  tlac_fuzz_stats_enable(0);
   printf("addrman bfs ok: states=%zu edges=%zu behaviours=%zu steps=%zu depth=%zu heap=%llu (0 growth)\n",
          bst.states, bst.edges, bst.behaviours, bst.steps, bst.max_depth_reached, (unsigned long long)heap_bfs1);
   return 0;

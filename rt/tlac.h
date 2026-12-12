@@ -60,6 +60,12 @@ extern __thread int tl_fuzz_act_site;
 #define TL_RET(e) (e)
 #define TLBX(e) (e)
 #endif
+#if defined(TLAC_STATS) || defined(TLAC_FUZZ)
+extern __thread int tl_act_id;
+#define TL_ACT(id) (tl_act_id = (id))
+#else
+#define TL_ACT(id) ((void)0)
+#endif
 #define K_RS 7u
 #define RSHIFT 12
 #define RMASK ((1u << RSHIFT) - 1)
@@ -411,6 +417,8 @@ typedef struct {
   const tl_glive *glive;
   int (*invc)(V *s0, const V *p0);
   int noact;
+  int nactops;
+  const char *const *actopnames;
 } tl_model;
 
 extern const tl_model tl_spec;

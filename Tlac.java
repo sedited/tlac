@@ -2554,10 +2554,31 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String target(Ctx x) { return x.init ? "s0" : "s1"; }
 
-  Set<SemanticNode> actPreds;
+  Map<SemanticNode, Integer> actPreds;
+  boolean inAct;
 
   void act(SemanticNode n, Ctx x, K k, StringBuilder o) {
-    if (actPreds != null && actPreds.contains(n)) o.append("tl_actseq++;\n");
+    boolean enteredAct = false;
+    if (actPreds != null) {
+      Integer aid = actPreds.get(n);
+      if (aid != null) {
+        o.append("tl_actseq++;");
+        if (!inAct) {
+          o.append(" TL_ACT(").append(aid).append(");");
+          inAct = true;
+          enteredAct = true;
+        }
+        o.append("\n");
+      }
+    }
+    try {
+      actBody(n, x, k, o);
+    } finally {
+      if (enteredAct) inAct = false;
+    }
+  }
+
+  void actBody(SemanticNode n, Ctx x, K k, StringBuilder o) {
     if (n.getKind() == LetInKind) {
       LetInNode l = (LetInNode) n;
       Ctx c = x;
@@ -6333,8 +6354,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Ctx nx = new Ctx(new Env(null), false, false, null, new ArrayList<>(), 0L, 0L).knownS0();
     if (next != null && next.con != Context.Empty) throw refuse("next-state action with a context", next.pred);
     curSite = site("Next");
-    actPreds = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-    for (Action ac : tool.getActions()) { actPreds.add(ac.pred); actPreds.add(unsub(ac.pred)); }
+    actPreds = new java.util.IdentityHashMap<>();
+    Map<String, Integer> actOps = new LinkedHashMap<>();
+    for (Action ac : tool.getActions()) {
+      String an = ac.getName() != null ? ac.getName().toString() : (ac.getOpDef() != null ? ac.getOpDef().getName().toString() : "Action");
+      Integer aid = actOps.get(an);
+      if (aid == null) { aid = actOps.size(); actOps.put(an, aid); }
+      actPreds.put(ac.pred, aid);
+      actPreds.put(unsub(ac.pred), aid);
+    }
+    inAct = false;
     long fullMask = vars.length < 63 ? (1L << vars.length) - 1L : Long.MAX_VALUE;
     if (next != null) act(unsub(next.pred), nx, simpleK((o, y) -> o.append(!NOFAST && vars.length <= 63 && y.mustAssign == fullMask ? "tl_emit_full(s0, s1);\n" : "tl_emit(s0, s1);\n")), nextB);
     actPreds = null;
@@ -6484,6 +6513,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     for (String s : maxNames) out.append(cstr(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_sitenames[] = {");
     for (String s : sites.keySet()) out.append(cstr(s)).append(", ");
+    out.append("NULL};\nstatic const char *const tl_actopnames[] = {");
+    for (String s : actOps.keySet()) out.append(cstr(s)).append(", ");
     out.append("NULL};\n");
     out.append("const tl_model tl_spec = {").append(vars.length).append(", tl_varnames, ").append(invs.length).append(", ").append(acts.length).append(", ")
        .append(ips.length).append(", tl_invnames, tl_actnames, tl_initnames, ").append(mc.getCheckDeadlock() ? 1 : 0)
@@ -6492,7 +6523,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
        .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
        .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
        .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons" : ", NULL, NULL").append(gOss != null ? ", &tl_gl" : ", NULL")
-       .append(hasInvc ? ", tl_invc" : ", NULL").append(tool.getActions().length == 0 ? ", 1};\n" : ", 0};\n");
+       .append(hasInvc ? ", tl_invc" : ", NULL").append(tool.getActions().length == 0 ? ", 1" : ", 0")
+       .append(", ").append(actOps.size()).append(", tl_actopnames};\n");
     return out.toString();
   }
 

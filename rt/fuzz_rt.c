@@ -13,10 +13,12 @@
 __thread int tl_fuzz_site;
 __thread uint32_t tl_fuzz_act_site_seq;
 __thread int tl_fuzz_act_site;
+__thread int tl_act_id = -1;
 
 typedef struct {
   uint32_t act_seq;
   int act_site;
+  int act_id;
   size_t slot_off;
 } fuzz_succ_t;
 
@@ -44,6 +46,13 @@ static __thread uint64_t step_ta_top, step_ta_cap;
 static __thread uint64_t cur_ta_end, succ_ta_end, reloc_base;
 static __thread uint32_t last_act_seq;
 static __thread int last_act_site;
+static __thread int last_act_id = -1;
+static int fuzz_stats_on;
+static __thread int in_bfs_replay;
+static __thread tlac_act_stat *f_stats;
+static __thread uint64_t f_stats_expanded;
+static __thread uint64_t f_stats_max_out;
+static __thread int f_stats_complete;
 static __thread tlac_fuzz_err last_err;
 static __thread int in_guard;
 static __thread jmp_buf err_jb;
@@ -146,6 +155,20 @@ static const char *site_to_action_name(int site) {
   return s;
 }
 
+static const char *act_to_name(int act_id, int site) {
+  if (act_id >= 0 && act_id < tl_spec.nactops && tl_spec.actopnames && tl_spec.actopnames[act_id]) {
+    return tl_spec.actopnames[act_id];
+  }
+  return site_to_action_name(site);
+}
+
+static void fuzz_stats_ensure(void) {
+  if (f_stats) return;
+  int na = tl_spec.nactops > 0 ? tl_spec.nactops : 1;
+  f_stats = calloc((size_t)na, sizeof(tlac_act_stat));
+  if (!f_stats) { perror("calloc"); abort(); }
+}
+
 static int check_inv_state(V *s) {
   if (!tl_spec.ninv) return -1;
   int oot = 0;
@@ -210,6 +233,7 @@ static void fuzz_emit_impl(V *s0, V *s1, int chk) {
   }
   uint32_t aseq = tl_actseq;
   int asite = tl_fuzz_act_site;
+  int aid = tl_act_id;
   if (chk) {
     for (int i = 0; i < ns; i++) {
       if (s1[i] == VNONE) fail_trip(TLAC_ERR_RUNTIME, -1, NULL, 175);
@@ -273,6 +297,7 @@ static void fuzz_emit_impl(V *s0, V *s1, int chk) {
   }
   succs[succ_n].act_seq = aseq;
   succs[succ_n].act_site = asite;
+  succs[succ_n].act_id = aid;
   succs[succ_n].slot_off = off;
   succ_n++;
 }
@@ -292,6 +317,8 @@ int tlac_fuzz_init_model(void) {
     return init_status;
   }
   tl_rt_init();
+  const char *se = getenv("TLAC_STATS");
+  if (se && *se && strcmp(se, "0") != 0) fuzz_stats_on = 1;
   tl_nested_hook = fuzz_nested_hook;
   ns_stride = 2 * tl_spec.nslots;
   if (tl_spec.typed) {
@@ -341,6 +368,7 @@ int tlac_fuzz_reset(uint64_t pick) {
   succ_n = 0;
   last_act_seq = 0;
   last_act_site = 0;
+  last_act_id = -1;
   last_err = (tlac_fuzz_err){TLAC_OK, -1, NULL, 0};
   size_t ix = (size_t)(pick % init_n);
   memcpy(cur_slots, init_slots + ix * (size_t)ns_stride, (size_t)ns_stride * sizeof(V));
@@ -359,6 +387,7 @@ int tlac_fuzz_enumerate_next(void) {
   tl_fuzz_site = 0;
   tl_fuzz_act_site_seq = 0;
   tl_fuzz_act_site = 0;
+  tl_act_id = -1;
   tl_unassigned(next_s1, tl_spec.nslots);
   in_guard = 1;
   int rc = setjmp(err_jb);
@@ -401,6 +430,11 @@ int tlac_fuzz_select_next(size_t idx) {
   if (idx >= succ_n) return TLAC_ERR_RANGE;
   last_act_seq = succs[idx].act_seq;
   last_act_site = succs[idx].act_site;
+  last_act_id = succs[idx].act_id;
+  if (__builtin_expect(fuzz_stats_on && !in_bfs_replay, 0)) {
+    fuzz_stats_ensure();
+    if (last_act_id >= 0 && last_act_id < tl_spec.nactops) f_stats[last_act_id].hits++;
+  }
   memcpy(cur_slots, succ_slots + succs[idx].slot_off, (size_t)ns_stride * sizeof(V));
   int ns = tl_spec.nslots;
   int nr = 0;
@@ -431,12 +465,12 @@ uint32_t tlac_fuzz_succ_act_seq(size_t idx) {
 }
 
 const char *tlac_fuzz_succ_act_name(size_t idx) {
-  return idx < succ_n ? site_to_action_name(succs[idx].act_site) : "";
+  return idx < succ_n ? act_to_name(succs[idx].act_id, succs[idx].act_site) : "";
 }
 
 uint32_t tlac_fuzz_last_act_seq(void) { return last_act_seq; }
 
-const char *tlac_fuzz_last_act_name(void) { return site_to_action_name(last_act_site); }
+const char *tlac_fuzz_last_act_name(void) { return act_to_name(last_act_id, last_act_site); }
 
 int tlac_fuzz_nvars(void) { return tl_spec.nvars; }
 
@@ -608,8 +642,75 @@ typedef struct {
   uint32_t to;
   uint32_t succ_idx;
   int act_site;
+  int act_id;
   uint8_t is_tree;
 } bfs_edge_t;
+
+typedef struct {
+  int act_id;
+  uint64_t h;
+  size_t w_off;
+} bfs_se_t;
+
+static __thread const uint32_t *bfs_se_w;
+static __thread size_t bfs_se_kw;
+
+static inline int bfs_se_cmp_core(const bfs_se_t *a, const bfs_se_t *b, const uint32_t *wb, size_t kw) {
+  if (a->act_id != b->act_id) return a->act_id < b->act_id ? -1 : 1;
+  if (a->h != b->h) return a->h < b->h ? -1 : 1;
+  return memcmp(wb + a->w_off, wb + b->w_off, kw * sizeof(uint32_t));
+}
+
+static int bfs_se_qcmp(const void *pa, const void *pb) {
+  return bfs_se_cmp_core((const bfs_se_t *)pa, (const bfs_se_t *)pb, bfs_se_w, bfs_se_kw);
+}
+
+static void bfs_stats_commit(bfs_se_t *eb, const uint32_t *wb, size_t n, size_t kw) {
+  fuzz_stats_ensure();
+  f_stats_expanded++;
+  if (n == 0) return;
+  if (n <= 32) {
+    for (size_t i = 1; i < n; i++) {
+      bfs_se_t cur = eb[i];
+      size_t j = i;
+      while (j > 0 && bfs_se_cmp_core(&eb[j - 1], &cur, wb, kw) > 0) {
+        eb[j] = eb[j - 1];
+        j--;
+      }
+      eb[j] = cur;
+    }
+  } else {
+    bfs_se_w = wb;
+    bfs_se_kw = kw;
+    qsort(eb, n, sizeof(bfs_se_t), bfs_se_qcmp);
+  }
+  int na = tl_spec.nactops;
+  uint64_t state_edges = 0;
+  size_t i = 0;
+  while (i < n) {
+    int a = eb[i].act_id;
+    size_t j = i + 1;
+    uint64_t dist = 1;
+    while (j < n && eb[j].act_id == a) {
+      if (eb[j].h != eb[j - 1].h ||
+          memcmp(wb + eb[j].w_off, wb + eb[j - 1].w_off, kw * sizeof(uint32_t)) != 0) {
+        dist++;
+      }
+      j++;
+    }
+    uint64_t raw = (uint64_t)(j - i);
+    if (a >= 0 && a < na) {
+      f_stats[a].hits += raw;
+      f_stats[a].edges += dist;
+      f_stats[a].pairs += 1;
+      if (dist > 1) f_stats[a].nondet_pairs += 1;
+      if (dist > f_stats[a].max_branch) f_stats[a].max_branch = dist;
+    }
+    state_edges += dist;
+    i = j;
+  }
+  if (state_edges > f_stats_max_out) f_stats_max_out = state_edges;
+}
 
 static inline uint64_t bfs_mix64(uint64_t k) {
   k ^= k >> 30;
@@ -738,30 +839,40 @@ retry_bfs:;
   uint32_t *bfs_parent = malloc(st_cap * sizeof(uint32_t));
   uint32_t *bfs_psucc = malloc(st_cap * sizeof(uint32_t));
   int *bfs_psite = malloc(st_cap * sizeof(int));
+  int *bfs_paid = malloc(st_cap * sizeof(int));
   uint32_t *bfs_depth = malloc(st_cap * sizeof(uint32_t));
   uint8_t *bfs_has_out = calloc(st_cap, sizeof(uint8_t));
   bfs_edge_t *bfs_edges = malloc(edge_cap * sizeof(bfs_edge_t));
   uint32_t *path_states = malloc(path_cap * sizeof(uint32_t));
   uint32_t *path_succs = malloc(path_cap * sizeof(uint32_t));
   int *path_sites = malloc(path_cap * sizeof(int));
+  int *path_aids = malloc(path_cap * sizeof(int));
   uint32_t *tmp_key = malloc(kw * sizeof(uint32_t));
+  bfs_se_t *se_buf = NULL;
+  uint32_t *se_wbuf = NULL;
+  size_t se_cap = 0;
 
-  if (!bfs_keys || !bfs_ht || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_depth ||
-      !bfs_has_out || !bfs_edges || !path_states || !path_succs || !path_sites || !tmp_key) {
+  if (!bfs_keys || !bfs_ht || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_paid || !bfs_depth ||
+      !bfs_has_out || !bfs_edges || !path_states || !path_succs || !path_sites || !path_aids || !tmp_key) {
     perror("malloc");
     abort();
   }
 
   memset(&st, 0, sizeof(st));
   st.status = TLAC_OK;
+  if (__builtin_expect(fuzz_stats_on, 0)) {
+    tlac_fuzz_stats_reset();
+  }
+  in_bfs_replay = 1;
 
   for (size_t i = 0; i < init_n; i++) {
     const V *is = init_slots + i * (size_t)ns_stride;
     if (!bfs_encode_state(is, tmp_key, use_pack)) {
       if (use_pack) {
         free(bfs_keys); free(bfs_ht); free(bfs_parent); free(bfs_psucc);
-        free(bfs_psite); free(bfs_depth); free(bfs_has_out); free(bfs_edges);
-        free(path_states); free(path_succs); free(path_sites); free(tmp_key);
+        free(bfs_psite); free(bfs_paid); free(bfs_depth); free(bfs_has_out); free(bfs_edges);
+        free(path_states); free(path_succs); free(path_sites); free(path_aids); free(tmp_key);
+        free(se_buf); free(se_wbuf);
         use_pack = 0;
         goto retry_bfs;
       }
@@ -780,9 +891,10 @@ retry_bfs:;
       bfs_parent = realloc(bfs_parent, st_cap * sizeof(uint32_t));
       bfs_psucc = realloc(bfs_psucc, st_cap * sizeof(uint32_t));
       bfs_psite = realloc(bfs_psite, st_cap * sizeof(int));
+      bfs_paid = realloc(bfs_paid, st_cap * sizeof(int));
       bfs_depth = realloc(bfs_depth, st_cap * sizeof(uint32_t));
       bfs_has_out = realloc(bfs_has_out, st_cap * sizeof(uint8_t));
-      if (!bfs_keys || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_depth || !bfs_has_out) {
+      if (!bfs_keys || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_paid || !bfs_depth || !bfs_has_out) {
         perror("realloc"); abort();
       }
       memset(bfs_has_out + n_states, 0, (st_cap - n_states) * sizeof(uint8_t));
@@ -795,6 +907,7 @@ retry_bfs:;
     bfs_parent[id] = UINT32_MAX;
     bfs_psucc[id] = (uint32_t)i;
     bfs_psite[id] = 0;
+    bfs_paid[id] = -1;
     bfs_depth[id] = 0;
     bfs_has_out[id] = 0;
     bfs_ht_insert(bfs_ht, ht_cap, bfs_keys, kw, id, h);
@@ -816,13 +929,15 @@ retry_bfs:;
     rc = tlac_fuzz_enumerate_next();
     if (rc != TLAC_OK) goto cleanup;
 
+    size_t se_n = 0;
     for (size_t k = 0; k < succ_n; k++) {
       const V *ss = succ_slots + succs[k].slot_off;
       if (!bfs_encode_state(ss, tmp_key, use_pack)) {
         if (use_pack) {
           free(bfs_keys); free(bfs_ht); free(bfs_parent); free(bfs_psucc);
-          free(bfs_psite); free(bfs_depth); free(bfs_has_out); free(bfs_edges);
-          free(path_states); free(path_succs); free(path_sites); free(tmp_key);
+          free(bfs_psite); free(bfs_paid); free(bfs_depth); free(bfs_has_out); free(bfs_edges);
+          free(path_states); free(path_succs); free(path_sites); free(path_aids); free(tmp_key);
+          free(se_buf); free(se_wbuf);
           use_pack = 0;
           goto retry_bfs;
         }
@@ -830,6 +945,20 @@ retry_bfs:;
         goto cleanup;
       }
       uint64_t h = bfs_hash_key(tmp_key, kw);
+      if (__builtin_expect(fuzz_stats_on, 0)) {
+        if (se_n == se_cap) {
+          size_t nc = se_cap ? se_cap * 2 : 64;
+          se_buf = realloc(se_buf, nc * sizeof(bfs_se_t));
+          se_wbuf = realloc(se_wbuf, nc * kw * sizeof(uint32_t));
+          if (!se_buf || !se_wbuf) { perror("realloc"); abort(); }
+          se_cap = nc;
+        }
+        memcpy(se_wbuf + se_n * kw, tmp_key, kw * sizeof(uint32_t));
+        se_buf[se_n].act_id = succs[k].act_id;
+        se_buf[se_n].h = h;
+        se_buf[se_n].w_off = se_n * kw;
+        se_n++;
+      }
       uint32_t vid = bfs_ht_find(bfs_ht, ht_cap, bfs_keys, kw, tmp_key, h);
       uint8_t is_tree = 0;
       if (vid == UINT32_MAX) {
@@ -843,9 +972,10 @@ retry_bfs:;
             bfs_parent = realloc(bfs_parent, st_cap * sizeof(uint32_t));
             bfs_psucc = realloc(bfs_psucc, st_cap * sizeof(uint32_t));
             bfs_psite = realloc(bfs_psite, st_cap * sizeof(int));
+            bfs_paid = realloc(bfs_paid, st_cap * sizeof(int));
             bfs_depth = realloc(bfs_depth, st_cap * sizeof(uint32_t));
             bfs_has_out = realloc(bfs_has_out, st_cap * sizeof(uint8_t));
-            if (!bfs_keys || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_depth || !bfs_has_out) {
+            if (!bfs_keys || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_paid || !bfs_depth || !bfs_has_out) {
               perror("realloc"); abort();
             }
             memset(bfs_has_out + old_cap, 0, (st_cap - old_cap) * sizeof(uint8_t));
@@ -858,6 +988,7 @@ retry_bfs:;
           bfs_parent[vid] = (uint32_t)q;
           bfs_psucc[vid] = (uint32_t)k;
           bfs_psite[vid] = succs[k].act_site;
+          bfs_paid[vid] = succs[k].act_id;
           bfs_depth[vid] = d + 1;
           bfs_has_out[vid] = 0;
           if (d + 1 > st.max_depth_reached) st.max_depth_reached = d + 1;
@@ -878,10 +1009,17 @@ retry_bfs:;
       bfs_edges[n_edges].to = vid;
       bfs_edges[n_edges].succ_idx = (uint32_t)k;
       bfs_edges[n_edges].act_site = succs[k].act_site;
+      bfs_edges[n_edges].act_id = succs[k].act_id;
       bfs_edges[n_edges].is_tree = is_tree;
       n_edges++;
       bfs_has_out[q] = 1;
     }
+    if (__builtin_expect(fuzz_stats_on, 0)) {
+      bfs_stats_commit(se_buf, se_wbuf, se_n, kw);
+    }
+  }
+  if (__builtin_expect(fuzz_stats_on, 0)) {
+    f_stats_complete = st.truncated ? 0 : 1;
   }
 
   st.states = n_states;
@@ -930,16 +1068,19 @@ retry_bfs:;
         path_states = realloc(path_states, path_cap * sizeof(uint32_t));
         path_succs = realloc(path_succs, path_cap * sizeof(uint32_t));
         path_sites = realloc(path_sites, path_cap * sizeof(int));
-        if (!path_states || !path_succs || !path_sites) { perror("realloc"); abort(); }
+        path_aids = realloc(path_aids, path_cap * sizeof(int));
+        if (!path_states || !path_succs || !path_sites || !path_aids) { perror("realloc"); abort(); }
       }
       path_states[plen] = e->to;
       path_succs[plen - 1] = e->succ_idx;
       path_sites[plen - 1] = e->act_site;
+      path_aids[plen - 1] = e->act_id;
       cur = e->from;
       for (size_t p = plen - 1; p > 0; p--) {
         path_states[p] = cur;
         path_succs[p - 1] = bfs_psucc[cur];
         path_sites[p - 1] = bfs_psite[cur];
+        path_aids[p - 1] = bfs_paid[cur];
         cur = bfs_parent[cur];
       }
       path_states[0] = root_id;
@@ -969,7 +1110,7 @@ retry_bfs:;
       int skipped = 0;
       for (size_t p = 0; p < plen; p++) {
         uint32_t nxt = path_states[p + 1];
-        const char *aname = site_to_action_name(path_sites[p]);
+        const char *aname = act_to_name(path_aids[p], path_sites[p]);
         if (nxt != UINT32_MAX) {
           tl_ta_top = 0;
           cur_ta_end = 0;
@@ -977,6 +1118,7 @@ retry_bfs:;
           succ_n = 0;
           bfs_decode_state(bfs_keys + (size_t)nxt * kw, cur_slots, use_pack);
           last_act_site = path_sites[p];
+          last_act_id = path_aids[p];
         } else {
           rc = tlac_fuzz_enumerate_next();
           if (rc != TLAC_OK) goto cleanup;
@@ -1003,19 +1145,107 @@ retry_bfs:;
   }
 
 cleanup:
+  in_bfs_replay = 0;
   free(bfs_keys);
   free(bfs_ht);
   free(bfs_parent);
   free(bfs_psucc);
   free(bfs_psite);
+  free(bfs_paid);
   free(bfs_depth);
   free(bfs_has_out);
   free(bfs_edges);
   free(path_states);
   free(path_succs);
   free(path_sites);
+  free(path_aids);
   free(tmp_key);
+  free(se_buf);
+  free(se_wbuf);
   st.status = rc;
   if (stats) *stats = st;
   return rc;
+}
+
+int tlac_fuzz_nactions(void) { return tl_spec.nactops; }
+
+const char *tlac_fuzz_action_name(int act_idx) {
+  if (act_idx < 0 || act_idx >= tl_spec.nactops || !tl_spec.actopnames) return NULL;
+  return tl_spec.actopnames[act_idx];
+}
+
+void tlac_fuzz_stats_enable(int enable) {
+  fuzz_stats_on = enable ? 1 : 0;
+  if (fuzz_stats_on) {
+    ensure_thr();
+    fuzz_stats_ensure();
+  }
+}
+
+void tlac_fuzz_stats_reset(void) {
+  ensure_thr();
+  if (f_stats) {
+    int na = tl_spec.nactops > 0 ? tl_spec.nactops : 1;
+    memset(f_stats, 0, (size_t)na * sizeof(tlac_act_stat));
+  }
+  f_stats_expanded = 0;
+  f_stats_max_out = 0;
+  f_stats_complete = 0;
+}
+
+int tlac_fuzz_stats_get(int act_idx, tlac_act_stat *out) {
+  if (!out || act_idx < 0 || act_idx >= tl_spec.nactops) return 0;
+  if (!f_stats) {
+    memset(out, 0, sizeof(*out));
+    return 1;
+  }
+  *out = f_stats[act_idx];
+  return 1;
+}
+
+void tlac_fuzz_stats_report(FILE *f) {
+  if (!f) f = stdout;
+  int na = tl_spec.nactops;
+  if (na <= 0 || !f_stats) return;
+  uint64_t tot_edges = 0, tot_pairs = 0, tot_nondet = 0, gmaxb = 0;
+  int ndead = 0;
+  for (int a = 0; a < na; a++) {
+    tot_edges += f_stats[a].edges;
+    tot_pairs += f_stats[a].pairs;
+    tot_nondet += f_stats[a].nondet_pairs;
+    if (f_stats[a].max_branch > gmaxb) gmaxb = f_stats[a].max_branch;
+    if (f_stats[a].hits == 0) ndead++;
+  }
+  uint64_t tot_det = tot_pairs - tot_nondet;
+  double det_pct = tot_pairs ? 100.0 * (double)tot_det / (double)tot_pairs : 100.0;
+  fprintf(f, "Action coverage & permissiveness (%d actions, %llu states expanded, %llu edges, %llu pairs, %llu det_pairs, %.1f%% det, max_branch=%llu, max_out=%llu):\n",
+          na, (unsigned long long)f_stats_expanded, (unsigned long long)tot_edges,
+          (unsigned long long)tot_pairs, (unsigned long long)tot_det, det_pct,
+          (unsigned long long)gmaxb, (unsigned long long)f_stats_max_out);
+  for (int a = 0; a < na; a++) {
+    const char *nm = (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?";
+    uint64_t dp = f_stats[a].pairs - f_stats[a].nondet_pairs;
+    double pct = f_stats[a].pairs ? 100.0 * (double)dp / (double)f_stats[a].pairs : 100.0;
+    fprintf(f, "  action %s: hits=%llu edges=%llu pairs=%llu nondet=%llu max_branch=%llu det=%.1f%%\n",
+            nm, (unsigned long long)f_stats[a].hits, (unsigned long long)f_stats[a].edges,
+            (unsigned long long)f_stats[a].pairs, (unsigned long long)f_stats[a].nondet_pairs,
+            (unsigned long long)f_stats[a].max_branch, pct);
+  }
+  if (ndead == 0) {
+    fprintf(f, "Dead actions (0): none\n");
+  } else {
+    fprintf(f, "Dead actions (%d):", ndead);
+    for (int a = 0; a < na; a++) {
+      if (f_stats[a].hits == 0) fprintf(f, " %s", (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?");
+    }
+    fprintf(f, "\n");
+    if (f_stats_complete) {
+      for (int a = 0; a < na; a++) {
+        if (f_stats[a].hits == 0) {
+          fprintf(f, "Warning: dead action %s (0 hits)\n",
+                  (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?");
+        }
+      }
+    }
+  }
 }

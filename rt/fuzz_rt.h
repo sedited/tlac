@@ -2,6 +2,7 @@
 #define TLAC_FUZZ_RT_H
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -113,6 +114,21 @@ typedef int (*tlac_bfs_step_fn)(void *ctx, const char *act_name, size_t step_idx
 
 int tlac_bfs_replay(const tlac_bfs_opts *opts, tlac_bfs_reset_fn on_reset,
                     tlac_bfs_step_fn on_step, void *ctx, tlac_bfs_stats *stats);
+
+typedef struct {
+  uint64_t hits;
+  uint64_t edges;
+  uint64_t pairs;
+  uint64_t nondet_pairs;
+  uint64_t max_branch;
+} tlac_act_stat;
+
+int tlac_fuzz_nactions(void);
+const char *tlac_fuzz_action_name(int act_idx);
+void tlac_fuzz_stats_enable(int enable);
+void tlac_fuzz_stats_reset(void);
+int tlac_fuzz_stats_get(int act_idx, tlac_act_stat *out);
+void tlac_fuzz_stats_report(FILE *f);
 
 #ifdef __cplusplus
 }

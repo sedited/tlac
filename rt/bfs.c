@@ -105,6 +105,203 @@ static const uint32_t *dreplay_prep(uint64_t p);
 static void dseg_event(void);
 static void replay_emit(V *s0, V *s1, int chk);
 
+#ifdef TLAC_STATS
+__thread int tl_act_id = -1;
+typedef struct {
+  uint64_t *hits;
+  uint64_t *edges;
+  uint64_t *pairs;
+  uint64_t *nondet;
+  uint64_t *max_branch;
+  uint64_t expanded;
+  uint64_t total_edges;
+  uint64_t max_out_degree;
+} __attribute__((aligned(64))) act_tstat_t;
+typedef struct {
+  int act_id;
+  uint64_t h;
+  uint32_t w_off;
+} st_edge_t;
+static act_tstat_t *act_tstat;
+static __thread st_edge_t *st_ebuf;
+static __thread uint32_t *st_wbuf;
+static __thread size_t st_en, st_ecap;
+static __thread const uint32_t *st_sort_w;
+static __thread uint32_t st_sort_nw;
+
+static void act_stats_init(int nt) {
+  int na = tl_spec.nactops;
+  act_tstat = aligned_alloc(64, (size_t)nt * sizeof(act_tstat_t));
+  if (!act_tstat) { perror("aligned_alloc"); exit(75); }
+  memset(act_tstat, 0, (size_t)nt * sizeof(act_tstat_t));
+  size_t n = na > 0 ? (size_t)na : 1;
+  for (int i = 0; i < nt; i++) {
+    act_tstat[i].hits = calloc(n, sizeof(uint64_t));
+    act_tstat[i].edges = calloc(n, sizeof(uint64_t));
+    act_tstat[i].pairs = calloc(n, sizeof(uint64_t));
+    act_tstat[i].nondet = calloc(n, sizeof(uint64_t));
+    act_tstat[i].max_branch = calloc(n, sizeof(uint64_t));
+    if (!act_tstat[i].hits || !act_tstat[i].edges || !act_tstat[i].pairs ||
+        !act_tstat[i].nondet || !act_tstat[i].max_branch) {
+      perror("calloc"); exit(75);
+    }
+  }
+}
+
+static inline void act_stats_begin(void) {
+  tl_act_id = -1;
+  st_en = 0;
+}
+
+static inline int st_edge_cmp_core(const st_edge_t *a, const st_edge_t *b, const uint32_t *wb, uint32_t nw) {
+  if (a->act_id != b->act_id) return a->act_id < b->act_id ? -1 : 1;
+  if (a->h != b->h) return a->h < b->h ? -1 : 1;
+  if (nw) return memcmp(wb + a->w_off, wb + b->w_off, (size_t)nw * sizeof(uint32_t));
+  return 0;
+}
+
+static int st_edge_qcmp(const void *pa, const void *pb) {
+  return st_edge_cmp_core((const st_edge_t *)pa, (const st_edge_t *)pb, st_sort_w, st_sort_nw);
+}
+
+static void act_stats_record(int act_id, const uint32_t *w, uint64_t h) {
+  uint32_t nw = (uint32_t)(NW ? NW : 1);
+  if (st_en == st_ecap) {
+    size_t nc = st_ecap ? st_ecap * 2 : 64;
+    st_ebuf = realloc(st_ebuf, nc * sizeof(st_edge_t));
+    st_wbuf = realloc(st_wbuf, nc * (size_t)nw * sizeof(uint32_t));
+    if (!st_ebuf || !st_wbuf) { perror("realloc"); exit(75); }
+    st_ecap = nc;
+  }
+  uint32_t woff = (uint32_t)(st_en * (size_t)nw);
+  if (NW) memcpy(st_wbuf + woff, w, (size_t)NW * sizeof(uint32_t));
+  else st_wbuf[woff] = 0;
+  st_ebuf[st_en].act_id = act_id;
+  st_ebuf[st_en].h = h;
+  st_ebuf[st_en].w_off = woff;
+  st_en++;
+}
+
+static void act_stats_end(int t) {
+  act_tstat_t *ts = &act_tstat[t];
+  ts->expanded++;
+  size_t n = st_en;
+  st_en = 0;
+  if (n == 0) return;
+  uint32_t nw = (uint32_t)NW;
+  if (n <= 32) {
+    for (size_t i = 1; i < n; i++) {
+      st_edge_t cur = st_ebuf[i];
+      size_t j = i;
+      while (j > 0 && st_edge_cmp_core(&st_ebuf[j - 1], &cur, st_wbuf, nw) > 0) {
+        st_ebuf[j] = st_ebuf[j - 1];
+        j--;
+      }
+      st_ebuf[j] = cur;
+    }
+  } else {
+    st_sort_w = st_wbuf;
+    st_sort_nw = nw;
+    qsort(st_ebuf, n, sizeof(st_edge_t), st_edge_qcmp);
+  }
+  int na = tl_spec.nactops;
+  uint64_t state_edges = 0;
+  size_t i = 0;
+  while (i < n) {
+    int a = st_ebuf[i].act_id;
+    size_t j = i + 1;
+    uint64_t dist = 1;
+    while (j < n && st_ebuf[j].act_id == a) {
+      if (st_ebuf[j].h != st_ebuf[j - 1].h ||
+          (nw && memcmp(st_wbuf + st_ebuf[j].w_off, st_wbuf + st_ebuf[j - 1].w_off, (size_t)nw * sizeof(uint32_t)) != 0)) {
+        dist++;
+      }
+      j++;
+    }
+    uint64_t raw = (uint64_t)(j - i);
+    if (a >= 0 && a < na) {
+      ts->hits[a] += raw;
+      ts->edges[a] += dist;
+      ts->pairs[a] += 1;
+      if (dist > 1) ts->nondet[a] += 1;
+      if (dist > ts->max_branch[a]) ts->max_branch[a] = dist;
+    }
+    state_edges += dist;
+    i = j;
+  }
+  ts->total_edges += state_edges;
+  if (state_edges > ts->max_out_degree) ts->max_out_degree = state_edges;
+}
+
+static void act_stats_report(void) {
+  if (!act_tstat) return;
+  int na = tl_spec.nactops;
+  if (na <= 0) return;
+  uint64_t *hits = calloc((size_t)na, sizeof(uint64_t));
+  uint64_t *edges = calloc((size_t)na, sizeof(uint64_t));
+  uint64_t *pairs = calloc((size_t)na, sizeof(uint64_t));
+  uint64_t *nondet = calloc((size_t)na, sizeof(uint64_t));
+  uint64_t *maxb = calloc((size_t)na, sizeof(uint64_t));
+  if (!hits || !edges || !pairs || !nondet || !maxb) { perror("calloc"); exit(75); }
+  uint64_t expanded = 0, tot_out = 0, max_out = 0;
+  for (int t = 0; t < NT; t++) {
+    expanded += act_tstat[t].expanded;
+    tot_out += act_tstat[t].total_edges;
+    if (act_tstat[t].max_out_degree > max_out) max_out = act_tstat[t].max_out_degree;
+    for (int a = 0; a < na; a++) {
+      hits[a] += act_tstat[t].hits[a];
+      edges[a] += act_tstat[t].edges[a];
+      pairs[a] += act_tstat[t].pairs[a];
+      nondet[a] += act_tstat[t].nondet[a];
+      if (act_tstat[t].max_branch[a] > maxb[a]) maxb[a] = act_tstat[t].max_branch[a];
+    }
+  }
+  uint64_t tot_edges = 0, tot_pairs = 0, tot_nondet = 0, gmaxb = 0;
+  int ndead = 0;
+  for (int a = 0; a < na; a++) {
+    tot_edges += edges[a];
+    tot_pairs += pairs[a];
+    tot_nondet += nondet[a];
+    if (maxb[a] > gmaxb) gmaxb = maxb[a];
+    if (hits[a] == 0) ndead++;
+  }
+  uint64_t tot_det = tot_pairs - tot_nondet;
+  double det_pct = tot_pairs ? 100.0 * (double)tot_det / (double)tot_pairs : 100.0;
+  printf("Action coverage & permissiveness (%d actions, %llu states expanded, %llu edges, %llu pairs, %llu det_pairs, %.1f%% det, max_branch=%llu, max_out=%llu):\n",
+         na, (unsigned long long)expanded, (unsigned long long)tot_edges,
+         (unsigned long long)tot_pairs, (unsigned long long)tot_det, det_pct,
+         (unsigned long long)gmaxb, (unsigned long long)max_out);
+  for (int a = 0; a < na; a++) {
+    const char *nm = (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?";
+    uint64_t dp = pairs[a] - nondet[a];
+    double pct = pairs[a] ? 100.0 * (double)dp / (double)pairs[a] : 100.0;
+    printf("  action %s: hits=%llu edges=%llu pairs=%llu nondet=%llu max_branch=%llu det=%.1f%%\n",
+           nm, (unsigned long long)hits[a], (unsigned long long)edges[a],
+           (unsigned long long)pairs[a], (unsigned long long)nondet[a],
+           (unsigned long long)maxb[a], pct);
+  }
+  if (ndead == 0) {
+    printf("Dead actions (0): none\n");
+  } else {
+    printf("Dead actions (%d):", ndead);
+    for (int a = 0; a < na; a++) {
+      if (hits[a] == 0) printf(" %s", (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?");
+    }
+    printf("\n");
+    if (bfsdone) {
+      for (int a = 0; a < na; a++) {
+        if (hits[a] == 0) {
+          printf("Warning: dead action %s (0 hits)\n",
+                 (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?");
+        }
+      }
+    }
+  }
+  free(hits); free(edges); free(pairs); free(nondet); free(maxb);
+  (void)tot_out;
+}
+#endif
+
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
 #elif defined(__aarch64__)
@@ -574,6 +771,9 @@ static _Noreturn void finish(int code) {
 #ifdef TLAC_COUNT
   tl_cnt_report(distinct());
 #endif
+#ifdef TLAC_STATS
+  act_stats_report();
+#endif
   double t = elapsed();
   if (DISK) dfinish();
   printf("Finished in %.2fs (%.0f distinct states/s, %d threads)\n", t, t > 0 ? (double)distinct() / t : 0.0, NT);
@@ -928,7 +1128,11 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
     TL_SITE(0);
   }
+#ifdef TLAC_STATS
+  int use_rflt = 0;
+#else
   int use_rflt = rflt_on;
+#endif
   if (tl_spec.canon_pack) {
     if (use_rflt) {
       if (!pack(ps, w)) outside(s1, 0);
@@ -952,6 +1156,9 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
       pack(tmp, w);
     }
   }
+#ifdef TLAC_STATS
+  act_stats_record(tl_act_id, w, shash(w));
+#endif
   int isnew;
   int64_t idx = 0;
   if (BATCH) {
@@ -1190,9 +1397,15 @@ static void expand(uint64_t i, const uint32_t *st) {
     l->p[l->n++] = 0;
     eix[i] = ((uint64_t)tid << 48) | cur_rec;
   }
+#ifdef TLAC_STATS
+  act_stats_begin();
+#endif
   tl_phase = PH_NEXT;
   tl_spec.next(cur, s1);
   tl_phase = PH_NONE;
+#ifdef TLAC_STATS
+  act_stats_end(tid);
+#endif
   if (cur_succ == 0 && tl_spec.deadlock) {
     if (ocap == 2 && !dimm) { ddead(); return; }
     eflush(0);
@@ -2845,6 +3058,9 @@ int main(void) {
   if (NT < 1) NT = 1;
   tstat = aligned_alloc(64, (size_t)NT * sizeof(tstat_t));
   memset(tstat, 0, (size_t)NT * sizeof(tstat_t));
+#ifdef TLAC_STATS
+  act_stats_init(NT);
+#endif
   tl_rt_init();
   {
     struct sigaction sa;
