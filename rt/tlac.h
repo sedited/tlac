@@ -41,6 +41,17 @@ void tl_cnt_report(uint64_t nstates);
 #define TL_LEAVE() (tl_site = _tps)
 #define TL_RET(e) ({ V _tr = (e); tl_site = _tps; _tr; })
 #define TLBX(e) ({ TLC(TLC_BOX); (e); })
+#elif defined(TLAC_FUZZ)
+extern __thread uint32_t tl_actseq;
+extern __thread int tl_fuzz_site;
+extern __thread uint32_t tl_fuzz_act_site_seq;
+extern __thread int tl_fuzz_act_site;
+#define TLC(k) ((void)0)
+#define TL_SITE(n) do { if (tl_actseq != tl_fuzz_act_site_seq) { tl_fuzz_act_site_seq = tl_actseq; tl_fuzz_act_site = tl_fuzz_site; } tl_fuzz_site = (n); } while (0)
+#define TL_ENTER(n) int _tps = tl_fuzz_site; TL_SITE(n)
+#define TL_LEAVE() (tl_fuzz_site = _tps)
+#define TL_RET(e) ({ V _tr = (e); tl_fuzz_site = _tps; _tr; })
+#define TLBX(e) (e)
 #else
 #define TLC(k) ((void)0)
 #define TL_SITE(n) ((void)0)
