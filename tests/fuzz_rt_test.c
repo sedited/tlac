@@ -1,12 +1,16 @@
 #include "fuzz_rt.h"
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static uint64_t rng_state = 0x123456789abcdef0ull;
@@ -372,6 +376,143 @@ static int run_rich_mt(void) {
   return 0;
 }
 
+#ifdef __linux__
+static int pdeathsig_reset(void *p, size_t init_idx) {
+  (void)p;
+  (void)init_idx;
+  const char *pf = getenv("TLAC_TEST_PID_FILE");
+  if (pf && *pf) {
+    int fd = open(pf, O_WRONLY | O_APPEND | O_CREAT, 0600);
+    if (fd >= 0) {
+      char buf[64];
+      int n = snprintf(buf, sizeof(buf), "%ld %d\n", (long)getpid(), getenv("TLAC_BFS_SHARD") != NULL ? 1 : 0);
+      if (n > 0) {
+        ssize_t wr = write(fd, buf, (size_t)n);
+        (void)wr;
+      }
+      close(fd);
+    }
+  }
+  for (;;) pause();
+  return TLAC_BFS_CB_OK;
+}
+
+static int pdeathsig_step(void *p, const char *act, size_t step_idx, size_t succ_idx) {
+  (void)p;
+  (void)act;
+  (void)step_idx;
+  (void)succ_idx;
+  return TLAC_BFS_CB_OK;
+}
+
+static int run_pdeathsig_worker(int use_mt) {
+  assert(tlac_fuzz_init_model() == TLAC_OK);
+  tlac_bfs_opts opts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_stats st;
+  if (getenv("TLAC_BFS_SHARD")) {
+    int rc = tlac_bfs_replay(&opts, pdeathsig_reset, pdeathsig_step, NULL, &st);
+    return rc == TLAC_OK ? 0 : 1;
+  }
+  pthread_t th;
+  if (use_mt) {
+    atomic_store(&mt_stop, 0);
+    assert(pthread_create(&th, NULL, mt_idle_thread, NULL) == 0);
+  }
+  setenv("TLAC_BFS_JOBS", "4", 1);
+  (void)tlac_bfs_replay(&opts, pdeathsig_reset, pdeathsig_step, NULL, &st);
+  unsetenv("TLAC_BFS_JOBS");
+  if (use_mt) {
+    atomic_store(&mt_stop, 1);
+    pthread_join(th, NULL);
+  }
+  return 0;
+}
+
+static void run_pdeathsig_case(const char *exe, const char *mode, int expect_reexec) {
+  const char *td = getenv("TMPDIR");
+  if (!td || !*td) td = "/tmp";
+  char tmpl[512];
+  int tn = snprintf(tmpl, sizeof(tmpl), "%s/tlac_pdeathsig_XXXXXX", td);
+  assert(tn > 0 && (size_t)tn < sizeof(tmpl));
+  int tfd = mkstemp(tmpl);
+  assert(tfd >= 0);
+  close(tfd);
+  setenv("TLAC_TEST_PID_FILE", tmpl, 1);
+
+  pid_t parent = fork();
+  assert(parent >= 0);
+  if (parent == 0) {
+    execl(exe, exe, mode, (char *)NULL);
+    _exit(127);
+  }
+
+  pid_t wpids[4] = {0, 0, 0, 0};
+  int count = 0;
+  for (int iter = 0; iter < 500; iter++) {
+    FILE *f = fopen(tmpl, "r");
+    count = 0;
+    if (f) {
+      long p = 0;
+      int rx = -1;
+      while (count < 4 && fscanf(f, "%ld %d", &p, &rx) == 2) {
+        assert(p > 1 && (pid_t)p != parent);
+        assert(rx == expect_reexec);
+        int dup = 0;
+        for (int j = 0; j < count; j++) {
+          if (wpids[j] == (pid_t)p) dup = 1;
+        }
+        if (!dup) wpids[count++] = (pid_t)p;
+      }
+      fclose(f);
+    }
+    if (count == 4) break;
+    usleep(20000);
+  }
+  unlink(tmpl);
+  unsetenv("TLAC_TEST_PID_FILE");
+
+  if (count != 4) {
+    kill(parent, SIGKILL);
+    for (int i = 0; i < count; i++) kill(wpids[i], SIGKILL);
+    int ws = 0;
+    while (waitpid(parent, &ws, 0) < 0 && errno == EINTR) {}
+    fprintf(stderr, "pdeathsig %s: expected 4 workers, saw %d\n", mode, count);
+    abort();
+  }
+
+  for (int i = 0; i < 4; i++) {
+    assert(kill(wpids[i], 0) == 0);
+  }
+
+  assert(kill(parent, SIGKILL) == 0);
+  int ws = 0;
+  while (waitpid(parent, &ws, 0) < 0 && errno == EINTR) {}
+  assert(WIFSIGNALED(ws) && WTERMSIG(ws) == SIGKILL);
+
+  int alive = 4;
+  for (int iter = 0; iter < 250; iter++) {
+    alive = 0;
+    for (int i = 0; i < 4; i++) {
+      if (kill(wpids[i], 0) == 0 || errno != ESRCH) alive++;
+    }
+    if (alive == 0) break;
+    usleep(20000);
+  }
+  if (alive != 0) {
+    for (int i = 0; i < 4; i++) kill(wpids[i], SIGKILL);
+    fprintf(stderr, "pdeathsig %s: %d orphan workers alive after parent SIGKILL\n", mode, alive);
+    abort();
+  }
+  printf("rich bfs pdeathsig ok (%s): 4 workers died promptly after parent SIGKILL (0 orphans)\n", mode);
+}
+
+static int run_pdeathsig(const char *exe) {
+  run_pdeathsig_case(exe, "pdeathsig_st", 0);
+  run_pdeathsig_case(exe, "pdeathsig_mt", 1);
+  return 0;
+}
+#endif
+
 static int run_inv(void) {
   assert(tlac_fuzz_init_model() == TLAC_OK);
   assert(tlac_fuzz_reset(0) == TLAC_OK);
@@ -511,6 +652,11 @@ int main(int argc, char **argv) {
   if (argc < 2) return 2;
   if (strcmp(argv[1], "rich") == 0) return run_rich();
   if (strcmp(argv[1], "rich_mt") == 0) return run_rich_mt();
+#ifdef __linux__
+  if (strcmp(argv[1], "pdeathsig") == 0) return run_pdeathsig(argv[0]);
+  if (strcmp(argv[1], "pdeathsig_st") == 0) return run_pdeathsig_worker(0);
+  if (strcmp(argv[1], "pdeathsig_mt") == 0) return run_pdeathsig_worker(1);
+#endif
   if (strcmp(argv[1], "inv") == 0) return run_inv();
   if (strcmp(argv[1], "act") == 0) return run_act();
   if (strcmp(argv[1], "deadlock") == 0) return run_deadlock();

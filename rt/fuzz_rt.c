@@ -9,10 +9,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
 extern char **environ;
+
+#ifdef __linux__
+static pid_t bfs_parse_parent_pid(void) {
+  const char *e = getenv("TLAC_BFS_PARENT_PID");
+  if (!e || !*e) return 0;
+  char *end = NULL;
+  long v = strtol(e, &end, 10);
+  if (end == e || v <= 1) return 0;
+  return (pid_t)v;
+}
+
+static void bfs_arm_pdeathsig(pid_t parent_pid) {
+  if (parent_pid <= 1) return;
+  (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+  if (getppid() != parent_pid) _exit(128 + SIGKILL);
+}
+#endif
 
 #define FUZZ_TA_WORDS (1ull << 30)
 #define FUZZ_PERS 0xFFFFFFFEu
@@ -322,6 +342,9 @@ void tlac_fuzz_set_abort_on_error(int enable) { abort_on_err = enable ? 1 : 0; }
 const tlac_fuzz_err *tlac_fuzz_last_error(void) { return &last_err; }
 
 int tlac_fuzz_init_model(void) {
+#ifdef __linux__
+  bfs_arm_pdeathsig(bfs_parse_parent_pid());
+#endif
   if (model_ready) {
     ensure_thr();
     last_err = init_err;
@@ -960,28 +983,32 @@ static void bfs_free_self_argv(char **argv) {
   free(argv);
 }
 
-static char **bfs_build_child_env(size_t w, size_t jobs, int res_fd) {
+static char **bfs_build_child_env(size_t w, size_t jobs, int res_fd, pid_t parent_pid) {
   size_t n = 0;
   if (environ) while (environ[n]) n++;
-  char **envp = malloc((n + 4) * sizeof(char *));
+  char **envp = malloc((n + 5) * sizeof(char *));
   if (!envp) { perror("malloc"); abort(); }
   size_t out = 0;
   for (size_t i = 0; i < n; i++) {
     if (strncmp(environ[i], "TLAC_BFS_JOBS=", 14) == 0) continue;
     if (strncmp(environ[i], "TLAC_BFS_SHARD=", 15) == 0) continue;
     if (strncmp(environ[i], "TLAC_BFS_RES_FD=", 16) == 0) continue;
+    if (strncmp(environ[i], "TLAC_BFS_PARENT_PID=", 20) == 0) continue;
     envp[out++] = environ[i];
   }
   char *s_jobs = malloc(32);
   char *s_shard = malloc(64);
   char *s_fd = malloc(32);
-  if (!s_jobs || !s_shard || !s_fd) { perror("malloc"); abort(); }
+  char *s_ppid = malloc(48);
+  if (!s_jobs || !s_shard || !s_fd || !s_ppid) { perror("malloc"); abort(); }
   snprintf(s_jobs, 32, "TLAC_BFS_JOBS=1");
   snprintf(s_shard, 64, "TLAC_BFS_SHARD=%zu/%zu", w, jobs);
   snprintf(s_fd, 32, "TLAC_BFS_RES_FD=%d", res_fd);
+  snprintf(s_ppid, 48, "TLAC_BFS_PARENT_PID=%ld", (long)parent_pid);
   envp[out++] = s_jobs;
   envp[out++] = s_shard;
   envp[out++] = s_fd;
+  envp[out++] = s_ppid;
   envp[out] = NULL;
   return envp;
 }
@@ -990,7 +1017,8 @@ static void bfs_free_child_env(char **envp) {
   if (!envp) return;
   size_t n = 0;
   while (envp[n]) n++;
-  if (n >= 3) {
+  if (n >= 4) {
+    free(envp[n - 4]);
     free(envp[n - 3]);
     free(envp[n - 2]);
     free(envp[n - 1]);
@@ -1194,6 +1222,7 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
   fflush(stdout);
   fflush(stderr);
 
+  pid_t parent_pid = getpid();
   size_t forked = 0;
   int fork_err = 0;
   for (size_t w = 0; w < jobs; w++) {
@@ -1204,7 +1233,7 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
     fcntl(op[0], F_SETFD, FD_CLOEXEC);
     fcntl(ep[0], F_SETFD, FD_CLOEXEC);
     fcntl(rp[0], F_SETFD, FD_CLOEXEC);
-    char **child_env = use_reexec ? bfs_build_child_env(w, jobs, rp[1]) : NULL;
+    char **child_env = use_reexec ? bfs_build_child_env(w, jobs, rp[1], parent_pid) : NULL;
     pid_t pid = fork();
     if (pid < 0) {
       bfs_free_child_env(child_env);
@@ -1213,6 +1242,9 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
       break;
     }
     if (pid == 0) {
+#ifdef __linux__
+      bfs_arm_pdeathsig(parent_pid);
+#endif
       for (size_t k = 0; k < forked; k++) {
         if (out_rfd[k] >= 0) close(out_rfd[k]);
         if (err_rfd[k] >= 0) close(err_rfd[k]);
@@ -1398,6 +1430,9 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
 
 int tlac_bfs_replay(const tlac_bfs_opts *opts, tlac_bfs_reset_fn on_reset,
                     tlac_bfs_step_fn on_step, void *ctx, tlac_bfs_stats *stats) {
+#ifdef __linux__
+  bfs_arm_pdeathsig(bfs_parse_parent_pid());
+#endif
   tlac_bfs_opts def_opts = {0, 0, 0, TLAC_BFS_MIN_EDGE_COVER};
   if (!opts) opts = &def_opts;
   tlac_bfs_stats st;
