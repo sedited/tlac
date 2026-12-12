@@ -1216,3 +1216,6 @@ afn_inita	sharp/SActFn	Model checking completed. No error has been found.	4	0	sa
 afn_two	sharp/SActFn	Model checking completed. No error has been found.	4	0	same
 afn_grp	sharp/SActFn	Model checking completed. No error has been found.	5	0	same
 afn_dom	sharp/SActFn	Error: TLC threw an unexpected exception.	3	1	same
+rm_ab	sharp/SRecMut	Model checking completed. No error has been found.	6	0	same
+rm_h	sharp/SRecMut	Model checking completed. No error has been found.	5	0	same
+rm_live	sharp/SRecMut	Model checking completed. No error has been found.	3	0	same

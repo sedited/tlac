@@ -2162,6 +2162,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     List<Object> key = List.of(d, p);
     Boolean r = primedParams.get(key);
     if (r != null) return r;
+    if (!rpStack.isEmpty()) return d.getBody() != null && (bodyLevel(d.getBody()) >= 2 || opHasEnabled(d)) && primedUse(d.getBody(), p, false, 0);
     primedParams.put(key, false);
     r = d.getBody() != null && (bodyLevel(d.getBody()) >= 2 || opHasEnabled(d)) && primedUse(d.getBody(), p, false, 0);
     primedParams.put(key, r);
@@ -2258,6 +2259,15 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (primedUse(g[i], p, pr, depth + 1)) return true;
       if ((op instanceof FormalParamNode || dd != null) && refers(g[i], p, 0)) {
         if (dd != null && dd.getBody() != null && dd.getBody().getLevel() < 2 && !opHasEnabled(dd)) continue;
+        if (dd != null && dd.getInRecursive() && dd.getBody() != null && i < dd.getParams().length && dd.getParams()[i].getArity() == 0 && !pr) {
+          if (!rpStack.add(dd)) continue;
+          try {
+            if (primedUse(dd.getBody(), dd.getParams()[i], false, depth + 1)) return true;
+          } finally {
+            rpStack.remove(dd);
+          }
+          continue;
+        }
         if (dd == null || dd.getInRecursive() || dd.getBody() == null || i >= dd.getParams().length || dd.getParams()[i].getArity() > 0) return true;
         if (pr || paramPrimed(dd, i)) return true;
       }
@@ -3367,6 +3377,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   int recActDepth = 0, nra = 0;
+  final Map<OpDefNode, BRecAct> topRecActs = new HashMap<>();
+  final Map<OpDefNode, Env> topRecActSubst = new HashMap<>();
   static final class TailRecK implements K {
     public void emit(StringBuilder o, Ctx x) { o.append("_kf(s0, s1, _kc);\n"); }
     public boolean isSimple() { return true; }
@@ -3476,6 +3488,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     o.append("}\n");
   }
 
+  final Set<OpDefNode> rpStack = new HashSet<>();
+
   boolean recParamPrimed(SemanticNode n, FormalParamNode p, OpDefNode self, boolean pr, int depth) {
     if (depth > 200 || n == null) return false;
     if (n instanceof LabelNode l) return recParamPrimed(l.getBody(), p, self, pr, depth + 1);
@@ -3513,6 +3527,15 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (recParamPrimed(g[i], p, self, pr, depth + 1)) return true;
       if (dd != null && dd != self && refers(g[i], p, 0)) {
         if (dd.getBody() != null && dd.getBody().getLevel() < 2 && !opHasEnabled(dd)) continue;
+        if (dd.getInRecursive() && dd.getBody() != null && i < dd.getParams().length && dd.getParams()[i].getArity() == 0 && !pr) {
+          if (!rpStack.add(dd)) continue;
+          try {
+            if (recParamPrimed(dd.getBody(), dd.getParams()[i], dd, false, depth + 1)) return true;
+          } finally {
+            rpStack.remove(dd);
+          }
+          continue;
+        }
         if (dd.getInRecursive() || dd.getBody() == null || i >= dd.getParams().length || dd.getParams()[i].getArity() > 0 || pr || paramPrimed(dd, i)) return true;
       }
     }
@@ -3555,12 +3578,15 @@ public class Tlac implements ToolGlobals, ASTConstants {
     bb.append("  TL_SITE(").append(id).append(");\n");
     curSite = id;
     recActDepth++;
+    boolean top = base.up == null && base.m.isEmpty() && !topRecActs.containsKey(d);
+    if (top) { topRecActs.put(d, ra); topRecActSubst.put(d, baseSubst); }
     try {
       Ctx bc = new Ctx(be, x.primed, x.init, null, blv, -1L, 0L, ++fnScope, false, Map.of(), Map.of(), baseSubst, x.en);
       act(d.getBody(), bc, TAIL_REC_K, bb);
     } finally {
       recActDepth--;
       curSite = outer;
+      if (top) { topRecActs.remove(d); topRecActSubst.remove(d); }
     }
     bodies.append(sig).append(" {\n").append(bb).append("}\n");
     emitRecActCall(fn, capLive, valIdx, g, x, k, o, outer);
@@ -3767,7 +3793,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Object look = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = look instanceof OpDefNode od ? od : d;
       if ((Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2) || look instanceof OpDefNode && !dd.getInRecursive()) && dd.getKind() == UserDefinedOpKind) {
-        if (dd.getInRecursive()) { callRecAct(dd, new Env(null), x.subst, g, x, k, o, n); return; }
+        if (dd.getInRecursive()) {
+          BRecAct ra = topRecActs.get(dd);
+          if (ra != null && topRecActSubst.get(dd) == x.subst) {
+            for (int si : ra.staticIdx()) if (!isSameFormalParam(g[si], ra.params()[si])) throw refuse("recursive action operator with non-invariant parameter " + d.getName(), n);
+            if (!x.live.containsAll(ra.capLive())) throw refuse("mutually recursive action operator " + d.getName() + " called from another scope", n);
+            emitRecActCall(ra.fn(), ra.capLive(), ra.valIdx(), g, x, k, o, curSite);
+            return;
+          }
+          callRecAct(dd, new Env(null), x.subst, g, x, k, o, n);
+          return;
+        }
         inlineAct(dd, new Env(null), x.subst, g, x, k, o, n);
         return;
       }
@@ -8268,9 +8304,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (System.getenv("TLAC_DEBUG") != null) r.printStackTrace();
       System.exit(4);
     } catch (RuntimeException r) {
-      System.err.println("tlac: refused: front end error: " + r);
-      if (System.getenv("TLAC_DEBUG") != null) r.printStackTrace();
-      System.exit(4);
+      System.err.println("tlac: front end crash: " + r);
+      r.printStackTrace();
+      System.exit(6);
     }
   }
 

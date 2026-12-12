@@ -59,6 +59,15 @@ classes() {
 }
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
+front_rc() {
+  [ $RC = 0 ] && return 0
+  if [ $RC = 3 ] || [ $RC = 4 ]; then
+    echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
+    exit 4
+  fi
+  echo "$C | front end crash | exit $RC: $(grep -m1 -E 'Exception|Error' "$O/front.log" | head -c 300) | ? | trace 0 states"
+  exit 6
+}
 rt_obj() {
   TO=tlac.o
   head -1 "$O/model.c" | grep -q '^#define TLAC_ANY' || return 0
@@ -102,10 +111,7 @@ if [ -n "$FUZZ_LIB" ]; then
     wait $!
     RC=$?
     [ -z "$RTP" ] || wait $RTP
-    if [ $RC != 0 ]; then
-      echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
-      exit 4
-    fi
+    front_rc
     cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
     rm -f "$O"/rt?.log
     rt_obj
@@ -143,10 +149,7 @@ else
   wait $!
   RC=$?
   [ -z "$RTP" ] || wait $RTP
-  if [ $RC != 0 ]; then
-    echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
-    exit 4
-  fi
+  front_rc
   cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
   rm -f "$O"/rt?.log
   rt_obj
