@@ -1,9 +1,13 @@
 #include "fuzz_rt.h"
 #include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 static uint64_t rng_state = 0x123456789abcdef0ull;
 
@@ -48,6 +52,8 @@ static int rich_bfs_step(void *p, const char *act, size_t step_idx, size_t succ_
   c->steps++;
   return TLAC_BFS_CB_OK;
 }
+
+static void run_rich_parallel(int ix_cnt);
 
 static int run_rich(void) {
   assert(tlac_fuzz_init_model() == TLAC_OK);
@@ -137,6 +143,232 @@ static int run_rich(void) {
   tlac_fuzz_stats_enable(0);
   printf("rich bfs ok: states=%zu edges=%zu behaviours=%zu steps=%zu truncated=%d\n",
          bst.states, bst.edges, bst.behaviours, bst.steps, bst.truncated);
+  run_rich_parallel(ix_cnt);
+  return 0;
+}
+
+typedef struct {
+  int ix_cnt;
+  _Atomic size_t resets;
+  _Atomic size_t steps;
+  _Atomic int saw_push;
+  _Atomic int saw_pop;
+  _Atomic int saw_flip;
+  int fail_cnt;
+  int skip_init;
+  int skip_on_pop;
+} par_bfs_ctx;
+
+static int par_bfs_reset(void *p, size_t init_idx) {
+  par_bfs_ctx *c = (par_bfs_ctx *)p;
+  int64_t v = tlac_v_int(tlac_fuzz_cur_var(c->ix_cnt));
+  assert(v == 0 || v == 1);
+  atomic_fetch_add(&c->resets, 1);
+  if (c->skip_init >= 0 && (int)init_idx == c->skip_init) return TLAC_BFS_CB_SKIP;
+  return TLAC_BFS_CB_OK;
+}
+
+static int par_bfs_step(void *p, const char *act, size_t step_idx, size_t succ_idx) {
+  par_bfs_ctx *c = (par_bfs_ctx *)p;
+  (void)succ_idx;
+  assert(step_idx >= 1);
+  assert(act && act[0] != 0);
+  if (strcmp(act, "Push") == 0) atomic_store(&c->saw_push, 1);
+  if (strcmp(act, "Pop") == 0) atomic_store(&c->saw_pop, 1);
+  if (strcmp(act, "Flip") == 0) atomic_store(&c->saw_flip, 1);
+  int64_t v = tlac_v_int(tlac_fuzz_cur_var(c->ix_cnt));
+  assert(v >= 0 && v <= 6);
+  atomic_fetch_add(&c->steps, 1);
+  if (c->skip_on_pop && strcmp(act, "Pop") == 0) return TLAC_BFS_CB_SKIP;
+  if (c->fail_cnt >= 0 && v == c->fail_cnt) {
+    fprintf(stderr, "mismatch at step=%zu act=%s cnt=%lld\n", step_idx, act, (long long)v);
+    return TLAC_BFS_CB_STOP;
+  }
+  return TLAC_BFS_CB_OK;
+}
+
+static size_t capture_mismatch_stderr(const tlac_bfs_opts *opts, par_bfs_ctx *shm, const char *jobs_str,
+                                      tlac_bfs_stats *st, char *out, size_t cap) {
+  int pfd[2];
+  assert(pipe(pfd) == 0);
+  fflush(stderr);
+  int saved_err = dup(STDERR_FILENO);
+  assert(saved_err >= 0);
+  assert(dup2(pfd[1], STDERR_FILENO) >= 0);
+  close(pfd[1]);
+  setenv("TLAC_BFS_JOBS", jobs_str, 1);
+  int rc = tlac_bfs_replay(opts, par_bfs_reset, par_bfs_step, shm, st);
+  fflush(stderr);
+  assert(dup2(saved_err, STDERR_FILENO) >= 0);
+  close(saved_err);
+  assert(rc == TLAC_BFS_CB_STOP);
+  size_t got = 0;
+  for (;;) {
+    ssize_t n = read(pfd[0], out + got, cap - 1 - got);
+    if (n <= 0) break;
+    got += (size_t)n;
+    if (got >= cap - 1) break;
+  }
+  close(pfd[0]);
+  out[got] = 0;
+  return got;
+}
+
+static void run_rich_parallel(int ix_cnt) {
+  par_bfs_ctx *shm = mmap(NULL, sizeof(par_bfs_ctx), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  assert(shm != MAP_FAILED);
+
+  int modes[2] = {TLAC_BFS_MIN_EDGE_COVER, TLAC_BFS_ALL_EDGES};
+  for (int mi = 0; mi < 2; mi++) {
+    tlac_bfs_opts opts = {120, 4, 0, modes[mi]};
+    tlac_bfs_stats st1, st4;
+
+    memset(shm, 0, sizeof(*shm));
+    shm->ix_cnt = ix_cnt;
+    shm->fail_cnt = -1;
+    shm->skip_init = -1;
+    setenv("TLAC_BFS_JOBS", "1", 1);
+    assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, shm, &st1) == TLAC_OK);
+    assert(atomic_load(&shm->resets) == st1.behaviours);
+    assert(atomic_load(&shm->steps) == st1.steps);
+
+    memset(shm, 0, sizeof(*shm));
+    shm->ix_cnt = ix_cnt;
+    shm->fail_cnt = -1;
+    shm->skip_init = -1;
+    setenv("TLAC_BFS_JOBS", "4", 1);
+    assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, shm, &st4) == TLAC_OK);
+    assert(st4.states == st1.states);
+    assert(st4.edges == st1.edges);
+    assert(st4.behaviours == st1.behaviours);
+    assert(st4.skipped_behaviours == st1.skipped_behaviours);
+    assert(st4.steps == st1.steps);
+    assert(st4.max_depth_reached == st1.max_depth_reached);
+    assert(st4.truncated == st1.truncated);
+    assert(atomic_load(&shm->resets) == st4.behaviours);
+    assert(atomic_load(&shm->steps) == st4.steps);
+    assert(atomic_load(&shm->saw_push) && atomic_load(&shm->saw_pop) && atomic_load(&shm->saw_flip));
+  }
+
+  tlac_bfs_opts fopts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_stats f1, f4;
+  char e1[1024], e4[1024];
+  memset(shm, 0, sizeof(*shm));
+  shm->ix_cnt = ix_cnt;
+  shm->fail_cnt = 3;
+  shm->skip_init = -1;
+  size_t n1 = capture_mismatch_stderr(&fopts, shm, "1", &f1, e1, sizeof(e1));
+
+  memset(shm, 0, sizeof(*shm));
+  shm->ix_cnt = ix_cnt;
+  shm->fail_cnt = 3;
+  shm->skip_init = -1;
+  size_t n4 = capture_mismatch_stderr(&fopts, shm, "4", &f4, e4, sizeof(e4));
+  assert(f4.status == TLAC_BFS_CB_STOP);
+  assert(f4.behaviours == f1.behaviours);
+  assert(f4.steps == f1.steps);
+  assert(n1 > 0 && n4 == n1 && memcmp(e1, e4, n1) == 0);
+
+  tlac_bfs_stats sk1, sk4;
+  memset(shm, 0, sizeof(*shm));
+  shm->ix_cnt = ix_cnt;
+  shm->fail_cnt = -1;
+  shm->skip_init = 1;
+  shm->skip_on_pop = 1;
+  setenv("TLAC_BFS_JOBS", "1", 1);
+  assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, shm, &sk1) == TLAC_OK);
+  assert(sk1.skipped_behaviours > 0);
+
+  memset(shm, 0, sizeof(*shm));
+  shm->ix_cnt = ix_cnt;
+  shm->fail_cnt = -1;
+  shm->skip_init = 1;
+  shm->skip_on_pop = 1;
+  setenv("TLAC_BFS_JOBS", "4", 1);
+  assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, shm, &sk4) == TLAC_OK);
+  assert(sk4.behaviours == sk1.behaviours);
+  assert(sk4.skipped_behaviours == sk1.skipped_behaviours);
+  assert(sk4.steps == sk1.steps);
+
+  tlac_bfs_opts tiny = {2, 1, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_stats t1, t8;
+  memset(shm, 0, sizeof(*shm));
+  shm->ix_cnt = ix_cnt;
+  shm->fail_cnt = -1;
+  shm->skip_init = -1;
+  setenv("TLAC_BFS_JOBS", "1", 1);
+  assert(tlac_bfs_replay(&tiny, par_bfs_reset, par_bfs_step, shm, &t1) == TLAC_OK);
+  memset(shm, 0, sizeof(*shm));
+  shm->ix_cnt = ix_cnt;
+  shm->fail_cnt = -1;
+  shm->skip_init = -1;
+  setenv("TLAC_BFS_JOBS", "8", 1);
+  assert(tlac_bfs_replay(&tiny, par_bfs_reset, par_bfs_step, shm, &t8) == TLAC_OK);
+  assert(t8.behaviours == t1.behaviours && t8.steps == t1.steps);
+
+  unsetenv("TLAC_BFS_JOBS");
+
+  tlac_bfs_stats s_all, s_sum;
+  memset(&s_sum, 0, sizeof(s_sum));
+  memset(shm, 0, sizeof(*shm));
+  shm->ix_cnt = ix_cnt;
+  shm->fail_cnt = -1;
+  shm->skip_init = -1;
+  assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, shm, &s_all) == TLAC_OK);
+  for (int si = 0; si < 4; si++) {
+    char sbuf[16];
+    snprintf(sbuf, sizeof(sbuf), "%d/4", si);
+    setenv("TLAC_BFS_SHARD", sbuf, 1);
+    tlac_bfs_stats sp;
+    assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, shm, &sp) == TLAC_OK);
+    s_sum.behaviours += sp.behaviours;
+    s_sum.skipped_behaviours += sp.skipped_behaviours;
+    s_sum.steps += sp.steps;
+  }
+  unsetenv("TLAC_BFS_SHARD");
+  assert(s_sum.behaviours == s_all.behaviours && s_sum.steps == s_all.steps && s_sum.skipped_behaviours == s_all.skipped_behaviours);
+
+  munmap(shm, sizeof(par_bfs_ctx));
+  printf("rich bfs parallel ok: jobs=4 exact match (min+all+mismatch+skip+tiny+shard)\n");
+}
+
+static atomic_int mt_stop;
+
+static void *mt_idle_thread(void *arg) {
+  (void)arg;
+  while (!atomic_load(&mt_stop)) usleep(1000);
+  return NULL;
+}
+
+static int run_rich_mt(void) {
+  assert(tlac_fuzz_init_model() == TLAC_OK);
+  int ix_cnt = tlac_fuzz_var_index("cnt");
+  assert(ix_cnt >= 0);
+  tlac_bfs_opts opts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER};
+  par_bfs_ctx ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.ix_cnt = ix_cnt;
+  ctx.fail_cnt = -1;
+  ctx.skip_init = -1;
+  if (getenv("TLAC_BFS_SHARD")) {
+    tlac_bfs_stats st;
+    int rc = tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, &ctx, &st);
+    return rc == TLAC_OK ? 0 : 1;
+  }
+  tlac_bfs_stats st1, st4;
+  setenv("TLAC_BFS_JOBS", "1", 1);
+  assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, &ctx, &st1) == TLAC_OK);
+  pthread_t th;
+  atomic_store(&mt_stop, 0);
+  assert(pthread_create(&th, NULL, mt_idle_thread, NULL) == 0);
+  setenv("TLAC_BFS_JOBS", "4", 1);
+  assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, &ctx, &st4) == TLAC_OK);
+  unsetenv("TLAC_BFS_JOBS");
+  atomic_store(&mt_stop, 1);
+  pthread_join(th, NULL);
+  assert(st4.states == st1.states && st4.edges == st1.edges && st4.behaviours == st1.behaviours && st4.steps == st1.steps);
+  printf("rich bfs mt-reexec ok: states=%zu edges=%zu behaviours=%zu steps=%zu\n",
+         st4.states, st4.edges, st4.behaviours, st4.steps);
   return 0;
 }
 
@@ -278,6 +510,7 @@ static int run_addrman(void) {
 int main(int argc, char **argv) {
   if (argc < 2) return 2;
   if (strcmp(argv[1], "rich") == 0) return run_rich();
+  if (strcmp(argv[1], "rich_mt") == 0) return run_rich_mt();
   if (strcmp(argv[1], "inv") == 0) return run_inv();
   if (strcmp(argv[1], "act") == 0) return run_act();
   if (strcmp(argv[1], "deadlock") == 0) return run_deadlock();

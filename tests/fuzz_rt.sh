@@ -110,6 +110,7 @@ run_case() {
 }
 
 run_case rich "$W/specs" FuzzRich FuzzRich
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_rich" rich_mt
 run_case inv "$W/specs" FuzzInv FuzzInv
 run_case act "$W/specs" FuzzAct FuzzAct
 run_case deadlock "$W/specs" FuzzDead FuzzDead
