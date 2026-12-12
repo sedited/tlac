@@ -5958,11 +5958,97 @@ public class Tlac implements ToolGlobals, ASTConstants {
     o.append("}\n");
   }
 
+  boolean tryDirectInAgg(int vi, ExprOrOpArgNode set, Ctx x, K kk, StringBuilder o) {
+    if (NOFAST || boxedMode) return false;
+    Lay ly = vlay[vi];
+    if (ly.kind != LFCN || ly.el.kind != LLEAF || ly.el.t == null) return false;
+    if (!(set instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d) || BuiltInOPs.getOpCode(d.getName()) != OPCODE_sof) return false;
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (levelOfNode(g[0]) != 0 || levelOfNode(g[1]) != 0 || !stateFree(g[0], new HashSet<>()) || !stateFree(g[1], new HashSet<>()) || !pure(g[0], new HashSet<>()) || !pure(g[1], new HashSet<>())) return false;
+    Univ dom = domUniv(constEval(g[0]));
+    if (dom == null || dom != ly.dom) return false;
+    tlc2.value.impl.Value rv = constEval(g[1]);
+    if (rv == null) return false;
+    Ty et = ly.el.t;
+    int rcard = -1;
+    String ixVar = nm("_ix");
+    String qVar = nm("_q");
+    String elemExpr = null;
+    if (et.k == TB) {
+      if (rv instanceof SetEnumValue se) {
+        se.normalize();
+        boolean ok = true;
+        for (int i = 0; i < se.elems.size(); i++) if (!(se.elems.elementAt(i) instanceof BoolValue)) { ok = false; break; }
+        if (ok) {
+          rcard = se.elems.size();
+          if (rcard == 2) elemExpr = ixVar + "[" + qVar + "]";
+          else if (rcard == 1) elemExpr = ((BoolValue) se.elems.elementAt(0)).val ? "1u" : "0u";
+          else elemExpr = "0u";
+        }
+      }
+    } else if (et.k == TI) {
+      if (rv instanceof IntervalValue || rv instanceof SetEnumValue) {
+        if (rv instanceof SetEnumValue se0) se0.normalize();
+        if (rv instanceof SetEnumValue se1 && se1.elems.size() == 0) { rcard = 0; elemExpr = "0u"; }
+        else {
+          Univ ru = setUniv(rv, 1 << 16);
+          if (ru != null && ru.ints && ru.lo >= et.lo && ru.lo + ru.n - 1 <= et.hi && (rv instanceof IntervalValue || ((SetEnumValue) rv).elems.size() == ru.n)) {
+            rcard = ru.n;
+            long off = ru.lo - et.lo;
+            elemExpr = off == 0 ? ixVar + "[" + qVar + "]" : "(" + ixVar + "[" + qVar + "] + " + off + "u)";
+          }
+        }
+      }
+    } else if (et.k == TE) {
+      if (rv instanceof SetEnumValue se0) {
+        se0.normalize();
+        if (se0.elems.size() == 0) { rcard = 0; elemExpr = "0u"; }
+        else {
+          Univ ru = setUniv(se0, 1 << 16);
+          if (ru != null && !ru.ints && ru.at != null) { rcard = ru.n; elemExpr = "U" + ru.id + "a[" + ixVar + "[" + qVar + "]]"; }
+        }
+      }
+    } else if (et.k == TS) {
+      if (g[1] instanceof OpApplNode ra && ra.getOperator() instanceof OpDefNode rd && BuiltInOPs.getOpCode(rd.getName()) == OPCODE_subset) {
+        Univ ru = setUnivTS(constEval(ra.getArgs()[0]), MAXVU);
+        if (ru != null && ru == et.fixed && ru.n <= 28) { rcard = 1 << ru.n; elemExpr = ixVar + "[" + qVar + "]"; }
+      }
+    }
+    if (rcard < 0 || elemExpr == null) return false;
+    long total = 1;
+    if (rcard == 0) total = 0;
+    else {
+      for (int i = 0; i < dom.n; i++) {
+        if (total > (1L << 28) / rcard) return false;
+        total *= rcard;
+      }
+    }
+    String t = target(x), gv = nm("_g"), cVar = nm("_c"), rm = nm("_rm");
+    int b = vbase[vi], n = ly.n;
+    layIds(ly);
+    o.append("if (").append(t).append("[").append(b).append("] == VNONE) {\n");
+    if (total > 0) {
+      o.append("V ").append(gv).append("[").append(n).append("]; uint32_t ").append(ixVar).append("[").append(n).append("] = {0};\n");
+      o.append("for (uint64_t ").append(cVar).append(" = 0; ").append(cVar).append(" < ").append(total).append("ull; ").append(cVar).append("++) {\n");
+      o.append("for (uint32_t ").append(qVar).append(" = 0; ").append(qVar).append(" < ").append(n).append("u; ").append(qVar).append("++) ").append(gv).append("[").append(qVar).append("] = ").append(elemExpr).append(";\n");
+      o.append("{ uint64_t ").append(rm).append(" = TL_MARK();\n");
+      commitAgg(vi, t, gv, "VNONE", x, kk, o);
+      o.append(rel(rm, x.live)).append("}\n");
+      o.append("for (uint32_t ").append(qVar).append(" = ").append(n).append("u; ").append(qVar).append("-- > 0;) { if (++").append(ixVar).append("[").append(qVar).append("] < ").append(rcard).append("u) break; ").append(ixVar).append("[").append(qVar).append("] = 0; }\n");
+      o.append("}\n");
+    }
+    o.append("} else if (set_mem(").append(ev(set, x)).append(", BXG(").append(t).append(", ").append(b).append(", LB").append(ly.id).append("))) {\n");
+    kk.emit(o, x.assign(vi));
+    o.append("}\n");
+    return true;
+  }
+
   void inAgg(int vi, ExprOrOpArgNode set, Ctx x, K k, StringBuilder o) {
+    K kk = lift(k, x);
+    if (tryDirectInAgg(vi, set, x, kk, o)) return;
     String t = target(x), S = nm("_S"), g = nm("_g"), gs = g + "s", j = nm("_j");
     int b = vbase[vi], n = vlay[vi].n;
     layIds(vlay[vi]);
-    K kk = lift(k, x);
     o.append("{ V ").append(S).append(" = ").append(ev(set, x)).append(";\n");
     o.append("if (").append(t).append("[").append(b).append("] == VNONE) { V _f = set_force(").append(S).append("); for (uint32_t ").append(j).append(" = 0; ").append(j).append(" < VN(_f); ").append(j).append("++) {\n");
     o.append("V ").append(g).append("[").append(n).append("]; V ").append(gs).append(" = VNONE; if (!LU").append(vlay[vi].id).append("(VD(_f)[").append(j).append("], ").append(g).append(")) { ").append(gs).append(" = VD(_f)[").append(j).append("]; for (int _i = 0; _i < ").append(n).append("; _i++) ").append(g).append("[_i] = VOOT; }\n");
