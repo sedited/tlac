@@ -7213,7 +7213,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     } else if (et.k == TS) {
       if (g[1] instanceof OpApplNode ra && ra.getOperator() instanceof OpDefNode rd && BuiltInOPs.getOpCode(rd.getName()) == OPCODE_subset) {
         Univ ru = setUnivTS(constEval(ra.getArgs()[0]), MAXVU);
-        if (ru != null && ru == et.fixed && ru.n <= 28) { rcard = 1 << ru.n; elemExpr = ixVar + "[" + qVar + "]"; }
+        if (ru != null && ru == et.fixed && ru.n <= 12) { rcard = 1 << ru.n; elemExpr = ru.n < 3 ? ixVar + "[" + qVar + "]" : subsetOrder(ru.n) + "[" + ixVar + "[" + qVar + "]]"; }
       }
     }
     if (rcard < 0 || elemExpr == null) return false;
@@ -7243,6 +7243,24 @@ public class Tlac implements ToolGlobals, ASTConstants {
     kk.emit(o, x.assign(vi));
     o.append("}\n");
     return true;
+  }
+
+  final Set<Integer> subsetOrders = new HashSet<>();
+
+  String subsetOrder(int n) {
+    String nm = "SO" + n;
+    if (!subsetOrders.add(n)) return nm;
+    List<Integer> ms = new ArrayList<>();
+    for (int m = 0; m < 1 << n; m++) ms.add(m);
+    ms.sort((a, b) -> {
+      if (Integer.bitCount(a) != Integer.bitCount(b)) return Integer.bitCount(a) - Integer.bitCount(b);
+      int c = a ^ b;
+      return (a & Integer.lowestOneBit(c)) != 0 ? -1 : 1;
+    });
+    StringBuilder t = new StringBuilder("static const uint32_t " + nm + "[] = {");
+    for (int i = 0; i < ms.size(); i++) t.append(i == 0 ? "" : ", ").append(ms.get(i)).append("u");
+    protos.append(t).append("};\n");
+    return nm;
   }
 
   void inAgg(int vi, ExprOrOpArgNode set, Ctx x, K k, StringBuilder o) {

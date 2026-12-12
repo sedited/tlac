@@ -1201,3 +1201,5 @@ de_boxnext	sharp/SDeadErr	Error: TLC threw an unexpected exception.	1	1	same
 pm_x	sharp/SPrimeMem	Model checking completed. No error has been found.	3	0	same
 pm_f	sharp/SPrimeMem	Model checking completed. No error has been found.	9	0	same
 pm_init	sharp/SPrimeMem	Model checking completed. No error has been found.	3	0	same
+so_str	sharp/SSubsetOrd	Error: Invariant Inv is violated by the initial state:	0	0	same
+so_int	sharp/SSubsetOrd	Error: Invariant InvG is violated by the initial state:	0	0	same

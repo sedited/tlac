@@ -1011,3 +1011,5 @@ qn_unbal	75	Error: TLC attempted to evaluate an unbounded \A.
 qn_nextunb	75	Error: TLC threw an unexpected exception.
 de_ok	0	Model checking completed. No error has been found.
 de_boxnext	75	Error: TLC threw an unexpected exception.
+so_str	12	Error: Invariant Inv is violated by the initial state:
+so_int	12	Error: Invariant InvG is violated by the initial state:
