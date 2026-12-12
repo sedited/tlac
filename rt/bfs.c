@@ -105,8 +105,11 @@ static const uint32_t *dreplay_prep(uint64_t p);
 static void dseg_event(void);
 static void replay_emit(V *s0, V *s1, int chk);
 
-#ifdef TLAC_STATS
+#if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
 __thread int tl_act_id = -1;
+#endif
+
+#ifdef TLAC_STATS
 static void unpack(const uint32_t *w, V *s);
 #define OBS_NSHARD 256u
 typedef struct {
@@ -606,6 +609,106 @@ static void act_stats_report(void) {
 }
 #endif
 
+#ifdef TLAC_DUMP_DOT
+static FILE *dot_fp;
+static int dot_actlabels;
+static int dot_err;
+static pthread_mutex_t dot_mtx = PTHREAD_MUTEX_INITIALIZER;
+static __thread FILE *dot_mem;
+static __thread char *dot_mbuf;
+static __thread size_t dot_mlen;
+
+static void dot_unpack_wrap(const uint32_t *w, V *s);
+
+static void dot_open(void) {
+  const char *path = getenv("TLAC_DUMP_DOT");
+  if (!path || !*path) return;
+  const char *al = getenv("TLAC_DUMP_ACTIONLABELS");
+  dot_actlabels = (al && *al && strcmp(al, "0") != 0) ? 1 : 0;
+  dot_fp = fopen(path, "wb");
+  if (!dot_fp) { perror("fopen"); exit(75); }
+  setvbuf(dot_fp, NULL, _IOFBF, 1 << 18);
+  fputs("strict digraph DiskGraph {\nnodesep=0.35;\nsubgraph cluster_graph {\ncolor=\"white\";\n", dot_fp);
+}
+
+static void dot_thread_open(void) {
+  if (!dot_fp) return;
+  dot_mem = open_memstream(&dot_mbuf, &dot_mlen);
+  if (!dot_mem) { perror("open_memstream"); exit(75); }
+}
+
+static void dot_thread_flush(int reopen) {
+  if (!dot_mem) return;
+  if (fclose(dot_mem) != 0) dot_err = 1;
+  dot_mem = NULL;
+  if (dot_mlen) {
+    pthread_mutex_lock(&dot_mtx);
+    if (fwrite(dot_mbuf, 1, dot_mlen, dot_fp) != dot_mlen) dot_err = 1;
+    pthread_mutex_unlock(&dot_mtx);
+  }
+  free(dot_mbuf);
+  dot_mbuf = NULL;
+  dot_mlen = 0;
+  if (reopen) {
+    dot_mem = open_memstream(&dot_mbuf, &dot_mlen);
+    if (!dot_mem) { perror("open_memstream"); exit(75); }
+  }
+}
+
+static void dot_write_state_label(FILE *f, const uint32_t *w) {
+  V u[NS ? NS : 1];
+  V b[NV ? NV : 1];
+  dot_unpack_wrap(w, u);
+  const V *vals = u;
+  if (tl_spec.boxall) {
+    tl_spec.boxall(u, b);
+    vals = b;
+  }
+  for (int i = 0; i < NV; i++) {
+    if (i) fputs("\\n", f);
+    if (NV == 1) fprintf(f, "%s = ", tl_spec.varnames[i]);
+    else fprintf(f, "/\\\\ %s = ", tl_spec.varnames[i]);
+    tl_print_dot(f, vals[i]);
+  }
+}
+
+static void dot_emit_init(uint64_t idx, const uint32_t *w) {
+  if (!dot_fp) return;
+  uint64_t m = TL_MARK();
+  fprintf(dot_fp, "%llu [label=\"", (unsigned long long)idx);
+  dot_write_state_label(dot_fp, w);
+  fputs("\",style = filled]\n", dot_fp);
+  TL_REL0(m);
+}
+
+static void dot_emit_edge(uint64_t src, uint64_t dst, int isnew, const uint32_t *w, int aid) {
+  if (!dot_fp) return;
+  const char *an = "";
+  if (dot_actlabels && aid >= 0 && aid < tl_spec.nactops && tl_spec.actopnames && tl_spec.actopnames[aid]) an = tl_spec.actopnames[aid];
+  fprintf(dot_mem, "%llu -> %llu [label=\"%s\",color=\"black\",fontcolor=\"black\"];\n", (unsigned long long)src, (unsigned long long)dst, an);
+  if (isnew) {
+    uint64_t m = TL_MARK();
+    fprintf(dot_mem, "%llu [label=\"", (unsigned long long)dst);
+    dot_write_state_label(dot_mem, w);
+    fputs("\"];\n", dot_mem);
+    TL_REL0(m);
+  }
+  if (ftell(dot_mem) >= 131072) dot_thread_flush(1);
+}
+
+static void dot_close(int ok) {
+  if (!dot_fp) return;
+  if (ok) fputs("}\n}\n", dot_fp);
+  if (ferror(dot_fp)) dot_err = 1;
+  if (fclose(dot_fp) != 0) dot_err = 1;
+  dot_fp = NULL;
+  if (ok && dot_err) {
+    fprintf(stderr, "Error: failed writing TLAC_DUMP_DOT output\n");
+    _exit(75);
+  }
+}
+#endif
+
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
 #elif defined(__aarch64__)
@@ -869,6 +972,9 @@ static void unpack(const uint32_t *w, V *s) {
   if (tl_spec.unpack) tl_spec.unpack(w, s);
   else memcpy(s, w, (size_t)NW * 4);
 }
+#ifdef TLAC_DUMP_DOT
+static void dot_unpack_wrap(const uint32_t *w, V *s) { unpack(w, s); }
+#endif
 
 static int pack(const V *s, uint32_t *w) {
   if (tl_spec.pack) return tl_spec.pack(s, w);
@@ -1349,6 +1455,9 @@ void tl_emit_init(V *s0) {
     finish(lreplay ? 0 : 13);
   }
   if (NMAX && !out) max_eval(s0, ix);
+#ifdef TLAC_DUMP_DOT
+  if (dot_fp && isnew && !out) dot_emit_init((uint64_t)ix, w);
+#endif
 }
 
 static void npush(uint64_t j) {
@@ -1432,7 +1541,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
     TL_SITE(0);
   }
-#ifdef TLAC_STATS
+#if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
   int use_rflt = 0;
 #else
   int use_rflt = rflt_on;
@@ -1532,6 +1641,9 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     int k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
     if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
   }
+#ifdef TLAC_DUMP_DOT
+  if (dot_fp) dot_emit_edge(head_ix, (uint64_t)idx, isnew, w, tl_act_id);
+#endif
   if (LIVE && (uint64_t)idx != head_ix) {
     elog_t *l = &elogs[tid];
     elog_need(l, (uint64_t)ES);
@@ -1703,6 +1815,8 @@ static void expand(uint64_t i, const uint32_t *st) {
   }
 #ifdef TLAC_STATS
   act_stats_begin();
+#elif defined(TLAC_DUMP_DOT)
+  tl_act_id = -1;
 #endif
   tl_phase = PH_NEXT;
   tl_spec.next(cur, s1);
@@ -1769,6 +1883,9 @@ static void *worker(void *arg) {
   tid = (int)(intptr_t)arg;
   if (tid) stack_guard();
   tl_thread_init();
+#ifdef TLAC_DUMP_DOT
+  dot_thread_open();
+#endif
   in_search = 1;
   if (BATCH) {
     bw = malloc((size_t)BK * (size_t)(NW ? NW : 1) * 4);
@@ -1822,6 +1939,9 @@ static void *worker(void *arg) {
       if (done) break;
     }
   }
+#ifdef TLAC_DUMP_DOT
+  dot_thread_flush(0);
+#endif
   return NULL;
 }
 
@@ -3375,11 +3495,18 @@ int main(void) {
     stack_guard();
   }
   oracle_start();
+#ifdef TLAC_DUMP_DOT
+  dot_open();
+#endif
   states = reserve((size_t)1 << 39);
   parent = reserve((size_t)1 << 34);
   tl_error_hook = on_error;
   tl_flush_hook = on_fail;
+#ifdef TLAC_DUMP_DOT
+  BATCH = !LIVE && !dot_fp;
+#else
   BATCH = !LIVE;
+#endif
   bflush_fn = NW == 2 ? bflush_2 : NW == 4 ? bflush_4 : NW == 3 ? bflush_3 : NW == 1 ? bflush_1 : bflush_g;
   CHUNK_IX = LIVE ? 1 : 64;
   if (LIVE) {
@@ -3397,6 +3524,9 @@ int main(void) {
   NMAX = tl_spec.nmax;
   const char *dd = getenv("TLAC_DISK");
   if (dd && *dd) {
+#ifdef TLAC_DUMP_DOT
+    if (dot_fp) { printf("TLAC_DISK refused: TLAC_DUMP_DOT needs the in-memory state table\n"); fflush(stdout); _exit(4); }
+#endif
     const char *why = LIVE ? "temporal properties" : getenv("TLAC_ORACLE") && *getenv("TLAC_ORACLE") ? "TLAC_ORACLE" : NULL;
     if (why) { printf("TLAC_DISK refused: %s need the in-memory state table\n", why); fflush(stdout); _exit(4); }
     const char *dm = getenv("TLAC_DISK_MEM");
@@ -3442,6 +3572,9 @@ int main(void) {
   for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
   worker((void *)(intptr_t)0);
   for (int i = 1; i < NT; i++) pthread_join(th[i], NULL);
+#ifdef TLAC_DUMP_DOT
+  dot_close(1);
+#endif
   tl_qs();
   in_search = 0;
   bfsdone = 1;

@@ -2515,6 +2515,120 @@ void tl_print(FILE *f, V v) { pr(f, v, 0); }
 
 void tl_oprint(FILE *f, V v) { pr(f, v, 1); }
 
+static int is_tla_name(const char *s) {
+  size_t n = 0;
+  int has_alpha = 0;
+  for (; s[n]; n++) {
+    unsigned char c = (unsigned char)s[n];
+    if (c == '_') continue;
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { has_alpha = 1; continue; }
+    if (c >= '0' && c <= '9') continue;
+    return 0;
+  }
+  if (!has_alpha) return 0;
+  if (n >= 4 && (s[0] == 'W' || s[0] == 'S') && s[1] == 'F' && s[2] == '_') return 0;
+  return 1;
+}
+
+static void pstr_dot(FILE *f, const char *s) {
+  fputs("\\\"", f);
+  for (; *s; s++) {
+    unsigned char c = (unsigned char)*s;
+    if (c == '"') fputs("\\\\\\\"", f);
+    else if (c == '\\') fputs("\\\\\\\\", f);
+    else if (c == '\n') fputs("\\\\n", f);
+    else if (c == '\t') fputs("\\\\t", f);
+    else if (c == '\r') fputs("\\\\r", f);
+    else fputc(c, f);
+  }
+  fputs("\\\"", f);
+}
+
+static void praw_dot(FILE *f, const char *s) {
+  for (; *s; s++) {
+    unsigned char c = (unsigned char)*s;
+    if (c == '"') fputs("\\\"", f);
+    else if (c == '\\') fputs("\\\\", f);
+    else if (c == '\n') fputs("\\n", f);
+    else fputc(c, f);
+  }
+}
+
+static void pr_dot(FILE *f, V v) {
+  if (v == VNONE) { fputs("null", f); return; }
+  switch (VK(v)) {
+  case K_BOOL: fputs(v == VTRUE ? "TRUE" : "FALSE", f); return;
+  case K_INT: fprintf(f, "%lld", (long long)ival(v)); return;
+  case K_STR: { uint32_t r = v & VIDX; pstr_dot(f, r < nstrnames && strnames[r] ? strnames[r] : "?"); return; }
+  case K_SET:
+    fputc('{', f);
+    for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); pr_dot(f, VD(v)[i]); }
+    fputc('}', f);
+    return;
+  case K_FCN: {
+    uint32_t n = VN(v), *k = fkeys(v), *x = fvals(v);
+    if (VSEQ(v) || n == 0) {
+      fputs("<<", f);
+      for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); pr_dot(f, x[i]); }
+      fputs(">>", f);
+    } else if (is_rec(v)) {
+      int ok = 1;
+      for (uint32_t i = 0; i < n; i++) {
+        uint32_t r = k[i] & VIDX;
+        const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
+        if (!is_tla_name(nm)) { ok = 0; break; }
+      }
+      if (ok) {
+        fputc('[', f);
+        for (uint32_t i = 0; i < n; i++) {
+          if (i) fputs(", ", f);
+          uint32_t r = k[i] & VIDX;
+          const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
+          fputs(nm, f);
+          fputs(" |-> ", f);
+          pr_dot(f, x[i]);
+        }
+        fputc(']', f);
+      } else {
+        fputc('(', f);
+        for (uint32_t i = 0; i < n; i++) {
+          if (i) fputs(" @@ ", f);
+          pr_dot(f, k[i]); fputs(" :> ", f); pr_dot(f, x[i]);
+        }
+        fputc(')', f);
+      }
+    } else {
+      fputc('(', f);
+      for (uint32_t i = 0; i < n; i++) {
+        if (i) fputs(" @@ ", f);
+        pr_dot(f, k[i]); fputs(" :> ", f); pr_dot(f, x[i]);
+      }
+      fputc(')', f);
+    }
+    return;
+  }
+  case K_LAZY: {
+    if (is_fin(v)) { pr_dot(f, set_force(v)); return; }
+    uint32_t *a = VD(v);
+    switch (VSUB(v)) {
+    case L_NAT: fputs("Nat", f); return;
+    case L_INT: fputs("Int", f); return;
+    case L_STRING: fputs("STRING", f); return;
+    case L_SEQ: fputs("Seq(", f); pr_dot(f, a[0]); fputc(')', f); return;
+    case L_SUBSET: fputs("SUBSET ", f); pr_dot(f, a[0]); return;
+    case L_FCNS: fputc('[', f); pr_dot(f, a[0]); fputs(" -> ", f); pr_dot(f, a[1]); fputc(']', f); return;
+    case L_CUP: pr_dot(f, a[0]); fputs(" \\\\cup ", f); pr_dot(f, a[1]); return;
+    case L_DIFF: pr_dot(f, a[0]); fputs(" \\\\ ", f); pr_dot(f, a[1]); return;
+    case L_CAP: pr_dot(f, a[0]); fputs(" \\\\cap ", f); pr_dot(f, a[1]); return;
+    default: fputs("<infinite set>", f); return;
+    }
+  }
+  case K_MV: { uint32_t r = v & VIDX; praw_dot(f, r < nmvnames && mvnames[r] ? mvnames[r] : "?"); return; }
+  }
+}
+
+void tl_print_dot(FILE *f, V v) { pr_dot(f, v); }
+
 void tl_unassigned(V *s, int nvars) {
   memset(s, 0xFF, (size_t)(2 * nvars) * sizeof(V));
 }

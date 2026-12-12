@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+import collections
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+TLAC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TLAC_SH = os.path.join(TLAC_DIR, 'tlac.sh')
+ROOT = os.path.dirname(os.path.dirname(TLAC_DIR))
+RUN_SH = os.path.join(ROOT, 'tools', 'run.sh')
+
+CASES = [
+    ('addrman', 'MC_K_both', 'K_both', 'dot,actionlabels'),
+    ('txrelay', 'MC_K_line', 'K_line', 'dot,actionlabels'),
+    ('mempool', 'MCMempoolLink', 'LK_basic', 'dot,actionlabels'),
+    ('reorgmempool', 'MC_K_reorg', 'K_reorg', 'dot,actionlabels'),
+    ('netevict', 'MC_K_out_all', 'K_out_all', 'dot,actionlabels'),
+    ('miningmempool', 'MC_K_seam', 'K_seam', 'dot,actionlabels'),
+    ('cmpctreorg', 'MC_K_cmpctreorg', 'K_cmpctreorg', 'dot,actionlabels'),
+    ('coinscache', 'CoinsCache', 'LK1_o2', 'dot,actionlabels'),
+    ('banman', 'MC_K_basic', 'K_basic', 'dot,actionlabels'),
+    ('banman', 'MC_K_basic', 'K_basic', 'dot'),
+    ('v2transport', 'V2Handshake', 'D_v2', 'dot,actionlabels'),
+    ('assumeutxoprune', 'MC_K_seam', 'K_seam', 'dot,actionlabels'),
+]
+
+TOK_RE = re.compile(
+    r'\s*(<<|>>|\|->|:>|@@|"((?:[^"\\]|\\.)*)"|-?\d+|[A-Za-z_][A-Za-z0-9_]*|[\[\]{}(),])'
+)
+NODE_RE = re.compile(r'^(-?\d+) \[label="((?:[^"\\]|\\.)*)"(.*?)\];?$')
+EDGE_RE = re.compile(r'^(-?\d+) -> (-?\d+) \[label="([^"]*)",color="black",fontcolor="black"\];$')
+
+
+def unescape_tla_str(raw):
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        c = raw[i]
+        if c == '\\' and i + 1 < n:
+            nx = raw[i + 1]
+            if nx == 'n':
+                out.append('\n')
+            elif nx == 't':
+                out.append('\t')
+            elif nx == 'r':
+                out.append('\r')
+            else:
+                out.append(nx)
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
+
+
+def unescape_dot_label(raw):
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        c = raw[i]
+        if c == '\\' and i + 1 < n:
+            nx = raw[i + 1]
+            if nx == 'n':
+                out.append('\n')
+            elif nx == '"':
+                out.append('"')
+            elif nx == '\\':
+                out.append('\\')
+            else:
+                out.append('\\')
+                out.append(nx)
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
+
+
+class Parser:
+    def __init__(self, s):
+        self.toks = []
+        pos = 0
+        n = len(s)
+        while pos < n:
+            if s[pos].isspace():
+                pos += 1
+                continue
+            m = TOK_RE.match(s, pos)
+            if not m:
+                raise ValueError(f'unexpected token at {pos}: {s[pos:pos + 40]!r}')
+            self.toks.append((m.group(1), m.group(2)))
+            pos = m.end()
+        self.i = 0
+
+    def peek(self):
+        return self.toks[self.i][0] if self.i < len(self.toks) else None
+
+    def eat(self, exp=None):
+        t, sg = self.toks[self.i]
+        if exp is not None and t != exp:
+            raise ValueError(f'expected {exp!r}, got {t!r}')
+        self.i += 1
+        return t, sg
+
+    def val(self):
+        t = self.peek()
+        if t == '<<':
+            self.eat('<<')
+            xs = []
+            while self.peek() != '>>':
+                xs.append(self.val())
+                if self.peek() == ',':
+                    self.eat(',')
+            self.eat('>>')
+            if not xs:
+                return ('empty_fcn',)
+            return ('seq', tuple(xs))
+        if t == '{':
+            self.eat('{')
+            xs = []
+            while self.peek() != '}':
+                xs.append(self.val())
+                if self.peek() == ',':
+                    self.eat(',')
+            self.eat('}')
+            return ('set', tuple(sorted(xs, key=repr)))
+        if t == '[':
+            self.eat('[')
+            items = []
+            while self.peek() != ']':
+                k, _ = self.eat()
+                self.eat('|->')
+                v = self.val()
+                items.append((('str', k), v))
+                if self.peek() == ',':
+                    self.eat(',')
+            self.eat(']')
+            if not items:
+                return ('empty_fcn',)
+            return ('fcn', tuple(sorted(items, key=lambda kv: repr(kv[0]))))
+        if t == '(':
+            self.eat('(')
+            k = self.val()
+            if self.peek() == ':>':
+                self.eat(':>')
+                v = self.val()
+                items = [(k, v)]
+                while self.peek() == '@@':
+                    self.eat('@@')
+                    k2 = self.val()
+                    self.eat(':>')
+                    v2 = self.val()
+                    items.append((k2, v2))
+                self.eat(')')
+                return ('fcn', tuple(sorted(items, key=lambda kv: repr(kv[0]))))
+            self.eat(')')
+            return k
+        tok, sg = self.eat()
+        if sg is not None:
+            return ('str', unescape_tla_str(sg))
+        if tok == 'TRUE':
+            return ('bool', True)
+        if tok == 'FALSE':
+            return ('bool', False)
+        if re.fullmatch(r'-?\d+', tok):
+            return ('int', int(tok))
+        return ('mv', tok)
+
+
+def parse_state_label(raw):
+    label = unescape_dot_label(raw)
+    parts = re.split(r'\n(?=/\\ )', label) if label.startswith('/\\ ') else [label]
+    vals = {}
+    for p in parts:
+        p = p.strip()
+        if p.startswith('/\\'):
+            p = p[2:].strip()
+        k, v = p.split(' = ', 1)
+        pr = Parser(v)
+        pv = pr.val()
+        if pr.i != len(pr.toks):
+            raise ValueError(f'trailing tokens for {k}: {pr.toks[pr.i:]}')
+        vals[k.strip()] = pv
+    return tuple(sorted(vals.items()))
+
+
+def load_dot(path):
+    nodes = {}
+    inits = set()
+    edges = []
+    with open(path, encoding='utf-8') as f:
+        lines = [l.rstrip('\n') for l in f]
+    if not lines or lines[0] != 'strict digraph DiskGraph {':
+        raise ValueError(f'bad header in {path}: {lines[:2]}')
+    if lines[-2:] != ['}', '}']:
+        raise ValueError(f'bad footer in {path}: {lines[-3:]}')
+    for line in lines:
+        m = EDGE_RE.match(line)
+        if m:
+            edges.append((m.group(1), m.group(2), m.group(3)))
+            continue
+        m = NODE_RE.match(line)
+        if m:
+            nid = m.group(1)
+            st = parse_state_label(m.group(2))
+            if nid in nodes:
+                raise ValueError(f'duplicate node id {nid} in {path}')
+            nodes[nid] = st
+            if ',style = filled' in m.group(3):
+                inits.add(nid)
+    state_set = set(nodes.values())
+    if len(state_set) != len(nodes):
+        raise ValueError(f'duplicate state values in {path}')
+    init_set = {nodes[i] for i in inits}
+    edge_ms = collections.Counter((nodes[u], nodes[v], act) for u, v, act in edges)
+    return {
+        'n_nodes': len(nodes),
+        'n_inits': len(inits),
+        'n_edges': len(edges),
+        'states': state_set,
+        'inits': init_set,
+        'edges': edge_ms,
+    }
+
+
+def compare_graphs(tag, g_tlc, g_tlac):
+    errs = []
+    if g_tlc['n_nodes'] != g_tlac['n_nodes']:
+        errs.append(f"nodes {g_tlc['n_nodes']} vs {g_tlac['n_nodes']}")
+    if g_tlc['n_inits'] != g_tlac['n_inits']:
+        errs.append(f"inits {g_tlc['n_inits']} vs {g_tlac['n_inits']}")
+    if g_tlc['n_edges'] != g_tlac['n_edges']:
+        errs.append(f"edges {g_tlc['n_edges']} vs {g_tlac['n_edges']}")
+    if g_tlc['states'] != g_tlac['states']:
+        only_tlc = len(g_tlc['states'] - g_tlac['states'])
+        only_tlac = len(g_tlac['states'] - g_tlc['states'])
+        errs.append(f'state_set diff (only_tlc={only_tlc}, only_tlac={only_tlac})')
+    if g_tlc['inits'] != g_tlac['inits']:
+        errs.append('init_set diff')
+    if g_tlc['edges'] != g_tlac['edges']:
+        diff_a = g_tlc['edges'] - g_tlac['edges']
+        diff_b = g_tlac['edges'] - g_tlc['edges']
+        sample_a = list(diff_a.items())[:2]
+        sample_b = list(diff_b.items())[:2]
+        errs.append(f'edge_multiset diff (+tlc={sum(diff_a.values())} +tlac={sum(diff_b.values())}, ex_tlc={[x[0][2] for x in sample_a]}, ex_tlac={[x[0][2] for x in sample_b]})')
+    if errs:
+        print(f'FAIL {tag} | ' + '; '.join(errs))
+        return False
+    print(f"ok   {tag} | nodes={g_tlac['n_nodes']} inits={g_tlac['n_inits']} edges={g_tlac['n_edges']}")
+    return True
+
+
+def run_synth_cases(tmp_root):
+    sp = os.path.join(tmp_root, 'synth_specs')
+    os.makedirs(sp, exist_ok=True)
+    with open(os.path.join(sp, 'OneVar.tla'), 'w', encoding='utf-8') as f:
+        f.write(
+            '---- MODULE OneVar ----\n'
+            'EXTENDS Naturals\n'
+            'VARIABLE x\n'
+            'Init == x \\in {0, 1}\n'
+            'Inc == x < 3 /\\ x\' = x + 1\n'
+            'Reset == x = 3 /\\ x\' = 0\n'
+            'Next == Inc \\/ Reset\n'
+            '====\n'
+        )
+    with open(os.path.join(sp, 'OneVar.cfg'), 'w', encoding='utf-8') as f:
+        f.write('INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n')
+
+    with open(os.path.join(sp, 'RichVals.tla'), 'w', encoding='utf-8') as f:
+        f.write(
+            '---- MODULE RichVals ----\n'
+            'EXTENDS Integers, Sequences\n'
+            'VARIABLES s, m, rec, tup\n'
+            'Init ==\n'
+            '  /\\ s = "a\\"b\\\\c"\n'
+            '  /\\ m = [k \\in {"0", "a-b"} |-> 0]\n'
+            '  /\\ rec = [ok |-> TRUE, n |-> -1]\n'
+            '  /\\ tup = <<>>\n'
+            'Step1 ==\n'
+            '  /\\ rec.n < 1\n'
+            '  /\\ s\' = "plain"\n'
+            '  /\\ m\' = [m EXCEPT !["0"] = rec.n + 2]\n'
+            '  /\\ rec\' = [ok |-> FALSE, n |-> rec.n + 1]\n'
+            '  /\\ tup\' = Append(tup, "x\\"y")\n'
+            'Step2 ==\n'
+            '  /\\ rec.n = 1\n'
+            '  /\\ s\' = s\n'
+            '  /\\ m\' = m\n'
+            '  /\\ rec\' = [rec EXCEPT !.ok = TRUE]\n'
+            '  /\\ tup\' = <<>>\n'
+            'Next == Step1 \\/ Step2\n'
+            '====\n'
+        )
+    with open(os.path.join(sp, 'RichVals.cfg'), 'w', encoding='utf-8') as f:
+        f.write('INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n')
+
+    jar = os.environ.get('TLA2TOOLS')
+    if not jar:
+        jar = os.path.join(TLAC_DIR, 'tla2tools.jar')
+        if not os.path.isfile(jar):
+            jar = os.path.join(ROOT, 'tools', 'tla2tools.jar')
+    ok_all = True
+    for mod, fmt in [('OneVar', 'dot,actionlabels'), ('OneVar', 'dot'), ('RichVals', 'dot,actionlabels')]:
+        od = os.path.join(tmp_root, f'synth_{mod}_{fmt.replace(",", "_")}')
+        os.makedirs(od, exist_ok=True)
+        tlc_base = os.path.join(od, 'tlc')
+        tlac_dot = os.path.join(od, 'tlac.dot')
+        jtmp = os.path.join(od, 'jtmp')
+        meta = os.path.join(od, 'meta')
+        os.makedirs(jtmp, exist_ok=True)
+        subprocess.run(
+            ['java', '-XX:+UseParallelGC', f'-Djava.io.tmpdir={jtmp}', '-cp', jar, 'tlc2.TLC',
+             '-nowarning', '-workers', '2', '-dump', fmt, tlc_base, '-metadir', meta,
+             '-config', f'{mod}.cfg', f'{mod}.tla'],
+            cwd=sp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        env = os.environ.copy()
+        env['TLA_OUT'] = od
+        env['TLAC_SPECS'] = sp
+        env['TLAC_THREADS'] = '4'
+        env['TLAC_DUMP_DOT'] = tlac_dot
+        if 'actionlabels' in fmt:
+            env['TLAC_DUMP_ACTIONLABELS'] = '1'
+        else:
+            env.pop('TLAC_DUMP_ACTIONLABELS', None)
+        subprocess.run(['bash', TLAC_SH, sp, mod, mod, '60'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        g_tlc = load_dot(tlc_base + '.dot')
+        g_tlac = load_dot(tlac_dot)
+        if not compare_graphs(f'synth/{mod} ({fmt})', g_tlc, g_tlac):
+            ok_all = False
+    return ok_all
+
+
+def main():
+    base_tmp = os.environ.get('TMPDIR') or os.path.join(os.path.expanduser('~'), '.work-tmp')
+    os.makedirs(base_tmp, exist_ok=True)
+    work = tempfile.mkdtemp(prefix='tlac-dot-eq-', dir=base_tmp)
+    passed = 0
+    failed = 0
+    try:
+        if run_synth_cases(work):
+            passed += 3
+        else:
+            failed += 1
+        if os.path.isfile(RUN_SH) and os.path.isdir(os.path.join(ROOT, 'models')):
+            for model, mod, cfg, fmt in CASES:
+                tag = f'{model}/{cfg} ({fmt})'
+                cd = os.path.join(work, f'{model}_{cfg}_{fmt.replace(",", "_")}')
+                tlc_out = os.path.join(cd, 'tlc_out')
+                tlac_out = os.path.join(cd, 'tlac_out')
+                os.makedirs(tlc_out, exist_ok=True)
+                os.makedirs(tlac_out, exist_ok=True)
+                tlc_base = os.path.join(tlc_out, cfg)
+                tlac_base = os.path.join(tlac_out, cfg)
+                env_tlc = os.environ.copy()
+                env_tlc['CHECKER'] = 'tlc'
+                env_tlc['FRESH'] = '1'
+                env_tlc['TLA_OUT'] = tlc_out
+                env_tlc['TLC_OPTS'] = f'-dump {fmt} {tlc_base}'
+                r1 = subprocess.run(['bash', RUN_SH, model, mod, cfg, '120', '4'], env=env_tlc, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if r1.returncode != 0:
+                    print(f'FAIL {tag} | tlc rc={r1.returncode}: {r1.stdout.strip()}')
+                    failed += 1
+                    continue
+                env_tlac = os.environ.copy()
+                env_tlac['CHECKER'] = 'tlac'
+                env_tlac['FRESH'] = '1'
+                env_tlac['TLA_OUT'] = tlac_out
+                env_tlac['TLC_OPTS'] = f'-dump {fmt} {tlac_base}'
+                r2 = subprocess.run(['bash', RUN_SH, model, mod, cfg, '120', '4'], env=env_tlac, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if r2.returncode != 0:
+                    print(f'FAIL {tag} | tlac rc={r2.returncode}: {r2.stdout.strip()}')
+                    failed += 1
+                    continue
+                g_tlc = load_dot(tlc_base + '.dot')
+                g_tlac = load_dot(tlac_base + '.dot')
+                if compare_graphs(tag, g_tlc, g_tlac):
+                    passed += 1
+                else:
+                    failed += 1
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f'{passed} passed, {failed} failed')
+    return 0 if failed == 0 else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

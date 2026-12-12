@@ -60,7 +60,7 @@ extern __thread int tl_fuzz_act_site;
 #define TL_RET(e) (e)
 #define TLBX(e) (e)
 #endif
-#if defined(TLAC_STATS) || defined(TLAC_FUZZ)
+#if defined(TLAC_STATS) || defined(TLAC_FUZZ) || defined(TLAC_DUMP_DOT)
 extern __thread int tl_act_id;
 #define TL_ACT(id) (tl_act_id = (id))
 #else
@@ -99,6 +99,7 @@ uint64_t tl_val_bytes(void);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 void tl_oprint(FILE *f, V v);
+void tl_print_dot(FILE *f, V v);
 
 extern V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 #define VINT_HEAP 0x08000000u

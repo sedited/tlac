@@ -29,6 +29,7 @@ MF="-O1 $ARCHF -std=gnu11 -pthread -w"
 [ -n "$TLAC_LTO" ] && $CC -flto=auto -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1 && { CF="$CF -flto=auto"; MF="$CF"; }
 [ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
 [ -n "$TLAC_STATS" ] && { CF="$CF -DTLAC_STATS"; MF="$MF -DTLAC_STATS"; }
+[ -n "$TLAC_DUMP_DOT" ] && { CF="$CF -DTLAC_DUMP_DOT"; MF="$MF -DTLAC_DUMP_DOT"; }
 [ -n "$TLAC_NOFAST" ] && { CF="$CF -DTLAC_NOFAST"; MF="$MF -DTLAC_NOFAST"; }
 FUZZ_LIB=${TLAC_FUZZ_LIB:-$TLAC_LIB_ONLY}
 [ -n "$FUZZ_LIB" ] && { CF="$CF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; MF="$MF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; }
@@ -137,6 +138,7 @@ fi
 [ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
 [ -n "$TLAC_ORACLE" ] && { classes; export TLAC_ORACLE_CMD="$(printf '%q ' java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac --oracle "$SPECS" "$M" "$C")"; }
 [ -n "$TLAC_DISK_MEM" ] && [ -z "$TLAC_DISK" ] && export TLAC_DISK="$O/tmp"
+[ -n "$TLAC_DUMP_DOT" ] && mkdir -p "$(dirname "$TLAC_DUMP_DOT")"
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1 &
 wait $!
 RC=$?
