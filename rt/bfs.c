@@ -107,6 +107,22 @@ static void replay_emit(V *s0, V *s1, int chk);
 
 #ifdef TLAC_STATS
 __thread int tl_act_id = -1;
+static void unpack(const uint32_t *w, V *s);
+#define OBS_NSHARD 256u
+typedef struct {
+  uint32_t u;
+  uint32_t v;
+  int act_id;
+} obs_edge_t;
+typedef struct {
+  atomic_int lk;
+  uint32_t cap;
+  uint32_t cnt;
+  uint32_t kcap;
+  uint8_t *fp;
+  uint32_t *slot;
+  V *keys;
+} __attribute__((aligned(64))) obs_shard_t;
 typedef struct {
   uint64_t *hits;
   uint64_t *edges;
@@ -116,6 +132,9 @@ typedef struct {
   uint64_t expanded;
   uint64_t total_edges;
   uint64_t max_out_degree;
+  obs_edge_t *obs_edges;
+  size_t obs_en;
+  size_t obs_ecap;
 } __attribute__((aligned(64))) act_tstat_t;
 typedef struct {
   int act_id;
@@ -123,11 +142,158 @@ typedef struct {
   uint32_t w_off;
 } st_edge_t;
 static act_tstat_t *act_tstat;
+static int obs_mode;
+static int obs_n;
+static int *obs_idx;
+static obs_shard_t *obs_shards;
 static __thread st_edge_t *st_ebuf;
 static __thread uint32_t *st_wbuf;
 static __thread size_t st_en, st_ecap;
 static __thread const uint32_t *st_sort_w;
 static __thread uint32_t st_sort_nw;
+static __thread uint32_t *st_ovbuf;
+static __thread size_t st_ovcap;
+
+static inline void obs_lock(atomic_int *l) {
+  for (;;) {
+    if (!atomic_exchange_explicit(l, 1, memory_order_acquire)) return;
+    while (atomic_load_explicit(l, memory_order_relaxed)) {
+#if defined(__x86_64__) || defined(__i386__)
+      __builtin_ia32_pause();
+#elif defined(__aarch64__)
+      __asm__ __volatile__("yield");
+#endif
+    }
+  }
+}
+
+static inline void obs_unlock(atomic_int *l) {
+  atomic_store_explicit(l, 0, memory_order_release);
+}
+
+static inline uint64_t obs_hash(const V *pv, int n) {
+  uint64_t h = 0x84222325cbf29ce4ull;
+  int i = 0;
+  for (; i + 1 < n; i += 2) {
+    uint64_t w = (uint64_t)pv[i] | ((uint64_t)pv[i + 1] << 32);
+    h = (h ^ w) * 0x9e3779b97f4a7c15ull;
+    h ^= h >> 31;
+  }
+  if (i < n) {
+    h = (h ^ pv[i]) * 0x9e3779b97f4a7c15ull;
+    h ^= h >> 31;
+  }
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccdull;
+  h ^= h >> 33;
+  h *= 0xc4ceb9fe1a85ec53ull;
+  return h ^ (h >> 33);
+}
+
+static int obs_name_in_csv(const char *csv, const char *name) {
+  size_t nlen = strlen(name);
+  const char *p = csv;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == ',') p++;
+    if (!*p) break;
+    const char *s = p;
+    while (*p && *p != ',') p++;
+    const char *e = p;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t')) e--;
+    if ((size_t)(e - s) == nlen && memcmp(s, name, nlen) == 0) return 1;
+  }
+  return 0;
+}
+
+static uint32_t obs_intern_slots(const V *s) {
+  int sv = tl_transient;
+  tl_transient = 0;
+  V pv[obs_n];
+  if (tl_spec.boxall) {
+    V b[NV];
+    tl_spec.boxall(s, b);
+    for (int k = 0; k < obs_n; k++) pv[k] = tl_persist(v_norm(b[obs_idx[k]]));
+  } else {
+    for (int k = 0; k < obs_n; k++) pv[k] = tl_persist(v_norm(s[obs_idx[k]]));
+  }
+  tl_transient = sv;
+  uint64_t h = obs_hash(pv, obs_n);
+  uint32_t si = (uint32_t)((h >> 40) & (OBS_NSHARD - 1u));
+  uint8_t f = (uint8_t)(0x80u | (h >> 57));
+  obs_shard_t *sh = &obs_shards[si];
+  obs_lock(&sh->lk);
+  if (!sh->cap || (uint64_t)(sh->cnt + 1) * 5 > (uint64_t)sh->cap * 4) {
+    uint32_t ncap = sh->cap ? sh->cap * 2 : 64u;
+    uint8_t *nfp = calloc(ncap, 1);
+    uint32_t *nslot = malloc((size_t)ncap * sizeof(uint32_t));
+    if (!nfp || !nslot) { perror("malloc"); exit(75); }
+    for (uint32_t i = 0; i < sh->cnt; i++) {
+      uint64_t eh = obs_hash(sh->keys + (size_t)i * (size_t)obs_n, obs_n);
+      uint8_t ef = (uint8_t)(0x80u | (eh >> 57));
+      uint32_t j = (uint32_t)eh & (ncap - 1u);
+      while (nfp[j]) j = (j + 1u) & (ncap - 1u);
+      nfp[j] = ef;
+      nslot[j] = i;
+    }
+    free(sh->fp);
+    free(sh->slot);
+    sh->fp = nfp;
+    sh->slot = nslot;
+    sh->cap = ncap;
+  }
+  uint32_t mask = sh->cap - 1u;
+  uint32_t j = (uint32_t)h & mask;
+  for (;;) {
+    uint8_t x = sh->fp[j];
+    if (!x) break;
+    if (x == f) {
+      uint32_t idx = sh->slot[j];
+      if (memcmp(sh->keys + (size_t)idx * (size_t)obs_n, pv, (size_t)obs_n * sizeof(V)) == 0) {
+        obs_unlock(&sh->lk);
+        return (si << 24) | idx;
+      }
+    }
+    j = (j + 1u) & mask;
+  }
+  if (sh->cnt >= (1u << 24)) { obs_unlock(&sh->lk); tl_fail(75, "obs state table full"); }
+  if (sh->cnt == sh->kcap) {
+    uint32_t nk = sh->kcap ? sh->kcap * 2 : 64u;
+    sh->keys = realloc(sh->keys, (size_t)nk * (size_t)obs_n * sizeof(V));
+    if (!sh->keys) { perror("realloc"); exit(75); }
+    sh->kcap = nk;
+  }
+  uint32_t idx = sh->cnt++;
+  memcpy(sh->keys + (size_t)idx * (size_t)obs_n, pv, (size_t)obs_n * sizeof(V));
+  sh->slot[j] = idx;
+  sh->fp[j] = f;
+  obs_unlock(&sh->lk);
+  return (si << 24) | idx;
+}
+
+static int obs_u32_qcmp(const void *pa, const void *pb) {
+  uint32_t a = *(const uint32_t *)pa;
+  uint32_t b = *(const uint32_t *)pb;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+static int obs_edge_qcmp(const void *pa, const void *pb) {
+  const obs_edge_t *a = (const obs_edge_t *)pa;
+  const obs_edge_t *b = (const obs_edge_t *)pb;
+  if (a->u != b->u) return a->u < b->u ? -1 : 1;
+  if (a->act_id != b->act_id) return a->act_id < b->act_id ? -1 : 1;
+  if (a->v != b->v) return a->v < b->v ? -1 : 1;
+  return 0;
+}
+
+static void obs_push_edge(act_tstat_t *ts, uint32_t u, uint32_t v, int act_id) {
+  if (ts->obs_en == ts->obs_ecap) {
+    size_t nc = ts->obs_ecap ? ts->obs_ecap * 2 : 1024;
+    ts->obs_edges = realloc(ts->obs_edges, nc * sizeof(obs_edge_t));
+    if (!ts->obs_edges) { perror("realloc"); exit(75); }
+    ts->obs_ecap = nc;
+  }
+  ts->obs_edges[ts->obs_en++] = (obs_edge_t){u, v, act_id};
+}
 
 static void act_stats_init(int nt) {
   int na = tl_spec.nactops;
@@ -144,6 +310,26 @@ static void act_stats_init(int nt) {
     if (!act_tstat[i].hits || !act_tstat[i].edges || !act_tstat[i].pairs ||
         !act_tstat[i].nondet || !act_tstat[i].max_branch) {
       perror("calloc"); exit(75);
+    }
+  }
+  const char *oe = getenv("TLAC_OBS_VARS");
+  if (oe && *oe && NV > 0) {
+    obs_idx = malloc((size_t)NV * sizeof(int));
+    if (!obs_idx) { perror("malloc"); exit(75); }
+    obs_n = 0;
+    for (int i = 0; i < NV; i++) {
+      if (obs_name_in_csv(oe, tl_spec.varnames[i])) obs_idx[obs_n++] = i;
+    }
+    if (obs_n > 0 && obs_n < NV) {
+      obs_mode = 1;
+      obs_shards = aligned_alloc(64, OBS_NSHARD * sizeof(obs_shard_t));
+      if (!obs_shards) { perror("aligned_alloc"); exit(75); }
+      memset(obs_shards, 0, OBS_NSHARD * sizeof(obs_shard_t));
+    } else {
+      free(obs_idx);
+      obs_idx = NULL;
+      obs_n = 0;
+      obs_mode = 0;
     }
   }
 }
@@ -182,7 +368,7 @@ static void act_stats_record(int act_id, const uint32_t *w, uint64_t h) {
   st_en++;
 }
 
-static void act_stats_end(int t) {
+static void act_stats_end(int t, const V *cur) {
   act_tstat_t *ts = &act_tstat[t];
   ts->expanded++;
   size_t n = st_en;
@@ -191,13 +377,13 @@ static void act_stats_end(int t) {
   uint32_t nw = (uint32_t)NW;
   if (n <= 32) {
     for (size_t i = 1; i < n; i++) {
-      st_edge_t cur = st_ebuf[i];
+      st_edge_t cur_e = st_ebuf[i];
       size_t j = i;
-      while (j > 0 && st_edge_cmp_core(&st_ebuf[j - 1], &cur, st_wbuf, nw) > 0) {
+      while (j > 0 && st_edge_cmp_core(&st_ebuf[j - 1], &cur_e, st_wbuf, nw) > 0) {
         st_ebuf[j] = st_ebuf[j - 1];
         j--;
       }
-      st_ebuf[j] = cur;
+      st_ebuf[j] = cur_e;
     }
   } else {
     st_sort_w = st_wbuf;
@@ -205,16 +391,38 @@ static void act_stats_end(int t) {
     qsort(st_ebuf, n, sizeof(st_edge_t), st_edge_qcmp);
   }
   int na = tl_spec.nactops;
+  uint32_t obs_u = obs_mode ? obs_intern_slots(cur) : 0;
   uint64_t state_edges = 0;
   size_t i = 0;
   while (i < n) {
     int a = st_ebuf[i].act_id;
     size_t j = i + 1;
     uint64_t dist = 1;
+    size_t ovn = 0;
+    if (obs_mode && a >= 0 && a < na) {
+      if (st_ovcap < 1) {
+        st_ovcap = 64;
+        st_ovbuf = realloc(st_ovbuf, st_ovcap * sizeof(uint32_t));
+        if (!st_ovbuf) { perror("realloc"); exit(75); }
+      }
+      V us[NS];
+      unpack(st_wbuf + st_ebuf[i].w_off, us);
+      st_ovbuf[ovn++] = obs_intern_slots(us);
+    }
     while (j < n && st_ebuf[j].act_id == a) {
       if (st_ebuf[j].h != st_ebuf[j - 1].h ||
           (nw && memcmp(st_wbuf + st_ebuf[j].w_off, st_wbuf + st_ebuf[j - 1].w_off, (size_t)nw * sizeof(uint32_t)) != 0)) {
         dist++;
+        if (obs_mode && a >= 0 && a < na) {
+          if (ovn == st_ovcap) {
+            st_ovcap = st_ovcap ? st_ovcap * 2 : 64;
+            st_ovbuf = realloc(st_ovbuf, st_ovcap * sizeof(uint32_t));
+            if (!st_ovbuf) { perror("realloc"); exit(75); }
+          }
+          V us[NS];
+          unpack(st_wbuf + st_ebuf[j].w_off, us);
+          st_ovbuf[ovn++] = obs_intern_slots(us);
+        }
       }
       j++;
     }
@@ -225,6 +433,25 @@ static void act_stats_end(int t) {
       ts->pairs[a] += 1;
       if (dist > 1) ts->nondet[a] += 1;
       if (dist > ts->max_branch[a]) ts->max_branch[a] = dist;
+      if (obs_mode && ovn > 0) {
+        if (ovn <= 32) {
+          for (size_t p = 1; p < ovn; p++) {
+            uint32_t cv = st_ovbuf[p];
+            size_t q = p;
+            while (q > 0 && st_ovbuf[q - 1] > cv) {
+              st_ovbuf[q] = st_ovbuf[q - 1];
+              q--;
+            }
+            st_ovbuf[q] = cv;
+          }
+        } else {
+          qsort(st_ovbuf, ovn, sizeof(uint32_t), obs_u32_qcmp);
+        }
+        obs_push_edge(ts, obs_u, st_ovbuf[0], a);
+        for (size_t p = 1; p < ovn; p++) {
+          if (st_ovbuf[p] != st_ovbuf[p - 1]) obs_push_edge(ts, obs_u, st_ovbuf[p], a);
+        }
+      }
     }
     state_edges += dist;
     i = j;
@@ -296,6 +523,83 @@ static void act_stats_report(void) {
         }
       }
     }
+  }
+  if (obs_mode && bfsdone) {
+    size_t tot_raw = 0;
+    for (int t = 0; t < NT; t++) tot_raw += act_tstat[t].obs_en;
+    uint64_t n_obs_states = 0;
+    for (uint32_t si = 0; si < OBS_NSHARD; si++) n_obs_states += obs_shards[si].cnt;
+    uint64_t *o_edges = calloc((size_t)na, sizeof(uint64_t));
+    uint64_t *o_pairs = calloc((size_t)na, sizeof(uint64_t));
+    uint64_t *o_nondet = calloc((size_t)na, sizeof(uint64_t));
+    uint64_t *o_maxb = calloc((size_t)na, sizeof(uint64_t));
+    if (!o_edges || !o_pairs || !o_nondet || !o_maxb) { perror("calloc"); exit(75); }
+    if (tot_raw > 0) {
+      obs_edge_t *all = malloc(tot_raw * sizeof(obs_edge_t));
+      if (!all) { perror("malloc"); exit(75); }
+      size_t pos = 0;
+      for (int t = 0; t < NT; t++) {
+        if (act_tstat[t].obs_en) {
+          memcpy(all + pos, act_tstat[t].obs_edges, act_tstat[t].obs_en * sizeof(obs_edge_t));
+          pos += act_tstat[t].obs_en;
+        }
+        free(act_tstat[t].obs_edges);
+        act_tstat[t].obs_edges = NULL;
+        act_tstat[t].obs_en = 0;
+        act_tstat[t].obs_ecap = 0;
+      }
+      qsort(all, tot_raw, sizeof(obs_edge_t), obs_edge_qcmp);
+      size_t idx = 0;
+      while (idx < tot_raw) {
+        uint32_t u = all[idx].u;
+        int a = all[idx].act_id;
+        size_t j = idx + 1;
+        uint64_t dist = 1;
+        while (j < tot_raw && all[j].u == u && all[j].act_id == a) {
+          if (all[j].v != all[j - 1].v) dist++;
+          j++;
+        }
+        if (a >= 0 && a < na) {
+          o_edges[a] += dist;
+          o_pairs[a] += 1;
+          if (dist > 1) o_nondet[a] += 1;
+          if (dist > o_maxb[a]) o_maxb[a] = dist;
+        }
+        idx = j;
+      }
+      free(all);
+    }
+    uint64_t ot_edges = 0, ot_pairs = 0, ot_nondet = 0, ogmaxb = 0;
+    for (int a = 0; a < na; a++) {
+      ot_edges += o_edges[a];
+      ot_pairs += o_pairs[a];
+      ot_nondet += o_nondet[a];
+      if (o_maxb[a] > ogmaxb) ogmaxb = o_maxb[a];
+    }
+    uint64_t ot_det = ot_pairs - ot_nondet;
+    double odet_pct = ot_pairs ? 100.0 * (double)ot_det / (double)ot_pairs : 100.0;
+    printf("Projected obs permissiveness (%d/%d vars, %llu obs states, %llu edges, %llu pairs, %llu det_pairs, %.1f%% det, max_branch=%llu):\n",
+           obs_n, NV, (unsigned long long)n_obs_states, (unsigned long long)ot_edges,
+           (unsigned long long)ot_pairs, (unsigned long long)ot_det, odet_pct,
+           (unsigned long long)ogmaxb);
+    for (int a = 0; a < na; a++) {
+      const char *nm = (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?";
+      uint64_t dp = o_pairs[a] - o_nondet[a];
+      double pct = o_pairs[a] ? 100.0 * (double)dp / (double)o_pairs[a] : 100.0;
+      printf("  obs_action %s: edges=%llu pairs=%llu nondet=%llu max_branch=%llu det=%.1f%%\n",
+             nm, (unsigned long long)o_edges[a], (unsigned long long)o_pairs[a],
+             (unsigned long long)o_nondet[a], (unsigned long long)o_maxb[a], pct);
+    }
+    free(o_edges); free(o_pairs); free(o_nondet); free(o_maxb);
+    for (uint32_t si = 0; si < OBS_NSHARD; si++) {
+      free(obs_shards[si].fp);
+      free(obs_shards[si].slot);
+      free(obs_shards[si].keys);
+    }
+    free(obs_shards);
+    obs_shards = NULL;
+    free(obs_idx);
+    obs_idx = NULL;
   }
   free(hits); free(edges); free(pairs); free(nondet); free(maxb);
   (void)tot_out;
@@ -1404,7 +1708,7 @@ static void expand(uint64_t i, const uint32_t *st) {
   tl_spec.next(cur, s1);
   tl_phase = PH_NONE;
 #ifdef TLAC_STATS
-  act_stats_end(tid);
+  act_stats_end(tid, cur);
 #endif
   if (cur_succ == 0 && tl_spec.deadlock) {
     if (ocap == 2 && !dimm) { ddead(); return; }
