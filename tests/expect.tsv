@@ -107,7 +107,7 @@ s_opsubst	s_opsubst	Error: Deadlock reached	4	4	same
 MCInnerFIFO	examples/SpecifyingSystems/FIFO/MCInnerFIFO	Model checking completed. No error has been found.	3864	0	same
 s_cons1	s_cons	Model checking completed. No error has been found.	10	0	same
 s_cons2	s_cons	Error: Invariant Inv2 is violated	10	4	same
-s_cons3	s_cons	Error: Invariant Inv3 is violated by the initial state:	0	1	same
+s_cons3	s_cons	Error: Invariant Inv3 is violated by the initial state:	0	0	same
 s_cons4	s_cons	Model checking completed. No error has been found.	9	0	same
 s_cons5	s_cons	Error: Action property Prop2 is violated	10	4	same
 s_conslive_L2	s_conslive	Model checking completed. No error has been found.	6	0	same
@@ -1198,3 +1198,6 @@ ra_ok	sharp/SRecAct	Model checking completed. No error has been found.	8	0	same
 ra_inv	sharp/SRecAct	Error: Invariant InvBad is violated.	8	5	same
 de_ok	sharp/SDeadErr	Model checking completed. No error has been found.	2	0	same
 de_boxnext	sharp/SDeadErr	Error: TLC threw an unexpected exception.	1	1	same
+test203	tlcsuite/suite/test203	Model checking completed. No error has been found.	0	0	same
+test206	tlcsuite/suite/test206	Model checking completed. No error has been found.	0	0	same
+test219	tlcsuite/suite/test219	Model checking completed. No error has been found.	0	0	same

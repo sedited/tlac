@@ -1011,3 +1011,6 @@ qn_unbal	75	Error: TLC attempted to evaluate an unbounded \A.
 qn_nextunb	75	Error: TLC threw an unexpected exception.
 de_ok	0	Model checking completed. No error has been found.
 de_boxnext	75	Error: TLC threw an unexpected exception.
+test203	0	Model checking completed. No error has been found.
+test206	0	Model checking completed. No error has been found.
+test219	0	Model checking completed. No error has been found.
