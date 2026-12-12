@@ -984,3 +984,7 @@ test999	0	Model checking completed. No error has been found.
 ss_ok	0	Model checking completed. No error has been found.
 ss_nonseq	75	Error: The first argument of SortSeq should be a natural number, but instead it is:
 ss_nonbool	75	Error: The second argument of SortSeq should be a boolean function, but instead it is:
+test216	0	Model checking completed. No error has been found.
+I	0	Model checking completed. No error has been found.
+TLCSailfish1	0	Model checking completed. No error has been found.
+srd_ok	0	Model checking completed. No error has been found.

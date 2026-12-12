@@ -775,14 +775,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return b.append("); ").toString();
   }
 
-  ExprOrOpArgNode domArg(ExprNode b) {
-    if (!NOFAST && b instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_domain)
+  ExprOrOpArgNode domArg(ExprNode b, Ctx x) {
+    if (!NOFAST && b instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_domain) {
+      if (recFnOf(a.getArgs()[0], x) != null) return null;
       return a.getArgs()[0];
+    }
     return null;
   }
 
   String boundCard(ExprNode b, Ctx x, int c) {
-    ExprOrOpArgNode da = domArg(b);
+    ExprOrOpArgNode da = domArg(b, x);
     if (da != null) return "({ V _df = " + ev(da, x) + "; if (VK(_df) != K_FCN) fcn_domain(_df); VN(_df); })";
     return "VN(set_bound(" + ev(b, x) + ", " + c + "))";
   }
@@ -1227,7 +1229,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
     }
     String s = nm("_s"), i = nm("_i"), e = nm("_x");
-    ExprOrOpArgNode da = domArg(bs[gi]);
+    ExprOrOpArgNode da = domArg(bs[gi], cx[0]);
     String dv = null;
     Univ lu = null, tu = null;
     if (da != null) {
@@ -1402,6 +1404,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
       throw refuse("declaration kind " + d.getKind(), n);
     }
+    if (op instanceof ThmOrAssumpDefNode td && g.length == 0) {
+      ExprNode tb = thmBody(td);
+      if (tb != null) return ev(tb, new Ctx(new Env(null), x.primed, x.init, null, x.live, -1L, 0L, x.scope, false, Map.of(), Map.of(), x.subst, x.en));
+    }
     if (!(op instanceof OpDefNode d)) throw refuse("operator kind " + op.getClass().getSimpleName(), n);
     int oc = BuiltInOPs.getOpCode(d.getName());
     if (oc != 0) return builtin(oc, n, x);
@@ -1454,17 +1460,65 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return true;
   }
 
+  static ExprNode thmBody(ThmOrAssumpDefNode td) {
+    LevelNode b = td.getBody();
+    if (b instanceof ExprNode e) return e;
+    if (b instanceof TheoremNode tn && tn.getTheorem() instanceof ExprNode e) return e;
+    if (b instanceof AssumeNode an && an.getAssume() instanceof ExprNode e) return e;
+    return null;
+  }
+
+  static boolean usesEnv(SemanticNode n, Env env) {
+    if (n == null || isEnvEmpty(env)) return false;
+    switch (n.getKind()) {
+    case LabelKind: return usesEnv(((LabelNode) n).getBody(), env);
+    case SubstInKind: {
+      SubstInNode s = (SubstInNode) n;
+      for (Subst u : s.getSubsts()) if (usesEnv(u.getExpr(), env)) return true;
+      return usesEnv(s.getBody(), env);
+    }
+    case LetInKind: {
+      LetInNode l = (LetInNode) n;
+      for (OpDefNode d : l.getLets()) if (usesEnv(d.getBody(), env)) return true;
+      return usesEnv(l.getBody(), env);
+    }
+    case OpArgKind: return env.get(((OpArgNode) n).getOp()) != null;
+    case OpApplKind: {
+      OpApplNode a = (OpApplNode) n;
+      if (env.get(a.getOperator()) != null) return true;
+      for (ExprOrOpArgNode g : a.getArgs()) if (usesEnv(g, env)) return true;
+      ExprNode[] bs = a.getBdedQuantBounds();
+      if (bs != null) for (ExprNode b : bs) if (usesEnv(b, env)) return true;
+      return false;
+    }
+    default: return false;
+    }
+  }
+
   static boolean isSubstClosed(Env se) {
     for (; se != null; se = se.up) {
       for (Bind b : se.m.values()) {
         if (b instanceof BVal) continue;
-        if (b instanceof BSubst bs) { if (!isEnvEmpty(bs.env()) || !isSubstClosed(bs.subst())) return false; }
-        else if (b instanceof BSubstOp bso) { if (!isEnvEmpty(bso.env()) || !isSubstClosed(bso.subst())) return false; }
+        if (b instanceof BSubst bs) { if (usesEnv(bs.e(), bs.env()) || !isSubstClosed(bs.subst())) return false; }
+        else if (b instanceof BSubstOp bso) { if (usesEnv(bso.arg(), bso.env()) || !isSubstClosed(bso.subst())) return false; }
         else if (b instanceof BSubstOpDef bsd) { if (!isEnvEmpty(bsd.env()) || !isSubstClosed(bsd.subst())) return false; }
         else return false;
       }
     }
     return true;
+  }
+
+  static Env closeSubst(Env se) {
+    if (se == null) return null;
+    Env r = new Env(closeSubst(se.up), se.branch);
+    for (Map.Entry<SymbolNode, Bind> me : se.m.entrySet()) {
+      Bind b = me.getValue();
+      if (b instanceof BSubst bs) r.m.put(me.getKey(), new BSubst(bs.e(), new Env(null), closeSubst(bs.subst())));
+      else if (b instanceof BSubstOp bso) r.m.put(me.getKey(), new BSubstOp(bso.arg(), new Env(null), closeSubst(bso.subst())));
+      else if (b instanceof BSubstOpDef bsd) r.m.put(me.getKey(), new BSubstOpDef(bsd.def(), new Env(null), closeSubst(bsd.subst())));
+      else r.m.put(me.getKey(), b);
+    }
+    return r;
   }
 
   static String substKey(Env se) {
@@ -1513,7 +1567,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     sig.append(")");
     protos.append(sig).append(";\n");
-    Ctx x = new Ctx(e, false, false, null, lv, -1L, 0L, 0, false, Map.of(), Map.of(), subst, null);
+    Ctx x = new Ctx(e, false, false, null, lv, -1L, 0L, 0, false, Map.of(), Map.of(), closeSubst(subst), null);
     String body = ev(d.getBody(), x);
     bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  TL_ENTER(").append(site("operator " + d.getName())).append(");\n  return TL_RET(").append(body).append(");\n}\n");
     return f;
@@ -2302,6 +2356,38 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return rb;
   }
 
+  OpDefNode recFnOf(ExprOrOpArgNode arg, Ctx x) {
+    if (!(arg instanceof OpApplNode fa) || fa.getArgs().length != 0) return null;
+    SymbolNode s = fa.getOperator();
+    Bind b = x.env.get(s);
+    if (b instanceof BRecFn br) return br.def();
+    if (b == null && s instanceof OpDefNode d && d.getKind() == UserDefinedOpKind && BuiltInOPs.getOpCode(d.getName()) == 0 && !isStd(d)) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : o instanceof tlc2.value.impl.Value && !(o instanceof FcnLambdaValue) ? null : d;
+      if (dd != null && rfsBody(dd) != null) return dd;
+    }
+    return null;
+  }
+
+  String recFnDom(ExprOrOpArgNode arg, Ctx x) {
+    OpDefNode dd = recFnOf(arg, x);
+    if (dd == null) return null;
+    OpApplNode r = rfsBody(dd);
+    FormalParamNode[][] ps = r.getBdedQuantSymbolLists();
+    ExprNode[] bs = r.getBdedQuantBounds();
+    Ctx dc = x.env.get(dd) instanceof BRecFn ? x : new Ctx(new Env(null), x.primed, x.init, null, x.live, -1L, 0L, x.scope, false, Map.of(), Map.of(), x.subst, x.en);
+    List<String> ds = new ArrayList<>();
+    for (int i = 0; i < ps.length; i++) {
+      String dv = ev(bs[i], dc);
+      for (int j = 0; j < ps[i].length; j++) ds.add(dv);
+    }
+    if (ds.size() == 1) return ds.get(0);
+    String arr = nm("_rd");
+    StringBuilder b = new StringBuilder("({ V " + arr + "[" + ds.size() + "]; ");
+    for (int i = 0; i < ds.size(); i++) b.append(arr).append("[").append(i).append("] = ").append(ds.get(i)).append("; ");
+    return b.append("set_prod(").append(arr).append(", ").append(ds.size()).append("); })").toString();
+  }
+
   String recFnApply(OpApplNode n, Ctx x) {
     ExprOrOpArgNode[] g = n.getArgs();
     if (!(g[0] instanceof OpApplNode fa) || fa.getArgs().length != 0) return null;
@@ -2721,6 +2807,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return "({ V _bu = " + ev(se.getArgs()[0], x) + "; if (VK(_bu) != K_SET && VK(_bu) != K_LAZY) set_bigunion(mk_set(&_bu, 1)); _bu; })";
       return "set_bigunion(" + ev(g[0], x) + ")";
     case OPCODE_domain: {
+      String rd = recFnDom(g[0], x);
+      if (rd != null) return rd;
       Loc l = loc(g[0], x);
       if (l != null && l.lay.kind == LFCN) return "U" + l.lay.dom.id + "s";
       return "fcn_domain(" + ev(g[0], x) + ")";
@@ -2976,7 +3064,6 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case OPCODE_nop: return ev(g[0], x);
     case OPCODE_enabled: {
-      if (x.primed || x.init) throw refuse("ENABLED inside a primed or initial context", n);
       String f = "en" + (nen++);
       List<String> lv = new ArrayList<>(x.live);
       StringBuilder sig = new StringBuilder("static int " + f + "(V *s0");
@@ -2989,7 +3076,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       int ne = en.slots.size();
       String s1decl = ne == 0 ? "V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);" : "V s1b[2 * NS + " + ne + "]; V *s1 = s1b; tl_unassigned(s1, NS); for (int _j = 0; _j < " + ne + "; _j++) s1[2 * NS + _j] = VNONE;";
       bodies.append(sig).append(" {\n  ").append(s1decl).append("\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
-      StringBuilder c = new StringBuilder("v_bool(" + f + "(s0");
+      StringBuilder c = new StringBuilder("v_bool(" + f + "(" + (x.primed ? "s1" : "s0"));
       for (String v : lv) c.append(", ").append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
       return c.append("))").toString();
     }
@@ -3002,7 +3089,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     int bctx = boundCtx;
     boundCtx = 0;
     String s = nm("_s"), i = nm("_i"), e = nm("_x");
-    ExprOrOpArgNode da = domArg(bs[0]);
+    ExprOrOpArgNode da = domArg(bs[0], cx[0]);
     String dv = null;
     if (da != null) {
       String dk = nm("_dk");
@@ -3267,6 +3354,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       guard(n, x, k, o);
       return;
     }
+    if (op instanceof ThmOrAssumpDefNode td && g.length == 0) {
+      ExprNode tb = thmBody(td);
+      if (tb != null) { act(tb, x.withSubst(new Env(null), x.subst), k, o); return; }
+    }
     if (!(op instanceof OpDefNode d)) { guard(n, x, k, o); return; }
     int oc = BuiltInOPs.getOpCode(d.getName());
     if (oc == 0) {
@@ -3337,6 +3428,42 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (other != null) act(other, x, kk, o);
       else o.append("tl_fail(75, \"In computing next states, TLC encountered a CASE with no conditions true.\\n" + n.getLocation() + "\");\n");
       o.append("}\n");
+      return;
+    }
+    case OPCODE_fa: {
+      OpApplNode fc = null;
+      Env fcEnv = new Env(null), fcSubst = x.subst;
+      ExprOrOpArgNode fn0 = g[0] instanceof LabelNode ln ? unlabel(ln) : g[0];
+      if (fn0 instanceof OpApplNode fa0 && fa0.getOperator() instanceof OpDefNode fd0) {
+        int foc = BuiltInOPs.getOpCode(fd0.getName());
+        if (foc == OPCODE_fc || foc == OPCODE_nrfs) { fc = fa0; fcEnv = x.env; }
+        else if (foc == 0 && fa0.getArgs().length == 0 && fd0.getKind() == UserDefinedOpKind && !isStd(fd0)) {
+          Bind lb = x.env.get(fd0);
+          if (lb instanceof BLet bl && bl.env() != null && bl.def().getBody() instanceof OpApplNode bfa && bfa.getOperator() instanceof OpDefNode bfd
+              && (BuiltInOPs.getOpCode(bfd.getName()) == OPCODE_fc || BuiltInOPs.getOpCode(bfd.getName()) == OPCODE_nrfs)) {
+            fc = bfa; fcEnv = bl.env(); fcSubst = bl.subst();
+          } else if (lb == null) {
+            Object lo = tool.lookup(fd0, Context.Empty, false);
+            OpDefNode dd = lo instanceof OpDefNode od ? od : fd0;
+            if (dd.getBody() instanceof OpApplNode bfa && bfa.getOperator() instanceof OpDefNode bfd
+                && (BuiltInOPs.getOpCode(bfd.getName()) == OPCODE_fc || BuiltInOPs.getOpCode(bfd.getName()) == OPCODE_nrfs)) {
+              fc = bfa;
+            }
+          }
+        }
+      }
+      if (fc != null && fc.getBdedQuantSymbolLists().length == 1 && !fc.isBdedQuantATuple()[0] && fc.getBdedQuantSymbolLists()[0].length == 1
+          && levelOfNode(fc.getArgs()[0]) >= (x.init ? 1 : 2)) {
+        String av = nm("_fa"), dm = nm("_fd");
+        Ctx dc = x.withSubst(fcEnv, fcSubst);
+        o.append("{ V ").append(av).append(" = ").append(ev(g[1], x)).append("; V ").append(dm).append(" = ").append(ev(fc.getBdedQuantBounds()[0], dc)).append(";\n");
+        o.append("if (!set_mem(").append(dm).append(", ").append(av).append(")) tl_fail(75, \"In applying a function, an argument is not in its domain.\");\n");
+        Env be = fcEnv.with(fc.getBdedQuantSymbolLists()[0][0], bv(av));
+        act(fc.getArgs()[0], x.withSubst(be, fcSubst).live(av), k, o);
+        o.append("}\n");
+        return;
+      }
+      guard(n, x, k, o);
       return;
     }
     case OPCODE_implies: {

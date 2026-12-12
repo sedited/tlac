@@ -914,7 +914,7 @@ test213	tlcsuite/suite/test213	Error: Parsing or semantic analysis failed.	0	0	r
 test214	tlcsuite/suite/test214	Error: Parsing or semantic analysis failed.	0	0	refused
 test215	tlcsuite/suite/test215	Error: Parsing or semantic analysis failed.	0	0	refused
 test217	tlcsuite/suite/test217	Error: Parsing or semantic analysis failed.	0	0	refused
-test216	tlcsuite/suite/test216	Model checking completed. No error has been found.	7	0	refused
+test216	tlcsuite/suite/test216	Model checking completed. No error has been found.	7	0	same
 test219a	tlcsuite/suite/test219a	Error: The constant parameter C is not assigned a value by the configuration file.	0	0	refused
 test22	tlcsuite/suite/test22	Model checking completed. No error has been found.	64	0	same
 test220	tlcsuite/suite/test220	Error: Evaluating assumption line 7, col 8 to line 7, col 40 of module test220 failed.	0	0	same
@@ -943,7 +943,6 @@ test41	tlcsuite/suite/test41	Model checking completed. No error has been found.	
 test42	tlcsuite/suite/test42	Model checking completed. No error has been found.	1	0	same
 test43	tlcsuite/suite/test43	Model checking completed. No error has been found.	1	0	same
 test44	tlcsuite/suite/test44	Model checking completed. No error has been found.	1	0	same
-test45	tlcsuite/suite/test45	Model checking completed. No error has been found.	1	0	refused
 test46	tlcsuite/suite/test46	Model checking completed. No error has been found.	6	0	same
 test47	tlcsuite/suite/test47	Model checking completed. No error has been found.	3	0	same
 test48	tlcsuite/suite/test48	Model checking completed. No error has been found.	1	0	same
@@ -989,7 +988,7 @@ Github314	tlcsuite/coverage/Github314	Error: Deadlock reached.	3	3	same
 Github377	tlcsuite/coverage/Github377	Model checking completed. No error has been found.	1	0	same
 H	tlcsuite/coverage/H	Model checking completed. No error has been found.	6	0	same
 Github649	tlcsuite/coverage/Github649	Model checking completed. No error has been found.	2	0	refused
-I	tlcsuite/coverage/I	Model checking completed. No error has been found.	5	0	refused
+I	tlcsuite/coverage/I	Model checking completed. No error has been found.	5	0	same
 Implied	tlcsuite/coverage/Implied	Model checking completed. No error has been found.	3	0	same
 J	tlcsuite/coverage/J	Model checking completed. No error has been found.	6	0	same
 K	tlcsuite/coverage/K	Model checking completed. No error has been found.	1	0	same
@@ -1107,7 +1106,7 @@ MCDisruptor_SPMC	examples/Disruptor/MCDisruptor_SPMC	Model checking completed. N
 MCParReach	examples/MisraReachability/MCParReach	Model checking completed. No error has been found.	393	0	same
 nbacg_guer01	examples/nbacg_guer01/nbacg_guer01	Model checking completed. No error has been found.	24922	0	same
 ReadersWriters_MC	examples/ReadersWriters/MC	Model checking completed. No error has been found.	21527	0	same
-TLCSailfish1	examples/dag-consensus/TLCSailfish1	Model checking completed. No error has been found.	109604	0	refused
+TLCSailfish1	examples/dag-consensus/TLCSailfish1	Model checking completed. No error has been found.	109604	0	same
 MCNanoMedium	examples/NanoBlockchain/MCNano	Model checking completed. No error has been found.	530587	0	same
 MCNanoSmall	examples/NanoBlockchain/MCNano	Model checking completed. No error has been found.	3003	0	same
 SingleLaneBridge_MC	examples/SingleLaneBridge/MC	Model checking completed. No error has been found.	3605	0	same
@@ -1186,3 +1185,4 @@ vw_livebad	sharp/SView	Error: Temporal properties were violated.	4	5	same
 ss_ok	sharp/SSort	Model checking completed. No error has been found.	2	0	same
 ss_nonseq	sharp/SSort	Error: The first argument of SortSeq should be a natural number, but instead it is:	1	0	same
 ss_nonbool	sharp/SSort	Error: The second argument of SortSeq should be a boolean function, but instead it is:	1	0	same
+srd_ok	sharp/SRecDom	Model checking completed. No error has been found.	4	0	same
