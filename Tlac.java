@@ -58,6 +58,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
   record BLetRec(OpDefNode def, String fn, List<String> live) implements Bind {}
   record BRecFn(OpDefNode def, String fn, List<String> live, int np) implements Bind {}
   record BThunk(String p) implements Bind {}
+  record BSetPred(SetPredValue spv, Env env, Env subst) implements Bind {}
+  record BFcnLambda(FcnLambdaValue flv, Env env, Env subst) implements Bind {}
 
   static final class EnScope {
     final Map<OpDeclNode, Integer> slots = new LinkedHashMap<>();
@@ -456,9 +458,57 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
       return b.append("mk_fcn(_k, _v, ").append(n).append("); })").toString();
     }
-    if (v instanceof UserValue uv && uv.userObj instanceof tlc2.module.AnySet) return "mk_lazy(L_ANY, NULL, 0)";
+    if (v instanceof UserValue uv) {
+      if (uv.userObj instanceof tlc2.module.AnySet) return "mk_lazy(L_ANY, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.Naturals) return "mk_lazy(L_NAT, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.Integers) return "mk_lazy(L_INT, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.Strings) return "mk_lazy(L_STRING, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.Sequences) return "set_seqs(" + value((tlc2.value.impl.Value) rf(uv.userObj, "range"), where) + ")";
+    }
+    if (v instanceof FcnLambdaValue flv) {
+      tlc2.value.impl.Value fr = flv.fcnRcd != null ? flv.fcnRcd : (tlc2.value.impl.Value) flv.toFcnRcd();
+      if (fr != null) return value(fr, where);
+    }
+    if (!isFinVal(v)) {
+      if (v instanceof SubsetValue sv) return "set_subset(" + value(sv.set, where) + ")";
+      if (v instanceof SetCupValue sc) return "set_union(" + value(sc.set1, where) + ", " + value(sc.set2, where) + ")";
+      if (v instanceof SetCapValue sc) return "set_inter(" + value(sc.set1, where) + ", " + value(sc.set2, where) + ")";
+      if (v instanceof SetDiffValue sd) return "set_diff(" + value(sd.set1, where) + ", " + value(sd.set2, where) + ")";
+      if (v instanceof SetOfFcnsValue sf) return "set_fcns(" + value(sf.domain, where) + ", " + value(sf.range, where) + ")";
+      if (v instanceof SetOfTuplesValue st) {
+        StringBuilder b = new StringBuilder("({ V _e[" + st.sets.length + "]; ");
+        for (int i = 0; i < st.sets.length; i++) b.append("_e[").append(i).append("] = ").append(value(st.sets[i], where)).append("; ");
+        return b.append("set_prod(_e, ").append(st.sets.length).append("); })").toString();
+      }
+      if (v instanceof SetOfRcdsValue sr) {
+        int n = sr.names.length;
+        StringBuilder b = new StringBuilder("({ V _k[" + Math.max(1, n) + "], _v[" + Math.max(1, n) + "]; ");
+        for (int i = 0; i < n; i++) {
+          b.append("_k[").append(i).append("] = ").append(str(sr.names[i])).append("; ");
+          b.append("_v[").append(i).append("] = ").append(value(sr.values[i], where)).append("; ");
+        }
+        return b.append("set_rcds(_k, _v, ").append(n).append("); })").toString();
+      }
+    }
     if (v instanceof Enumerable) return value((tlc2.value.impl.Value) v.toSetEnum(), where);
     throw refuse("constant value of kind " + v.getClass().getSimpleName(), where);
+  }
+
+  static boolean isFinVal(tlc2.value.impl.Value v) {
+    try { return v.isFinite(); } catch (RuntimeException e) { return false; }
+  }
+
+  String constValOf(tlc2.value.impl.Value v, SemanticNode where) {
+    if (v instanceof UserValue uv) {
+      if (uv.userObj instanceof tlc2.module.AnySet) return "mk_lazy(L_ANY, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.Naturals) return "mk_lazy(L_NAT, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.Integers) return "mk_lazy(L_INT, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.Strings) return "mk_lazy(L_STRING, NULL, 0)";
+    }
+    String kc = "KL" + (nkl++);
+    protos.append("static V ").append(kc).append(";\n");
+    consts.append("  ").append(kc).append(" = ").append(value(v, where)).append(";\n");
+    return kc;
   }
 
   String constOf(SymbolNode s, SemanticNode where) {
@@ -944,7 +994,93 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return ev(f.fc().getArgs()[0], c);
   }
 
+  BSetPred resolveSetPred(SemanticNode s, Env env, int depth) {
+    if (depth > 8 || s == null) return null;
+    if (s instanceof LabelNode l) return resolveSetPred(l.getBody(), env, depth + 1);
+    if (!(s instanceof OpApplNode a)) return null;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_nop) return resolveSetPred(a.getArgs()[0], env, depth + 1);
+    if (a.getArgs().length == 0) {
+      Bind b = env.get(op);
+      if (b instanceof BSetPred bsp) return bsp;
+      if (b instanceof BExpr be) return resolveSetPred(be.e(), be.env(), depth + 1);
+    }
+    return null;
+  }
+
+  BFcnLambda resolveFcnLambda(SemanticNode f, Env env, int depth) {
+    if (depth > 8 || f == null) return null;
+    if (f instanceof LabelNode l) return resolveFcnLambda(l.getBody(), env, depth + 1);
+    if (!(f instanceof OpApplNode a)) return null;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_nop) return resolveFcnLambda(a.getArgs()[0], env, depth + 1);
+    if (a.getArgs().length == 0) {
+      Bind b = env.get(op);
+      if (b instanceof BFcnLambda bfl) return bfl;
+      if (b instanceof BExpr be) return resolveFcnLambda(be.e(), be.env(), depth + 1);
+    }
+    return null;
+  }
+
+  String fcnParamsDom(FcnParams params, SemanticNode where) {
+    List<tlc2.value.impl.Value> ds = new ArrayList<>();
+    for (int i = 0; i < params.domains.length; i++) {
+      int reps = params.isTuples[i] ? 1 : params.formals[i].length;
+      for (int k = 0; k < reps; k++) ds.add(params.domains[i]);
+    }
+    if (ds.size() == 1) return constValOf(ds.get(0), where);
+    StringBuilder b = new StringBuilder("({ V _e[" + ds.size() + "]; ");
+    for (int i = 0; i < ds.size(); i++) b.append("_e[").append(i).append("] = ").append(constValOf(ds.get(i), where)).append("; ");
+    return b.append("set_prod(_e, ").append(ds.size()).append("); })").toString();
+  }
+
+  String bindTuplePattern(StringBuilder o, FormalParamNode[] t, String e, Ctx[] cx) {
+    o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"Argument mismatch in operator application.%%1\"); ");
+    Ctx c = cx[0].live(e);
+    for (int k = 0; k < t.length; k++) {
+      String tv = nm("_t");
+      o.append("V ").append(tv).append(" = VD(").append(e).append(")[").append(t.length + k).append("]; ");
+      c = c.bindVal(t[k], tv);
+    }
+    cx[0] = c;
+    return "";
+  }
+
   String lazyApply(ExprOrOpArgNode fe, ExprOrOpArgNode ae, Ctx x) {
+    BFcnLambda bfl = resolveFcnLambda(fe, x.env, 0);
+    if (bfl != null) {
+      FcnLambdaValue flv = bfl.flv();
+      if (flv.excepts != null && flv.excepts.length > 0) throw refuse("lazy infinite FcnLambdaValue with EXCEPT", fe);
+      FcnParams params = flv.params;
+      String d = nm("_ld"), a = nm("_la");
+      StringBuilder o = new StringBuilder("({ V " + d + " = " + fcnParamsDom(params, fe) + "; V " + a + " = " + ev(ae, x) + "; if (!set_mem(" + d + ", " + a + ")) tl_lzfail(" + d + ", " + a + "); ");
+      Ctx[] cx = { x.withSubst(bfl.env(), bfl.subst()).live(a) };
+      if (params.formals.length == 1 && !params.isTuples[0] && params.formals[0].length == 1) {
+        cx[0] = cx[0].bindVal(params.formals[0][0], a);
+      } else if (params.formals.length == 1 && params.isTuples[0]) {
+        bindTuplePattern(o, params.formals[0], a, cx);
+      } else {
+        int ncomp = 0;
+        for (int i = 0; i < params.formals.length; i++) ncomp += params.isTuples[i] ? 1 : params.formals[i].length;
+        o.append("if (VK(").append(a).append(") != K_FCN || !VSEQ(").append(a).append(") || VN(").append(a).append(") != ").append(ncomp).append(") tl_lzfail(").append(d).append(", ").append(a).append("); ");
+        int ci = 0;
+        for (int i = 0; i < params.formals.length; i++) {
+          if (params.isTuples[i]) {
+            String cv = nm("_lc");
+            o.append("V ").append(cv).append(" = VD(").append(a).append(")[").append(ncomp + ci++).append("]; ");
+            bindTuplePattern(o, params.formals[i], cv, cx);
+          } else {
+            for (FormalParamNode fp : params.formals[i]) {
+              String cv = nm("_lc");
+              o.append("V ").append(cv).append(" = VD(").append(a).append(")[").append(ncomp + ci++).append("]; ");
+              cx[0] = cx[0].bindVal(fp, cv);
+            }
+          }
+        }
+      }
+      o.append(ev(flv.body, cx[0])).append("; })");
+      return o.toString();
+    }
     LzF f = lzRes(fe, x.env, 0);
     if (f == null) return null;
     String d = nm("_ld"), a = nm("_la");
@@ -1062,6 +1198,32 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String memIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
+    BSetPred bsp = resolveSetPred(s, x.env, 0);
+    if (bsp != null) {
+      SetPredValue spv = bsp.spv();
+      String se = nm("_se"), sd = nm("_sd"), ok = nm("_ok");
+      StringBuilder o = new StringBuilder("({ V " + se + " = " + ev(e, x) + "; V " + sd + " = " + constValOf(spv.inVal, s) + "; int " + ok + " = set_mem(" + sd + ", " + se + "); if (" + ok + ") { ");
+      Ctx[] cx = { x.withSubst(bsp.env(), bsp.subst()).live(se) };
+      if (spv.vars instanceof FormalParamNode fp) cx[0] = cx[0].bindVal(fp, se);
+      else if (spv.vars instanceof FormalParamNode[] fps) bindTuplePattern(o, fps, se, cx);
+      else throw refuse("SetPredValue bound variable kind", s);
+      o.append(ok).append(" = ").append(bc(spv.pred, cx[0], NB_SSO)).append("; } ").append(ok).append("; })");
+      return o.toString();
+    }
+    if (s instanceof OpApplNode sa && sa.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_sso) {
+      FormalParamNode[][] ps = sa.getBdedQuantSymbolLists();
+      ExprNode[] bs = sa.getBdedQuantBounds();
+      boolean[] tup = sa.isBdedQuantATuple();
+      if (ps.length == 1 && (tup[0] || ps[0].length == 1)) {
+        String se = nm("_se"), sdm = nm("_sd"), ok = nm("_ok");
+        StringBuilder o = new StringBuilder("({ V " + se + " = " + ev(e, x) + "; V " + sdm + " = " + ev(bs[0], x.live(se)) + "; int " + ok + " = set_mem(" + sdm + ", " + se + "); if (" + ok + ") { ");
+        Ctx[] cx = { x.live(se) };
+        if (tup[0]) bindTuplePattern(o, ps[0], se, cx);
+        else cx[0] = cx[0].bindVal(ps[0][0], se);
+        o.append(ok).append(" = ").append(bc(sa.getArgs()[0], cx[0], NB_SSO)).append("; } ").append(ok).append("; })");
+        return o.toString();
+      }
+    }
     if (s instanceof OpApplNode sa && sa.getArgs().length == 0 && sa.getOperator() instanceof OpDefNode sd && sd.getKind() == BuiltInKind && sd.getName().toString().equals("BOOLEAN"))
       return "set_mem_n(VBOOL_SET, " + ev(e, x) + ")";
     ExprOrOpArgNode sv = s instanceof OpApplNode sp && sp.getOperator() instanceof OpDefNode pd && BuiltInOPs.getOpCode(pd.getName()) == OPCODE_prime ? sp.getArgs()[0] : s;
@@ -2809,6 +2971,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return "({ V _bu = " + ev(se.getArgs()[0], x) + "; if (VK(_bu) != K_SET && VK(_bu) != K_LAZY) set_bigunion(mk_set(&_bu, 1)); _bu; })";
       return "set_bigunion(" + ev(g[0], x) + ")";
     case OPCODE_domain: {
+      BFcnLambda bfl = resolveFcnLambda(g[0], x.env, 0);
+      if (bfl != null) return fcnParamsDom(bfl.flv().params, n);
       String rd = recFnDom(g[0], x);
       if (rd != null) return rd;
       Loc l = loc(g[0], x);
@@ -6960,6 +7124,41 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return new BSubstOpDef(olv.opDef, p.env(), p.subst());
     }
     if (v instanceof OpDefNode od) return new BSubstOpDef(od, new Env(null), null);
+    if (v instanceof SetPredValue spv) {
+      if (isFinVal(spv.inVal)) {
+        try {
+          tlc2.value.impl.Value se = (tlc2.value.impl.Value) spv.toSetEnum();
+          if (se != null) {
+            String kc = "KL" + (nkl++);
+            protos.append("static V ").append(kc).append(";\n");
+            consts.append("  ").append(kc).append(" = ").append(value(se, where)).append(";\n");
+            return bv(kc);
+          }
+        } catch (RuntimeException ignored) {}
+      }
+      EnvPair p = envPairOf(spv.con, where);
+      return new BSetPred(spv, p.env(), p.subst());
+    }
+    if (v instanceof FcnLambdaValue flv) {
+      boolean fin = flv.fcnRcd != null;
+      if (!fin && flv.params != null) {
+        fin = true;
+        for (tlc2.value.impl.Value dv : flv.params.domains) if (!isFinVal(dv)) { fin = false; break; }
+      }
+      if (fin) {
+        try {
+          tlc2.value.impl.Value fr = flv.fcnRcd != null ? flv.fcnRcd : (tlc2.value.impl.Value) flv.toFcnRcd();
+          if (fr != null) {
+            String kc = "KL" + (nkl++);
+            protos.append("static V ").append(kc).append(";\n");
+            consts.append("  ").append(kc).append(" = ").append(value(fr, where)).append(";\n");
+            return bv(kc);
+          }
+        } catch (RuntimeException ignored) {}
+      }
+      EnvPair p = envPairOf(flv.con, where);
+      return new BFcnLambda(flv, p.env(), p.subst());
+    }
     if (v instanceof tlc2.value.impl.Value tv) {
       String kc = "KL" + (nkl++);
       protos.append("static V ").append(kc).append(";\n");

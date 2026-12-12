@@ -728,12 +728,12 @@ Github1394n	tlcsuite/Github1394	Error: The property SmallAP specified in the con
 Github1445b	tlcsuite/Github1445	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
 Github1445c	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445d	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
-Github1445f	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
+Github1445f	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445g	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
-Github1445e	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
+Github1445e	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445i	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
 Github1445j	tlcsuite/Github1445	Error: Evaluating invariant AllCache failed.	10	2	refused
-Github1445k	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
+Github1445k	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445l	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1455	tlcsuite/Github1455	Model checking completed. No error has been found.	1	0	same
 Github1487	tlcsuite/Github1487	Model checking completed. No error has been found.	256	0	same
@@ -1192,3 +1192,5 @@ any_eqnat	sharp/SAny	Error: Attempted to compare ANY with the value	1	0	same
 any_card	sharp/SAny	Error: Attempted to compute cardinality of the value	1	0	same
 any_enum	sharp/SAny	Error: TLC encountered a non-enumerable quantifier bound	1	0	same
 any_sub	sharp/SAny	Error: Attempted to evaluate an expression of form S \subseteq T, but S was not enumerable.	1	0	same
+li_ok	sharp/SLazyInf	Model checking completed. No error has been found.	4	0	same
+li_ood	sharp/SLazyInf	Error: In applying the function	1	0	same
