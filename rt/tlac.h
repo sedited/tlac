@@ -357,6 +357,7 @@ static inline V tl_force(tl_th *t) { if (t->memo == VNONE) t->memo = t->f(t); re
 void tl_assert(V cond, V msg);
 V tl_merge(V f, V g);
 V tl_isfinite(V s);
+V tl_tostring(V v);
 
 typedef struct {
   int kind;

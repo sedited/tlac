@@ -2421,6 +2421,18 @@ void tl_assert(V cond, V msg) {
   if (cond != VTRUE) tl_fail(14, "%s", vstr(msg));
 }
 
+V tl_tostring(V v) {
+  char *t = NULL;
+  size_t n = 0;
+  FILE *f = open_memstream(&t, &n);
+  if (!f) { perror("open_memstream"); exit(75); }
+  tl_print(f, v);
+  fclose(f);
+  V r = tl_str_of(t, n);
+  free(t);
+  return r;
+}
+
 static void pstr(FILE *f, const char *s, int q) {
   if (!q) { fprintf(f, "\"%s\"", s); return; }
   fputc('"', f);
@@ -2951,9 +2963,15 @@ void tl_sym_canon(V *s) {
 }
 
 V tl_mbox(uint64_t m, const V *u, uint32_t n) {
+  if (!m) return VEMPTY_SET;
   V e[64];
   uint32_t c = 0;
-  for (uint32_t i = 0; i < n; i++) if (m >> i & 1) e[c++] = u[i];
+  while (m) {
+    uint32_t i = (uint32_t)__builtin_ctzll(m);
+    if (i >= n) break;
+    e[c++] = u[i];
+    m &= m - 1;
+  }
   return mk_set_sorted(e, c);
 }
 

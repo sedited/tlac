@@ -1506,12 +1506,48 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   final Map<FormalParamNode, Boolean> primedParams = new HashMap<>();
 
+  final Map<OpDefNode, Boolean> enabledOps = new HashMap<>();
+
+  boolean hasEnabled(SemanticNode n, int depth) {
+    if (n == null || depth > 200) return true;
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (d.getBody() != null && hasEnabled(d.getBody(), depth + 1)) return true;
+      return hasEnabled(l.getBody(), depth + 1);
+    }
+    if (n instanceof SubstInNode) return hasEnabled(unsub(n), depth + 1);
+    if (n instanceof OpArgNode oa) return oa.getOp() instanceof OpDefNode od && opHasEnabled(od);
+    if (!(n instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_enabled) return true;
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (opHasEnabled(dd)) return true;
+      }
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && hasEnabled(g, depth + 1)) return true;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (hasEnabled(b, depth + 1)) return true;
+    return false;
+  }
+
+  boolean opHasEnabled(OpDefNode d) {
+    Boolean r = enabledOps.get(d);
+    if (r != null) return r;
+    enabledOps.put(d, false);
+    r = d.getBody() != null && hasEnabled(d.getBody(), 0);
+    enabledOps.put(d, r);
+    return r;
+  }
+
   boolean paramPrimed(OpDefNode d, int i) {
     FormalParamNode p = d.getParams()[i];
     Boolean r = primedParams.get(p);
     if (r != null) return r;
     primedParams.put(p, false);
-    r = d.getBody() != null && d.getBody().getLevel() >= 2 && primedUse(d.getBody(), p, false, 0);
+    r = d.getBody() != null && (d.getBody().getLevel() >= 2 || opHasEnabled(d)) && primedUse(d.getBody(), p, false, 0);
     primedParams.put(p, r);
     return r;
   }
@@ -1592,7 +1628,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (g[i] == null) continue;
       if (primedUse(g[i], p, pr, depth + 1)) return true;
       if ((op instanceof FormalParamNode || dd != null) && refers(g[i], p, 0)) {
-        if (dd != null && dd.getBody() != null && dd.getBody().getLevel() < 2) continue;
+        if (dd != null && dd.getBody() != null && dd.getBody().getLevel() < 2 && !opHasEnabled(dd)) continue;
         if (dd == null || dd.getInRecursive() || dd.getBody() == null || i >= dd.getParams().length || dd.getParams()[i].getArity() > 0) return true;
         if (pr || paramPrimed(dd, i)) return true;
       }
@@ -1601,7 +1637,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   boolean letPrimed(LetInNode l, OpDefNode d) {
-    return l.getLevel() >= 2 && primedUse(l, d, false, 0);
+    return (l.getLevel() >= 2 || hasEnabled(l, 0)) && primedUse(l, d, false, 0);
   }
 
   OpDeclNode aliasVar(ExprOrOpArgNode e, Env env, int depth) {
@@ -2073,6 +2109,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case "Permutations": return "tl_permutations(" + ev(g[0], x) + ")";
     case ":>": return "({ V _k = " + ev(g[0], x) + ", _v = " + ev(g[1], x) + "; mk_fcn(&_k, &_v, 1); })";
     case "@@": return "tl_merge(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
+    case "ToString": return "tl_tostring(" + ev(g[0], x) + ")";
     default:
       throw refuse("standard operator " + s, n);
     }
@@ -2301,16 +2338,31 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (single) {
         String[] elemVar = new String[1];
         loopsCapture(o, ps, bs, tup, cx, elemVar, new String[] {vb + "[" + w + " - 1]"}, () -> kb + "[" + w + "] = " + elemVar[0] + "; " + vb + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
-      } else {
-        List<FormalParamNode> flat = new ArrayList<>();
-        for (int i = 0; i < ps.length; i++) {
-          if (tup[i]) throw refuse("function constructor with tuple pattern and several domains", n);
-          flat.addAll(Arrays.asList(ps[i]));
-        }
+      } else if (ps.length == 1 && tup[0]) {
         loops(o, ps, bs, tup, 0, 0, cx, new String[] {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"}, () -> {
-          StringBuilder t = new StringBuilder("{ V _kt[" + flat.size() + "]; ");
-          for (int i = 0; i < flat.size(); i++) t.append("_kt[").append(i).append("] = ").append(((BVal) cx[0].env.get(flat.get(i))).c()).append("; ");
-          t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(flat.size()).append("); ").append(vb).append("[").append(w).append("++] = ").append(ev(g[0], cx[0])).append("; } ");
+          StringBuilder t = new StringBuilder("{ V _kt[" + ps[0].length + "]; ");
+          for (int i = 0; i < ps[0].length; i++) t.append("_kt[").append(i).append("] = ").append(((BVal) cx[0].env.get(ps[0][i])).c()).append("; ");
+          t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(ps[0].length).append("); ").append(vb).append("[").append(w).append("++] = ").append(ev(g[0], cx[0])).append("; } ");
+          return t.toString();
+        });
+      } else {
+        int ncomp = 0;
+        for (int i = 0; i < ps.length; i++) ncomp += tup[i] ? 1 : ps[i].length;
+        int fncomp = ncomp;
+        loops(o, ps, bs, tup, 0, 0, cx, new String[] {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"}, () -> {
+          StringBuilder t = new StringBuilder("{ V _kt[" + fncomp + "]; ");
+          int ci = 0;
+          for (int i = 0; i < ps.length; i++) {
+            if (tup[i]) {
+              String st = nm("_st");
+              t.append("{ V ").append(st).append("[").append(ps[i].length).append("]; ");
+              for (int j = 0; j < ps[i].length; j++) t.append(st).append("[").append(j).append("] = ").append(((BVal) cx[0].env.get(ps[i][j])).c()).append("; ");
+              t.append("_kt[").append(ci++).append("] = mk_seq(").append(st).append(", ").append(ps[i].length).append("); } ");
+            } else {
+              for (int j = 0; j < ps[i].length; j++) t.append("_kt[").append(ci++).append("] = ").append(((BVal) cx[0].env.get(ps[i][j])).c()).append("; ");
+            }
+          }
+          t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(fncomp).append("); ").append(vb).append("[").append(w).append("++] = ").append(ev(g[0], cx[0])).append("; } ");
           return t.toString();
         });
       }
@@ -2749,7 +2801,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (levelOfNode(g[0]) >= 2) throw refuse("\\A over an action", n);
       guard(n, x, k, o);
       return;
-    case OPCODE_aa: throw refuse("<A>_v in an action", n);
+    case OPCODE_aa: {
+      act(g[0], x, simpleK((bo, bx) -> {
+        bo.append("if (!(").append(unchangedBo(g[1], bx, 0)).append(")) {\n");
+        k.emit(bo, bx);
+        bo.append("}\n");
+      }), o);
+      return;
+    }
     default:
       guard(n, x, k, o);
     }
@@ -3008,7 +3067,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (e instanceof OpApplNode a) {
       SymbolNode op = a.getOperator();
       if (op instanceof OpDeclNode d && d.getKind() == VariableDeclKind) {
-        int vi = varIndex.get(d);
+        Integer vio = varIndex.get(d);
+        if (vio == null) throw refuse((substs.containsKey(d) ? "INSTANCE substitution for variable " : "unknown variable ") + d.getName(), e);
+        int vi = vio;
         if (x.init) throw refuse("UNCHANGED in initial predicate", e);
         if (agg(vi)) { unchangedAgg(vi, x, k, o); return; }
         int i = vbase[vi];
@@ -3082,11 +3143,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (depth < 16 && e instanceof OpApplNode a) {
       SymbolNode op = a.getOperator();
       if (op instanceof OpDeclNode d && d.getKind() == VariableDeclKind && a.getArgs().length == 0) {
-        int vi = varIndex.get(d);
-        if (boxedMode) return "veq(RVB(s1, " + vi + "), RVB(s0, " + vi + "))";
-        if (agg(vi)) return "({ (void)RV(s1, " + vbase[vi] + "); GQ" + vi + "(s1 + " + vbase[vi] + ", s1[NS + " + vbase[vi] + "], s0 + " + vbase[vi] + ", VNONE); })";
-        if (typed(vi)) return "TQ" + vi + "(RV(s1, " + vbase[vi] + "), s1[NS + " + vbase[vi] + "], RV(s0, " + vbase[vi] + "), VNONE)";
-        return "veq(RV(s1, " + vbase[vi] + "), RV(s0, " + vbase[vi] + "))";
+        Integer vio = varIndex.get(d);
+        if (vio != null) {
+          int vi = vio;
+          if (boxedMode) return "veq(RVB(s1, " + vi + "), RVB(s0, " + vi + "))";
+          if (agg(vi)) return "({ (void)RV(s1, " + vbase[vi] + "); GQ" + vi + "(s1 + " + vbase[vi] + ", s1[NS + " + vbase[vi] + "], s0 + " + vbase[vi] + ", VNONE); })";
+          if (typed(vi)) return "TQ" + vi + "(RV(s1, " + vbase[vi] + "), s1[NS + " + vbase[vi] + "], RV(s0, " + vbase[vi] + "), VNONE)";
+          return "veq(RV(s1, " + vbase[vi] + "), RV(s0, " + vbase[vi] + "))";
+        }
       }
       if (op instanceof OpDefNode d) {
         int oc = BuiltInOPs.getOpCode(d.getName());
@@ -3379,7 +3443,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (oc == OPCODE_cl || oc == OPCODE_land) { for (ExprOrOpArgNode x : g) collectTypes(x, seen); return; }
     if (oc == OPCODE_in || oc == OPCODE_subseteq) {
       if (!(g[0] instanceof OpApplNode l) || !(l.getOperator() instanceof OpDeclNode v) || v.getKind() != VariableDeclKind || l.getArgs().length > 0) return;
-      int i = varIndex.get(v);
+      Integer io = varIndex.get(v);
+      if (io == null) return;
+      int i = io;
       if (vty[i] != null || vlay[i] != null || levelOfNode(g[1]) != 0) return;
       if (oc == OPCODE_in) {
         deriveScalar(i, g[1], false);
@@ -3526,6 +3592,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   TX txUniv(Univ el) {
+    if (el.n > MAXU) return null;
     return new TX(new Ty(TS, 0, 0, el, null), null, w -> {
       if (!w.has(el)) return null;
       if (w == el) return "((uint64_t)" + Long.toUnsignedString(el.n == 64 ? -1L : (1L << el.n) - 1L) + "ull)";
@@ -3618,7 +3685,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         switch (t.k) {
         case TB: return txBool(c);
         case TI: return txInt(c, x.primed || x.init ? Long.MIN_VALUE : t.lo, x.primed || x.init ? Long.MAX_VALUE : t.hi);
-        case TE: return txEnum(c, t.fixed);
+        case TE: return txEnum(c, x.primed || x.init ? null : t.fixed);
         default: { Univ u = t.fixed; return new TX(new Ty(TS, 0, 0, u, u), null, w -> w == u ? c : null); }
         }
       }
@@ -3724,11 +3791,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
   Univ pickU(TX a, TX b) {
     Univ f = a.t.fixed;
     if (b != null && b.t.fixed != null) { if (f != null && f != b.t.fixed) return null; f = b.t.fixed; }
-    if (f != null) return f;
+    if (f != null) return f.n <= 64 ? f : null;
     Univ ea = a.t.el, eb = b == null ? null : b.t.el;
-    if (ea == null) return eb != null ? eb : univAtoms(List.of());
-    if (eb == null || ea.has(eb)) return ea;
-    if (eb.has(ea)) return eb;
+    if (ea == null) return eb != null ? (eb.n <= 64 ? eb : null) : univAtoms(List.of());
+    if (eb == null || ea.has(eb)) return ea.n <= 64 ? ea : null;
+    if (eb.has(ea)) return eb.n <= 64 ? eb : null;
     if (ea.ints != eb.ints) return null;
     if (ea.ints) {
       long lo = Math.min(ea.lo, eb.lo), hi = Math.max(ea.lo + ea.n, eb.lo + eb.n) - 1;
@@ -3827,7 +3894,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case OPCODE_domain: {
       Loc l = loc(g[0], x);
-      if (l == null || l.lay.kind != LFCN || l.lay.dom.comps != null) return null;
+      if (l == null || l.lay.kind != LFCN || l.lay.dom.comps != null || l.lay.dom.n > MAXU) return null;
       return txUniv(l.lay.dom);
     }
     case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor: {
@@ -3908,7 +3975,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         TX t = tv(e, x);
         if (t == null) return null;
         Univ te;
-        if (t.t.k == TE && t.t.el != null) te = t.t.el;
+        if (t.t.k == TE && t.t.el != null && t.t.el.n <= MAXU) te = t.t.el;
         else if (t.t.k == TI && t.t.lo > Long.MIN_VALUE && t.t.hi < Long.MAX_VALUE && t.t.hi - t.t.lo < MAXU) te = univInts(t.t.lo, t.t.hi);
         else return null;
         el = el == null ? te : joinEl(el, te);
@@ -3971,8 +4038,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String tvIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
     if (!boxedMode && !x.primed && !x.init && e instanceof OpApplNode ea && ea.getOperator() instanceof OpDeclNode ed && ed.getKind() == VariableDeclKind && ea.getArgs().length == 0) {
-      int vi = varIndex.get(ed);
-      if (agg(vi) && vsrc[vi] == s) { layIds(vlay[vi]); return "MK" + vlay[vi].id + "(s0 + " + vbase[vi] + ")"; }
+      Integer vio = varIndex.get(ed);
+      if (vio != null && agg(vio) && vsrc[vio] == s) { layIds(vlay[vio]); return "MK" + vlay[vio].id + "(s0 + " + vbase[vio] + ")"; }
     }
     TX a = tv(e, x);
     if (a == null) {
@@ -4084,7 +4151,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (int k = 0; k < u.n; k++) tc.append("  ").append(id).append("v[").append(k).append("] = ").append(u.elem(k)).append(";\n");
       if (u.vals != null) tc.append("  tl_sort_univ(").append(id).append("v, ").append(u.n).append(");\n");
       o.append("static V ").append(id).append("s;\n");
-      tc.append("  ").append(id).append("s = ").append(u.n == 0 ? "mk_set_sorted(NULL, 0)" : "tl_mbox(~0ull >> " + (64 - u.n) + ", " + id + "v, " + u.n + ")").append(";\n");
+      tc.append("  ").append(id).append("s = ").append(u.n == 0 ? "mk_set_sorted(NULL, 0)" : "mk_set_sorted(" + id + "v, " + u.n + ")").append(";\n");
       if (!u.ints && u.comps == null && u.vals == null) {
         o.append("static int ").append(id).append("p[NATOMS + 1];\nstatic const uint32_t ").append(id).append("a[] = {");
         for (int k = 0; k < u.n; k++) o.append(k > 0 ? ", " : "").append("AT_").append(u.at.get(k));
@@ -4933,7 +5000,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     switch (t.k) {
     case TB: return txBool(c);
     case TI: return txInt(c, exact ? t.lo : Long.MIN_VALUE, exact ? t.hi : Long.MAX_VALUE);
-    case TE: return txEnum(c, t.fixed);
+    case TE: return txEnum(c, exact ? t.fixed : null);
     default: { Univ u = t.fixed; return new TX(new Ty(TS, 0, 0, u, u), null, w -> w == u ? c : null); }
     }
   }
@@ -5039,8 +5106,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     ExprOrOpArgNode[] g = a.getArgs();
     if (op instanceof OpDeclNode d) {
       if (d.getKind() != VariableDeclKind || g.length > 0) return null;
-      int i = varIndex.get(d);
-      return agg(i) ? new Loc(vlay[i], x.primed ? "s1" : "s0", Integer.toString(vbase[i]), i, x.primed || x.init) : null;
+      Integer i = varIndex.get(d);
+      return i != null && agg(i) ? new Loc(vlay[i], x.primed ? "s1" : "s0", Integer.toString(vbase[i]), i, x.primed || x.init) : null;
     }
     if (op instanceof FormalParamNode fp) {
       if (g.length > 0) return null;
