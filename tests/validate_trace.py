@@ -469,6 +469,7 @@ JAVA_LINES = [
     '      return;',
     '    }',
     '    if (cls.equals("assert") && nStates == 0) {',
+    '      final int capMark = tlcCap.size();',
     '      final boolean[] hitAssert = new boolean[]{false};',
     '      final int[] checked = new int[]{0};',
     '      try {',
@@ -494,7 +495,7 @@ JAVA_LINES = [
     '      } catch (Throwable t) {',
     '        if (isAssertMsg(t)) hitAssert[0] = true;',
     '      }',
-    '      if (!hitAssert[0] && tlcCap.toString().contains("first argument of Assert")) hitAssert[0] = true;',
+    '      if (!hitAssert[0] && tlcCap.toString().substring(capMark).contains("first argument of Assert")) hitAssert[0] = true;',
     '      if (hitAssert[0]) { realOut.println("OK assert_init"); realOut.flush(); return; }',
     '      if (tool.getImpliedTemporals().length > 0) {',
     '        realOut.println("OK assert_need_tlc_check");',
@@ -533,7 +534,7 @@ JAVA_LINES = [
     '        System.exit(1);',
     '        return;',
     '      }',
-    '      boolean reqAC = !((i == nStates - 2) && (cls.equals("invariant") || cls.equals("property") || cls.equals("assert")));',
+    '      boolean reqAC = !((i == nStates - 2) && (cls.equals("invariant") || cls.equals("property") || cls.equals("assert") || cls.equals("error")));',
     '      StepResult sr = expandAllActions(tool, states.get(i), states.get(i + 1), null, reqAC, perms, vars);',
     '      boolean stutterOk = cls.equals("temporal") && statesEqual(states.get(i), states.get(i + 1), vars);',
     '      if (!sr.matched && !stutterOk) {',
@@ -574,8 +575,7 @@ JAVA_LINES = [
     '      if (!initViol) {',
     '        StepResult sr = expandAllActions(tool, states.get(nStates - 1), null, inv, false, perms, vars);',
     '        if (sr.hitError && sr.invViolatedDuringError) {',
-    '          realOut.println("WARN error_truncated_invariant_trace");',
-    '          realOut.println("OK invariant=" + target + " len=" + nStates + " truncated=1");',
+    '          realOut.println("OK invariant=" + target + " len=" + nStates + " error_cut=1");',
     '          realOut.flush();',
     '          return;',
     '        }',
@@ -669,8 +669,14 @@ JAVA_LINES = [
     '      System.exit(1);',
     '      return;',
     '    }',
+    '    if (cls.equals("error")) {',
+    '      realOut.println("OK error_path len=" + nStates);',
+    '      realOut.flush();',
+    '      return;',
+    '    }',
     '    if (cls.equals("assert")) {',
     '      TLCState last = states.get(nStates - 1);',
+    '      final int capMark = tlcCap.size();',
     '      boolean hit = false;',
     '      for (Action inv : tool.getInvariants()) {',
     '        try { tool.isValid(inv, last); } catch (Throwable t) { if (isAssertMsg(t)) hit = true; }',
@@ -688,7 +694,7 @@ JAVA_LINES = [
     '          try { tool.isValid(ap, prev, last); } catch (Throwable t) { if (isAssertMsg(t)) hit = true; }',
     '        }',
     '      }',
-    '      if (!hit && tlcCap.toString().contains("first argument of Assert")) hit = true;',
+    '      if (!hit && tlcCap.toString().substring(capMark).contains("first argument of Assert")) hit = true;',
     '      if (hit) {',
     '        realOut.println("OK assert len=" + nStates);',
     '        realOut.flush();',
@@ -866,6 +872,8 @@ def parse_tlac_output(text):
         if 'The first argument of Assert evaluated to FALSE' in line:
             cls = 'assert'
             break
+    if cls is None and re.search(r'^Error: (?!The behavior up to this point is:)', text, re.M) and re.search(r'^Error: The behavior up to this point is:$', text, re.M):
+        cls = 'error'
     states = []
     cur = None
     cur_var = None
@@ -938,6 +946,8 @@ def parse_tlac_output(text):
                 continue
             cur = None
             cur_var = None
+    if cls == 'error' and states and 'null' in states[-1].values():
+        states = states[:-1]
     return {
         'cls': cls,
         'target': target,
@@ -1193,7 +1203,7 @@ def write_trace_payload(path, parsed):
                 f.write('%s\t%d\n%s\n' % (vn, len(vexpr), vexpr))
 
 
-def run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar, jsa):
+def run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar, jsa, lib=None):
     d = tempfile.mkdtemp(prefix='lasso-', dir=work_dir)
     try:
         for fn in os.listdir(spec_dir):
@@ -1253,7 +1263,7 @@ def run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar,
 
         base_consts = extract_cfg_constants(cfg_path)
         mv_consts = '\n'.join('CONSTANT __tv_mv_%s = %s' % (mv, mv) for mv in sorted(mvs))
-        jvm_base = ['java', '-Djava.io.tmpdir=' + d, '-XX:+UseSerialGC', '-Xmx512m', '-XX:TieredStopAtLevel=1']
+        jvm_base = ['java'] + (['-DTLA-Library=' + lib] if lib else []) + ['-Djava.io.tmpdir=' + d, '-XX:+UseSerialGC', '-Xmx512m', '-XX:TieredStopAtLevel=1']
         if jsa:
             jvm_base += ['-Xshare:auto', '-XX:SharedArchiveFile=' + jsa]
         jvm_base += ['-cp', jar, 'tlc2.TLC', '-workers', '1', '-nowarning']
@@ -1302,7 +1312,8 @@ def run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar,
         shutil.rmtree(d, ignore_errors=True)
 
 
-def validate_trace(spec_dir, module, config, tlac_text, work_dir=DEFAULT_WORK, jar=None, cls_dir=None, jsa=None):
+def validate_trace(spec_dir, module, config, tlac_text, work_dir=DEFAULT_WORK, jar=None, cls_dir=None, jsa=None, lib=None):
+    lib = lib or os.environ.get('TLA_LIBRARY') or None
     jar = jar or find_jar()
     os.makedirs(work_dir, exist_ok=True)
     cls_dir = cls_dir or ensure_java_validator(work_dir, jar)
@@ -1319,7 +1330,7 @@ def validate_trace(spec_dir, module, config, tlac_text, work_dir=DEFAULT_WORK, j
     try:
         tr_path = os.path.join(d, 'trace.dat')
         write_trace_payload(tr_path, parsed)
-        cmd = ['java', '-Djava.io.tmpdir=' + d, '-XX:+UseSerialGC', '-Xmx512m', '-XX:TieredStopAtLevel=1']
+        cmd = ['java'] + (['-DTLA-Library=' + lib] if lib else []) + ['-Djava.io.tmpdir=' + d, '-XX:+UseSerialGC', '-Xmx512m', '-XX:TieredStopAtLevel=1']
         if jsa:
             cmd += ['-Xshare:auto', '-XX:SharedArchiveFile=' + jsa]
         cmd += ['-cp', jar + os.pathsep + cls_dir, 'TlcTraceCheck', spec_dir, module, cfg_noext, tr_path]
@@ -1350,12 +1361,13 @@ def validate_trace(spec_dir, module, config, tlac_text, work_dir=DEFAULT_WORK, j
             }
         if status_line == 'OK assert_need_tlc_check':
             md = os.path.join(d, 'm_assert')
-            tcmd = ['java', '-Djava.io.tmpdir=' + d, '-XX:+UseSerialGC', '-Xmx512m', '-XX:TieredStopAtLevel=1']
+            tcmd = ['java'] + (['-DTLA-Library=' + lib] if lib else []) + ['-Djava.io.tmpdir=' + d, '-XX:+UseSerialGC', '-Xmx512m', '-XX:TieredStopAtLevel=1']
             if jsa:
                 tcmd += ['-Xshare:auto', '-XX:SharedArchiveFile=' + jsa]
             tcmd += ['-cp', jar, 'tlc2.TLC', '-workers', '1', '-nowarning', '-metadir', md, '-config', cfg_path, os.path.join(spec_dir, module + '.tla')]
             rc_a, out_a = run_cmd(tcmd, cwd=spec_dir, cap=120)
-            if 'first argument of Assert evaluated to FALSE' not in out_a:
+            first_err = lambda t: next((l for l in t.splitlines() if l.startswith('Error: ')), None)
+            if 'first argument of Assert evaluated to FALSE' not in out_a or first_err(out_a) != first_err(tlac_text):
                 return {
                     'ok': False,
                     'cls': parsed['cls'],
@@ -1367,7 +1379,7 @@ def validate_trace(spec_dir, module, config, tlac_text, work_dir=DEFAULT_WORK, j
                     'detail': out_a[-600:],
                 }
         if parsed['cls'] == 'temporal':
-            ok_t, reason_t, det_t = run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar, jsa)
+            ok_t, reason_t, det_t = run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar, jsa, lib)
             if not ok_t:
                 return {
                     'ok': False,
@@ -1392,9 +1404,9 @@ def validate_trace(spec_dir, module, config, tlac_text, work_dir=DEFAULT_WORK, j
         shutil.rmtree(d, ignore_errors=True)
 
 
-def expect_verdict_class(v):
+def expect_verdict_class(v, trace=0):
     if 'Evaluating invariant' in v or 'Evaluating action property' in v:
-        return None
+        return 'error' if trace > 0 else None
     if re.search(r'Invariant [A-Za-z0-9_]+ is violated', v):
         return 'invariant'
     if re.search(r'Property [A-Za-z0-9_]+ is violated by the initial state', v):
@@ -1407,6 +1419,8 @@ def expect_verdict_class(v):
         return 'deadlock'
     if 'Assert' in v:
         return 'assert'
+    if v.startswith('Error:') and trace > 0:
+        return 'error'
     return None
 
 
@@ -1427,7 +1441,7 @@ def _run_and_validate_expect_item(item):
     res['name'] = cfg
     res['module'] = mod
     res['expected_cls'] = expected_cls
-    if res['ok'] and res['cls'] != expected_cls:
+    if res['ok'] and res['cls'] != expected_cls and not (expected_cls == 'error' and res['cls'] == 'assert'):
         res['ok'] = False
         res['reason'] = 'verdict_class_mismatch expected=%s got=%s' % (expected_cls, res['cls'])
     return res
@@ -1446,7 +1460,7 @@ def validate_expect_tsv(expect_path, jobs, work_dir, cap=120):
         for row in csv.DictReader(f, delimiter='\t'):
             if row['tlac'] == 'refused':
                 continue
-            ec = expect_verdict_class(row['verdict'])
+            ec = expect_verdict_class(row['verdict'], int(row['trace'] or 0))
             if not ec:
                 continue
             mod = row['module']
@@ -1478,34 +1492,33 @@ def _run_and_validate_fuzz_seed(item):
     try:
         sp = gen.generate(seed)
         tla_txt, cfg_txt = gen.render(sp)
-        with open(os.path.join(d, 'Fz.tla'), 'w') as f:
-            f.write(tla_txt)
-        with open(os.path.join(d, 'Fz.cfg'), 'w') as f:
-            f.write(cfg_txt)
-        env = dict(os.environ, TLA_OUT=out_root, TLA2TOOLS=jar)
-        rc, _ = run_cmd([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz', str(cap)], env=env, cap=cap + 30)
+        gen.write(sp, d)
+        lib = os.path.join(d, 'lib') if os.path.isdir(os.path.join(d, 'lib')) else None
+        env = dict(os.environ, TLA_OUT=out_root, TLA2TOOLS=jar, **({'TLA_LIBRARY': lib} if lib else {}))
+        rc, summary = run_cmd([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz', str(cap)], env=env, cap=cap + 30)
         if rc == 4:
             return {'seed': seed, 'status': 'refused'}
+        if rc == 124:
+            return {'seed': seed, 'status': 'capped'}
         out_path = os.path.join(out_root, 'tlac', os.path.basename(d), 'Fz', 'Fz.out')
         if not os.path.isfile(out_path):
-            return {'seed': seed, 'status': 'compile_error'}
+            return {'seed': seed, 'status': 'compile_error', 'detail': summary.strip()[:300]}
         tlac_text = open(out_path).read()
         parsed = parse_tlac_output(tlac_text)
         if not parsed['cls']:
             if 'Model checking completed. No error has been found' in tlac_text:
                 return {'seed': seed, 'status': 'pass'}
-            return {'seed': seed, 'status': 'other_error'}
-        res = validate_trace(d, 'Fz', 'Fz', tlac_text, work_dir=work_dir, jar=jar, cls_dir=cls_dir, jsa=jsa)
+            if re.search(r'^Error: ', tlac_text, re.M):
+                return {'seed': seed, 'status': 'error_no_trace'}
+            return {'seed': seed, 'status': 'crash', 'detail': 'exit %s: %s' % (rc, tlac_text[-300:])}
+        res = validate_trace(d, 'Fz', 'Fz', tlac_text, work_dir=work_dir, jar=jar, cls_dir=cls_dir, jsa=jsa, lib=lib)
         res['seed'] = seed
         res['name'] = 'fuzz_%d' % seed
         res['status'] = 'validated'
         if not res['ok']:
             fail_dir = os.path.join(work_dir, 'fuzz-failures', 'seed_%d' % seed)
             os.makedirs(fail_dir, exist_ok=True)
-            with open(os.path.join(fail_dir, 'Fz.tla'), 'w') as f:
-                f.write(tla_txt)
-            with open(os.path.join(fail_dir, 'Fz.cfg'), 'w') as f:
-                f.write(cfg_txt)
+            gen.write(sp, fail_dir)
             with open(os.path.join(fail_dir, 'Fz.out'), 'w') as f:
                 f.write(tlac_text)
             res['saved_dir'] = fail_dir
@@ -1590,6 +1603,14 @@ def run_self_test(work_dir):
          'State 3:\n/\\ x = 1\n/\\ y = 1\n\n'
          'State 4:\n/\\ x = 2\n/\\ y = 1\n\n'
          'Back to state 2\n', False, 'spurious_temporal_lasso_satisfies_property'),
+        ('valid_error_path', os.path.join(specs, 'sharp'), 'SCtx', 'cx_next_app_w1',
+         'Error: TLC threw an unexpected exception.\nError: The behavior up to this point is:\n'
+         'State 1: <Initial predicate>\nx = 0\n\n'
+         'State 2: <Next_app line 25, col 14 to line 25, col 28 of module SCtx>\nx = 1\n', True, 'OK error_path'),
+        ('bad_error_path', os.path.join(specs, 'sharp'), 'SCtx', 'cx_next_app_w1',
+         'Error: TLC threw an unexpected exception.\nError: The behavior up to this point is:\n'
+         'State 1: <Initial predicate>\nx = 0\n\n'
+         'State 2: <Next_app line 25, col 14 to line 25, col 28 of module SCtx>\nx = 2\n', False, 'invalid_transition_1_to_2'),
         ('bad_lasso_back_edge', os.path.join(specs, 'sharp'), 'STemp', 'tp_sf_w1',
          'Error: Temporal properties were violated.\n\nError: The following behavior constitutes a counter-example:\n\n'
          'State 1: <Initial predicate>\n/\\ x = 0\n/\\ y = 0\n\n'
@@ -1688,6 +1709,10 @@ def main():
             a.fuzz, a.seed, a.seed + a.fuzz - 1, dt,
             ' '.join('%s=%d' % kv for kv in sorted(counts.items()))
         ))
+        for r in all_fz:
+            if r['status'] in ('compile_error', 'crash'):
+                ok = False
+                print('  FAIL fuzz_%d: %s %s' % (r['seed'], r['status'], r.get('detail', '').replace('\n', ' ')[:300]))
         if not summarize_results('fuzz-counterexamples', validated, dt):
             ok = False
         summary_payload['fuzz'] = {
