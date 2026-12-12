@@ -270,17 +270,22 @@ typedef struct {
   size_t resets;
   size_t steps;
   int emit_graph;
+  sbuf log;
 } drv_ctx;
 
-static uint32_t record_state(drv_ctx *c, int *is_new_out) {
-  format_cur_state(&c->sb, &c->vtmp, &c->vcap);
+static uint32_t intern_state(drv_ctx *c, const char *st, size_t len, int *is_new_out) {
   int is_new = 0;
-  uint32_t id = stab_intern(&c->states, c->sb.buf, c->sb.len, &is_new);
+  uint32_t id = stab_intern(&c->states, st, len, &is_new);
   if (is_new && c->emit_graph) {
-    printf("S %u\t%s\n", id, c->sb.buf);
+    printf("S %u\t%.*s\n", id, (int)len, st);
   }
   if (is_new_out) *is_new_out = is_new;
   return id;
+}
+
+static uint32_t record_state(drv_ctx *c, int *is_new_out) {
+  format_cur_state(&c->sb, &c->vtmp, &c->vcap);
+  return intern_state(c, c->sb.buf, c->sb.len, is_new_out);
 }
 
 static void mark_init(drv_ctx *c, uint32_t id) {
@@ -311,10 +316,10 @@ static int record_edge(drv_ctx *c, uint32_t u, const char *act, uint32_t v) {
 static int on_bfs_reset(void *p, size_t init_idx) {
   drv_ctx *c = (drv_ctx *)p;
   (void)init_idx;
-  uint32_t id = record_state(c, NULL);
-  mark_init(c, id);
-  c->cur_id = id;
-  c->resets++;
+  format_cur_state(&c->sb, &c->vtmp, &c->vcap);
+  sb_put(&c->log, "R\t", 2);
+  sb_put(&c->log, c->sb.buf, c->sb.len);
+  sb_put(&c->log, "\n", 1);
   return TLAC_BFS_CB_OK;
 }
 
@@ -324,11 +329,55 @@ static int on_bfs_step(void *p, const char *act, size_t step_idx, size_t succ_id
   assert(step_idx >= 1);
   assert(act != NULL);
   assert(strcmp(act, tlac_fuzz_last_act_name()) == 0);
-  uint32_t nid = record_state(c, NULL);
-  record_edge(c, c->cur_id, act, nid);
-  c->cur_id = nid;
-  c->steps++;
+  format_cur_state(&c->sb, &c->vtmp, &c->vcap);
+  sb_put(&c->log, "T\t", 2);
+  sb_put(&c->log, act, strlen(act));
+  sb_put(&c->log, "\t", 1);
+  sb_put(&c->log, c->sb.buf, c->sb.len);
+  sb_put(&c->log, "\n", 1);
   return TLAC_BFS_CB_OK;
+}
+
+static size_t drv_save(void *p, void **buf) {
+  drv_ctx *c = (drv_ctx *)p;
+  *buf = c->log.buf;
+  size_t n = c->log.len;
+  sb_init(&c->log);
+  return n;
+}
+
+static int drv_merge(void *p, const void *buf, size_t len) {
+  drv_ctx *c = (drv_ctx *)p;
+  if (len && ((const char *)buf)[len - 1] != '\n') return 1;
+  sb_put(&c->log, (const char *)buf, len);
+  return 0;
+}
+
+static void apply_log(drv_ctx *c) {
+  const char *s = c->log.buf, *e = s + c->log.len;
+  while (s < e) {
+    const char *nl = memchr(s, '\n', (size_t)(e - s));
+    assert(nl && s[1] == '\t');
+    if (s[0] == 'R') {
+      uint32_t id = intern_state(c, s + 2, (size_t)(nl - s - 2), NULL);
+      mark_init(c, id);
+      c->cur_id = id;
+      c->resets++;
+    } else {
+      assert(s[0] == 'T');
+      const char *a = s + 2;
+      const char *t = memchr(a, '\t', (size_t)(nl - a));
+      assert(t);
+      char an[128];
+      snprintf(an, sizeof(an), "%.*s", (int)(t - a), a);
+      uint32_t nid = intern_state(c, t + 1, (size_t)(nl - t - 1), NULL);
+      record_edge(c, c->cur_id, an, nid);
+      c->cur_id = nid;
+      c->steps++;
+    }
+    s = nl + 1;
+  }
+  c->log.len = 0;
 }
 
 int main(int argc, char **argv) {
@@ -368,11 +417,13 @@ int main(int argc, char **argv) {
   ctx.vtmp = malloc(ctx.vcap);
   if (!ctx.vtmp) abort();
   ctx.emit_graph = 1;
+  sb_init(&ctx.log);
 
   tlac_fuzz_stats_enable(1);
-  tlac_bfs_opts opts = {max_states, 0, max_edges, TLAC_BFS_ALL_EDGES};
+  tlac_bfs_opts opts = {max_states, 0, max_edges, TLAC_BFS_ALL_EDGES, drv_save, drv_merge};
   tlac_bfs_stats bst;
   int brc = tlac_bfs_replay(&opts, on_bfs_reset, on_bfs_step, &ctx, &bst);
+  apply_log(&ctx);
   const tlac_fuzz_err *be = tlac_fuzz_last_error();
   printf("BFS_STATUS %d %s %zu %zu %zu %zu %d\n",
          brc, (be && be->prop_name) ? be->prop_name : "-",
@@ -392,7 +443,7 @@ int main(int argc, char **argv) {
              (unsigned long long)as.max_branch);
     }
     uint64_t h1 = tlac_fuzz_heap_bytes();
-    tlac_bfs_opts min_opts = {max_states, 0, max_edges, TLAC_BFS_MIN_EDGE_COVER};
+    tlac_bfs_opts min_opts = {max_states, 0, max_edges, TLAC_BFS_MIN_EDGE_COVER, NULL, NULL};
     tlac_bfs_stats bst2;
     int brc2 = tlac_bfs_replay(&min_opts, NULL, NULL, NULL, &bst2);
     assert(brc2 == TLAC_OK);
@@ -479,6 +530,7 @@ int main(int argc, char **argv) {
   free(cv_buf);
   free(ctx.vtmp);
   free(ctx.sb.buf);
+  free(ctx.log.buf);
   free(ctx.is_init);
   etab_free(&ctx.edges);
   stab_free(&ctx.acts);

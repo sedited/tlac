@@ -100,6 +100,30 @@ SPECIFICATION Spec
 CHECK_DEADLOCK TRUE
 EOF
 
+cat > "$W/specs/FuzzPack.tla" << 'EOF'
+---- MODULE FuzzPack ----
+EXTENDS Naturals
+CONSTANT m1
+VARIABLES p, x, y
+vars == <<p, x, y>>
+TypeOK == p \in 0..4 /\ x \in {0, 7, m1} /\ y \in {0, 2147483647}
+Init == p = 0 /\ x \in {0, m1} /\ y = 0
+Step == p < 4 /\ p' = p + 1 /\ x' = (CASE p = 0 -> m1 [] p = 1 -> 7 [] OTHER -> x) /\ y' = IF x = m1 THEN 2147483647 ELSE y
+Jump == p < 4 /\ p' = p + 1 /\ x' \in {0, 7, m1} /\ UNCHANGED y
+Next == Step \/ Jump
+Spec == Init /\ [][Next]_vars
+====
+EOF
+cat > "$W/specs/FuzzPack.cfg" << 'EOF'
+CONSTANT m1 = m1
+SPECIFICATION Spec
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+EOF
+
+ta() { sed -n "s/^#define $2 \(.*\)$/\1/p" "$D/../rt/$1"; }
+[ "$(ta fuzz_rt.c FUZZ_TA_LIMIT)" = "($(ta tlac.c TA_WORDS) - $(ta tlac.c TA_PIN_WORDS))" ] || { echo "FAIL FUZZ_TA_LIMIT differs from TA_PIN_BASE in rt/tlac.c"; exit 1; }
+
 run_case() {
   local mode=$1 sp=$2 mod=$3 cfg=$4
   TLA_OUT=$W/out TLAC_FUZZ_LIB=1 TLAC_FUZZ_CFLAGS="$SAN" CC="$CC" "$T" "$sp" "$mod" "$cfg"
@@ -110,12 +134,19 @@ run_case() {
 }
 
 run_case rich "$W/specs" FuzzRich FuzzRich
-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_rich" rich_mt
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_rich" rich_mt > "$W/mt.out"
+cat "$W/mt.out"
+[ "$(grep -c '^rich mt marker$' "$W/mt.out")" = 1 ] || { echo "FAIL re-executed worker output reached the parent"; exit 1; }
 run_case inv "$W/specs" FuzzInv FuzzInv
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_inv" inv_par
 run_case act "$W/specs" FuzzAct FuzzAct
 run_case deadlock "$W/specs" FuzzDead FuzzDead
-if [ -f "$D/../../../models/addrman/cfgs.py" ]; then
-  python3 "$D/../../../models/addrman/cfgs.py" K_both > /dev/null
-  run_case addrman addrman MC_K_both K_both
+run_case pack "$W/specs" FuzzPack FuzzPack
+FM=${FM:-$D/../../..}
+if [ "$FM" = none ]; then echo "skip addrman (FM=none)"
+elif [ -f "$FM/models/addrman/cfgs.py" ]; then
+  python3 "$FM/models/addrman/cfgs.py" K_both > /dev/null
+  run_case addrman "$FM/models/addrman/specs" MC_K_both K_both
+else echo "FAIL no formal-methods checkout at $FM: set FM=<path> or FM=none"; exit 1
 fi
 echo "ALL FUZZ_RT TESTS PASSED"

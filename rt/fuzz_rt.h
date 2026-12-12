@@ -91,11 +91,16 @@ enum {
   TLAC_BFS_CB_STOP = 1
 };
 
+typedef size_t (*tlac_bfs_save_fn)(void *ctx, void **buf);
+typedef int (*tlac_bfs_merge_fn)(void *ctx, const void *buf, size_t len);
+
 typedef struct {
   size_t max_states;
   size_t max_depth;
   size_t max_edges;
   int cover_all_edges;
+  tlac_bfs_save_fn save;
+  tlac_bfs_merge_fn merge;
 } tlac_bfs_opts;
 
 typedef struct {
