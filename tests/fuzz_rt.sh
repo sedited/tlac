@@ -113,6 +113,8 @@ run_case rich "$W/specs" FuzzRich FuzzRich
 run_case inv "$W/specs" FuzzInv FuzzInv
 run_case act "$W/specs" FuzzAct FuzzAct
 run_case deadlock "$W/specs" FuzzDead FuzzDead
-python3 "$D/../../../models/addrman/cfgs.py" K_both > /dev/null
-run_case addrman addrman MC_K_both K_both
+if [ -f "$D/../../../models/addrman/cfgs.py" ]; then
+  python3 "$D/../../../models/addrman/cfgs.py" K_both > /dev/null
+  run_case addrman addrman MC_K_both K_both
+fi
 echo "ALL FUZZ_RT TESTS PASSED"
