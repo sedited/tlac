@@ -4266,16 +4266,23 @@ public class Tlac implements ToolGlobals, ASTConstants {
       int idx = 0;
       for (long iv : pu.ints) tc.append("  ").append(id).append("v[").append(idx++).append("] = v_int(").append(iv).append("ll);\n");
       if (!pu.atoms.isEmpty()) {
-        o.append("static int ").append(id).append("p[NATOMS + 1];\n");
-        tc.append("  for (int k = 0; k <= NATOMS; k++) ").append(id).append("p[k] = -1;\n");
+        if (pu.atoms.size() > 2) {
+          o.append("static int ").append(id).append("p[NATOMS + 1];\n");
+          tc.append("  for (int k = 0; k <= NATOMS; k++) ").append(id).append("p[k] = -1;\n");
+        }
         for (String a : pu.atoms) {
           tc.append("  ").append(id).append("v[").append(idx).append("] = ").append(a).append(";\n");
-          tc.append("  ").append(id).append("p[AT_").append(a).append("] = ").append(idx++).append(";\n");
+          if (pu.atoms.size() > 2) tc.append("  ").append(id).append("p[AT_").append(a).append("] = ").append(idx).append(";\n");
+          idx++;
         }
       }
       if (pu.falseIdx >= 0) tc.append("  ").append(id).append("v[").append(pu.falseIdx).append("] = VFALSE;\n");
       if (pu.trueIdx >= 0) tc.append("  ").append(id).append("v[").append(pu.trueIdx).append("] = VTRUE;\n");
-      o.append("static inline int ").append(id).append("_idx(V v) {\n");
+      o.append("TL_HOT static inline __attribute__((always_inline)) int ").append(id).append("_idx(V v) {\n");
+      if (pu.atoms.size() > 0 && pu.atoms.size() <= 2) {
+        int ai = pu.ints.size();
+        for (String a : pu.atoms) o.append("  if (v == ").append(a).append(") return ").append(ai++).append(";\n");
+      }
       if (!pu.ints.isEmpty()) {
         o.append("  if ((v >> 27) == (K_INT << 1)) {\n    int64_t _x = (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);\n");
         if (pu.contig) {
@@ -4287,7 +4294,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         }
         o.append("  }\n");
       }
-      if (!pu.atoms.isEmpty()) {
+      if (pu.atoms.size() > 2) {
         o.append("  uint32_t _k = VK(v);\n  if (_k == K_STR || _k == K_MV) {\n    uint32_t _r = AIX(v);\n    if (_r < NATOMS && AT[_r] == v) return ").append(id).append("p[_r];\n  }\n");
       }
       if (pu.falseIdx >= 0) o.append("  if (v == VFALSE) return ").append(pu.falseIdx).append(";\n");

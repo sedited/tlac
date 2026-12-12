@@ -76,6 +76,8 @@ static int lreplay;
 static void live_init(uint64_t ix, V *s);
 static void npush(uint64_t j);
 static int ALL_TYPED;
+static int *untyped_ix;
+static int n_untyped;
 #define NONE 0xFFFFFFFFu
 typedef struct { _Atomic uint64_t best; int64_t ref; } max_t;
 static max_t *mx;
@@ -1204,8 +1206,12 @@ static void replay_emit(V *s0, V *s1, int chk) {
   V *ps = s1;
   if (!ALL_TYPED) {
     ps = psb;
-    const unsigned char *ty = tl_spec.typed;
-    for (int i = 0; i < NS; i++) ps[i] = (ty && ty[i]) || s1[i] == VOOT ? s1[i] : tl_persist(s1[i]);
+    if (tl_spec.typed) {
+      memcpy(psb, s1, (size_t)NS * sizeof(V));
+      for (int k = 0; k < n_untyped; k++) { int i = untyped_ix[k]; if (psb[i] != VOOT) psb[i] = tl_persist(psb[i]); }
+    } else {
+      for (int i = 0; i < NS; i++) psb[i] = tl_persist(s1[i]);
+    }
   }
   if (!tl_spec.cons || (tl_spec.cons(s1) && tl_spec.acons(s0, s1))) {
     uint32_t w[NW];
@@ -1591,9 +1597,12 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   uint32_t w[NW];
   if (!ALL_TYPED) {
     ps = psb;
-    const unsigned char *ty = tl_spec.typed;
-    if (ty) for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = ty[i] || s1[i] == VOOT ? s1[i] : tl_persist(s1[i]); }
-    else for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); ps[i] = tl_persist(s1[i]); }
+    if (tl_spec.typed) {
+      memcpy(psb, s1, (size_t)NS * sizeof(V));
+      for (int k = 0; k < n_untyped; k++) { int i = untyped_ix[k]; TL_SITE(tl_spec.nsites + i); if (psb[i] != VOOT) psb[i] = tl_persist(psb[i]); }
+    } else {
+      for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); psb[i] = tl_persist(s1[i]); }
+    }
     TL_SITE(0);
   }
 #if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
@@ -3490,8 +3499,12 @@ static void disk_emit(V *s0, V *s1, int chk) {
   w[0] = 0;
   if (!ALL_TYPED) {
     ps = psb;
-    const unsigned char *ty = tl_spec.typed;
-    for (int i = 0; i < NS; i++) ps[i] = ty && (ty[i] || s1[i] == VOOT) ? s1[i] : tl_persist(s1[i]);
+    if (tl_spec.typed) {
+      memcpy(psb, s1, (size_t)NS * sizeof(V));
+      for (int k = 0; k < n_untyped; k++) { int i = untyped_ix[k]; if (psb[i] != VOOT) psb[i] = tl_persist(psb[i]); }
+    } else {
+      for (int i = 0; i < NS; i++) psb[i] = tl_persist(s1[i]);
+    }
   }
   int ok = 1;
   if (tl_spec.canon_pack) ok = tl_spec.canon_pack(ps, w);
@@ -3603,6 +3616,12 @@ int main(void) {
     if (!mx) { perror("calloc"); exit(75); }
   }
   tl_spec.consts();
+  if (tl_spec.typed) {
+    untyped_ix = malloc((size_t)(NS ? NS : 1) * sizeof(int));
+    if (!untyped_ix) { perror("malloc"); exit(75); }
+    for (int i = 0; i < NS; i++) if (!tl_spec.typed[i]) untyped_ix[n_untyped++] = i;
+    ALL_TYPED = (n_untyped == 0);
+  }
   V s0[2 * NS];
   tl_unassigned(s0, NS);
   tl_spec.init(s0);
@@ -3615,10 +3634,6 @@ int main(void) {
   lvl_hi = ninit;
   lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
   atomic_store(&next_ix, 0);
-  if (tl_spec.typed) {
-    ALL_TYPED = 1;
-    for (int i = 0; i < NS; i++) if (!tl_spec.typed[i]) { ALL_TYPED = 0; break; }
-  }
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
   if (NMAX || ddir || getenv("TLAC_MEMSTATS")) { signal(SIGTERM, on_term); signal(SIGINT, on_term); }
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
