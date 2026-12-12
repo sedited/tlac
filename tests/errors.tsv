@@ -1020,3 +1020,5 @@ anyc_e4	75	Error: Attempted to check equality of integer 1 with non-integer:
 anyc_e5	75	Error: Attempted to compare ANY with the value
 anyc_e6	75	Error: Attempted to compare ANY with the value
 anyc_e7	75	Error: Attempted to compare overridden value ANY with non-overridden value:
+afn_init	75	Error: In evaluation, the identifier x is either undefined or not an operator.
+afn_dom	75	Error: TLC threw an unexpected exception.

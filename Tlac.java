@@ -3852,7 +3852,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         }
       }
       if (fc != null && fc.getBdedQuantSymbolLists().length == 1 && !fc.isBdedQuantATuple()[0] && fc.getBdedQuantSymbolLists()[0].length == 1
-          && levelOfNode(fc.getArgs()[0]) >= (x.init ? 1 : 2)) {
+          && !x.init && levelOfNode(fc.getArgs()[0]) >= 2) {
         String av = nm("_fa"), dm = nm("_fd");
         Ctx dc = x.withSubst(fcEnv, fcSubst);
         o.append("{ V ").append(av).append(" = ").append(ev(g[1], x)).append("; V ").append(dm).append(" = ").append(ev(fc.getBdedQuantBounds()[0], dc)).append(";\n");
@@ -3861,6 +3861,36 @@ public class Tlac implements ToolGlobals, ASTConstants {
         act(fc.getArgs()[0], x.withSubst(be, fcSubst).live(av), k, o);
         o.append("}\n");
         return;
+      }
+      if (fc != null && !x.init && levelOfNode(fc.getArgs()[0]) >= 2 && fc.getBdedQuantSymbolLists().length > 0) {
+        FormalParamNode[][] sl = fc.getBdedQuantSymbolLists();
+        boolean tup = false;
+        int m = 0;
+        for (int i = 0; i < sl.length; i++) { tup |= fc.isBdedQuantATuple()[i]; m += sl[i].length; }
+        if (!tup && m > 1) {
+          String av = nm("_fa");
+          Ctx dc = x.withSubst(fcEnv, fcSubst);
+          o.append("{ V ").append(av).append(" = ").append(ev(g[1], x)).append(";\n");
+          o.append("if (!(VK(").append(av).append(") == K_FCN && VSEQ(").append(av).append(") && VN(").append(av).append(") == ").append(m).append("u)) tl_fail(75, \"In applying a function, an argument is not in its domain.\");\n");
+          Env be = fcEnv;
+          List<String> lv = new ArrayList<>();
+          lv.add(av);
+          int j = 0;
+          for (int i = 0; i < sl.length; i++) {
+            String dm = nm("_fd");
+            o.append("V ").append(dm).append(" = ").append(ev(fc.getBdedQuantBounds()[i], dc.live(lv.toArray(new String[0])))).append(";\n");
+            for (FormalParamNode p : sl[i]) {
+              String cv = nm("_fc");
+              o.append("V ").append(cv).append(" = VD(").append(av).append(")[").append(m + j++).append("];\n");
+              o.append("if (!set_mem(").append(dm).append(", ").append(cv).append(")) tl_fail(75, \"In applying a function, an argument is not in its domain.\");\n");
+              be = be.with(p, bv(cv));
+              lv.add(cv);
+            }
+          }
+          act(fc.getArgs()[0], x.withSubst(be, fcSubst).live(lv.toArray(new String[0])), k, o);
+          o.append("}\n");
+          return;
+        }
       }
       guard(n, x, k, o);
       return;

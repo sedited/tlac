@@ -1211,3 +1211,8 @@ anyc_e5	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
 anyc_e6	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
 anyc_e7	sharp/SAnyCmp	Error: Attempted to compare overridden value ANY with non-overridden value:	1	0	same
 anyc_ok	sharp/SAnyCmp	Model checking completed. No error has been found.	2	0	same
+afn_init	sharp/SActFn	Error: In evaluation, the identifier x is either undefined or not an operator.	0	0	same
+afn_inita	sharp/SActFn	Model checking completed. No error has been found.	4	0	same
+afn_two	sharp/SActFn	Model checking completed. No error has been found.	4	0	same
+afn_grp	sharp/SActFn	Model checking completed. No error has been found.	5	0	same
+afn_dom	sharp/SActFn	Error: TLC threw an unexpected exception.	3	1	same
