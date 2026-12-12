@@ -699,7 +699,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
                 if drv_states != tlc_states: return info, 'fuzz_states_mismatch'
                 if drv_inits != tlc_inits: return info, 'fuzz_inits_mismatch'
                 if drv_edges != tlc_edges: return info, 'fuzz_edges_mismatch'
-                anames = ['A' + str(i + 1) for i in range(len(sp.actions))]
+                anames = sorted(set(dr['acts']) | {act for _, act, _ in dot['edges']})
                 gt = dot_ground_truth(dot, anames)
                 for an, ga in gt['actions'].items():
                     sa = dr['acts'].get(an)
@@ -823,8 +823,9 @@ def check(sp, work, threads=THREADS, opts=None):
                 tla_src = open(os.path.join(d, 'Fz.tla')).read()
                 union_acts = set(re.findall(UNION_EX, tla_src, re.M))
                 if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None:
-                    gt = dot_ground_truth(a['dot'], anames, obs_sub)
                     parsed_st = parse_tlac_stats(st_o)
+                    anames = sorted(set(parsed_st['actions'] if parsed_st else ()) | {act for _, act, _ in a['dot']['edges']})
+                    gt = dot_ground_truth(a['dot'], anames, obs_sub)
                     st_k = compare_stats(gt, parsed_st, check_obs=obs_cmp_ok, union_acts=union_acts)
                     if st_k is None and dot_out and os.path.isfile(dot_out):
                         tdot = parse_dot(dot_out)
@@ -834,8 +835,9 @@ def check(sp, work, threads=THREADS, opts=None):
                     st_r2, st_o2 = run_model(st_m, {'TLAC_THREADS': '1', 'TLAC_OBS_VARS': ','.join(vnames)})
                     st_k2 = compare(a, st_r2, True)
                     if st_k2 is None:
-                        gt_full = dot_ground_truth(a['dot'], anames, vnames)
                         parsed_st2 = parse_tlac_stats(st_o2)
+                        anames = sorted(set(parsed_st2['actions'] if parsed_st2 else ()) | {act for _, act, _ in a['dot']['edges']})
+                        gt_full = dot_ground_truth(a['dot'], anames, vnames)
                         st_k2 = compare_stats(gt_full, parsed_st2, check_obs=True, union_acts=union_acts)
                     extra['stats_full'] = (st_r2, st_k2)
             shutil.rmtree(os.path.join(st_work, 'tlac', os.path.basename(d)), ignore_errors=True)
