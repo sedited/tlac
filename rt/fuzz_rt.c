@@ -402,6 +402,7 @@ int tlac_fuzz_enumerate_next(void) {
   in_guard = 1;
   int rc = setjmp(err_jb);
   if (rc == 0) {
+    tl_ep_reset();
     tl_phase = PH_NEXT;
     tl_spec.next(cur_slots, next_s1);
     tl_phase = PH_NONE;

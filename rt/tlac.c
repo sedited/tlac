@@ -26,9 +26,13 @@ static atomic_int ret_lk;
 __thread uint32_t *tl_ta;
 __thread int tl_transient;
 __thread uint64_t tl_ta_top;
-static __thread uint64_t ta_hw, ev_top;
+__thread uint64_t tl_ep_gen;
+__thread const V *tl_ep_s0;
+static __thread uint64_t ta_hw, ev_top, tl_pin_top;
 static __thread uint32_t *tl_ev;
 #define TA_WORDS (1ull << 30)
+#define TA_PIN_WORDS (1ull << 16)
+#define TA_PIN_BASE (TA_WORDS - TA_PIN_WORDS)
 #define TA_KEEP (1ull << 20)
 static __thread V *tmp_base;
 static __thread size_t tmp_top;
@@ -428,7 +432,7 @@ static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   TLC(TLC_TRANS);
   uint32_t kind = w0 & 0xffu, pl = plen_of(w0, n);
   uint64_t words = (4 + pl + 3) & ~3ull;
-  if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+  if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
   uint32_t *e = tl_ta + tl_ta_top;
   e[0] = w0; e[1] = n; e[2] = 0; e[3] = 0;
   memcpy(e + 4, pay, (size_t)pl * 4);
@@ -456,6 +460,35 @@ void tl_qs(void) {
   spin_unlock(&ret_lk);
 }
 
+void tl_ep_reset(void) {
+  tl_ep_gen++;
+  tl_ep_s0 = NULL;
+  tl_pin_top = TA_PIN_BASE;
+}
+
+V tl_ep_pin(V v) {
+  if (v == VNONE || !(v & VT)) return v;
+  uint64_t off = (uint64_t)(v & VIDX) << 2;
+  if (off >= TA_PIN_BASE) return v;
+  uint32_t *e = tl_ta + off;
+  if (e[3] == PERS) return e[2];
+  uint32_t w0 = e[0], kind = w0 & 0xffu, n = e[1], pl = plen_of(w0, n);
+  uint64_t words = (4 + (uint64_t)pl + 3) & ~3ull;
+  if (tl_pin_top + words > TA_WORDS) return tl_persist(v);
+  uint64_t no = tl_pin_top;
+  tl_pin_top += words;
+  uint32_t *d = tl_ta + no;
+  d[0] = w0; d[1] = n; d[2] = 0; d[3] = 0;
+  if (kind == K_SET || kind == K_FCN || kind == K_LAZY) {
+    uint32_t st = w0 == (K_FCN | F_SEQ) ? n : w0 == (K_FCN | F_REC) ? 1u : 0u;
+    if (st) memcpy(d + 4, e + 4, (size_t)st * 4);
+    for (uint32_t i = st; i < pl; i++) d[4 + i] = tl_ep_pin(e[4 + i]);
+  } else if (pl) {
+    memcpy(d + 4, e + 4, (size_t)pl * 4);
+  }
+  return VT | (kind << VKSHIFT) | (V)(no >> 2);
+}
+
 void tl_transient_begin(void) {
   uint64_t hw = ta_hw > tl_ta_top ? ta_hw : tl_ta_top;
   if (thr_ix < NTHR) {
@@ -470,12 +503,13 @@ void tl_transient_begin(void) {
   ta_hw = 0;
   tl_transient = 1;
   pmemo_gen++;
+  tl_ep_reset();
 }
 
 static V evac(V v, uint64_t m) {
   if (v == VNONE || !(v & VT)) return v;
   uint64_t off = (uint64_t)(v & VIDX) << 2;
-  if (off < m) return v;
+  if (off < m || off >= TA_PIN_BASE) return v;
   uint32_t *e = tl_ta + off;
   if (e[3] == FWD || e[3] == PERS) return e[2];
   uint32_t kind = e[0] & 0xffu, n = e[1], pl = plen_of(e[0], n);
@@ -495,7 +529,10 @@ void tl_release_slow(uint64_t m, V *const *roots, int n) {
   int need = 0;
   for (int i = 0; i < n && !need; i++) {
     V v = *roots[i];
-    need = v != VNONE && (v & VT) && ((uint64_t)(v & VIDX) << 2) >= m;
+    if (v != VNONE && (v & VT)) {
+      uint64_t off = (uint64_t)(v & VIDX) << 2;
+      need = off >= m && off < TA_PIN_BASE;
+    }
   }
   if (!need) { tl_ta_top = m; pmemo_gen++; return; }
 #ifndef TLAC_NOFAST
@@ -565,6 +602,7 @@ void tl_thread_init(void) {
   if (!tl_ev) tl_ev = reserve((size_t)TA_WORDS * 4);
   if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
   tmp_top = 0;
+  tl_pin_top = TA_PIN_BASE;
 }
 
 static int cmp_v32(const void *x, const void *y) { V a = *(const V *)x, b = *(const V *)y; return a < b ? -1 : a > b; }
@@ -1214,7 +1252,7 @@ static V mk_rec(V shape, const V *v, size_t n) {
 #endif
     TLC(TLC_TRANS);
     uint64_t words = (5 + n + 3) & ~3ull;
-    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_FCN | F_REC; e[1] = (uint32_t)n; e[2] = 0; e[3] = 0;
     e[4] = shape;
@@ -1291,7 +1329,7 @@ V mk_seq(V *v, size_t n) {
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + 2 * n + 3) & ~3ull;
-    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_FCN | F_SEQ; e[1] = (uint32_t)n; e[2] = 0; e[3] = 0;
     for (size_t i = 0; i < n; i++) e[4 + i] = v_int((int64_t)i + 1);
@@ -1993,7 +2031,7 @@ static V set_add_k(V s, V x, int er) {
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + (uint64_t)(n + 1) + 3) & ~3ull;
-    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_SET; e[1] = n + 1; e[2] = 0; e[3] = 0;
     if (lo) memcpy(e + 4, d, (size_t)lo * 4);
@@ -2031,7 +2069,7 @@ V set_del_at(V s, uint32_t idx) {
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + (uint64_t)(n - 1) + 3) & ~3ull;
-    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_SET; e[1] = n - 1; e[2] = 0; e[3] = 0;
     if (idx) memcpy(e + 4, d, (size_t)idx * 4);
@@ -2292,7 +2330,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
     if (tl_transient) {
       TLC(TLC_TRANS);
       uint64_t words = (5 + (uint64_t)n + 3) & ~3ull;
-      if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+      if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
       uint32_t *e = tl_ta + tl_ta_top;
       e[0] = K_FCN | F_REC; e[1] = n; e[2] = 0; e[3] = 0;
       e[4] = rec_shape(f);
@@ -2315,7 +2353,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + (uint64_t)pl + 3) & ~3ull;
-    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = w0 & 0xffffu; e[1] = n; e[2] = 0; e[3] = 0;
     memcpy(e + 4, VD(f), (size_t)pl * 4);
@@ -2433,7 +2471,7 @@ V seq_tail(V s) {
     TLC(TLC_TRANS);
     uint32_t m = n - 1;
     uint64_t words = (4 + 2 * (uint64_t)m + 3) & ~3ull;
-    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_FCN | F_SEQ; e[1] = m; e[2] = 0; e[3] = 0;
     uint32_t *sv = VD(s) + n + 1;
@@ -2464,7 +2502,7 @@ V seq_tail_append(V s, V x) {
     TLC(TLC_FCNMK);
     TLC(TLC_TRANS);
     uint64_t words = (4 + 2 * (uint64_t)n + 3) & ~3ull;
-    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_FCN | F_SEQ; e[1] = n; e[2] = 0; e[3] = 0;
     uint32_t *sv = VD(s) + n + 1;
@@ -2502,7 +2540,7 @@ V seq_append(V s, V x) {
     TLC(TLC_TRANS);
     uint32_t m = n + 1;
     uint64_t words = (4 + 2 * (uint64_t)m + 3) & ~3ull;
-    if (tl_ta_top + words > TA_WORDS) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_FCN | F_SEQ; e[1] = m; e[2] = 0; e[3] = 0;
     uint32_t *sv = VD(s) + n;

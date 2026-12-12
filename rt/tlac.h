@@ -24,6 +24,10 @@ extern uint64_t *tl_off;
 extern __thread uint32_t *tl_ta;
 extern __thread int tl_transient;
 extern __thread uint64_t tl_ta_top;
+extern __thread uint64_t tl_ep_gen;
+extern __thread const V *tl_ep_s0;
+void tl_ep_reset(void);
+V tl_ep_pin(V v);
 void tl_release_slow(uint64_t m, V *const *roots, int n);
 V tl_keep_slow(uint64_t m, V r);
 #define TL_MARK() tl_ta_top

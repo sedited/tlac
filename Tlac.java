@@ -1955,8 +1955,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
     opFns.put(d, f);
     FormalParamNode[] ps = d.getParams();
     boolean[] lz = lazyParams(d);
-    List<String> mk = memoKey(d, lz);
-    boolean inl = mk == null && !d.getInRecursive() && d.getBody() != null && work(d.getBody(), new HashSet<>(), 0) <= 4;
+    boolean ep = epMemo(d);
+    List<String> mk = ep ? null : memoKey(d, lz);
+    boolean inl = !ep && mk == null && !d.getInRecursive() && d.getBody() != null && work(d.getBody(), new HashSet<>(), 0) <= 4;
     StringBuilder sig = new StringBuilder((inl ? "static inline V " : "static V ") + f + "(V *s0, V *s1");
     Env e = new Env(null);
     List<String> lv = new ArrayList<>();
@@ -1978,7 +1979,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Ctx x = new Ctx(e, false, false, null, lv);
     String body = ev(d.getBody(), x);
     bodies.append(sig).append(" {\n  (void)s0; (void)s1;\n  TL_ENTER(").append(site("operator " + d.getName())).append(");\n");
-    if (mk != null) {
+    if (ep) {
+      String eg = "eg_" + f, evv = "ev_" + f;
+      protos.append("static __thread uint64_t ").append(eg).append(";\nstatic __thread V ").append(evv).append(";\n");
+      bodies.append("  if (tl_transient && tl_phase == PH_NEXT && s0 == tl_ep_s0 && ").append(eg).append(" == tl_ep_gen) return TL_RET(").append(evv).append(");\n");
+      bodies.append("  V _er = ").append(body).append(";\n");
+      bodies.append("  if (tl_transient && tl_phase == PH_NEXT && s0 == tl_ep_s0) { _er = tl_ep_pin(_er); ").append(eg).append(" = tl_ep_gen; ").append(evv).append(" = _er; }\n");
+      bodies.append("  return TL_RET(_er);\n}\n");
+    } else if (mk != null) {
       String mc = "mc" + f;
       protos.append("static __thread tl_mc ").append(mc).append(";\n");
       int np = work(d.getBody(), new HashSet<>(), 0) >= 32 ? ps.length : 0;
@@ -1988,6 +1996,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
       bodies.append("  return TL_RET(tl_memo_put(&").append(mc).append(", _me, ").append(mk.size()).append(", _mk, ").append(body).append("));\n}\n");
     } else bodies.append("  return TL_RET(").append(body).append(");\n}\n");
     return f;
+  }
+
+  boolean epMemo(OpDefNode d) {
+    if (NOFAST || d.getArity() != 0 || d.getBody() == null || vars.length == 0 || !pure(d.getBody(), new HashSet<>(), SIDE_EFFECTS)) return false;
+    Set<Integer> rv = new TreeSet<>();
+    return readVars(d.getBody(), new HashSet<>(), rv) && rv.size() == vars.length && work(d.getBody(), new HashSet<>(), 0) >= 1;
   }
 
   List<String> memoKey(OpDefNode d, boolean[] lz) {
@@ -6719,7 +6733,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append("static void tl_consts(void) {\n").append(assumePre).append(strInit).append(tcon).append(consts).append(symInit).append(assumePost).append("}\n");
     out.append(bodies);
     out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(initB).append("}\n");
-    out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n").append(nextB).append("}\n");
+    out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n  const V *_eps = tl_ep_s0; tl_ep_s0 = s0;\n").append(nextB).append("  tl_ep_s0 = _eps;\n}\n");
     if (hasInvc) {
       out.append("static int tl_invc(V *s0, const V *p0) {\n  V *s1 = NULL; (void)s1;\n  uint64_t _d = ~0ull;\n");
       out.append("  if (p0) {\n    _d = 0;\n    for (int _j = 0; _j < ").append(nslots).append("; _j++) if (s0[_j] != p0[_j]) _d |= 1ull << _j;\n  }\n");

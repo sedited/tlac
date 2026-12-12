@@ -1322,6 +1322,7 @@ static int act_trunc(int64_t from, const V *to) {
     unpack(pw, cur);
     memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
     tl_actseq = 0;
+    tl_ep_reset();
     tl_phase = PH_NEXT;
     tl_spec.next(cur, s1);
   }
