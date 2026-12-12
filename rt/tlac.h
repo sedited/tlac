@@ -233,7 +233,7 @@ static inline V rec_get_c(V r, V field, uint64_t *ic) {
   return rec_get(r, field);
 #endif
   TLC(TLC_RECGET);
-  uint64_t c = __atomic_load_n(ic, __ATOMIC_RELAXED);
+  uint64_t c = *ic;
   if (VRS(r)) {
     const tl_rchunk *k = rchunk(r);
     if (k->shape == (uint32_t)(c >> 32)) return tl_heap[k->off + (uint64_t)(r & RMASK) * k->n + (uint32_t)c];

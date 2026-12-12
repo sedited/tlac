@@ -23,9 +23,9 @@
 static int NT;
 static uint32_t *states;
 static uint32_t *parent;
-static _Atomic uint64_t nalloc;
+static _Atomic uint64_t nalloc __attribute__((aligned(64)));
 static uint64_t lvl_lo, lvl_hi;
-static _Atomic uint64_t next_ix;
+static _Atomic uint64_t next_ix __attribute__((aligned(64)));
 static int done;
 static volatile sig_atomic_t term;
 static pthread_barrier_t bar;

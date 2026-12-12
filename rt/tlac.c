@@ -243,15 +243,14 @@ static inline int64_t iprobe(itab_t *tb, uint32_t w0, uint32_t n, uint64_t h, co
 
 #define NTHR 1024
 static _Atomic int nthr;
-static uint64_t thr_cur[NTHR], thr_peak[NTHR];
+typedef struct { _Atomic uint64_t seen; uint64_t cur, peak, rs_cnt, rs_words; } __attribute__((aligned(64))) tslot_t;
+static tslot_t tslots[NTHR];
 static __thread int thr_ix = NTHR;
 #ifdef TLAC_COUNT
 __thread uint64_t *tl_cnt;
 __thread int tl_site;
 static uint64_t *cnt_thr[NTHR];
 #endif
-static _Atomic uint64_t thr_seen[NTHR];
-static uint64_t rs_cnt[NTHR], rs_words[NTHR];
 static _Atomic uint64_t rs_next;
 tl_rchunk tl_rch[1u << (28 - RSHIFT)];
 typedef struct { V shape; uint32_t cur, end; } rcur_t;
@@ -367,7 +366,7 @@ static V rs_alloc(V shape, uint32_t n) {
     c->cur = (uint32_t)(k << RSHIFT);
     c->end = c->cur + (1u << RSHIFT);
   }
-  if (thr_ix < NTHR) { rs_cnt[thr_ix]++; rs_words[thr_ix] += n; }
+  if (thr_ix < NTHR) { tslots[thr_ix].rs_cnt++; tslots[thr_ix].rs_words += n; }
   return (K_RS << VKSHIFT) | c->cur++;
 }
 
@@ -438,15 +437,15 @@ static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   return id;
 }
 
-void tl_offline(void) { if (thr_ix < NTHR) atomic_store(&thr_seen[thr_ix], UINT64_MAX); }
+void tl_offline(void) { if (thr_ix < NTHR) atomic_store(&tslots[thr_ix].seen, UINT64_MAX); }
 
 void tl_qs(void) {
-  if (thr_ix < NTHR) atomic_store(&thr_seen[thr_ix], atomic_load(&epoch));
+  if (thr_ix < NTHR) atomic_store(&tslots[thr_ix].seen, atomic_load(&epoch));
   atomic_thread_fence(memory_order_seq_cst);
   if (!atomic_load_explicit(&ret_pend, memory_order_relaxed) || atomic_exchange_explicit(&ret_lk, 1, memory_order_acquire)) return;
   uint64_t lo = UINT64_MAX;
   int nt = atomic_load(&nthr);
-  for (int i = 0; i < nt && i < NTHR; i++) { uint64_t s = atomic_load(&thr_seen[i]); if (s < lo) lo = s; }
+  for (int i = 0; i < nt && i < NTHR; i++) { uint64_t s = atomic_load(&tslots[i].seen); if (s < lo) lo = s; }
   uint64_t w = 0;
   for (uint64_t i = 0; i < ret_n; i++) {
     if (ret[i].tag < lo) { free(ret[i].p); ret_bytes -= ret[i].bytes; }
@@ -460,8 +459,8 @@ void tl_qs(void) {
 void tl_transient_begin(void) {
   uint64_t hw = ta_hw > tl_ta_top ? ta_hw : tl_ta_top;
   if (thr_ix < NTHR) {
-    thr_cur[thr_ix] = hw;
-    if (hw > thr_peak[thr_ix]) thr_peak[thr_ix] = hw;
+    tslots[thr_ix].cur = hw;
+    if (hw > tslots[thr_ix].peak) tslots[thr_ix].peak = hw;
   }
   if (hw > TA_KEEP) {
     madvise(tl_ta + TA_KEEP, (size_t)(hw - TA_KEEP) * 4, MADV_DONTNEED);
@@ -573,7 +572,7 @@ uint64_t tl_val_bytes(void) {
     uint64_t n = atomic_load(&nvals[k]), start = k == K_INT ? VINT_HEAP : 0;
     if (n > start) b += (n - start) * 8;
   }
-  for (int i = 0; i < NTHR; i++) b += rs_words[i] * 4;
+  for (int i = 0; i < NTHR; i++) b += tslots[i].rs_words * 4;
   for (uint32_t i = 0; i < NSTRIPE; i++) {
     itab_t *tb = atomic_load(&stripes[i].tab);
     if (tb) b += itab_bytes(tb->cap);
@@ -600,7 +599,7 @@ void tl_mem_stats(tl_mem *m) {
   }
   uint64_t nch = atomic_load(&rs_next), words = 0;
   if (nch > (1u << (28 - RSHIFT))) nch = 1u << (28 - RSHIFT);
-  for (int i = 0; i < NTHR; i++) { m->slab += rs_cnt[i]; words += rs_words[i]; }
+  for (int i = 0; i < NTHR; i++) { m->slab += tslots[i].rs_cnt; words += tslots[i].rs_words; }
   m->vals[K_FCN] += m->slab;
   m->payload += words * 4;
   V *sh = malloc((nch + 1) * sizeof(V));
@@ -619,7 +618,7 @@ void tl_mem_stats(tl_mem *m) {
   m->retired = ret_bytes;
   int nt = atomic_load(&nthr);
   for (int i = 0; i < nt && i < NTHR; i++) {
-    uint64_t c = thr_cur[i] * 4, p = thr_peak[i] * 4;
+    uint64_t c = tslots[i].cur * 4, p = tslots[i].peak * 4;
     m->ta_cur += c;
     m->ta_sum += p;
     if (p > m->ta_max) m->ta_max = p;
@@ -2106,7 +2105,7 @@ V rec_get_slow(V r, V field, uint64_t *ic) {
   need_fcn(r);
   uint32_t pos;
   if (VK(field) == K_STR && fcn_find(r, field, &pos)) {
-    if (is_rec(r)) __atomic_store_n(ic, ((uint64_t)rec_shape(r) << 32) | pos, __ATOMIC_RELAXED);
+    if (is_rec(r)) *ic = ((uint64_t)rec_shape(r) << 32) | pos;
     return fvals(r)[pos];
   }
   return rec_sel_fail(r, field);

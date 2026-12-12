@@ -2299,7 +2299,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (rhit != null) return rhit;
       if (NOFAST) return "rec_get(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
       String ic = "_ic" + (icCount++);
-      protos.append("static uint64_t ").append(ic).append(";\n");
+      protos.append("static __thread uint64_t ").append(ic).append(";\n");
       return "rec_get_c(" + ev(g[0], x) + ", " + ev(g[1], x) + ", &" + ic + ")";
     }
     case OPCODE_fa: {
@@ -3032,7 +3032,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         for (int j = i; j < g.length && uses < 2; j++) uses += countReadUses(g[j], cx, -1, null, rc, fld, 0);
         if (uses >= 2) {
           String rv = nm("_rv"), ic = "_ic" + (icCount++);
-          protos.append("static uint64_t ").append(ic).append(";\n");
+          protos.append("static __thread uint64_t ").append(ic).append(";\n");
           o.append("V ").append(rv).append(" = rec_get_c(").append(rc).append(", ").append(str(UniqueString.uniqueStringOf(fld))).append(", &").append(ic).append(");\n");
           cx = cx.withRecCse(key, rv).live(rv);
         }
