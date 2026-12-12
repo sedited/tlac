@@ -2487,7 +2487,7 @@ V seq_head_slow(V s) {
   return VD(s)[VN(s)];
 }
 
-static V str_tup(V s) {
+V tl_str_tup(V s) {
   const char *t = str_txt(s);
   size_t n = strlen(t), m = tmp_mark();
   V *e = tmp_alloc(n + 1);
@@ -2626,7 +2626,7 @@ V seq_append(V s, V x) {
 V seq_concat(V a, V b) {
   TLC(TLC_SEQ);
   if (VK(a) == K_STR) return str_cat(a, b, "t \\o s");
-  if (VK(b) == K_STR && is_seqv(a)) b = str_tup(b);
+  if (VK(b) == K_STR && is_seqv(a)) b = tl_str_tup(b);
   need_seq_m(a, "Evaluating an expression of the form s \\o t when s is not a sequence:");
   need_seq_m(b, "Evaluating an expression of the form t \\o s when s is not a sequence:");
   uint32_t na = VN(a), nb = VN(b);

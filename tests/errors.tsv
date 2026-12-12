@@ -1022,3 +1022,4 @@ anyc_e6	75	Error: Attempted to compare ANY with the value
 anyc_e7	75	Error: Attempted to compare overridden value ANY with non-overridden value:
 afn_init	75	Error: In evaluation, the identifier x is either undefined or not an operator.
 afn_dom	75	Error: TLC threw an unexpected exception.
+sst_lt	75	Error: The first argument of < should be an integer, but instead it is:

@@ -1222,3 +1222,5 @@ rm_live	sharp/SRecMut	Model checking completed. No error has been found.	3	0	sam
 tstr_ok	sharp/SToStr	Model checking completed. No error has been found.	3	0	same
 tstr_iv	sharp/SToStr	Model checking completed. No error has been found.	6	0	refused
 tstr_fcn	sharp/SToStr	Model checking completed. No error has been found.	3	0	refused
+sst_ok	sharp/SSortStr	Model checking completed. No error has been found.	2	0	same
+sst_lt	sharp/SSortStr	Error: The first argument of < should be an integer, but instead it is:	1	0	same

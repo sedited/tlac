@@ -2375,10 +2375,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case "%": return "v_int(i_mod(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
     case "^": return "v_int(i_pow(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
     case "-.": return "v_int(i_neg(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + ")))";
-    case "<": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + ") < int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + "))";
-    case ">": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + ") > int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + "))";
-    case "\\leq": case "=<": case "<=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + ") <= int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + "))";
-    case "\\geq": case ">=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + ") >= int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + "))";
+    case "<": return "v_bool(int_of_m(" + vals[0] + ", " + cstr("The first argument of < should be an integer, but instead it is:") + ") < int_of_m(" + vals[1] + ", " + cstr("The second argument of < should be an integer, but instead it is:") + "))";
+    case ">": return "v_bool(int_of_m(" + vals[0] + ", " + cstr("The first argument of > should be an integer, but instead it is:") + ") > int_of_m(" + vals[1] + ", " + cstr("The second argument of > should be an integer, but instead it is:") + "))";
+    case "\\leq": case "=<": case "<=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr("The first argument of <= should be an integer, but instead it is:") + ") <= int_of_m(" + vals[1] + ", " + cstr("The second argument of <= should be an integer, but instead it is:") + "))";
+    case "\\geq": case ">=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr("The first argument of >= should be an integer, but instead it is:") + ") >= int_of_m(" + vals[1] + ", " + cstr("The second argument of >= should be an integer, but instead it is:") + "))";
     case "..": return "v_interval(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + "))";
     case "Seq": return "set_seqs(" + vals[0] + ")";
     case "Len": return "v_int(seq_len(" + vals[0] + "))";
@@ -3114,7 +3114,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       BOpArg oa = new BOpArg(g[1], x.env, x.subst);
       Ctx c = x.live(sq, a, b);
       String cmp = "truth_m(" + applyOpArgVals(oa, new String[] {a, b}, c, n) + ", \"The second argument of SortSeq should be a boolean function, but instead it is:\")";
-      return "({ V " + sq + " = " + ev(g[0], x) + "; int64_t " + i + "_n = seq_len_m(" + sq + ", \"The first argument of SortSeq should be a natural number, but instead it is:\"); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
+      return "({ V " + sq + " = " + ev(g[0], x) + "; if (VK(" + sq + ") == K_STR) " + sq + " = tl_str_tup(" + sq + "); int64_t " + i + "_n = seq_len_m(" + sq + ", \"The first argument of SortSeq should be a natural number, but instead it is:\"); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
     case "ToString": {
       if (x.subst == null && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>()) && pure(g[0], new HashSet<>())) {

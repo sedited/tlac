@@ -328,6 +328,7 @@ static inline V tl_memo_put(tl_mc *c, V *e, int n, const V *k, V r) {
 
 int64_t seq_len_slow(V s);
 int64_t seq_len_m(V s, const char *m);
+V tl_str_tup(V s);
 V seq_head_slow(V s);
 static inline int64_t seq_len(V s) {
 #ifdef TLAC_NOFAST
