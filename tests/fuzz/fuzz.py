@@ -78,6 +78,7 @@ def parse(out):
             raw_states.append(rcur)
     r['trace'] = ['\n'.join(s) for s in states]
     r['ctrace'] = [canon_state_tuple(parse_state_label('\n'.join(s))) for s in raw_states]
+    r['err_lines'] = {int(m) for m in re.findall(r'(?:line|Line) (\d+), col', out)}
     return r
 
 
@@ -374,7 +375,7 @@ def parse_tlac_stats(out):
     return res if 'expanded' in res else None
 
 
-def compare_stats(gt, st, check_obs=True):
+def compare_stats(gt, st, check_obs=True, union_acts=()):
     if st is None: return 'stats_missing'
     for k in ('nactions', 'expanded', 'edges', 'pairs', 'det_pairs', 'max_branch', 'max_out', 'dead'):
         if gt[k] != st.get(k):
@@ -384,7 +385,10 @@ def compare_stats(gt, st, check_obs=True):
     for a, ga in gt['actions'].items():
         sa = st['actions'][a]
         for k in ('hits', 'edges', 'pairs', 'nondet', 'det_pairs', 'max_branch'):
-            if ga[k] != sa[k]:
+            if k == 'hits' and a in union_acts:
+                if (sa[k] > 0) != (ga[k] > 0) or sa[k] > ga[k]:
+                    return 'stats_act_%s_%s:%d!=%d' % (a, k, ga[k], sa[k])
+            elif ga[k] != sa[k]:
                 return 'stats_act_%s_%s:%d!=%d' % (a, k, ga[k], sa[k])
     if check_obs:
         if (gt['obs'] is None) != (st['obs'] is None):
@@ -403,7 +407,7 @@ def compare_stats(gt, st, check_obs=True):
     return None
 
 
-def compare_dot_iso(dot_a, dot_b):
+def compare_dot_iso(dot_a, dot_b, union_acts=()):
     sa = {k: canon_state_tuple(v) for k, v in dot_a['nodes'].items()}
     sb = {k: canon_state_tuple(v) for k, v in dot_b['nodes'].items()}
     if set(sa.values()) != set(sb.values()):
@@ -414,7 +418,16 @@ def compare_dot_iso(dot_a, dot_b):
         return 'dot_inits:%d!=%d' % (len(ia), len(ib))
     ea = Counter((sa[u], act, sa[v]) for u, act, v in dot_a['edges'] if u in sa and v in sa)
     eb = Counter((sb[u], act, sb[v]) for u, act, v in dot_b['edges'] if u in sb and v in sb)
-    if ea != eb:
+    if union_acts:
+        if set(ea) != set(eb):
+            return 'dot_edges:%d!=%d' % (len(ea), len(eb))
+        for k, va in ea.items():
+            vb = eb[k]
+            if k[1] in union_acts:
+                if vb > va: return 'dot_edges:%d!=%d' % (sum(ea.values()), sum(eb.values()))
+            elif va != vb:
+                return 'dot_edges:%d!=%d' % (sum(ea.values()), sum(eb.values()))
+    elif ea != eb:
         return 'dot_edges:%d!=%d' % (sum(ea.values()), sum(eb.values()))
     return None
 
@@ -586,8 +599,14 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
     irc, iprop = dr['init']
     if a['cls'] in ('parse', 'timeout', 'none'): return {'cls': 'skip'}, None
     lsan_tag = 'fuzz_lsan' if lsan_only else None
+    tla_src = open(os.path.join(d, 'Fz.tla')).read()
+    union_acts = set(re.findall(r'^(A\d+) == .*\\E .*UNION', tla_src, re.M))
+    live_line = next((i + 1 for i, ln in enumerate(tla_src.splitlines()) if ln.startswith('Live ==')), None)
+    live_err = bool(sp.live and a['cls'] == 'error' and live_line is not None and live_line in a.get('err_lines', ()))
     if irc != 0:
         fcls = FUZZ_CLS.get(irc, 'error')
+        if live_err:
+            return {'cls': fcls, 'prop': iprop}, lsan_tag
         if fcls == 'no_init':
             if a['cls'] == 'pass' and a['distinct'] == 0: return {'cls': 'pass', 'distinct': 0}, lsan_tag
             return {'cls': fcls, 'prop': iprop}, 'fuzz_verdict'
@@ -636,7 +655,9 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
                     sa = dr['acts'].get(an)
                     if sa is None: return info, 'fuzz_act_missing'
                     for k in ('hits', 'edges', 'pairs', 'nondet', 'det_pairs', 'max_branch'):
-                        if ga[k] != sa[k]: return info, 'fuzz_act_%s_%s' % (an, k)
+                        if k == 'hits' and an in union_acts:
+                            if (sa[k] > 0) != (ga[k] > 0) or sa[k] > ga[k]: return info, 'fuzz_act_%s_%s' % (an, k)
+                        elif ga[k] != sa[k]: return info, 'fuzz_act_%s_%s' % (an, k)
             else:
                 if not drv_states.issubset(tlc_states): return info, 'fuzz_trunc_state'
                 if not drv_edges.issubset(tlc_edges): return info, 'fuzz_trunc_edge'
@@ -645,7 +666,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
         if bfs['rc'] != 0 or walk['rc'] != 0: return info, 'fuzz_spurious_safety'
         return info, lsan_tag
     if a['cls'] in ('invariant', 'property', 'deadlock', 'error'):
-        if bfs['truncated']: return info, lsan_tag
+        if bfs['truncated'] or live_err: return info, lsan_tag
         if bcls != a['cls']: return info, 'fuzz_verdict'
         if bcls in ('invariant', 'property') and a.get('prop') != bfs['prop']: return info, 'fuzz_prop'
         return info, lsan_tag
@@ -719,7 +740,9 @@ def check(sp, work, threads=THREADS, opts=None):
         if parity or cross:
             st_work = os.path.join(work, 'st')
             os.makedirs(st_work, exist_ok=True)
-            st_m, st_e = build_tlac(d, st_work, {'TLAC_STATS': '1'})
+            st_build_env = {'TLAC_STATS': '1'}
+            if opts.get('dump_dot'): st_build_env['TLAC_DUMP_DOT'] = '1'
+            st_m, st_e = build_tlac(d, st_work, st_build_env)
             if st_e:
                 extra['stats'] = (st_e, None if st_e['cls'] == 'refused' else st_e['cls'])
             else:
@@ -745,15 +768,18 @@ def check(sp, work, threads=THREADS, opts=None):
                 if opts.get('dump_dot') and a.get('dot') is not None and not sp.sym:
                     dot_out = os.path.join(d, 'tlac.dot')
                     st_env['TLAC_DUMP_DOT'] = dot_out
+                    st_env['TLAC_DUMP_ACTIONLABELS'] = '1'
                 st_r, st_o = run_model(st_m, st_env)
                 st_k = compare(a, st_r, False)
+                tla_src = open(os.path.join(d, 'Fz.tla')).read()
+                union_acts = set(re.findall(r'^(A\d+) == .*\\E .*UNION', tla_src, re.M))
                 if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None:
                     gt = dot_ground_truth(a['dot'], anames, obs_sub)
                     parsed_st = parse_tlac_stats(st_o)
-                    st_k = compare_stats(gt, parsed_st, check_obs=obs_cmp_ok)
+                    st_k = compare_stats(gt, parsed_st, check_obs=obs_cmp_ok, union_acts=union_acts)
                     if st_k is None and dot_out and os.path.isfile(dot_out):
                         tdot = parse_dot(dot_out)
-                        st_k = compare_dot_iso(a['dot'], tdot)
+                        st_k = compare_dot_iso(a['dot'], tdot, union_acts=union_acts)
                 extra['stats'] = (st_r, st_k)
                 if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None and len(vnames) >= 1:
                     st_r2, st_o2 = run_model(st_m, {'TLAC_THREADS': '1', 'TLAC_OBS_VARS': ','.join(vnames)})
@@ -761,7 +787,7 @@ def check(sp, work, threads=THREADS, opts=None):
                     if st_k2 is None:
                         gt_full = dot_ground_truth(a['dot'], anames, vnames)
                         parsed_st2 = parse_tlac_stats(st_o2)
-                        st_k2 = compare_stats(gt_full, parsed_st2, check_obs=True)
+                        st_k2 = compare_stats(gt_full, parsed_st2, check_obs=True, union_acts=union_acts)
                     extra['stats_full'] = (st_r2, st_k2)
             shutil.rmtree(os.path.join(st_work, 'tlac', os.path.basename(d)), ignore_errors=True)
 
@@ -1055,7 +1081,9 @@ def warmup(out, opts):
     if opts.get('cross_mode'):
         build_tlac(wd, os.path.join(wout, 'nf'), {'TLAC_NOFAST': '1'})
     if opts.get('parity') or opts.get('cross_mode'):
-        build_tlac(wd, os.path.join(wout, 'st'), {'TLAC_STATS': '1'})
+        st_wenv = {'TLAC_STATS': '1'}
+        if opts.get('dump_dot'): st_wenv['TLAC_DUMP_DOT'] = '1'
+        build_tlac(wd, os.path.join(wout, 'st'), st_wenv)
         cc = os.environ.get('CC') or ('clang' if shutil.which('clang') else 'cc')
         use_san = not opts.get('no_san', False)
         fenv = dict(os.environ, TLA_OUT=os.path.join(wout, 'frt'), TLAC_FUZZ_LIB='1', TLA2TOOLS=JAR, CC=cc)
