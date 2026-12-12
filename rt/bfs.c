@@ -23,6 +23,7 @@
 static int NT;
 static uint32_t *states;
 static uint32_t *parent;
+static V *views;
 static _Atomic uint64_t nalloc __attribute__((aligned(64)));
 static uint64_t lvl_lo, lvl_hi;
 static _Atomic uint64_t next_ix __attribute__((aligned(64)));
@@ -839,7 +840,7 @@ static void shard_grow(uint32_t si) {
     uint8_t f = atomic_load_explicit(&o->fp[i], memory_order_relaxed);
     if (!f) continue;
     uint32_t e = atomic_load_explicit(&o->tab[i], memory_order_relaxed);
-    uint64_t h = shash(states + (uint64_t)(e - 1) * NW), j = h & (ncap - 1);
+    uint64_t h = __builtin_expect(views != NULL, 0) ? mix64((uint64_t)views[e - 1]) : shash(states + (uint64_t)(e - 1) * NW), j = h & (ncap - 1);
     while (atomic_load_explicit(&n->fp[j], memory_order_relaxed)) j = (j + 1) & (ncap - 1);
     atomic_store_explicit(&n->tab[j], e, memory_order_relaxed);
     atomic_store_explicit(&n->fp[j], f, memory_order_relaxed);
@@ -876,6 +877,7 @@ static void alloc_chunk(void) {
     for (uint64_t i = ch_cur; i < ch_end; i += step) states[i * (uint64_t)NW] = 0;
   }
   for (uint64_t i = ch_cur; i < ch_end; i += 1024u) parent[i] = 0;
+  if (__builtin_expect(views != NULL, 0)) for (uint64_t i = ch_cur; i < ch_end; i += 1024u) views[i] = 0;
 }
 
 static inline __attribute__((always_inline)) int64_t insert_locked_nw(const uint32_t *s, uint64_t h, uint32_t par, vtab_t *old_tb, uint64_t old_slot, int *isnew, int nw) {
@@ -924,6 +926,55 @@ static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
   int64_t r = insert_locked(s, h, par, tb, slot, isnew);
   unlock(&shards[k].lk);
   return r;
+}
+
+static int64_t vprobe_view(vtab_t *tb, V vw, uint64_t h, uint64_t *slot) {
+  uint64_t mask = tb->cap - 1, j = h & mask;
+  uint8_t f = (uint8_t)(0x80u | (h >> 57));
+  for (;;) {
+    uint8_t x = atomic_load_explicit(&tb->fp[j], memory_order_acquire);
+    if (!x) { *slot = j; return -1; }
+    if (x == f) {
+      uint32_t e = atomic_load_explicit(&tb->tab[j], memory_order_relaxed);
+      if (views[e - 1] == vw) return (int64_t)e - 1;
+    }
+    j = (j + 1) & mask;
+  }
+}
+
+static int64_t insert_view(const uint32_t *s, V vw, uint32_t par, int *isnew) {
+  uint64_t h = mix64((uint64_t)vw);
+  uint8_t f = (uint8_t)(0x80u | (h >> 57));
+  uint32_t si = (uint32_t)((h >> 40) & (NSHARD - 1));
+  vtab_t *old_tb = atomic_load_explicit(&vtabs[si], memory_order_acquire);
+  uint64_t old_slot = 0;
+  if (old_tb) {
+    int64_t r = vprobe_view(old_tb, vw, h, &old_slot);
+    if (r >= 0) { *isnew = 0; return r; }
+  }
+  shard_t *sh = &shards[si];
+  lock(&sh->lk);
+  vtab_t *tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed);
+  if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { shard_grow(si); tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed); }
+  uint64_t j;
+  if (tb == old_tb && atomic_load_explicit(&tb->fp[old_slot], memory_order_relaxed) == 0) {
+    j = old_slot;
+  } else {
+    int64_t r = vprobe_view(tb, vw, h, &j);
+    if (r >= 0) { unlock(&sh->lk); *isnew = 0; return r; }
+  }
+  if (__builtin_expect(ch_cur == ch_end, 0)) alloc_chunk();
+  uint64_t idx = ch_cur++;
+  tstat[tid].nnew++;
+  if (NW) memcpy(states + idx * (uint64_t)NW, s, (size_t)NW * 4);
+  parent[idx] = par;
+  views[idx] = vw;
+  atomic_store_explicit(&tb->tab[j], (uint32_t)(idx + 1), memory_order_relaxed);
+  atomic_store_explicit(&tb->fp[j], f, memory_order_release);
+  sh->cnt++;
+  unlock(&sh->lk);
+  *isnew = 1;
+  return (int64_t)idx;
 }
 
 
@@ -1223,7 +1274,15 @@ static void replay_emit(V *s0, V *s1, int chk) {
     if (DISK) unseen = rk >= dunn || dun[rk];
     else {
       int isnew;
-      int64_t idx = insert(w, (uint32_t)head_ix, &isnew);
+      int64_t idx;
+      if (tl_spec.view) {
+        uint64_t vm = TL_MARK();
+        V vw = tl_persist(v_norm(tl_spec.view(ps)));
+        TL_REL0(vm);
+        idx = insert_view(w, vw, (uint32_t)head_ix, &isnew);
+      } else {
+        idx = insert(w, (uint32_t)head_ix, &isnew);
+      }
       unseen = isnew;
       for (uint32_t i = 0; i < rnlate && !unseen; i++) unseen = rlate[i] == (uint64_t)idx;
     }
@@ -1494,7 +1553,17 @@ void tl_emit_init(V *s0) {
     if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
   }
   int isnew = 1;
-  int64_t ix = out ? 0 : insert(w, 0xFFFFFFFFu, &isnew);
+  int64_t ix = 0;
+  if (!out) {
+    if (tl_spec.view) {
+      uint64_t vm = TL_MARK();
+      V vw = tl_persist(v_norm(tl_spec.view(s0)));
+      TL_REL0(vm);
+      ix = insert_view(w, vw, 0xFFFFFFFFu, &isnew);
+    } else {
+      ix = insert(w, 0xFFFFFFFFu, &isnew);
+    }
+  }
   if (!isnew && !lreplay) return;
   if (LIVE && isnew && !out) {
     if (lreplay) PHC(PH_LIVEINIT, s0, (live_init((uint64_t)ix, s0), 0));
@@ -1694,7 +1763,14 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     TL_LEAVE();
     return;
   }
-  idx = insert(w, (uint32_t)head_ix, &isnew);
+  if (tl_spec.view) {
+    uint64_t vm = TL_MARK();
+    V vw = tl_persist(v_norm(PHC(PH_ACT, ps, tl_spec.view(ps))));
+    TL_REL0(vm);
+    idx = insert_view(w, vw, (uint32_t)head_ix, &isnew);
+  } else {
+    idx = insert(w, (uint32_t)head_ix, &isnew);
+  }
   uint64_t m = TL_MARK();
   if (isnew && tl_spec.ninv) {
     rnlate = 0;
@@ -3577,12 +3653,13 @@ int main(void) {
 #endif
   states = reserve((size_t)1 << 39);
   parent = reserve((size_t)1 << 34);
+  if (tl_spec.view) views = reserve((size_t)1 << 34);
   tl_error_hook = on_error;
   tl_flush_hook = on_fail;
 #ifdef TLAC_DUMP_DOT
-  BATCH = !LIVE && !dot_fp;
+  BATCH = !LIVE && !dot_fp && !tl_spec.view;
 #else
-  BATCH = !LIVE;
+  BATCH = !LIVE && !tl_spec.view;
 #endif
   bflush_fn = NW == 2 ? bflush_2 : NW == 4 ? bflush_4 : NW == 3 ? bflush_3 : NW == 1 ? bflush_1 : bflush_g;
   CHUNK_IX = LIVE ? 1 : 64;
@@ -3604,7 +3681,7 @@ int main(void) {
 #ifdef TLAC_DUMP_DOT
     if (dot_fp) { printf("TLAC_DISK refused: TLAC_DUMP_DOT needs the in-memory state table\n"); fflush(stdout); _exit(4); }
 #endif
-    const char *why = LIVE ? "temporal properties" : getenv("TLAC_ORACLE") && *getenv("TLAC_ORACLE") ? "TLAC_ORACLE" : NULL;
+    const char *why = LIVE ? "temporal properties" : tl_spec.view ? "VIEW" : getenv("TLAC_ORACLE") && *getenv("TLAC_ORACLE") ? "TLAC_ORACLE" : NULL;
     if (why) { printf("TLAC_DISK refused: %s need the in-memory state table\n", why); fflush(stdout); _exit(4); }
     const char *dm = getenv("TLAC_DISK_MEM");
     DMEM = (uint64_t)((dm && *dm ? atof(dm) : 4.0) * 1e9);

@@ -1311,6 +1311,18 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return cfgValued;
   }
 
+  boolean isCfgValued(OpDefNode d) {
+    Set<String> cv = cfgValued();
+    for (OpDefNode cur = d; cur != null; ) {
+      if (cv.contains(cur.getName().toString())) return true;
+      if (cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName())) return true;
+      OpDefNode nxt = cur.getSource();
+      if (nxt == cur) break;
+      cur = nxt;
+    }
+    return false;
+  }
+
   boolean isStd(OpDefNode d) {
     return stdDefs.computeIfAbsent(d, k -> {
       ModuleNode m = k.getOriginallyDefinedInModuleNode();
@@ -1388,8 +1400,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Object o = tool.lookup(d, Context.Empty, false);
     if ((!(o instanceof tlc2.value.impl.Value) || o instanceof FcnLambdaValue) && rfsBody(o instanceof OpDefNode od ? od : d) != null) throw refuse("recursive function " + d.getName() + " used other than in an application", n);
     if (o instanceof OpDefNode od && od != d) return evApplDef(od, g, x, n);
-    if (g.length == 0 && o instanceof tlc2.value.impl.Value && (cfgValued().contains(d.getName().toString())
-        || d.getOriginallyDefinedInModuleNode() != null && cfgValued().contains(d.getOriginallyDefinedInModuleNode().getName() + "!" + d.getName()))) return constOf(d, n);
+    if (g.length == 0 && o instanceof tlc2.value.impl.Value && isCfgValued(d)) return constOf(d, n);
     return evApplDef(d, g, x, n);
   }
 
@@ -1742,7 +1753,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Bind b = x.env.get(fp);
       if (b != null) {
         if (a.getArgs().length > 0) return false;
-        if (pr >= 0 && b instanceof BExpr be && be.memo() != null) {
+        if (pr >= 0 && b instanceof BExpr be && be.memo() != null && be.subst() == null) {
           Bind pb = caps.putIfAbsent(fp, b);
           if (pb == null ? !captures(be.e(), x.env(be.env()), caps, pr) : pb != b) return false;
         } else {
@@ -1752,7 +1763,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         }
       }
     } else if (op instanceof OpDefNode d && x.env.get(d) != null) {
-      if (pr < 0 || a.getArgs().length > 0 || !(x.env.get(d) instanceof BLet bl) || bl.env() == null && bl.th() == null) return false;
+      if (pr < 0 || a.getArgs().length > 0 || !(x.env.get(d) instanceof BLet bl) || bl.env() == null && bl.th() == null || bl.subst() != null) return false;
       if (bl.th() != null && (pr > 0 || bl.pr() != x.primed || bl.in() != x.init)) return false;
       Bind pb = caps.putIfAbsent(d, bl);
       if (pb != null) return pb == bl;
@@ -3063,25 +3074,31 @@ public class Tlac implements ToolGlobals, ASTConstants {
           inlineAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, n);
           return;
         }
-        if (sb instanceof BSubstOp bso && bso.arg() instanceof OpArgNode on && on.getOp() instanceof OpDefNode od
-            && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od)) {
-          Bind lfb = bso.env().get(od);
-          if (lfb instanceof BLetFn lf && !lf.def().getInRecursive() && lf.def().getArity() == g.length) {
-            inlineAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, n);
+        if (sb instanceof BSubstOp bso && bso.arg() instanceof OpArgNode on) {
+          if (on.getOp() instanceof OpDeclNode sd && sd.getKind() == ConstantDeclKind && tool.lookup(sd, Context.Empty, false) instanceof OpDefNode od
+              && od.getArity() == g.length && od.getKind() == UserDefinedOpKind && !od.getInRecursive() && Math.max(levelOf(od), a.getLevel()) >= (x.init ? 1 : 2)) {
+            inlineAct(od, new Env(null), bso.subst(), g, x, k, o, n);
             return;
           }
-          Object lo = tool.lookup(od, Context.Empty, false);
-          OpDefNode dd = lo instanceof OpDefNode ood ? ood : od;
-          if (dd.getKind() == UserDefinedOpKind && !dd.getInRecursive() && dd.getArity() == g.length) {
-            inlineAct(dd, new Env(null), bso.subst(), g, x, k, o, n);
-            return;
+          if (on.getOp() instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od)) {
+            Bind lfb = bso.env().get(od);
+            if (lfb instanceof BLetFn lf && !lf.def().getInRecursive() && lf.def().getArity() == g.length) {
+              inlineAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, n);
+              return;
+            }
+            Object lo = tool.lookup(od, Context.Empty, false);
+            OpDefNode dd = lo instanceof OpDefNode ood ? ood : od;
+            if (dd.getKind() == UserDefinedOpKind && !dd.getInRecursive() && dd.getArity() == g.length) {
+              inlineAct(dd, new Env(null), bso.subst(), g, x, k, o, n);
+              return;
+            }
           }
         }
         guard(n, x, k, o);
         return;
       }
       if (cd.getKind() == ConstantDeclKind && g.length > 0 && tool.lookup(cd, Context.Empty, false) instanceof OpDefNode od
-          && od.getArity() == g.length && od.getKind() == UserDefinedOpKind && !od.getInRecursive() && a.getLevel() >= (x.init ? 1 : 2)) {
+          && od.getArity() == g.length && od.getKind() == UserDefinedOpKind && !od.getInRecursive() && Math.max(levelOf(od), a.getLevel()) >= (x.init ? 1 : 2)) {
         inlineAct(od, new Env(null), x.subst, g, x, k, o, n);
         return;
       }
@@ -6579,7 +6596,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     int n = l.kind == LFCN ? l.dom.n : l.fn.size();
     StringBuilder b = new StringBuilder("static V LB" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
     StringBuilder u = new StringBuilder("static int LU" + id + "(V v, V *p) {\n  if (VK(v) != K_FCN || VN(v) != " + n + "u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
-    StringBuilder m = new StringBuilder("static int MK" + id + "(const V *p) {\n");
+    StringBuilder m = new StringBuilder("static int MK" + id + "(const V *p) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n");
     if (l.kind == LFCN) {
       String d = "U" + l.dom.id + "v";
       int st = l.el.n;
@@ -7188,11 +7205,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String gen(String specName) {
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
-    if (mc.getView() != null && !mc.getView().isEmpty()) throw new Refuse("VIEW in the config");
+    SemanticNode viewSpec = tool.getViewSpec();
+    if (viewSpec != null && (!(viewSpec instanceof ExprNode ve) || ve.getLevel() > 1)) throw new Refuse("VIEW is not a state-level expression");
     deriveTypes();
     String sym = mc.getSymmetry();
     String symInit = "";
     if (sym != null && !sym.isEmpty()) {
+      if (viewSpec != null) throw new Refuse("VIEW with SYMMETRY");
       OpDefNode sd = null;
       for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs()) if (od.getName().toString().equals(sym)) sd = od;
       if (sd == null || sd.getArity() != 0) throw new Refuse("SYMMETRY " + sym + " is not a definition without arguments");
@@ -7267,7 +7286,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (anyBox && invs.length > 0 && nslots > 0 && nslots <= 63) {
       for (int i = 0; i < invs.length; i++) if (invs[i].con == Context.Empty) skipWork += invIncWork(unlabel(invs[i].pred), allMask, new HashSet<>());
     }
-    boolean hasInvc = !NOFAST && anyBox && invs.length > 0 && nslots > 0 && nslots <= 63 && skipWork >= 6;
+    boolean hasInvc = !NOFAST && viewSpec == null && anyBox && invs.length > 0 && nslots > 0 && nslots <= 63 && skipWork >= 6;
     if (hasInvc) {
       for (int i = 0; i < invs.length; i++) {
         Ctx ci = ctxOf(invs[i].con, invs[i].pred, true);
@@ -7328,6 +7347,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
       ipB.append("  if (!(").append(bo(unlabel(ips[i].pred), c)).append(")) return ").append(i).append(";\n");
     }
 
+    StringBuilder viewB = new StringBuilder();
+    if (viewSpec != null) {
+      Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+      viewB.append("  TL_SITE(").append(site("VIEW")).append(");\n");
+      viewB.append("  return ").append(ev((ExprNode)viewSpec, c)).append(";\n");
+    }
     StringBuilder assumePre = new StringBuilder(), assumePost = new StringBuilder();
     assumeCode(assumePre, assumePost);
 
@@ -7386,6 +7411,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
     if (cons) out.append("static int tl_cons(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(consB).append("  return 1;\n}\nstatic int tl_acons(V *s0, V *s1) {\n").append(aconsB).append("  return 1;\n}\n");
     if (!maxNames.isEmpty()) out.append("static void tl_max(V *s0, int64_t *r) {\n  V *s1 = NULL; (void)s1;\n").append(maxB).append("}\n");
+    if (viewSpec != null) out.append("static V tl_view(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(viewB).append("}\n");
     out.append(liveDefs);
     out.append("static const char *const tl_varnames[] = {");
     for (OpDeclNode v : vars) out.append(cstr(v.getName().toString())).append(", ");
@@ -7414,7 +7440,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
        .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
        .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons" : ", NULL, NULL").append(gOss != null ? ", &tl_gl" : ", NULL")
        .append(hasInvc ? ", tl_invc" : ", NULL").append(tool.getActions().length == 0 ? ", 1" : ", 0")
-       .append(", ").append(actOps.size()).append(", tl_actopnames};\n");
+       .append(", ").append(actOps.size()).append(", tl_actopnames").append(viewSpec != null ? ", tl_view" : ", NULL").append("};\n");
     return out.toString();
   }
 
@@ -7614,7 +7640,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
           @Override public Object addElement(TLCState cur, Action a, TLCState nxt) {
             if (!nxt.allAssigned()) throw new RuntimeException("successor state is not completely specified");
             nxt.deepNormalize();
-            if (nxt.fingerPrint() == want) throw new StepFound();
+            if (tool.getViewSpec() != null ? nxt.equals(s1) : nxt.fingerPrint() == want) throw new StepFound();
             return null;
           }
         }, s0);
@@ -7643,7 +7669,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         long fp = t.fingerPrint();
         mine.put(fp, t);
         String o = rep.putIfAbsent(fp, raw.get(i));
-        if (o != null && !o.equals(raw.get(i))) return fail("tlac stores two different successors that are one state in TLC", s, "Successor:\n" + t);
+        if (tool.getViewSpec() == null && o != null && !o.equals(raw.get(i))) return fail("tlac stores two different successors that are one state in TLC", s, "Successor:\n" + t);
       }
       Map<Long, TLCState> tlc;
       try {

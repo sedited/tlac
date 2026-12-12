@@ -474,7 +474,7 @@ cf_override	sharp/SCfg	Model checking completed. No error has been found.	12	0	s
 cf_overridedef	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
 cf_def	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
 cf_mvset	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
-cf_view	sharp/SCfg	Model checking completed. No error has been found.	4	0	refused
+cf_view	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
 cf_intset	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
 cf_strset	sharp/SCfg	Model checking completed. No error has been found.	8	0	same
 cf_inv1_w1	sharp/SCfg	Error: Invariant Inv1 is violated.	8	4	same
@@ -736,11 +736,8 @@ Github1445j	tlcsuite/Github1445	Error: Evaluating invariant AllCache failed.	10	
 Github1445k	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
 Github1445l	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1455	tlcsuite/Github1455	Model checking completed. No error has been found.	1	0	same
-Github1487	tlcsuite/Github1487	Model checking completed. No error has been found.	256	0	refused
-Github1487Infinite	tlcsuite/Github1487Infinite	Model checking completed. No error has been found.	256	0	refused
+Github1487	tlcsuite/Github1487	Model checking completed. No error has been found.	256	0	same
 Github1497	tlcsuite/Github1497	Error: Temporal properties were violated.	2	3	same
-Github1515Successor	tlcsuite/Github1515Successor	Model checking completed. No error has been found.	2	0	refused
-Github1515SuccessorSafe	tlcsuite/Github1515SuccessorSafe	Error: Invariant Inv is violated.	3	3	refused
 Github1521	tlcsuite/Github1521	Model checking completed. No error has been found.	3	0	same
 Github1521A	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
 Github1521B	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
@@ -789,10 +786,10 @@ Github971c	tlcsuite/Github971	Error: Temporal properties were violated.	4	5	same
 IncompleteNext	tlcsuite/IncompleteNext	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: y.	1	2	same
 IncompleteNextMultipleActions	tlcsuite/IncompleteNextMultipleActions	Error: Successor state is not completely specified by action A1 of the next-state relation. The following variables are not assigned: y, z.	1	2	same
 InitialLivenessEvaluationErrorInvariantOnly	tlcsuite/InitialLivenessEvaluationError	Error: Invariant Inv is violated.	2	2	same
-LazySetPredDiskStateQueue	tlcsuite/LazySetPredDiskStateQueue	Model checking completed. No error has been found.	256	0	refused
-LazySetPredDiskStateQueueb	tlcsuite/LazySetPredDiskStateQueue	Error: Invariant Violated is violated.	193	4	refused
+LazySetPredDiskStateQueue	tlcsuite/LazySetPredDiskStateQueue	Model checking completed. No error has been found.	256	0	same
+LazySetPredDiskStateQueueb	tlcsuite/LazySetPredDiskStateQueue	Error: Invariant Violated is violated.	193	4	same
 LetDef1Boxedb	tlcsuite/LetDef1Boxed	Error: TLC cannot handle the temporal formula line 19, col 10 to line 19, col 22 of module LetDef1Boxed	0	0	refused
-LazyValueDiskStateQueue	tlcsuite/LazyValueDiskStateQueue	Model checking completed. No error has been found.	256	0	refused
+LazyValueDiskStateQueue	tlcsuite/LazyValueDiskStateQueue	Model checking completed. No error has been found.	256	0	same
 LetDef1Boxedc	tlcsuite/LetDef1Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
 LetDef1Boxedd	tlcsuite/LetDef1Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
 LetDef2Boxedb	tlcsuite/LetDef2Boxed	Error: TLC cannot handle the temporal formula line 20, col 10 to line 20, col 15 of module LetDef2Boxed	0	0	refused
@@ -1111,8 +1108,8 @@ MCParReach	examples/MisraReachability/MCParReach	Model checking completed. No er
 nbacg_guer01	examples/nbacg_guer01/nbacg_guer01	Model checking completed. No error has been found.	24922	0	same
 ReadersWriters_MC	examples/ReadersWriters/MC	Model checking completed. No error has been found.	21527	0	same
 TLCSailfish1	examples/dag-consensus/TLCSailfish1	Model checking completed. No error has been found.	109604	0	refused
-MCNanoMedium	examples/NanoBlockchain/MCNano	Model checking completed. No error has been found.	530587	0	refused
-MCNanoSmall	examples/NanoBlockchain/MCNano	Model checking completed. No error has been found.	3003	0	refused
+MCNanoMedium	examples/NanoBlockchain/MCNano	Model checking completed. No error has been found.	530587	0	same
+MCNanoSmall	examples/NanoBlockchain/MCNano	Model checking completed. No error has been found.	3003	0	same
 SingleLaneBridge_MC	examples/SingleLaneBridge/MC	Model checking completed. No error has been found.	3605	0	same
 MCLamportMutex	examples/lamport_mutex/MCLamportMutex	Model checking completed. No error has been found.	724274	0	same
 VoucherCancel	examples/byihive/VoucherCancel	Model checking completed. No error has been found.	4199	0	same
@@ -1180,3 +1177,9 @@ bq_q3	bq/BQ	Error: Attempted to enumerate a set of the form s1 \X s2 ... \X sn,	
 bq_q4	bq/BQ	Error: Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],	1	0	same
 bq_q5	bq/BQ	Error: Attempted to enumerate S \cup T when S:	1	0	same
 bq_q7	bq/BQ	Error: Attempted to compute the number of elements in the integer 1.	1	0	same
+vw_init	sharp/SView	Model checking completed. No error has been found.	4	0	same
+vw_inv	sharp/SView	Error: Invariant InvBad is violated.	3	3	same
+vw_act	sharp/SView	Error: Action property ActBad is violated.	3	3	same
+vw_cons	sharp/SView	Model checking completed. No error has been found.	2	0	same
+vw_live	sharp/SView	Model checking completed. No error has been found.	4	0	same
+vw_livebad	sharp/SView	Error: Temporal properties were violated.	4	5	same

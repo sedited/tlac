@@ -443,6 +443,7 @@ typedef struct {
   int noact;
   int nactops;
   const char *const *actopnames;
+  V (*view)(V *s0);
 } tl_model;
 
 extern const tl_model tl_spec;
