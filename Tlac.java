@@ -639,8 +639,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   boolean hasAnyTyped() {
-    if (vty == null && vlay == null) return false;
-    for (int i = 0; i < vars.length; i++) if (typed(i) || agg(i)) return true;
+    if (vty == null && vlay == null && vpack == null) return false;
+    for (int i = 0; i < vars.length; i++) if (typed(i) || agg(i) || (vpack != null && vpack[i] != null)) return true;
     return false;
   }
 
@@ -3276,10 +3276,33 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   record BTyped(TX v) implements Bind {}
 
+  static final class PackU {
+    final int id, n;
+    final List<Long> ints;
+    final long lo;
+    final boolean contig;
+    final List<String> atoms;
+    final int falseIdx, trueIdx;
+    PackU(int id, List<Long> ints, long lo, boolean contig, List<String> atoms, int falseIdx, int trueIdx) {
+      this.id = id;
+      this.ints = ints;
+      this.lo = lo;
+      this.contig = contig;
+      this.atoms = atoms;
+      this.falseIdx = falseIdx;
+      this.trueIdx = trueIdx;
+      this.n = ints.size() + atoms.size() + (falseIdx >= 0 ? 1 : 0) + (trueIdx >= 0 ? 1 : 0);
+    }
+  }
+
   final List<Univ> univs = new ArrayList<>();
   final Map<String, Univ> univByKey = new HashMap<>();
+  final List<PackU> packUs = new ArrayList<>();
+  final Map<String, PackU> packUByKey = new HashMap<>();
   final Map<String, String> atomText = new HashMap<>();
   Ty[] vty;
+  PackU[] vpack;
+  boolean hasCons, hasSym;
   boolean boxedMode = NOFAST;
   int nslots;
 
@@ -3415,16 +3438,57 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
   }
 
+  PackU packUniv(tlc2.value.impl.Value v) {
+    if (NOFAST || hasSym || !(v instanceof SetEnumValue se)) return null;
+    se.normalize();
+    int n = se.elems.size();
+    if (n == 0 || n > 256) return null;
+    TreeSet<Long> iset = new TreeSet<>();
+    TreeSet<String> aset = new TreeSet<>(this::atomCmp);
+    boolean hasF = false, hasT = false;
+    for (int i = 0; i < n; i++) {
+      tlc2.value.impl.Value e = se.elems.elementAt(i);
+      if (e instanceof IntValue iv) {
+        if (iv.val < -67108864L || iv.val > 67108863L) return null;
+        iset.add((long) iv.val);
+      } else if (e instanceof BoolValue bv) {
+        if (bv.val) hasT = true; else hasF = true;
+      } else {
+        String a = atomOf(e);
+        if (a == null) return null;
+        aset.add(a);
+      }
+    }
+    List<Long> ints = new ArrayList<>(iset);
+    List<String> atoms = new ArrayList<>(aset);
+    long lo = ints.isEmpty() ? 0L : ints.get(0);
+    boolean contig = !ints.isEmpty() && ints.get(ints.size() - 1) - lo + 1 == ints.size();
+    String k = "p:" + ints + ":" + atoms + ":" + hasF + ":" + hasT;
+    PackU u = packUByKey.get(k);
+    if (u == null) {
+      int bi = ints.size() + atoms.size();
+      int fi = hasF ? bi++ : -1;
+      int ti = hasT ? bi : -1;
+      u = new PackU(packUs.size(), ints, lo, contig, atoms, fi, ti);
+      packUs.add(u);
+      packUByKey.put(k, u);
+    }
+    return u;
+  }
+
   void deriveTypes() {
     boxCount = new int[vars.length];
     writes = new int[vars.length];
     vty = new Ty[vars.length];
+    vpack = new PackU[vars.length];
     vlay = new Lay[vars.length];
     vsrc = new ExprOrOpArgNode[vars.length];
     vbase = new int[vars.length];
     for (int i = 0; i < vars.length; i++) vbase[i] = i;
     nslots = vars.length;
+    hasCons = tool.getModelConstraints().length > 0 || tool.getActionConstraints().length > 0;
     String[] st = tool.getModelConfig().getSymmetry() == null || tool.getModelConfig().getSymmetry().isEmpty() ? null : new String[0];
+    hasSym = st != null;
     Action[] invs = tool.getInvariants();
     if (NOFAST || tool.getImpliedTemporals().length > 0 && st != null) return;
     for (Action a : invs) if (a.con == Context.Empty) collectTypes(unsub(a.pred), new HashSet<>());
@@ -3472,10 +3536,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Integer io = varIndex.get(v);
       if (io == null) return;
       int i = io;
-      if (vty[i] != null || vlay[i] != null || levelOfNode(g[1]) != 0) return;
+      if (vty[i] != null || vpack[i] != null || vlay[i] != null || levelOfNode(g[1]) != 0) return;
       if (oc == OPCODE_in) {
         deriveScalar(i, g[1], false);
-        if (vty[i] == null && !demoted.contains(i)) { Lay ly = layOf(g[1], 0); if (ly.kind != LLEAF) { vlay[i] = ly; vsrc[i] = g[1]; } }
+        if (vty[i] == null && vpack[i] == null && !demoted.contains(i)) { Lay ly = layOf(g[1], 0); if (ly.kind != LLEAF) { vlay[i] = ly; vsrc[i] = g[1]; } }
         return;
       }
       deriveScalar(i, g[1], true);
@@ -3502,7 +3566,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (se.elems.size() == 2 && se.elems.elementAt(0) instanceof BoolValue && se.elems.elementAt(1) instanceof BoolValue) { vty[i] = T_BOOL; return; }
     }
     Univ u = setUniv(val, 1 << 16);
-    if (u == null) return;
+    if (u == null) {
+      PackU pu = packUniv(val);
+      if (pu != null) { vpack[i] = pu; vsrc[i] = s; }
+      return;
+    }
     if (u.ints) { if (u.lo >= Integer.MIN_VALUE && u.lo + u.n - 1 <= Integer.MAX_VALUE) vty[i] = new Ty(TI, u.lo, u.lo + u.n - 1, null, null); }
     else vty[i] = new Ty(TE, 0, 0, u, u);
   }
@@ -4066,6 +4134,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (!boxedMode && !x.primed && !x.init && e instanceof OpApplNode ea && ea.getOperator() instanceof OpDeclNode ed && ed.getKind() == VariableDeclKind && ea.getArgs().length == 0) {
       Integer vio = varIndex.get(ed);
       if (vio != null && agg(vio) && vsrc[vio] == s) { layIds(vlay[vio]); return "MK" + vlay[vio].id + "(s0 + " + vbase[vio] + ")"; }
+      if (vio != null && vpack != null && vpack[vio] != null && vsrc[vio] == s)
+        return !hasCons ? "1" : "(PU" + vpack[vio].id + "_idx(s0[" + vbase[vio] + "]) >= 0)";
     }
     TX a = tv(e, x);
     if (a == null) {
@@ -4189,6 +4259,40 @@ public class Tlac implements ToolGlobals, ASTConstants {
         o.append("static V ").append(id).append("b[").append(1 << u.n).append("];\n");
         tc.append("  for (uint32_t m = 0; m < ").append(1 << u.n).append("u; m++) ").append(id).append("b[m] = tl_mbox(m, ").append(id).append("v, ").append(u.n).append(");\n");
       }
+    }
+    for (PackU pu : packUs) {
+      String id = "PU" + pu.id;
+      o.append("static V ").append(id).append("v[").append(Math.max(1, pu.n)).append("];\n");
+      int idx = 0;
+      for (long iv : pu.ints) tc.append("  ").append(id).append("v[").append(idx++).append("] = v_int(").append(iv).append("ll);\n");
+      if (!pu.atoms.isEmpty()) {
+        o.append("static int ").append(id).append("p[NATOMS + 1];\n");
+        tc.append("  for (int k = 0; k <= NATOMS; k++) ").append(id).append("p[k] = -1;\n");
+        for (String a : pu.atoms) {
+          tc.append("  ").append(id).append("v[").append(idx).append("] = ").append(a).append(";\n");
+          tc.append("  ").append(id).append("p[AT_").append(a).append("] = ").append(idx++).append(";\n");
+        }
+      }
+      if (pu.falseIdx >= 0) tc.append("  ").append(id).append("v[").append(pu.falseIdx).append("] = VFALSE;\n");
+      if (pu.trueIdx >= 0) tc.append("  ").append(id).append("v[").append(pu.trueIdx).append("] = VTRUE;\n");
+      o.append("static inline int ").append(id).append("_idx(V v) {\n");
+      if (!pu.ints.isEmpty()) {
+        o.append("  if ((v >> 27) == (K_INT << 1)) {\n    int64_t _x = (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);\n");
+        if (pu.contig) {
+          o.append("    uint64_t _d = (uint64_t)(_x - ").append(pu.lo).append("ll);\n    return _d < ").append(pu.ints.size()).append("ull ? (int)_d : -1;\n");
+        } else {
+          o.append("    switch (_x) {\n");
+          for (int k = 0; k < pu.ints.size(); k++) o.append("    case ").append(pu.ints.get(k)).append("ll: return ").append(k).append(";\n");
+          o.append("    default: return -1;\n    }\n");
+        }
+        o.append("  }\n");
+      }
+      if (!pu.atoms.isEmpty()) {
+        o.append("  uint32_t _k = VK(v);\n  if (_k == K_STR || _k == K_MV) {\n    uint32_t _r = AIX(v);\n    if (_r < NATOMS && AT[_r] == v) return ").append(id).append("p[_r];\n  }\n");
+      }
+      if (pu.falseIdx >= 0) o.append("  if (v == VFALSE) return ").append(pu.falseIdx).append(";\n");
+      if (pu.trueIdx >= 0) o.append("  if (v == VTRUE) return ").append(pu.trueIdx).append(";\n");
+      o.append("  return -1;\n}\n");
     }
     for (int i = 0; i < vars.length; i++) {
       if (!typed(i)) continue;
@@ -4604,26 +4708,39 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
   }
 
+  void slotPacks(Lay l, List<PackU> out) {
+    if (l.kind == LLEAF) { out.add(l.packU); return; }
+    if (l.kind == LFCN) { for (int i = 0; i < l.dom.n; i++) slotPacks(l.el, out); return; }
+    for (Lay f : l.fl) slotPacks(f, out);
+  }
+
   String typedPost(StringBuilder invbB, boolean sym, StringBuilder o) {
     Ty[] st = new Ty[nslots];
+    PackU[] sp = new PackU[nslots];
     boolean[] ag = new boolean[nslots];
     for (int i = 0; i < vars.length; i++) {
       if (agg(i)) {
         List<Ty> l = new ArrayList<>();
+        List<PackU> pl = new ArrayList<>();
         slotTys(vlay[i], l);
-        for (int j = 0; j < l.size(); j++) { st[vbase[i] + j] = l.get(j); ag[vbase[i] + j] = true; }
-      } else st[vbase[i]] = vty[i];
+        slotPacks(vlay[i], pl);
+        for (int j = 0; j < l.size(); j++) { st[vbase[i] + j] = l.get(j); sp[vbase[i] + j] = pl.get(j); ag[vbase[i] + j] = true; }
+      } else {
+        st[vbase[i]] = vty[i];
+        sp[vbase[i]] = vpack[i];
+      }
     }
     int nb = 0;
-    for (int j = 0; j < nslots; j++) if (st[j] == null) nb++;
+    for (int j = 0; j < nslots; j++) if (st[j] == null && sp[j] == null) nb++;
     int[] wi = new int[nslots], sh = new int[nslots], bits = new int[nslots];
     int w = nb, used = 0;
     boolean any = false;
     for (int j = 0; j < nslots; j++) {
       Ty t = st[j];
-      if (t == null) continue;
-      long span = t.k == TB ? 1 : t.k == TI ? t.hi - t.lo : t.k == TE ? t.fixed.n - 1 : -1;
-      int b = t.k == TS ? t.fixed.n : span <= 0 ? 0 : 64 - Long.numberOfLeadingZeros(span);
+      PackU pu = sp[j];
+      if (t == null && pu == null) continue;
+      long span = pu != null ? pu.n - 1 : (t.k == TB ? 1 : t.k == TI ? t.hi - t.lo : t.k == TE ? t.fixed.n - 1 : -1);
+      int b = pu != null ? (span <= 0 ? 0 : 64 - Long.numberOfLeadingZeros(span)) : (t.k == TS ? t.fixed.n : span <= 0 ? 0 : 64 - Long.numberOfLeadingZeros(span));
       if (!any) { any = true; used = 0; }
       if (used + b > 32) { w++; used = 0; }
       wi[j] = w; sh[j] = used; bits[j] = b;
@@ -4638,9 +4755,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       boolean ok = true;
       for (int j = 0; j < nslots; j++) {
         Ty t = st[j];
-        if (t == null) continue;
+        PackU pu = sp[j];
+        if (t == null && pu == null) continue;
         if (firstTyped < 0) firstTyped = j;
-        long c = t.k == TB ? 2L : t.k == TI ? (t.hi - t.lo + 1L) : t.k == TE ? (long) t.fixed.n : (t.fixed.n <= 31 ? (1L << t.fixed.n) : -1L);
+        long c = pu != null ? (long) pu.n : (t.k == TB ? 2L : t.k == TI ? (t.hi - t.lo + 1L) : t.k == TE ? (long) t.fixed.n : (t.fixed.n <= 31 ? (1L << t.fixed.n) : -1L));
         if (c <= 0 || prod > (1L << 32) / c) { ok = false; break; }
         card[j] = c;
         prod *= c;
@@ -4655,7 +4773,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (mixedRadix) {
       int bw = 0;
       for (int j = 0; j < nslots; j++) {
-        if (st[j] != null) continue;
+        if (st[j] != null || sp[j] != null) continue;
         if (ag[j]) pk.append("  if (s[").append(j).append("] == VOOT) return 0;\n");
         pk.append("  w[").append(bw).append("] = s[").append(j).append("];\n");
         up.append("  s[").append(j).append("] = w[").append(bw).append("];\n");
@@ -4664,13 +4782,18 @@ public class Tlac implements ToolGlobals, ASTConstants {
       pk.append("  uint32_t _acc = 0;\n");
       for (int j = 0; j < nslots; j++) {
         Ty t = st[j];
-        if (t == null) continue;
-        pk.append("  { V r = s[").append(j).append("]; ");
-        switch (t.k) {
-        case TB: pk.append("if (r > 1u) return 0; "); break;
-        case TI: pk.append("if (r > ").append(t.hi - t.lo).append("u) return 0; "); break;
-        case TE: pk.append("if (r >= NATOMS) return 0; r = (V)U").append(t.fixed.id).append("p[r]; if (r == VNONE) return 0; "); break;
-        default: pk.append("if (r >> ").append(t.fixed.n).append(") return 0; ");
+        PackU pu = sp[j];
+        if (t == null && pu == null) continue;
+        if (pu != null) {
+          pk.append("  { int _px = PU").append(pu.id).append("_idx(s[").append(j).append("]); if (_px < 0) return 0; V r = (V)_px; ");
+        } else {
+          pk.append("  { V r = s[").append(j).append("]; ");
+          switch (t.k) {
+          case TB: pk.append("if (r > 1u) return 0; "); break;
+          case TI: pk.append("if (r > ").append(t.hi - t.lo).append("u) return 0; "); break;
+          case TE: pk.append("if (r >= NATOMS) return 0; r = (V)U").append(t.fixed.id).append("p[r]; if (r == VNONE) return 0; "); break;
+          default: pk.append("if (r >> ").append(t.fixed.n).append(") return 0; ");
+          }
         }
         if (j == firstTyped) pk.append("_acc = r; }\n");
         else if (card[j] > 1) pk.append("_acc = _acc * ").append(card[j]).append("u + r; }\n");
@@ -4680,7 +4803,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       up.append("  uint32_t _acc = w[").append(nb).append("];\n");
       for (int j = nslots - 1; j >= 0; j--) {
         Ty t = st[j];
-        if (t == null) continue;
+        PackU pu = sp[j];
+        if (t == null && pu == null) continue;
         String rv;
         if (j == firstTyped) {
           rv = "_acc";
@@ -4690,7 +4814,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         } else {
           rv = "0u";
         }
-        String val = t.k == TE ? "U" + t.fixed.id + "a[" + rv + "]" : rv;
+        String val = pu != null ? "PU" + pu.id + "v[" + rv + "]" : (t.k == TE ? "U" + t.fixed.id + "a[" + rv + "]" : rv);
         if (j != firstTyped && card[j] > 1) up.append("s[").append(j).append("] = ").append(val).append("; }\n");
         else up.append("  s[").append(j).append("] = ").append(val).append(";\n");
       }
@@ -4699,7 +4823,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       int bw = 0;
       for (int j = 0; j < nslots; j++) {
         Ty t = st[j];
-        if (t == null) {
+        PackU pu = sp[j];
+        if (t == null && pu == null) {
           if (ag[j]) pk.append("  if (s[").append(j).append("] == VOOT) return 0;\n");
           pk.append("  w[").append(bw).append("] = s[").append(j).append("];\n");
           up.append("  s[").append(j).append("] = w[").append(bw).append("];\n");
@@ -4707,17 +4832,21 @@ public class Tlac implements ToolGlobals, ASTConstants {
           continue;
         }
         String m = Long.toString((1L << bits[j]) - 1) + "u", word = "w[" + wi[j] + "]";
-        pk.append("  { V r = s[").append(j).append("]; ");
-        switch (t.k) {
-        case TB: pk.append("if (r > 1u) return 0; "); break;
-        case TI: pk.append("if (r > ").append(t.hi - t.lo).append("u) return 0; "); break;
-        case TE: pk.append("if (r >= NATOMS) return 0; r = (V)U").append(t.fixed.id).append("p[r]; if (r == VNONE) return 0; "); break;
-        default: pk.append("if (r >> ").append(t.fixed.n).append(") return 0; ");
+        if (pu != null) {
+          pk.append("  { int _px = PU").append(pu.id).append("_idx(s[").append(j).append("]); if (_px < 0) return 0; V r = (V)_px; ");
+        } else {
+          pk.append("  { V r = s[").append(j).append("]; ");
+          switch (t.k) {
+          case TB: pk.append("if (r > 1u) return 0; "); break;
+          case TI: pk.append("if (r > ").append(t.hi - t.lo).append("u) return 0; "); break;
+          case TE: pk.append("if (r >= NATOMS) return 0; r = (V)U").append(t.fixed.id).append("p[r]; if (r == VNONE) return 0; "); break;
+          default: pk.append("if (r >> ").append(t.fixed.n).append(") return 0; ");
+          }
         }
         if (bits[j] > 0) pk.append(word).append(" |= r << ").append(sh[j]).append("; ");
         pk.append("}\n");
         String fld = bits[j] > 0 ? "((" + word + " >> " + sh[j] + ") & " + m + ")" : "0u";
-        up.append("  s[").append(j).append("] = ").append(t.k == TE ? "U" + t.fixed.id + "a[" + fld + "]" : fld).append(";\n");
+        up.append("  s[").append(j).append("] = ").append(pu != null ? "PU" + pu.id + "v[" + fld + "]" : (t.k == TE ? "U" + t.fixed.id + "a[" + fld + "]" : fld)).append(";\n");
       }
     }
     StringBuilder bx = new StringBuilder("static void tl_boxall(const V *s, V *b) {\n");
@@ -4732,7 +4861,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (sym) o.append(symCanon(st, wi, sh, bits, nb, nw));
     o.append("static int tl_invb(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invbB).append("  return -1;\n}\n");
     o.append("static const unsigned char tl_typed[] = {");
-    for (int j = 0; j < nslots; j++) o.append(st[j] != null ? "1, " : "0, ");
+    for (int j = 0; j < nslots; j++) o.append(st[j] != null || sp[j] != null ? "1, " : "0, ");
     o.append("};\n");
     return nslots + ", " + nw + ", tl_slotnames_, tl_typed, tl_pack, tl_unpack, tl_boxall, tl_invb";
   }
@@ -4750,20 +4879,24 @@ public class Tlac implements ToolGlobals, ASTConstants {
     final int n;
     final ExprOrOpArgNode src;
     final boolean exact;
+    final PackU packU;
     int id = -1;
     Lay(int kind, Ty t, Univ dom, Lay el, List<String> fn, List<Lay> fl, int n, ExprOrOpArgNode src, boolean exact) {
-      this.kind = kind; this.t = t; this.dom = dom; this.el = el; this.fn = fn; this.fl = fl; this.n = n; this.src = src; this.exact = exact;
+      this(kind, t, dom, el, fn, fl, n, src, exact, null);
+    }
+    Lay(int kind, Ty t, Univ dom, Lay el, List<String> fn, List<Lay> fl, int n, ExprOrOpArgNode src, boolean exact, PackU packU) {
+      this.kind = kind; this.t = t; this.dom = dom; this.el = el; this.fn = fn; this.fl = fl; this.n = n; this.src = src; this.exact = exact; this.packU = packU;
     }
     int foff(int k) { int o = 0; for (int i = 0; i < k; i++) o += fl.get(i).n; return o; }
     boolean hasBox() {
-      if (kind == LLEAF) return t == null;
+      if (kind == LLEAF) return t == null && packU == null;
       if (kind == LFCN) return el.hasBox();
       for (Lay f : fl) if (f.hasBox()) return true;
       return false;
     }
     String key() {
       switch (kind) {
-      case LLEAF: return t == null ? "B" : "T" + t.key();
+      case LLEAF: return t == null ? (packU == null ? "B" : "P" + packU.id) : "T" + t.key();
       case LFCN: return "F" + dom.id + "(" + el.key() + ")";
       default: {
         StringBuilder b = new StringBuilder("R(");
@@ -4875,7 +5008,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (se.elems.size() == 2 && se.elems.elementAt(0) instanceof BoolValue && se.elems.elementAt(1) instanceof BoolValue) return new Lay(LLEAF, T_BOOL, null, null, null, null, 1, s, true);
     }
     Univ u = setUniv(v, 1 << 16);
-    if (u == null) return null;
+    if (u == null) {
+      PackU pu = packUniv(v);
+      return pu != null ? new Lay(LLEAF, null, null, null, null, null, 1, s, !hasCons, pu) : null;
+    }
     int cnt = v instanceof SetEnumValue se2 ? se2.elems.size() : u.n;
     if (u.ints) return u.lo >= Integer.MIN_VALUE && u.lo + u.n - 1 <= Integer.MAX_VALUE ? new Lay(LLEAF, new Ty(TI, u.lo, u.lo + u.n - 1, null, null), null, null, null, null, 1, s, cnt == u.n) : null;
     return new Lay(LLEAF, new Ty(TE, 0, 0, u, u), null, null, null, null, 1, s, true);
@@ -5877,6 +6013,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   String elCheck(Lay l, String p) {
     if (l.kind != LLEAF) { layIds(l); return "MK" + l.id + "(" + p + ")"; }
     if (l.exact) return "1";
+    if (l.packU != null) return "(PU" + l.packU.id + "_idx((" + p + ")[0]) >= 0)";
     String s = ev(l.src, new Ctx(new Env(null), false, false, null, new ArrayList<>()));
     return "set_mem(" + s + ", " + boxLeaf(l, "(" + p + ")[0]") + ")";
   }
@@ -6534,8 +6671,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     assumeCode(assumePre, assumePost);
 
     String liveDefs = liveB() + (gOss != null ? gLive(gOss) : "");
-    boolean anyTyped = false;
-    for (int i = 0; i < vars.length; i++) anyTyped |= typed(i) || agg(i);
+    boolean anyTyped = hasAnyTyped();
     StringBuilder invbB = new StringBuilder();
     if (anyTyped) {
       Map<OpDefNode, String> saveOps = new HashMap<>(opFns);
