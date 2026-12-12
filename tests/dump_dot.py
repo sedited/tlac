@@ -9,8 +9,7 @@ import tempfile
 
 TLAC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TLAC_SH = os.path.join(TLAC_DIR, 'tlac.sh')
-ROOT = os.path.dirname(os.path.dirname(TLAC_DIR))
-RUN_SH = os.path.join(ROOT, 'tools', 'run.sh')
+FM = os.environ.get('FM') or os.path.dirname(os.path.dirname(TLAC_DIR))
 
 CASES = [
     ('addrman', 'MC_K_both', 'K_both', 'dot,actionlabels'),
@@ -255,6 +254,39 @@ def compare_graphs(tag, g_tlc, g_tlac):
     return True
 
 
+def find_jar():
+    for j in (os.environ.get('TLA2TOOLS'), os.path.join(TLAC_DIR, 'tla2tools.jar'), os.path.join(TLAC_DIR, '..', 'tla2tools.jar')):
+        if j and os.path.isfile(j):
+            return j
+    sys.exit('no tla2tools.jar: set TLA2TOOLS')
+
+
+def run_model_case(work, model, mod, cfg, fmt):
+    sd = os.path.join(FM, 'models', model, 'specs')
+    if not os.path.isfile(os.path.join(sd, cfg + '.cfg')):
+        subprocess.run(['python3', '-I', os.path.join(FM, 'models', model, 'cfgs.py')], stdout=subprocess.DEVNULL, check=True)
+    cd = os.path.join(work, f'{model}_{cfg}_{fmt.replace(",", "_")}')
+    os.makedirs(os.path.join(cd, 'jtmp'), exist_ok=True)
+    tlc_base = os.path.join(cd, 'tlc')
+    r1 = subprocess.run(['java', '-XX:+UseParallelGC', '-Djava.io.tmpdir=' + os.path.join(cd, 'jtmp'), '-cp', find_jar(), 'tlc2.TLC',
+                         '-nowarning', '-workers', '4', '-dump', fmt, tlc_base, '-metadir', os.path.join(cd, 'meta'),
+                         '-config', cfg + '.cfg', mod + '.tla'], cwd=sd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if r1.returncode != 0:
+        return f'tlc rc={r1.returncode}: {r1.stdout.strip()[-300:]}', None, None
+    env = os.environ.copy()
+    env['TLA_OUT'] = os.path.join(cd, 'out')
+    env['TLAC_THREADS'] = '4'
+    env['TLAC_DUMP_DOT'] = os.path.join(cd, 'tlac.dot')
+    if 'actionlabels' in fmt:
+        env['TLAC_DUMP_ACTIONLABELS'] = '1'
+    else:
+        env.pop('TLAC_DUMP_ACTIONLABELS', None)
+    r2 = subprocess.run(['bash', TLAC_SH, sd, mod, cfg, '300'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if r2.returncode != 0:
+        return f'tlac rc={r2.returncode}: {r2.stdout.strip()}', None, None
+    return None, load_dot(tlc_base + '.dot'), load_dot(os.path.join(cd, 'tlac.dot'))
+
+
 def run_synth_cases(tmp_root):
     sp = os.path.join(tmp_root, 'synth_specs')
     os.makedirs(sp, exist_ok=True)
@@ -300,12 +332,8 @@ def run_synth_cases(tmp_root):
     with open(os.path.join(sp, 'RichVals.cfg'), 'w', encoding='utf-8') as f:
         f.write('INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n')
 
-    jar = os.environ.get('TLA2TOOLS')
-    if not jar:
-        jar = os.path.join(TLAC_DIR, 'tla2tools.jar')
-        if not os.path.isfile(jar):
-            jar = os.path.join(ROOT, 'tools', 'tla2tools.jar')
-    ok_all = True
+    jar = find_jar()
+    res = []
     for mod, fmt in [('OneVar', 'dot,actionlabels'), ('OneVar', 'dot'), ('RichVals', 'dot,actionlabels')]:
         od = os.path.join(tmp_root, f'synth_{mod}_{fmt.replace(",", "_")}')
         os.makedirs(od, exist_ok=True)
@@ -332,62 +360,37 @@ def run_synth_cases(tmp_root):
         subprocess.run(['bash', TLAC_SH, sp, mod, mod, '60'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         g_tlc = load_dot(tlc_base + '.dot')
         g_tlac = load_dot(tlac_dot)
-        if not compare_graphs(f'synth/{mod} ({fmt})', g_tlc, g_tlac):
-            ok_all = False
-    return ok_all
+        res.append(compare_graphs(f'synth/{mod} ({fmt})', g_tlc, g_tlac))
+    return res
 
 
 def main():
-    base_tmp = os.environ.get('TMPDIR') or os.path.join(os.path.expanduser('~'), '.work-tmp')
+    base_tmp = os.environ.get('TMPDIR') or tempfile.gettempdir()
     os.makedirs(base_tmp, exist_ok=True)
     work = tempfile.mkdtemp(prefix='tlac-dot-eq-', dir=base_tmp)
-    passed = 0
-    failed = 0
+    passed = failed = skipped = 0
     try:
-        if run_synth_cases(work):
-            passed += 3
+        r = run_synth_cases(work)
+        passed += r.count(True)
+        failed += r.count(False)
+        if FM == 'none' or not os.path.isdir(os.path.join(FM, 'models')):
+            skipped = len(CASES)
+            print(f'skip {skipped} model cases: no formal-methods checkout at {FM} (set FM=<path>, or FM=none)')
         else:
-            failed += 1
-        if os.path.isfile(RUN_SH) and os.path.isdir(os.path.join(ROOT, 'models')):
             for model, mod, cfg, fmt in CASES:
                 tag = f'{model}/{cfg} ({fmt})'
-                cd = os.path.join(work, f'{model}_{cfg}_{fmt.replace(",", "_")}')
-                tlc_out = os.path.join(cd, 'tlc_out')
-                tlac_out = os.path.join(cd, 'tlac_out')
-                os.makedirs(tlc_out, exist_ok=True)
-                os.makedirs(tlac_out, exist_ok=True)
-                tlc_base = os.path.join(tlc_out, cfg)
-                tlac_base = os.path.join(tlac_out, cfg)
-                env_tlc = os.environ.copy()
-                env_tlc['CHECKER'] = 'tlc'
-                env_tlc['FRESH'] = '1'
-                env_tlc['TLA_OUT'] = tlc_out
-                env_tlc['TLC_OPTS'] = f'-dump {fmt} {tlc_base}'
-                r1 = subprocess.run(['bash', RUN_SH, model, mod, cfg, '120', '4'], env=env_tlc, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                if r1.returncode != 0:
-                    print(f'FAIL {tag} | tlc rc={r1.returncode}: {r1.stdout.strip()}')
+                err, g_tlc, g_tlac = run_model_case(work, model, mod, cfg, fmt)
+                if err:
+                    print(f'FAIL {tag} | {err}')
                     failed += 1
-                    continue
-                env_tlac = os.environ.copy()
-                env_tlac['CHECKER'] = 'tlac'
-                env_tlac['FRESH'] = '1'
-                env_tlac['TLA_OUT'] = tlac_out
-                env_tlac['TLC_OPTS'] = f'-dump {fmt} {tlac_base}'
-                r2 = subprocess.run(['bash', RUN_SH, model, mod, cfg, '120', '4'], env=env_tlac, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                if r2.returncode != 0:
-                    print(f'FAIL {tag} | tlac rc={r2.returncode}: {r2.stdout.strip()}')
-                    failed += 1
-                    continue
-                g_tlc = load_dot(tlc_base + '.dot')
-                g_tlac = load_dot(tlac_base + '.dot')
-                if compare_graphs(tag, g_tlc, g_tlac):
+                elif compare_graphs(tag, g_tlc, g_tlac):
                     passed += 1
                 else:
                     failed += 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print(f'{passed} passed, {failed} failed')
-    return 0 if failed == 0 else 1
+    print(f'{passed} passed, {failed} failed, {skipped} skipped')
+    return 0 if failed == 0 and (skipped == 0 or FM == 'none') else 1
 
 
 if __name__ == '__main__':
