@@ -447,8 +447,14 @@ in_ok	sharp/SInst	Model checking completed. No error has been found.	8	0	same
 in_spec	sharp/SInst	Model checking completed. No error has been found.	8	0	same
 in_inv_w1	sharp/SInst	Error: Invariant InvI is violated.	4	3	same
 in_dead_w1	sharp/SInst	Error: Deadlock reached.	8	5	same
-in_param	sharp/SInst2	Error: Invariant InvJ is violated.	4	4	refused
-in_twosubst	sharp/SInst2	Model checking completed. No error has been found.	8	0	refused
+in_param	sharp/SInst2	Error: Invariant InvJ is violated.	4	4	same
+in_twosubst	sharp/SInst2	Model checking completed. No error has been found.	8	0	same
+in_sub_ok	sharp/SInstSub	Model checking completed. No error has been found.	4	0	same
+in_sub_badact	sharp/SInstSub	Error: Action property line 10, col 17 to line 10, col 29 of module SInstAbs is violated.	2	2	same
+in_sub_badlive	sharp/SInstSub	Error: Temporal properties were violated.	4	4	same
+in_sub_badinv	sharp/SInstSub	Error: Invariant BadRefInv is violated.	2	2	same
+in_sub_chain	sharp/SInstSub	Model checking completed. No error has been found.	4	0	same
+in_sub_param_act	sharp/SInstSub	Model checking completed. No error has been found.	4	0	same
 cf_inv	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
 cf_invs	sharp/SCfg	Error: Invariant Inv2 is violated.	3	2	same
 cf_inv1	sharp/SCfg	Error: Invariant Inv1 is violated.	8	4	same
@@ -759,11 +765,11 @@ Github461	tlcsuite/Github461	Error: The first argument of Assert evaluated to FA
 Github525	tlcsuite/Github525	Model checking completed. No error has been found.	5	0	same
 Github648	tlcsuite/Github648	Error: Invariant Inv is violated by the initial state:	0	0	refused
 Github687specA	tlcsuite/Github687spec	Error: The configuration file did not specify the initial state predicate.	0	0	refused
-Github687specB	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	refused
-Github687specC	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	refused
+Github687specB	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	same
+Github687specC	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	same
 Github687specD	tlcsuite/Github687spec	Error: The spec is trivially false because ModInsanityCheck is false.	0	0	refused
-Github687specInitNext	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	refused
-Github687specPrime	tlcsuite/Github687spec	Error: Temporal properties were violated.	7	7	refused
+Github687specInitNext	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	same
+Github687specPrime	tlcsuite/Github687spec	Error: Temporal properties were violated.	7	7	same
 Github710d	tlcsuite/Github710d	Error: Temporal properties were violated.	4	5	same
 Github710dFair	tlcsuite/Github710d	Error: Temporal properties were violated.	4	5	same
 Github710e	tlcsuite/Github710e	Error: Temporal properties were violated.	3	4	same
@@ -954,11 +960,11 @@ test51	tlcsuite/suite/test51	Model checking completed. No error has been found.	
 test52	tlcsuite/suite/test52	Model checking completed. No error has been found.	2	0	refused
 test53	tlcsuite/suite/test53	Model checking completed. No error has been found.	1	0	same
 test54	tlcsuite/suite/test54	Model checking completed. No error has been found.	1	0	same
-test55	tlcsuite/suite/test55	Model checking completed. No error has been found.	2	0	refused
+test55	tlcsuite/suite/test55	Model checking completed. No error has been found.	2	0	same
 test56	tlcsuite/suite/test56	Model checking completed. No error has been found.	6	0	same
-test57	tlcsuite/suite/test57	Error: Invariant Invariant1 is violated by the initial state:	0	0	refused
+test57	tlcsuite/suite/test57	Error: Invariant Invariant1 is violated by the initial state:	0	0	same
 test58	tlcsuite/suite/test58	Model checking completed. No error has been found.	0	0	same
-test59	tlcsuite/suite/test59	Model checking completed. No error has been found.	5	0	refused
+test59	tlcsuite/suite/test59	Model checking completed. No error has been found.	5	0	same
 test6	tlcsuite/suite/test6	Model checking completed. No error has been found.	1	0	same
 test61	tlcsuite/suite/test61	Error: The configuration file did not specify the initial state predicate.	0	0	refused
 test60	tlcsuite/suite/test60	Model checking completed. No error has been found.	0	0	same
@@ -1000,15 +1006,15 @@ DoInitFunctorInvariant	tlcsuite/DoInitFunctor/DoInitFunctorInvariant	Error: Inva
 DoInitFunctorInvariantContinue	tlcsuite/DoInitFunctor/DoInitFunctorInvariantContinue	Error: Invariant Inv is violated by the initial state:	0	0	same
 DoInitFunctorMinimalErrorStack	tlcsuite/DoInitFunctor/DoInitFunctorMinimalErrorStack	Error: The first argument of > should be an integer, but instead it is:	1	0	same
 DoInitFunctorProperty	tlcsuite/DoInitFunctor/DoInitFunctorProperty	Error: Property NotNine is violated by the initial state:	0	0	same
-InitEvalOrder1	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	refused
-InitEvalOrder2	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	refused
-InitEvalOrder3	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	refused
-InitEvalOrder4	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	refused
+InitEvalOrder1	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	same
+InitEvalOrder2	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	same
+InitEvalOrder3	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	same
+InitEvalOrder4	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No error has been found.	1	0	same
 InitEvalOrderBasic	tlcsuite/EvalOrder/InitEvalOrderBasic	Model checking completed. No error has been found.	1	0	same
-MCa	tlcsuite/gh1134/MC	Error: Property Init is violated by the initial state:	0	0	refused
+MCa	tlcsuite/gh1134/MC	Error: Property Init is violated by the initial state:	0	0	same
 InitStateBug	tlcsuite/Bug279/InitStateBug	Error: Deadlock reached.	3	3	same
 MCb	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
-MCc	tlcsuite/gh1134/MC	Model checking completed. No error has been found.	4	0	refused
+MCc	tlcsuite/gh1134/MC	Model checking completed. No error has been found.	4	0	same
 MCd	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
 MCe	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
 MCf	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
@@ -1058,17 +1064,17 @@ ElevatorLivenessMedium	examples/MultiCarElevator/Elevator	Model checking complet
 ElevatorSafetySmall	examples/MultiCarElevator/Elevator	Model checking completed. No error has been found.	4122	0	same
 DiningPhilosophersPCal	examples/DiningPhilosophers/DiningPhilosophersPCal	Model checking completed. No error has been found.	67	0	same
 abstract	examples/SpecificationRefinement/abstract	Model checking completed. No error has been found.	4	0	same
-good	examples/SpecificationRefinement/good	Model checking completed. No error has been found.	9	0	refused
+good	examples/SpecificationRefinement/good	Model checking completed. No error has been found.	9	0	same
 CarTalkPuzzle_CarTalkPuzzle.toolbox_Model_1_MC	examples/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_1/MC	Model checking completed. No error has been found.	0	0	same
 CarTalkPuzzle_CarTalkPuzzle.toolbox_Model_2_MC	examples/CarTalkPuzzle/CarTalkPuzzle.toolbox/Model_2/MC	Model checking completed. No error has been found.	0	0	same
 kvstore	examples/btree/kvstore	Model checking completed. No error has been found.	2641	0	same
 SpanTreeTest4Nodes	examples/SpanningTree/SpanTreeTest	Model checking completed. No error has been found.	3984	0	same
-AllocatorImplementation	examples/allocator/AllocatorImplementation	Model checking completed. No error has been found.	17701	0	refused
-AllocatorRefinement	examples/allocator/AllocatorRefinement	Model checking completed. No error has been found.	1690	0	refused
+AllocatorImplementation	examples/allocator/AllocatorImplementation	Model checking completed. No error has been found.	17701	0	same
+AllocatorRefinement	examples/allocator/AllocatorRefinement	Model checking completed. No error has been found.	1690	0	same
 SchedulingAllocator	examples/allocator/SchedulingAllocator	Model checking completed. No error has been found.	1690	0	same
 SimpleAllocator	examples/allocator/SimpleAllocator	Model checking completed. No error has been found.	400	0	same
 clean	examples/glowingRaccoon/clean	Model checking completed. No error has been found.	63	0	same
-product	examples/glowingRaccoon/product	Model checking completed. No error has been found.	305	0	refused
+product	examples/glowingRaccoon/product	Model checking completed. No error has been found.	305	0	same
 stages	examples/glowingRaccoon/stages	Model checking completed. No error has been found.	83	0	same
 CoffeeCan1000Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	501500	0	same
 GameOfLife	examples/GameOfLife/GameOfLife	Model checking completed. No error has been found.	65536	0	same
@@ -1082,10 +1088,10 @@ HourClock	examples/SpecifyingSystems/HourClock/HourClock	Model checking complete
 HourClock2	examples/SpecifyingSystems/HourClock/HourClock2	Model checking completed. No error has been found.	12	0	same
 MCLiveWriteThroughCache	examples/SpecifyingSystems/Liveness/MCLiveWriteThroughCache	Model checking completed. No error has been found.	5196	0	same
 SimpleMath	examples/SpecifyingSystems/SimpleMath/SimpleMath	Model checking completed. No error has been found.	0	0	same
-MCAlternatingBit	examples/SpecifyingSystems/TLC/MCAlternatingBit	Model checking completed. No error has been found.	240	0	refused
+MCAlternatingBit	examples/SpecifyingSystems/TLC/MCAlternatingBit	Model checking completed. No error has been found.	240	0	same
 MCGermanCMPWithMutex	examples/GermanProtocol/MCGermanCMPWithMutex	Model checking completed. No error has been found.	1107	0	same
 MCGermanControl	examples/GermanProtocol/MCGermanControl	Model checking completed. No error has been found.	735	0	same
-MCGermanData	examples/GermanProtocol/MCGermanData	Model checking completed. No error has been found.	852	0	refused
+MCGermanData	examples/GermanProtocol/MCGermanData	Model checking completed. No error has been found.	852	0	same
 MultiPaxos_MC_small	examples/MultiPaxos-SMR/MultiPaxos_MC	Model checking completed. No error has been found.	343796	0	same
 FastPaxos	examples/SimplifiedFastPaxos/FastPaxos	Model checking completed. No error has been found.	25617	0	same
 Barrier	examples/barriers/Barrier	Model checking completed. No error has been found.	64	0	same
@@ -1098,10 +1104,10 @@ PrisonerSoloLightUnknown	examples/Prisoners_Single_Switch/Prisoner	Model checkin
 ACP_NB_TLC	examples/acp/ACP_NB_TLC	Model checking completed. No error has been found.	4284	0	same
 ACP_SB_TLC	examples/acp/ACP_SB_TLC	Model checking completed. No error has been found.	54944	0	same
 TransitiveClosure	examples/TransitiveClosure/TransitiveClosure	Model checking completed. No error has been found.	0	0	same
-MCDisruptor_MPMC	examples/Disruptor/MCDisruptor_MPMC	Model checking completed. No error has been found.	112929	0	refused
-MCDisruptor_MPMC_liveliness	examples/Disruptor/MCDisruptor_MPMC	Model checking completed. No error has been found.	14365	0	refused
-MCDisruptor_SPMC	examples/Disruptor/MCDisruptor_SPMC	Model checking completed. No error has been found.	8496	0	refused
-MCParReach	examples/MisraReachability/MCParReach	Model checking completed. No error has been found.	393	0	refused
+MCDisruptor_MPMC	examples/Disruptor/MCDisruptor_MPMC	Model checking completed. No error has been found.	112929	0	same
+MCDisruptor_MPMC_liveliness	examples/Disruptor/MCDisruptor_MPMC	Model checking completed. No error has been found.	14365	0	same
+MCDisruptor_SPMC	examples/Disruptor/MCDisruptor_SPMC	Model checking completed. No error has been found.	8496	0	same
+MCParReach	examples/MisraReachability/MCParReach	Model checking completed. No error has been found.	393	0	same
 nbacg_guer01	examples/nbacg_guer01/nbacg_guer01	Model checking completed. No error has been found.	24922	0	same
 ReadersWriters_MC	examples/ReadersWriters/MC	Model checking completed. No error has been found.	21527	0	same
 TLCSailfish1	examples/dag-consensus/TLCSailfish1	Model checking completed. No error has been found.	109604	0	refused
