@@ -460,7 +460,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return b.append("mk_fcn(_k, _v, ").append(n).append("); })").toString();
     }
     if (v instanceof UserValue uv) {
-      if (uv.userObj instanceof tlc2.module.AnySet) return "mk_lazy(L_ANY, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.AnySet) return anyVal();
       if (uv.userObj instanceof tlc2.module.Naturals) return "mk_lazy(L_NAT, NULL, 0)";
       if (uv.userObj instanceof tlc2.module.Integers) return "mk_lazy(L_INT, NULL, 0)";
       if (uv.userObj instanceof tlc2.module.Strings) return "mk_lazy(L_STRING, NULL, 0)";
@@ -501,7 +501,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String constValOf(tlc2.value.impl.Value v, SemanticNode where) {
     if (v instanceof UserValue uv) {
-      if (uv.userObj instanceof tlc2.module.AnySet) return "mk_lazy(L_ANY, NULL, 0)";
+      if (uv.userObj instanceof tlc2.module.AnySet) return anyVal();
       if (uv.userObj instanceof tlc2.module.Naturals) return "mk_lazy(L_NAT, NULL, 0)";
       if (uv.userObj instanceof tlc2.module.Integers) return "mk_lazy(L_INT, NULL, 0)";
       if (uv.userObj instanceof tlc2.module.Strings) return "mk_lazy(L_STRING, NULL, 0)";
@@ -2709,6 +2709,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
   int nop;
 
   int s0Unsure = 0;
+  boolean anyUsed = false;
+
+  String anyVal() {
+    anyUsed = true;
+    return "mk_lazy(L_ANY, NULL, 0)";
+  }
 
   String evFnBody(SemanticNode b, Ctx x) {
     s0Unsure++;
@@ -2920,7 +2926,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return "({ V " + sq + " = " + ev(g[0], x) + "; int64_t " + i + "_n = seq_len_m(" + sq + ", \"The first argument of SortSeq should be a natural number, but instead it is:\"); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
     case "ToString": return "tl_tostring(" + ev(g[0], x) + ")";
-    case "Any": return "mk_lazy(L_ANY, NULL, 0)";
+    case "Any": return anyVal();
     default:
       throw refuse("standard operator " + s, n);
     }
@@ -8125,6 +8131,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       strInit.append("  ").append(mvVars.get(mvs.get(r))).append(" = v_mv(").append(r).append(", ").append(cstr(mvs.get(r))).append(");\n");
 
     StringBuilder out = new StringBuilder();
+    if (anyUsed) out.append("#define TLAC_ANY 1\n");
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"In evaluation, the identifier %s is either undefined or not an operator.\", tl_spec.slotnames[i]); _rv; })\n");

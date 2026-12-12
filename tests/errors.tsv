@@ -1013,3 +1013,10 @@ de_ok	0	Model checking completed. No error has been found.
 de_boxnext	75	Error: TLC threw an unexpected exception.
 so_str	12	Error: Invariant Inv is violated by the initial state:
 so_int	12	Error: Invariant InvG is violated by the initial state:
+anyc_e1	75	Error: Attempted to compare ANY with the value
+anyc_e2	75	Error: Attempted to compare ANY with the value
+anyc_e3	75	Error: Attempted to compare ANY with the value
+anyc_e4	75	Error: Attempted to check equality of integer 1 with non-integer:
+anyc_e5	75	Error: Attempted to compare ANY with the value
+anyc_e6	75	Error: Attempted to compare ANY with the value
+anyc_e7	75	Error: Attempted to compare overridden value ANY with non-overridden value:

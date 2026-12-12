@@ -167,9 +167,14 @@ static inline V v_norm(V v) {
   if (__builtin_expect(VK(v) != K_LAZY, 1)) return v;
   return set_force_slow(v);
 }
+#ifdef TLAC_ANY
+#define EL_NORM(v) (VSUB(v) == L_ANY ? (v) : v_norm(v))
+#else
+#define EL_NORM(v) v_norm(v)
+#endif
 int veq_slow(V a, V b);
 int veq_fr(V a, V b);
-#ifdef TLAC_NOFAST
+#if defined(TLAC_NOFAST) || defined(TLAC_ANY)
 static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : veq_slow(a, b); }
 #else
 static inline int veq(V a, V b) {

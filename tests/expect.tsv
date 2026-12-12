@@ -1203,3 +1203,11 @@ pm_f	sharp/SPrimeMem	Model checking completed. No error has been found.	9	0	same
 pm_init	sharp/SPrimeMem	Model checking completed. No error has been found.	3	0	same
 so_str	sharp/SSubsetOrd	Error: Invariant Inv is violated by the initial state:	0	0	same
 so_int	sharp/SSubsetOrd	Error: Invariant InvG is violated by the initial state:	0	0	same
+anyc_e1	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e2	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e3	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e4	sharp/SAnyCmp	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+anyc_e5	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e6	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e7	sharp/SAnyCmp	Error: Attempted to compare overridden value ANY with non-overridden value:	1	0	same
+anyc_ok	sharp/SAnyCmp	Model checking completed. No error has been found.	2	0	same
