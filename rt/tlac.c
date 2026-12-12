@@ -932,6 +932,25 @@ static int fcmp_cls(V a, V b, int ca) {
   return 0;
 }
 
+static inline int vcmp_fast(V a, V b) {
+#ifdef TLAC_NOFAST
+  return vcmp(a, b);
+#else
+  if (a == b) return 0;
+  uint32_t ka = a >> VKSHIFT, kb = b >> VKSHIFT;
+  if (ka == kb) {
+    if (ka == K_INT && !((a | b) & VINT_HEAP)) {
+      int32_t x = (int32_t)((a & 0x07FFFFFFu) << 5) >> 5;
+      int32_t y = (int32_t)((b & 0x07FFFFFFu) << 5) >> 5;
+      return x < y ? -1 : 1;
+    }
+    if (ka == K_STR || ka == K_BOOL || (ka == K_MV && !mv_any_typed))
+      return a < b ? -1 : 1;
+  }
+  return vcmp(a, b);
+#endif
+}
+
 int vcmp(V a, V b) {
 #ifdef TLAC_NOFAST
   uint32_t ka = VK(a), kb = VK(b);
@@ -962,14 +981,75 @@ int vcmp(V a, V b) {
     return 0;
   }
   case K_FCN: {
-    uint32_t na = VN(a), nb = VN(b);
 #ifndef TLAC_NOFAST
-    if (na == nb && is_rec(a) && is_rec(b) && rec_shape(a) == rec_shape(b)) {
-      uint32_t *xa = fvals(a), *xb = fvals(b);
-      for (uint32_t i = 0; i < na; i++) { int c = vcmp(xa[i], xb[i]); if (c) return c; }
+    int ra = VRS(a), rb = VRS(b);
+    if (ra && rb) {
+      const tl_rchunk *ca = rchunk(a), *cb = rchunk(b);
+      uint32_t na = ca->n, nb = cb->n;
+      if (na != nb) return na < nb ? -1 : 1;
+      uint32_t *xa = tl_heap + ca->off + (uint64_t)(a & RMASK) * na;
+      uint32_t *xb = tl_heap + cb->off + (uint64_t)(b & RMASK) * nb;
+      if (ca->shape == cb->shape) {
+        for (uint32_t i = 0; i < na; i++) { int c = vcmp_fast(xa[i], xb[i]); if (c) return c; }
+        return 0;
+      }
+      uint32_t *ka = VD(ca->shape), *kb = VD(cb->shape);
+      for (uint32_t i = 0; i < na; i++) {
+        if (ka[i] != kb[i]) return ka[i] < kb[i] ? -1 : 1;
+        int c = vcmp_fast(xa[i], xb[i]); if (c) return c;
+      }
       return 0;
     }
+    if (!ra && !rb) {
+      uint32_t *ea = vp(a), *eb = vp(b);
+      uint32_t fa = ea[0], fb = eb[0];
+      if ((fa & fb) & F_SEQ) {
+        uint32_t na = ea[1], nb = eb[1];
+        if (na != nb) return na < nb ? -1 : 1;
+        uint32_t *xa = ea + 4 + na, *xb = eb + 4 + nb;
+        for (uint32_t i = 0; i < na; i++) { int c = vcmp_fast(xa[i], xb[i]); if (c) return c; }
+        return 0;
+      }
+      if ((fa & fb) & F_REC) {
+        uint32_t na = ea[1], nb = eb[1];
+        if (na != nb) return na < nb ? -1 : 1;
+        uint32_t *xa = ea + 5, *xb = eb + 5;
+        if (ea[4] == eb[4]) {
+          for (uint32_t i = 0; i < na; i++) { int c = vcmp_fast(xa[i], xb[i]); if (c) return c; }
+          return 0;
+        }
+        uint32_t *ka = VD(ea[4]), *kb = VD(eb[4]);
+        for (uint32_t i = 0; i < na; i++) {
+          if (ka[i] != kb[i]) return ka[i] < kb[i] ? -1 : 1;
+          int c = vcmp_fast(xa[i], xb[i]); if (c) return c;
+        }
+        return 0;
+      }
+    } else {
+      uint32_t *ea = ra ? NULL : vp(a), *eb = rb ? NULL : vp(b);
+      if ((ra || (ea[0] & F_REC)) && (rb || (eb[0] & F_REC))) {
+        uint32_t na, nb;
+        V sa, sb;
+        uint32_t *xa, *xb;
+        if (ra) { const tl_rchunk *ca = rchunk(a); na = ca->n; sa = ca->shape; xa = tl_heap + ca->off + (uint64_t)(a & RMASK) * na; }
+        else { na = ea[1]; sa = ea[4]; xa = ea + 5; }
+        if (rb) { const tl_rchunk *cb = rchunk(b); nb = cb->n; sb = cb->shape; xb = tl_heap + cb->off + (uint64_t)(b & RMASK) * nb; }
+        else { nb = eb[1]; sb = eb[4]; xb = eb + 5; }
+        if (na != nb) return na < nb ? -1 : 1;
+        if (sa == sb) {
+          for (uint32_t i = 0; i < na; i++) { int c = vcmp_fast(xa[i], xb[i]); if (c) return c; }
+          return 0;
+        }
+        uint32_t *ka = VD(sa), *kb = VD(sb);
+        for (uint32_t i = 0; i < na; i++) {
+          if (ka[i] != kb[i]) return ka[i] < kb[i] ? -1 : 1;
+          int c = vcmp_fast(xa[i], xb[i]); if (c) return c;
+        }
+        return 0;
+      }
+    }
 #endif
+    uint32_t na = VN(a), nb = VN(b);
     int ca = fcls(a), cb = fcls(b);
     if (ca != cb && !(ca == RC_FD && cb == RC_REC)) {
       if (ca == RC_REC) { if (cb == RC_TUP && nb == 0) return na != 0; cmp_fail(a, b); }
@@ -1504,12 +1584,40 @@ static int fcn_find(V f, V x, uint32_t *pos) {
     }
     return 0;
   }
+  if (kx == K_FCN && !VRS(x)) {
+    uint32_t *ex = vp(x);
+    if (ex[0] & F_SEQ) {
+      uint32_t nx = ex[1], *xv = ex + 4 + nx;
+      uint32_t lo = 0, hi = n;
+      while (lo < hi) {
+        uint32_t mid = (lo + hi) >> 1;
+        V dm = d[mid];
+        if (dm == x) { *pos = mid; return 1; }
+        int c;
+        if (!VRS(dm) && VK(dm) == K_FCN) {
+          uint32_t *em = vp(dm);
+          if (em[0] & F_SEQ) {
+            uint32_t nm = em[1];
+            if (nm != nx) c = nm < nx ? -1 : 1;
+            else {
+              uint32_t *mv = em + 4 + nm;
+              c = 0;
+              for (uint32_t i = 0; i < nx; i++) { c = vcmp_fast(mv[i], xv[i]); if (c) break; }
+            }
+          } else c = vcmp(dm, x);
+        } else c = vcmp(dm, x);
+        if (c == 0) { *pos = mid; return 1; }
+        if (c < 0) lo = mid + 1; else hi = mid;
+      }
+      return 0;
+    }
+  }
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
     uint32_t mid = (lo + hi) / 2;
     V dm = d[mid];
     if (dm == x) { *pos = mid; return 1; }
-    int c = vcmp(dm, x);
+    int c = vcmp_fast(dm, x);
     if (c == 0) { *pos = mid; return 1; }
     if (c < 0) lo = mid + 1; else hi = mid;
   }
@@ -1847,8 +1955,9 @@ static V set_add_k(V s, V x, int er) {
   if (!er && n && kmix(d[n - 1], x)) return cup_scan(s, &x, 1);
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
-    uint32_t mid = (lo + hi) / 2;
-    int c = er ? -vcmp(x, d[mid]) : vcmp(d[mid], x);
+    uint32_t mid = (lo + hi) >> 1;
+    V dm = d[mid];
+    int c = er ? -vcmp_fast(x, dm) : vcmp_fast(dm, x);
     if (c == 0) return s;
     if (c < 0) lo = mid + 1; else hi = mid;
   }
@@ -3134,8 +3243,8 @@ int tl_lpos(V k, const V *u, uint32_t n) {
   if (VK(k) == K_LAZY) k = v_norm(k);
   uint32_t lo = 0, hi = n;
   while (lo < hi) {
-    uint32_t mid = (lo + hi) / 2;
-    int c = vcmp(u[mid], k);
+    uint32_t mid = (lo + hi) >> 1;
+    int c = vcmp_fast(u[mid], k);
     if (c == 0) return (int)mid;
     if (c < 0) lo = mid + 1; else hi = mid;
   }
