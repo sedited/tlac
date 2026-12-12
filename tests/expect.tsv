@@ -365,7 +365,7 @@ tm_tlcset	sharp/STlc	Model checking completed. No error has been found.	2	0	refu
 tm_random	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
 tm_any	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
 tm_javatime	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
-tm_sortseq	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_sortseq	sharp/STlc	Model checking completed. No error has been found.	2	0	same
 tm_printstate	sharp/STlc	Model checking completed. No error has been found.	2	0	same
 tm_bags	sharp/SBags	Model checking completed. No error has been found.	2	0	same
 ch_ok	sharp/SChoose	Model checking completed. No error has been found.	2	0	same
@@ -927,7 +927,7 @@ test29	tlcsuite/suite/test29	Model checking completed. No error has been found.	
 test27	tlcsuite/suite/test27	Model checking completed. No error has been found.	63504	0	same
 test30-true	tlcsuite/suite/test30-true	Error: Parsing or semantic analysis failed.	0	0	refused
 test3	tlcsuite/suite/test3	Model checking completed. No error has been found.	1	0	same
-test30	tlcsuite/suite/test30	Model checking completed. No error has been found.	1	0	refused
+test30	tlcsuite/suite/test30	Model checking completed. No error has been found.	1	0	same
 test31	tlcsuite/suite/test31	Model checking completed. No error has been found.	3	0	same
 test32	tlcsuite/suite/test32	Model checking completed. No error has been found.	1	0	same
 test33	tlcsuite/suite/test33	Model checking completed. No error has been found.	117649	0	same
@@ -954,7 +954,7 @@ test49c	tlcsuite/suite/test49c	Error: Parsing or semantic analysis failed.	0	0	r
 test5	tlcsuite/suite/test5	Model checking completed. No error has been found.	1	0	same
 test50	tlcsuite/suite/test50	Model checking completed. No error has been found.	1	0	same
 test51	tlcsuite/suite/test51	Model checking completed. No error has been found.	0	0	same
-test52	tlcsuite/suite/test52	Model checking completed. No error has been found.	2	0	refused
+test52	tlcsuite/suite/test52	Model checking completed. No error has been found.	2	0	same
 test53	tlcsuite/suite/test53	Model checking completed. No error has been found.	1	0	same
 test54	tlcsuite/suite/test54	Model checking completed. No error has been found.	1	0	same
 test55	tlcsuite/suite/test55	Model checking completed. No error has been found.	2	0	same
@@ -976,7 +976,7 @@ test7	tlcsuite/suite/test7	Model checking completed. No error has been found.	1	
 test8	tlcsuite/suite/test8	Model checking completed. No error has been found.	1	0	same
 test9	tlcsuite/suite/test9	Model checking completed. No error has been found.	1	0	same
 test99	tlcsuite/suite/test99	Model checking completed. No error has been found.	1	0	same
-test999	tlcsuite/suite/test999	Model checking completed. No error has been found.	1	0	refused
+test999	tlcsuite/suite/test999	Model checking completed. No error has been found.	1	0	same
 A	tlcsuite/coverage/A	Model checking completed. No error has been found.	3	0	same
 B	tlcsuite/coverage/B	Model checking completed. No error has been found.	2	0	same
 C	tlcsuite/coverage/C	Model checking completed. No error has been found.	20	0	same
@@ -1183,3 +1183,6 @@ vw_act	sharp/SView	Error: Action property ActBad is violated.	3	3	same
 vw_cons	sharp/SView	Model checking completed. No error has been found.	2	0	same
 vw_live	sharp/SView	Model checking completed. No error has been found.	4	0	same
 vw_livebad	sharp/SView	Error: Temporal properties were violated.	4	5	same
+ss_ok	sharp/SSort	Model checking completed. No error has been found.	2	0	same
+ss_nonseq	sharp/SSort	Error: The first argument of SortSeq should be a natural number, but instead it is:	1	0	same
+ss_nonbool	sharp/SSort	Error: The second argument of SortSeq should be a boolean function, but instead it is:	1	0	same
