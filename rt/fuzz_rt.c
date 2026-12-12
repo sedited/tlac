@@ -41,6 +41,7 @@ static __thread V *succ_slots;
 static __thread size_t succ_slots_cap;
 static __thread fuzz_succ_t *succs;
 static __thread size_t succ_n, succ_cap;
+static __thread uint64_t raw_succ_n;
 static __thread uint32_t *step_ta;
 static __thread uint64_t step_ta_top, step_ta_cap;
 static __thread uint64_t cur_ta_end, succ_ta_end, reloc_base;
@@ -193,7 +194,7 @@ void tl_emit_init(V *s0) {
   for (int i = 0; i < ns; i++) {
     if (s0[i] == VNONE) fail_trip(TLAC_ERR_RUNTIME, -1, NULL, 256);
   }
-  if (tl_spec.cons && !tl_spec.cons(s0)) return;
+  int skip = (tl_spec.cons && !tl_spec.cons(s0)) ? 1 : 0;
   int k = check_inv_state(s0);
   if (k >= 0) {
     const char *nm = (tl_spec.invnames && k < tl_spec.ninv) ? tl_spec.invnames[k] : NULL;
@@ -206,6 +207,7 @@ void tl_emit_init(V *s0) {
       fail_trip(TLAC_ERR_INITPROP, k, nm, 13);
     }
   }
+  if (skip) return;
   if (init_n == init_cap) {
     init_cap = init_cap ? init_cap * 2 : 16;
     init_slots = realloc(init_slots, init_cap * (size_t)ns_stride * sizeof(V));
@@ -234,6 +236,7 @@ static void fuzz_emit_impl(V *s0, V *s1, int chk) {
   uint32_t aseq = tl_actseq;
   int asite = tl_fuzz_act_site;
   int aid = tl_act_id;
+  raw_succ_n++;
   if (chk) {
     for (int i = 0; i < ns; i++) {
       if (s1[i] == VNONE) fail_trip(TLAC_ERR_RUNTIME, -1, NULL, 175);
@@ -340,7 +343,12 @@ int tlac_fuzz_init_model(void) {
   in_guard = 0;
   init_err = last_err;
   init_status = rc ? rc : (init_n == 0 ? TLAC_ERR_NO_INIT : TLAC_OK);
-  if (init_status == TLAC_ERR_NO_INIT) {
+  if (init_status == TLAC_OK && tl_spec.noact) {
+    init_status = TLAC_ERR_RUNTIME;
+    init_err = (tlac_fuzz_err){TLAC_ERR_RUNTIME, -1, NULL, 75};
+    last_err = init_err;
+    if (abort_on_err) abort();
+  } else if (init_status == TLAC_ERR_NO_INIT) {
     init_err.status = TLAC_ERR_NO_INIT;
     last_err = init_err;
   }
@@ -366,6 +374,7 @@ int tlac_fuzz_reset(uint64_t pick) {
   succ_ta_end = 0;
   step_ta_top = 0;
   succ_n = 0;
+  raw_succ_n = 0;
   last_act_seq = 0;
   last_act_site = 0;
   last_act_id = -1;
@@ -382,6 +391,7 @@ int tlac_fuzz_enumerate_next(void) {
   reloc_base = cur_ta_end;
   step_ta_top = 0;
   succ_n = 0;
+  raw_succ_n = 0;
   last_err = (tlac_fuzz_err){TLAC_OK, -1, NULL, 0};
   tl_actseq = 0;
   tl_fuzz_site = 0;
@@ -415,7 +425,7 @@ int tlac_fuzz_enumerate_next(void) {
     tl_ta_top = cur_ta_end + step_ta_top;
   }
   succ_ta_end = tl_ta_top;
-  if (succ_n == 0 && tl_spec.deadlock) {
+  if (raw_succ_n == 0 && tl_spec.deadlock) {
     last_err = (tlac_fuzz_err){TLAC_ERR_DEADLOCK, -1, NULL, 11};
     if (abort_on_err) abort();
     return TLAC_ERR_DEADLOCK;
@@ -450,6 +460,7 @@ int tlac_fuzz_select_next(size_t idx) {
   succ_ta_end = cur_ta_end;
   step_ta_top = 0;
   succ_n = 0;
+  raw_succ_n = 0;
   return TLAC_OK;
 }
 

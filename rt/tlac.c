@@ -672,6 +672,8 @@ int truth_slow(V v) {
 }
 
 #define STR_CAP (1u << 24)
+typedef struct str_blk { struct str_blk *next; size_t used, cap; char data[]; } str_blk;
+static str_blk *str_blks;
 static _Atomic uint32_t nstr;
 static uint32_t *stab, stab_cap, stab_n;
 static atomic_int stab_lk;
@@ -701,6 +703,7 @@ static void stab_put(uint32_t r) {
 V tl_str_of(const char *s, size_t n) {
   if (n == 1 && (unsigned char)s[0] < 128 && tl_chr[(unsigned char)s[0]]) return tl_chr[(unsigned char)s[0]];
   spin_lock(&stab_lk);
+  if (!strnames) strnames = reserve((size_t)STR_CAP * sizeof(char *));
   if (!stab || (stab_n + 1) * 2 > stab_cap) {
     free(stab);
     stab_cap = stab_cap ? stab_cap * 2 : 1024;
@@ -718,8 +721,18 @@ V tl_str_of(const char *s, size_t n) {
   }
   uint32_t r = atomic_load(&nstr);
   if (r >= STR_CAP) tl_fail(75, "string table full");
-  char *c = malloc(n + 1);
-  if (!c) { perror("malloc"); exit(75); }
+  size_t need = n + 1;
+  if (!str_blks || str_blks->cap - str_blks->used < need) {
+    size_t cap = need > 4096 ? need : 4096;
+    str_blk *b = malloc(sizeof(str_blk) + cap);
+    if (!b) { perror("malloc"); exit(75); }
+    b->next = str_blks;
+    b->used = 0;
+    b->cap = cap;
+    str_blks = b;
+  }
+  char *c = str_blks->data + str_blks->used;
+  str_blks->used += need;
   memcpy(c, s, n);
   c[n] = 0;
   strnames[r] = c;
@@ -762,13 +775,23 @@ static inline uint32_t *fvals(V f) {
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
 }
 
+static __thread char *vstr_bufs[4];
+static __thread unsigned vstr_pos;
+
+static char *vstr_track(char *p) {
+  unsigned i = vstr_pos++ & 3u;
+  free(vstr_bufs[i]);
+  vstr_bufs[i] = p;
+  return p;
+}
+
 static char *vstr(V v) {
   char *t = NULL;
   size_t n = 0;
   FILE *f = open_memstream(&t, &n);
   tl_print(f, v);
   fclose(f);
-  return t;
+  return vstr_track(t);
 }
 
 static int is_seqv(V v) { return VK(v) == K_FCN && (VSEQ(v) || VN(v) == 0); }
@@ -795,9 +818,14 @@ static int is_fin(V s);
 static int can_enum(V s) { return VK(s) == K_SET || (VK(s) == K_LAZY && is_fin(s)); }
 static char *tdesc(V v) {
   char *t = NULL;
+  size_t n = 0;
   const char *w = VK(v) == K_INT ? "the integer " : VK(v) == K_BOOL ? "the boolean " : VK(v) == K_STR ? "the string " : VK(v) == K_MV ? "the model value " : VK(v) == K_FCN ? "the function " : VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ) ? "the overridden value " : "the value ";
-  if (asprintf(&t, "%s%s", w, vstr(v)) < 0) t = (char *)w;
-  return t;
+  FILE *f = open_memstream(&t, &n);
+  if (!f) return (char *)w;
+  fputs(w, f);
+  tl_print(f, v);
+  fclose(f);
+  return vstr_track(t);
 }
 static _Noreturn void cup_fail(V a, V b) { tl_fail(75, "Attempted to enumerate S \\cup T when S:\n%s\nand T:\n%s\nare not both enumerable", vstr(a), vstr(b)); }
 __thread int tl_bctx;
@@ -814,12 +842,7 @@ int truth_m_slow(V v, const char *msg) {
 }
 
 static _Noreturn void mem_fail(const char *head, V x, const char *tail) {
-  char *t = NULL;
-  size_t n = 0;
-  FILE *f = open_memstream(&t, &n);
-  tl_print(f, x);
-  fclose(f);
-  tl_fail(255, "%s\n%s\n%s", head, t, tail);
+  tl_fail(255, "%s\n%s\n%s", head, vstr(x), tail);
 }
 
 static _Noreturn void cmp_fail(V a, V b) {
@@ -852,14 +875,7 @@ static char mv_type(V v) {
 }
 
 static _Noreturn void mv_fail(const char *fmt, V a, V b) {
-  char *t = NULL, *u = NULL;
-  size_t n = 0, m = 0;
-  FILE *f = open_memstream(&t, &n);
-  tl_print(f, a);
-  fclose(f);
-  f = open_memstream(&u, &m);
-  tl_print(f, b);
-  fclose(f);
+  const char *t = vstr(a), *u = vstr(b);
   tl_fail(75, fmt, t, u);
 }
 
@@ -1747,12 +1763,7 @@ static int is_fin(V s) {
 
 V tl_isfinite(V s) {
   if (VK(s) != K_SET && VK(s) != K_LAZY) {
-    char *t = NULL;
-    size_t n = 0;
-    FILE *f = open_memstream(&t, &n);
-    tl_print(f, s);
-    fclose(f);
-    tl_fail(75, "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value),\nbut it produced the following error:\nAttempted to check if %s is a finite set.", t);
+    tl_fail(75, "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value),\nbut it produced the following error:\nAttempted to check if %s is a finite set.", vstr(s));
   }
   return is_fin(s) ? VTRUE : VFALSE;
 }
@@ -2108,12 +2119,7 @@ V fcn_domain(V f) {
 }
 
 static _Noreturn void except_fail(V f) {
-  char *t = NULL;
-  size_t n = 0;
-  FILE *m = open_memstream(&t, &n);
-  tl_print(m, f);
-  fclose(m);
-  tl_fail(75, "Attempted to apply EXCEPT construct to the value %s.", t);
+  tl_fail(75, "Attempted to apply EXCEPT construct to the value %s.", vstr(f));
 }
 
 V fcn_select(V f, V *path, int plen) {
@@ -2910,12 +2916,12 @@ void tl_sym_init(V perms) {
         if (ki == UINT32_MAX && veq(perm_from[j], fk[a])) ki = j;
         if (vi == UINT32_MAX && veq(perm_from[j], fv[a])) vi = j;
       }
-      if (ki == UINT32_MAX || vi == UINT32_MAX) tl_fail(75, "SYMMETRY function range is not a subset of its domain");
+      if (ki == UINT32_MAX || vi == UINT32_MAX) { free(gbuf); free(htab); free(tmp); free(comp); free(seen); tl_fail(75, "SYMMETRY function range is not a subset of its domain"); }
       tmp[ki] = vi;
     }
     memset(seen, 0, perm_n);
     for (uint32_t i = 0; i < perm_n; i++) {
-      if (seen[tmp[i]]) tl_fail(75, "SYMMETRY set contains a non-permutation");
+      if (seen[tmp[i]]) { free(gbuf); free(htab); free(tmp); free(comp); free(seen); tl_fail(75, "SYMMETRY set contains a non-permutation"); }
       seen[tmp[i]] = 1;
     }
     sym_gadd(&gbuf, &ng, &gcap, &htab, &hcap, perm_n, tmp);
