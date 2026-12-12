@@ -506,6 +506,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (uv.userObj instanceof tlc2.module.Integers) return "mk_lazy(L_INT, NULL, 0)";
       if (uv.userObj instanceof tlc2.module.Strings) return "mk_lazy(L_STRING, NULL, 0)";
     }
+    return klConst(v, where);
+  }
+
+  String klConst(tlc2.value.impl.Value v, SemanticNode where) {
     String kc = "KL" + (nkl++);
     protos.append("static V ").append(kc).append(";\n");
     consts.append("  ").append(kc).append(" = ").append(value(v, where)).append(";\n");
@@ -1001,30 +1005,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return ev(f.fc().getArgs()[0], c);
   }
 
-  BSetPred resolveSetPred(SemanticNode s, Env env, int depth) {
+  <T extends Bind> T resolveBind(SemanticNode s, Env env, Class<T> k, int depth) {
     if (depth > 8 || s == null) return null;
-    if (s instanceof LabelNode l) return resolveSetPred(l.getBody(), env, depth + 1);
+    if (s instanceof LabelNode l) return resolveBind(l.getBody(), env, k, depth + 1);
     if (!(s instanceof OpApplNode a)) return null;
     SymbolNode op = a.getOperator();
-    if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_nop) return resolveSetPred(a.getArgs()[0], env, depth + 1);
+    if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_nop) return resolveBind(a.getArgs()[0], env, k, depth + 1);
     if (a.getArgs().length == 0) {
       Bind b = env.get(op);
-      if (b instanceof BSetPred bsp) return bsp;
-      if (b instanceof BExpr be) return resolveSetPred(be.e(), be.env(), depth + 1);
-    }
-    return null;
-  }
-
-  BFcnLambda resolveFcnLambda(SemanticNode f, Env env, int depth) {
-    if (depth > 8 || f == null) return null;
-    if (f instanceof LabelNode l) return resolveFcnLambda(l.getBody(), env, depth + 1);
-    if (!(f instanceof OpApplNode a)) return null;
-    SymbolNode op = a.getOperator();
-    if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_nop) return resolveFcnLambda(a.getArgs()[0], env, depth + 1);
-    if (a.getArgs().length == 0) {
-      Bind b = env.get(op);
-      if (b instanceof BFcnLambda bfl) return bfl;
-      if (b instanceof BExpr be) return resolveFcnLambda(be.e(), be.env(), depth + 1);
+      if (k.isInstance(b)) return k.cast(b);
+      if (b instanceof BExpr be) return resolveBind(be.e(), be.env(), k, depth + 1);
     }
     return null;
   }
@@ -1054,7 +1044,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String lazyApply(ExprOrOpArgNode fe, ExprOrOpArgNode ae, Ctx x) {
-    BFcnLambda bfl = resolveFcnLambda(fe, x.env, 0);
+    BFcnLambda bfl = resolveBind(fe, x.env, BFcnLambda.class, 0);
     if (bfl != null) {
       FcnLambdaValue flv = bfl.flv();
       if (flv.excepts != null && flv.excepts.length > 0) throw refuse("lazy infinite FcnLambdaValue with EXCEPT", fe);
@@ -1205,7 +1195,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String memIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
-    BSetPred bsp = resolveSetPred(s, x.env, 0);
+    BSetPred bsp = resolveBind(s, x.env, BSetPred.class, 0);
     if (bsp != null) {
       SetPredValue spv = bsp.spv();
       String se = nm("_se"), sd = nm("_sd"), ok = nm("_ok");
@@ -3261,7 +3251,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return "({ V _bu = " + ev(se.getArgs()[0], x) + "; if (VK(_bu) != K_SET && VK(_bu) != K_LAZY) set_bigunion(mk_set(&_bu, 1)); _bu; })";
       return "set_bigunion(" + ev(g[0], x) + ")";
     case OPCODE_domain: {
-      BFcnLambda bfl = resolveFcnLambda(g[0], x.env, 0);
+      BFcnLambda bfl = resolveBind(g[0], x.env, BFcnLambda.class, 0);
       if (bfl != null) return fcnParamsDom(bfl.flv().params, n);
       String rd = recFnDom(g[0], x);
       if (rd != null) return rd;
@@ -7713,10 +7703,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         try {
           tlc2.value.impl.Value se = (tlc2.value.impl.Value) spv.toSetEnum();
           if (se != null) {
-            String kc = "KL" + (nkl++);
-            protos.append("static V ").append(kc).append(";\n");
-            consts.append("  ").append(kc).append(" = ").append(value(se, where)).append(";\n");
-            return bv(kc);
+            return bv(klConst(se, where));
           }
         } catch (RuntimeException ignored) {}
       }
@@ -7733,10 +7720,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         try {
           tlc2.value.impl.Value fr = flv.fcnRcd != null ? flv.fcnRcd : (tlc2.value.impl.Value) flv.toFcnRcd();
           if (fr != null) {
-            String kc = "KL" + (nkl++);
-            protos.append("static V ").append(kc).append(";\n");
-            consts.append("  ").append(kc).append(" = ").append(value(fr, where)).append(";\n");
-            return bv(kc);
+            return bv(klConst(fr, where));
           }
         } catch (RuntimeException ignored) {}
       }
@@ -7744,10 +7728,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return new BFcnLambda(flv, p.env(), p.subst());
     }
     if (v instanceof tlc2.value.impl.Value tv) {
-      String kc = "KL" + (nkl++);
-      protos.append("static V ").append(kc).append(";\n");
-      consts.append("  ").append(kc).append(" = ").append(value(tv, where)).append(";\n");
-      return bv(kc);
+      return bv(klConst(tv, where));
     }
     throw refuse("temporal formula binding " + s.getName() + " to a non-value", where);
   }
@@ -7791,7 +7772,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return b.val;
   }
 
-  void assumeCode(StringBuilder pre, StringBuilder post) {
+  void assumeCode(StringBuilder pre) {
     ExprNode[] as = tool.getAssumptions();
     boolean[] ax = tool.getAssumptionIsAxiom();
     for (int i = 0; i < as.length; i++) {
@@ -8429,8 +8410,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       viewB.append("  TL_SITE(").append(site("VIEW")).append(");\n");
       viewB.append("  return ").append(ev((ExprNode)viewSpec, c)).append(";\n");
     }
-    StringBuilder assumePre = new StringBuilder(), assumePost = new StringBuilder();
-    assumeCode(assumePre, assumePost);
+    StringBuilder assumePre = new StringBuilder();
+    assumeCode(assumePre);
 
     String liveDefs = liveB() + (gOss != null ? gLive(gOss) : "");
     boolean anyTyped = hasAnyTyped();
@@ -8472,7 +8453,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     StringBuilder tcon = new StringBuilder();
     out.append(typedPre(sorted, mvs, tcon));
     out.append(protos);
-    out.append("static void tl_consts(void) {\n").append(assumePre).append(strInit).append(tcon).append(consts).append(symInit).append(assumePost).append("}\n");
+    out.append("static void tl_consts(void) {\n").append(assumePre).append(strInit).append(tcon).append(consts).append(symInit).append("}\n");
     out.append(bodies);
     out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(initB).append("}\n");
     out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n  const V *_eps = tl_ep_s0; tl_ep_s0 = s0;\n").append(nextB).append("  tl_ep_s0 = _eps;\n}\n");
