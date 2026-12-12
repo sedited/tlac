@@ -28,5 +28,8 @@ fuzz n="200" seed="1" *args:
 mutation *mutants:
     tests/mutation/run.sh {{mutants}}
 
+validate-traces n="200" seed="1" *args:
+    tests/validate_traces.sh {{n}} {{seed}} {{args}}
+
 bench *base:
     bench/run.sh {{base}}
