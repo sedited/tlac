@@ -8,7 +8,7 @@ run specdir module config *cap:
     ./tlac.sh {{specdir}} {{module}} {{config}} {{cap}}
 
 test:
-    tests/run.sh && tests/max.sh
+    tests/run.sh && tests/max.sh && tests/library.sh
 
 oracle:
     tests/oracle.sh

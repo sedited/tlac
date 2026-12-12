@@ -6880,6 +6880,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return out.toString();
   }
 
+  static SimpleFilenameToStream resolver(String specDir) {
+    String lib = System.getProperty(SimpleFilenameToStream.TLA_LIBRARY);
+    if (lib == null || lib.isEmpty()) lib = System.getenv("TLA_LIBRARY");
+    if (lib == null || lib.isEmpty()) return new SimpleFilenameToStream(specDir);
+    List<String> paths = new ArrayList<>();
+    paths.add(specDir);
+    for (String p : lib.split(java.util.regex.Pattern.quote(File.pathSeparator)))
+      if (!p.isEmpty()) paths.add(p);
+    return new SimpleFilenameToStream(paths.toArray(new String[0]));
+  }
+
   public static void main(String[] a) throws Exception {
     if (a.length == 4 && a[0].equals("--oracle")) { Oracle.main(a); return; }
     if (a.length != 4) {
@@ -6890,7 +6901,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     System.setOut(new PrintStream(new ByteArrayOutputStream()));
     FastTool tool;
     try {
-      tool = new FastTool(a[0], a[1], new java.io.File(a[0], a[2]).getAbsolutePath(), new SimpleFilenameToStream(a[0]));
+      tool = new FastTool(a[0], a[1], new java.io.File(a[0], a[2]).getAbsolutePath(), resolver(a[0]));
     } catch (Throwable t) {
       System.setOut(realOut);
       System.err.println("tlac: TLC front end failed: " + t);
@@ -6937,7 +6948,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       System.setOut(new PrintStream(OutputStream.nullOutputStream()));
       FastTool tool;
       try {
-        tool = new FastTool(a[1], a[2], new java.io.File(a[1], a[3]).getAbsolutePath(), new SimpleFilenameToStream(a[1]));
+        tool = new FastTool(a[1], a[2], new java.io.File(a[1], a[3]).getAbsolutePath(), resolver(a[1]));
       } catch (Throwable t) {
         realOut.println("Error: oracle: TLC front end failed: " + t);
         realOut.flush();

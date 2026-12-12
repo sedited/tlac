@@ -59,7 +59,19 @@ classes() {
 }
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
-K=$( (echo "$M $CC $LK${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${FUZZ_LIB:+ fuzzlib}"; cat "$JAR" "$HERE/Tlac.java" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
+lib_hash() {
+  [ -n "$TLA_LIBRARY" ] || return 0
+  local -a ds
+  local d f
+  IFS=: read -ra ds <<< "$TLA_LIBRARY"
+  for d in "${ds[@]}"; do
+    [ -d "$d" ] || continue
+    for f in "$d"/*.tla; do [ -f "$f" ] && { printf '%s\n' "$f"; cat "$f"; }; done
+  done
+}
+JOPTS=(-Djava.io.tmpdir="$O/tmp")
+[ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
+K=$( (echo "$M $CC $LK${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$JAR" "$HERE/Tlac.java" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
   if [ -f "$O/libtlac_model.a" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$O/fuzzlib.key" 2>/dev/null)" = "$K" ]; then
     BT=$(cut -d" " -f2 "$O/fuzzlib.key")
@@ -78,7 +90,7 @@ if [ -n "$FUZZ_LIB" ]; then
       RTP=$!
     fi
     classes
-    java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
+    java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
     wait $!
     RC=$?
     [ -z "$RTP" ] || wait $RTP
@@ -118,7 +130,7 @@ else
     RTP=$!
   fi
   classes
-  java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
+  java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
   wait $!
   RC=$?
   [ -z "$RTP" ] || wait $RTP
@@ -136,7 +148,7 @@ else
   echo "$K $BT" > "$O/model.key"
 fi
 [ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
-[ -n "$TLAC_ORACLE" ] && { classes; export TLAC_ORACLE_CMD="$(printf '%q ' java -Djava.io.tmpdir="$O/tmp" -cp "$JAR:$CLS" Tlac --oracle "$SPECS" "$M" "$C")"; }
+[ -n "$TLAC_ORACLE" ] && { classes; export TLAC_ORACLE_CMD="$(printf '%q ' java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac --oracle "$SPECS" "$M" "$C")"; }
 [ -n "$TLAC_DISK_MEM" ] && [ -z "$TLAC_DISK" ] && export TLAC_DISK="$O/tmp"
 [ -n "$TLAC_DUMP_DOT" ] && mkdir -p "$(dirname "$TLAC_DUMP_DOT")"
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1 &
