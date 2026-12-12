@@ -16,6 +16,39 @@ static uint64_t next_u64(void) {
   return x;
 }
 
+typedef struct {
+  int ix_cnt;
+  size_t resets;
+  size_t steps;
+  int saw_push;
+  int saw_pop;
+  int saw_flip;
+} rich_bfs_ctx;
+
+static int rich_bfs_reset(void *p, size_t init_idx) {
+  rich_bfs_ctx *c = (rich_bfs_ctx *)p;
+  (void)init_idx;
+  int64_t v = tlac_v_int(tlac_fuzz_cur_var(c->ix_cnt));
+  assert(v == 0 || v == 1);
+  c->resets++;
+  return TLAC_BFS_CB_OK;
+}
+
+static int rich_bfs_step(void *p, const char *act, size_t step_idx, size_t succ_idx) {
+  rich_bfs_ctx *c = (rich_bfs_ctx *)p;
+  (void)succ_idx;
+  assert(step_idx >= 1);
+  assert(act && act[0] != 0);
+  assert(strcmp(act, tlac_fuzz_last_act_name()) == 0);
+  if (strcmp(act, "Push") == 0) c->saw_push = 1;
+  if (strcmp(act, "Pop") == 0) c->saw_pop = 1;
+  if (strcmp(act, "Flip") == 0) c->saw_flip = 1;
+  int64_t v = tlac_v_int(tlac_fuzz_cur_var(c->ix_cnt));
+  assert(v >= 0 && v <= 6);
+  c->steps++;
+  return TLAC_BFS_CB_OK;
+}
+
 static int run_rich(void) {
   assert(tlac_fuzz_init_model() == TLAC_OK);
   assert(tlac_fuzz_init_count() == 2);
@@ -77,6 +110,22 @@ static int run_rich(void) {
     return 1;
   }
   printf("rich ok: 100000 iters (2000000 steps), heap=%llu bytes (0 growth)\n", (unsigned long long)heap_end);
+
+  rich_bfs_ctx bctx = {ix_cnt, 0, 0, 0, 0, 0};
+  tlac_bfs_opts bopts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_stats bst;
+  assert(tlac_bfs_replay(&bopts, rich_bfs_reset, rich_bfs_step, &bctx, &bst) == TLAC_OK);
+  assert(bst.states > 0 && bst.states <= 120);
+  assert(bst.edges > 0 && bst.behaviours == bctx.resets && bst.steps == bctx.steps);
+  assert(bctx.saw_push && bctx.saw_pop && bctx.saw_flip);
+  uint64_t heap_bfs1 = tlac_fuzz_heap_bytes();
+  rich_bfs_ctx bctx2 = {ix_cnt, 0, 0, 0, 0, 0};
+  tlac_bfs_stats bst2;
+  assert(tlac_bfs_replay(&bopts, rich_bfs_reset, rich_bfs_step, &bctx2, &bst2) == TLAC_OK);
+  assert(bst2.states == bst.states && bst2.edges == bst.edges && bst2.steps == bst.steps);
+  assert(tlac_fuzz_heap_bytes() == heap_bfs1);
+  printf("rich bfs ok: states=%zu edges=%zu behaviours=%zu steps=%zu truncated=%d\n",
+         bst.states, bst.edges, bst.behaviours, bst.steps, bst.truncated);
   return 0;
 }
 
@@ -97,6 +146,9 @@ static int run_inv(void) {
   }
   assert(hit);
   printf("inv ok: caught %s\n", tlac_fuzz_last_error()->prop_name);
+  tlac_bfs_stats bst;
+  assert(tlac_bfs_replay(NULL, NULL, NULL, NULL, &bst) == TLAC_ERR_INV);
+  assert(bst.status == TLAC_ERR_INV);
   return 0;
 }
 
@@ -109,6 +161,9 @@ static int run_act(void) {
   assert(e->status == TLAC_ERR_ACT);
   assert(e->prop_name && strcmp(e->prop_name, "Monotone") == 0);
   printf("act ok: caught %s\n", e->prop_name);
+  tlac_bfs_stats bst;
+  assert(tlac_bfs_replay(NULL, NULL, NULL, NULL, &bst) == TLAC_ERR_ACT);
+  assert(bst.status == TLAC_ERR_ACT);
   return 0;
 }
 
@@ -118,7 +173,34 @@ static int run_deadlock(void) {
   assert(tlac_fuzz_step(0) == TLAC_OK);
   assert(tlac_fuzz_enumerate_next() == TLAC_ERR_DEADLOCK);
   printf("deadlock ok\n");
+  tlac_bfs_stats bst;
+  assert(tlac_bfs_replay(NULL, NULL, NULL, NULL, &bst) == TLAC_ERR_DEADLOCK);
+  assert(bst.status == TLAC_ERR_DEADLOCK);
   return 0;
+}
+
+typedef struct {
+  int ix_now;
+  size_t resets;
+  size_t steps;
+} am_bfs_ctx;
+
+static int am_bfs_reset(void *p, size_t init_idx) {
+  am_bfs_ctx *c = (am_bfs_ctx *)p;
+  assert(init_idx == 0);
+  assert(tlac_v_int(tlac_fuzz_cur_var(c->ix_now)) == 1);
+  c->resets++;
+  return TLAC_BFS_CB_OK;
+}
+
+static int am_bfs_step(void *p, const char *act, size_t step_idx, size_t succ_idx) {
+  am_bfs_ctx *c = (am_bfs_ctx *)p;
+  (void)succ_idx;
+  assert(step_idx >= 1);
+  assert(act && act[0] != 0);
+  assert(tlac_v_int(tlac_fuzz_cur_var(c->ix_now)) >= 1);
+  c->steps++;
+  return TLAC_BFS_CB_OK;
 }
 
 static int run_addrman(void) {
@@ -150,6 +232,22 @@ static int run_addrman(void) {
   uint64_t heap_end = tlac_fuzz_heap_bytes();
   assert(heap_end == heap_after_warmup);
   printf("addrman ok: 2000 iters (60000 steps), heap=%llu bytes (0 growth)\n", (unsigned long long)heap_end);
+
+  am_bfs_ctx bctx = {ix_now, 0, 0};
+  tlac_bfs_opts bopts = {0, 0, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_stats bst;
+  assert(tlac_bfs_replay(&bopts, am_bfs_reset, am_bfs_step, &bctx, &bst) == TLAC_OK);
+  assert(bst.states == 16820);
+  assert(bst.truncated == 0);
+  assert(bst.behaviours == bctx.resets && bst.steps == bctx.steps);
+  uint64_t heap_bfs1 = tlac_fuzz_heap_bytes();
+  am_bfs_ctx bctx2 = {ix_now, 0, 0};
+  tlac_bfs_stats bst2;
+  assert(tlac_bfs_replay(&bopts, am_bfs_reset, am_bfs_step, &bctx2, &bst2) == TLAC_OK);
+  assert(bst2.states == bst.states && bst2.edges == bst.edges && bst2.steps == bst.steps);
+  assert(tlac_fuzz_heap_bytes() == heap_bfs1);
+  printf("addrman bfs ok: states=%zu edges=%zu behaviours=%zu steps=%zu depth=%zu heap=%llu (0 growth)\n",
+         bst.states, bst.edges, bst.behaviours, bst.steps, bst.max_depth_reached, (unsigned long long)heap_bfs1);
   return 0;
 }
 

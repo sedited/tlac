@@ -602,3 +602,420 @@ int tlac_v_rec_get(tlac_v r, const char *field, tlac_v *out) {
 int tlac_v_eq(tlac_v a, tlac_v b) { return veq(a, b); }
 
 uint64_t tlac_fuzz_heap_bytes(void) { return tl_val_bytes(); }
+
+typedef struct {
+  uint32_t from;
+  uint32_t to;
+  uint32_t succ_idx;
+  int act_site;
+  uint8_t is_tree;
+} bfs_edge_t;
+
+static inline uint64_t bfs_mix64(uint64_t k) {
+  k ^= k >> 30;
+  k *= 0xbf58476d1ce4e5b9ull;
+  k ^= k >> 27;
+  k *= 0x94d049bb133111ebull;
+  return k ^ (k >> 31);
+}
+
+static uint64_t bfs_hash_key(const uint32_t *w, size_t kw) {
+  if (kw == 1) return bfs_mix64((uint64_t)w[0]);
+  if (kw == 2) return bfs_mix64((uint64_t)w[0] | ((uint64_t)w[1] << 32));
+  uint64_t h = 0x9e3779b97f4a7c15ull ^ (uint64_t)kw;
+  size_t i = 0;
+  for (; i + 1 < kw; i += 2) {
+    uint64_t x = (uint64_t)w[i] | ((uint64_t)w[i + 1] << 32);
+    h = bfs_mix64(h ^ x);
+  }
+  if (i < kw) h = bfs_mix64(h ^ (uint64_t)w[i]);
+  return h;
+}
+
+static int bfs_encode_state(const V *s, uint32_t *out, int use_pack) {
+  int ns = tl_spec.nslots;
+  if (use_pack) {
+    return tl_spec.pack(s, out);
+  }
+  for (int i = 0; i < ns; i++) {
+    V x = s[i];
+    if (tl_spec.typed && tl_spec.typed[i]) {
+      out[i] = x;
+      out[ns + i] = (x == VOOT) ? tl_persist(s[ns + i]) : VNONE;
+    } else {
+      out[i] = tl_persist(x);
+      out[ns + i] = VNONE;
+    }
+  }
+  return 1;
+}
+
+static void bfs_decode_state(const uint32_t *key, V *dst, int use_pack) {
+  int ns = tl_spec.nslots;
+  if (use_pack) {
+    tl_spec.unpack(key, dst);
+    for (int i = 0; i < ns; i++) dst[ns + i] = VNONE;
+  } else {
+    memcpy(dst, key, (size_t)ns_stride * sizeof(V));
+  }
+}
+
+static uint32_t bfs_ht_find(const uint32_t *ht, size_t ht_cap, const uint32_t *keys,
+                            size_t kw, const uint32_t *key, uint64_t h) {
+  size_t mask = ht_cap - 1;
+  size_t pos = (size_t)h & mask;
+  for (;;) {
+    uint32_t e = ht[pos];
+    if (e == 0) return UINT32_MAX;
+    uint32_t id = e - 1;
+    if (memcmp(keys + (size_t)id * kw, key, kw * sizeof(uint32_t)) == 0) return id;
+    pos = (pos + 1) & mask;
+  }
+}
+
+static void bfs_ht_insert(uint32_t *ht, size_t ht_cap, const uint32_t *keys,
+                          size_t kw, uint32_t id, uint64_t h) {
+  size_t mask = ht_cap - 1;
+  size_t pos = (size_t)h & mask;
+  while (ht[pos] != 0) pos = (pos + 1) & mask;
+  ht[pos] = id + 1;
+  (void)keys;
+  (void)kw;
+}
+
+static uint32_t *bfs_ht_grow(uint32_t *ht, size_t *ht_cap_p, const uint32_t *keys,
+                             size_t kw, size_t n_states) {
+  size_t ncap = (*ht_cap_p) ? (*ht_cap_p) * 2 : 1024;
+  uint32_t *nht = calloc(ncap, sizeof(uint32_t));
+  if (!nht) { perror("calloc"); abort(); }
+  for (size_t i = 0; i < n_states; i++) {
+    uint64_t h = bfs_hash_key(keys + i * kw, kw);
+    bfs_ht_insert(nht, ncap, keys, kw, (uint32_t)i, h);
+  }
+  free(ht);
+  *ht_cap_p = ncap;
+  return nht;
+}
+
+int tlac_bfs_replay(const tlac_bfs_opts *opts, tlac_bfs_reset_fn on_reset,
+                    tlac_bfs_step_fn on_step, void *ctx, tlac_bfs_stats *stats) {
+  tlac_bfs_opts def_opts = {0, 0, 0, TLAC_BFS_MIN_EDGE_COVER};
+  if (!opts) opts = &def_opts;
+  tlac_bfs_stats st;
+  memset(&st, 0, sizeof(st));
+  st.status = TLAC_OK;
+
+  if (!model_ready) {
+    int rc = tlac_fuzz_init_model();
+    if (rc != TLAC_OK) {
+      st.status = rc;
+      if (stats) *stats = st;
+      return rc;
+    }
+  } else {
+    ensure_thr();
+  }
+  if (init_n == 0) {
+    st.status = TLAC_ERR_NO_INIT;
+    if (stats) *stats = st;
+    return TLAC_ERR_NO_INIT;
+  }
+
+  int use_pack = (all_typed && tl_spec.pack != NULL && tl_spec.unpack != NULL) ? 1 : 0;
+  int rc = TLAC_OK;
+
+retry_bfs:;
+  size_t kw = use_pack ? (size_t)(tl_spec.nwords ? tl_spec.nwords : 1) : (size_t)ns_stride;
+  size_t st_cap = 256;
+  size_t n_states = 0;
+  size_t ht_cap = 1024;
+  size_t edge_cap = 512;
+  size_t n_edges = 0;
+  size_t path_cap = 64;
+
+  uint32_t *bfs_keys = malloc(st_cap * kw * sizeof(uint32_t));
+  uint32_t *bfs_ht = calloc(ht_cap, sizeof(uint32_t));
+  uint32_t *bfs_parent = malloc(st_cap * sizeof(uint32_t));
+  uint32_t *bfs_psucc = malloc(st_cap * sizeof(uint32_t));
+  int *bfs_psite = malloc(st_cap * sizeof(int));
+  uint32_t *bfs_depth = malloc(st_cap * sizeof(uint32_t));
+  uint8_t *bfs_has_out = calloc(st_cap, sizeof(uint8_t));
+  bfs_edge_t *bfs_edges = malloc(edge_cap * sizeof(bfs_edge_t));
+  uint32_t *path_states = malloc(path_cap * sizeof(uint32_t));
+  uint32_t *path_succs = malloc(path_cap * sizeof(uint32_t));
+  int *path_sites = malloc(path_cap * sizeof(int));
+  uint32_t *tmp_key = malloc(kw * sizeof(uint32_t));
+
+  if (!bfs_keys || !bfs_ht || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_depth ||
+      !bfs_has_out || !bfs_edges || !path_states || !path_succs || !path_sites || !tmp_key) {
+    perror("malloc");
+    abort();
+  }
+
+  memset(&st, 0, sizeof(st));
+  st.status = TLAC_OK;
+
+  for (size_t i = 0; i < init_n; i++) {
+    const V *is = init_slots + i * (size_t)ns_stride;
+    if (!bfs_encode_state(is, tmp_key, use_pack)) {
+      if (use_pack) {
+        free(bfs_keys); free(bfs_ht); free(bfs_parent); free(bfs_psucc);
+        free(bfs_psite); free(bfs_depth); free(bfs_has_out); free(bfs_edges);
+        free(path_states); free(path_succs); free(path_sites); free(tmp_key);
+        use_pack = 0;
+        goto retry_bfs;
+      }
+      rc = TLAC_ERR_RUNTIME;
+      goto cleanup;
+    }
+    uint64_t h = bfs_hash_key(tmp_key, kw);
+    if (bfs_ht_find(bfs_ht, ht_cap, bfs_keys, kw, tmp_key, h) != UINT32_MAX) continue;
+    if (opts->max_states > 0 && n_states >= opts->max_states) {
+      st.truncated = 1;
+      break;
+    }
+    if (n_states == st_cap) {
+      st_cap *= 2;
+      bfs_keys = realloc(bfs_keys, st_cap * kw * sizeof(uint32_t));
+      bfs_parent = realloc(bfs_parent, st_cap * sizeof(uint32_t));
+      bfs_psucc = realloc(bfs_psucc, st_cap * sizeof(uint32_t));
+      bfs_psite = realloc(bfs_psite, st_cap * sizeof(int));
+      bfs_depth = realloc(bfs_depth, st_cap * sizeof(uint32_t));
+      bfs_has_out = realloc(bfs_has_out, st_cap * sizeof(uint8_t));
+      if (!bfs_keys || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_depth || !bfs_has_out) {
+        perror("realloc"); abort();
+      }
+      memset(bfs_has_out + n_states, 0, (st_cap - n_states) * sizeof(uint8_t));
+    }
+    if ((n_states + 1) * 10 >= ht_cap * 7) {
+      bfs_ht = bfs_ht_grow(bfs_ht, &ht_cap, bfs_keys, kw, n_states);
+    }
+    uint32_t id = (uint32_t)n_states++;
+    memcpy(bfs_keys + (size_t)id * kw, tmp_key, kw * sizeof(uint32_t));
+    bfs_parent[id] = UINT32_MAX;
+    bfs_psucc[id] = (uint32_t)i;
+    bfs_psite[id] = 0;
+    bfs_depth[id] = 0;
+    bfs_has_out[id] = 0;
+    bfs_ht_insert(bfs_ht, ht_cap, bfs_keys, kw, id, h);
+  }
+
+  for (size_t q = 0; q < n_states; q++) {
+    uint32_t d = bfs_depth[q];
+    if (d > st.max_depth_reached) st.max_depth_reached = d;
+    if (opts->max_depth > 0 && d >= opts->max_depth) {
+      st.truncated = 1;
+      break;
+    }
+    tl_transient_begin();
+    cur_ta_end = 0;
+    succ_ta_end = 0;
+    step_ta_top = 0;
+    succ_n = 0;
+    bfs_decode_state(bfs_keys + q * kw, cur_slots, use_pack);
+    rc = tlac_fuzz_enumerate_next();
+    if (rc != TLAC_OK) goto cleanup;
+
+    for (size_t k = 0; k < succ_n; k++) {
+      const V *ss = succ_slots + succs[k].slot_off;
+      if (!bfs_encode_state(ss, tmp_key, use_pack)) {
+        if (use_pack) {
+          free(bfs_keys); free(bfs_ht); free(bfs_parent); free(bfs_psucc);
+          free(bfs_psite); free(bfs_depth); free(bfs_has_out); free(bfs_edges);
+          free(path_states); free(path_succs); free(path_sites); free(tmp_key);
+          use_pack = 0;
+          goto retry_bfs;
+        }
+        rc = TLAC_ERR_RUNTIME;
+        goto cleanup;
+      }
+      uint64_t h = bfs_hash_key(tmp_key, kw);
+      uint32_t vid = bfs_ht_find(bfs_ht, ht_cap, bfs_keys, kw, tmp_key, h);
+      uint8_t is_tree = 0;
+      if (vid == UINT32_MAX) {
+        if (opts->max_states > 0 && n_states >= opts->max_states) {
+          st.truncated = 1;
+        } else {
+          if (n_states == st_cap) {
+            size_t old_cap = st_cap;
+            st_cap *= 2;
+            bfs_keys = realloc(bfs_keys, st_cap * kw * sizeof(uint32_t));
+            bfs_parent = realloc(bfs_parent, st_cap * sizeof(uint32_t));
+            bfs_psucc = realloc(bfs_psucc, st_cap * sizeof(uint32_t));
+            bfs_psite = realloc(bfs_psite, st_cap * sizeof(int));
+            bfs_depth = realloc(bfs_depth, st_cap * sizeof(uint32_t));
+            bfs_has_out = realloc(bfs_has_out, st_cap * sizeof(uint8_t));
+            if (!bfs_keys || !bfs_parent || !bfs_psucc || !bfs_psite || !bfs_depth || !bfs_has_out) {
+              perror("realloc"); abort();
+            }
+            memset(bfs_has_out + old_cap, 0, (st_cap - old_cap) * sizeof(uint8_t));
+          }
+          if ((n_states + 1) * 10 >= ht_cap * 7) {
+            bfs_ht = bfs_ht_grow(bfs_ht, &ht_cap, bfs_keys, kw, n_states);
+          }
+          vid = (uint32_t)n_states++;
+          memcpy(bfs_keys + (size_t)vid * kw, tmp_key, kw * sizeof(uint32_t));
+          bfs_parent[vid] = (uint32_t)q;
+          bfs_psucc[vid] = (uint32_t)k;
+          bfs_psite[vid] = succs[k].act_site;
+          bfs_depth[vid] = d + 1;
+          bfs_has_out[vid] = 0;
+          if (d + 1 > st.max_depth_reached) st.max_depth_reached = d + 1;
+          bfs_ht_insert(bfs_ht, ht_cap, bfs_keys, kw, vid, h);
+          is_tree = 1;
+        }
+      }
+      if (opts->max_edges > 0 && n_edges >= opts->max_edges) {
+        st.truncated = 1;
+        continue;
+      }
+      if (n_edges == edge_cap) {
+        edge_cap *= 2;
+        bfs_edges = realloc(bfs_edges, edge_cap * sizeof(bfs_edge_t));
+        if (!bfs_edges) { perror("realloc"); abort(); }
+      }
+      bfs_edges[n_edges].from = (uint32_t)q;
+      bfs_edges[n_edges].to = vid;
+      bfs_edges[n_edges].succ_idx = (uint32_t)k;
+      bfs_edges[n_edges].act_site = succs[k].act_site;
+      bfs_edges[n_edges].is_tree = is_tree;
+      n_edges++;
+      bfs_has_out[q] = 1;
+    }
+  }
+
+  st.states = n_states;
+  st.edges = n_edges;
+
+  if (on_reset || on_step) {
+    for (size_t i = 0; i < n_states; i++) {
+      if (bfs_parent[i] != UINT32_MAX) continue;
+      if (bfs_has_out[i]) continue;
+      tl_transient_begin();
+      cur_ta_end = 0;
+      succ_ta_end = 0;
+      step_ta_top = 0;
+      succ_n = 0;
+      last_act_seq = 0;
+      last_act_site = 0;
+      bfs_decode_state(bfs_keys + i * kw, cur_slots, use_pack);
+      st.behaviours++;
+      if (on_reset) {
+        int cb_rc = on_reset(ctx, bfs_psucc[i]);
+        if (cb_rc == TLAC_BFS_CB_SKIP) {
+          st.skipped_behaviours++;
+          continue;
+        }
+        if (cb_rc != TLAC_BFS_CB_OK) {
+          rc = cb_rc;
+          goto cleanup;
+        }
+      }
+    }
+
+    for (size_t ei = 0; ei < n_edges; ei++) {
+      const bfs_edge_t *e = &bfs_edges[ei];
+      if (!opts->cover_all_edges && e->is_tree && e->to != UINT32_MAX && bfs_has_out[e->to]) {
+        continue;
+      }
+      size_t plen = 1;
+      uint32_t cur = e->from;
+      while (bfs_parent[cur] != UINT32_MAX) {
+        plen++;
+        cur = bfs_parent[cur];
+      }
+      uint32_t root_id = cur;
+      if (plen + 1 > path_cap) {
+        while (plen + 1 > path_cap) path_cap *= 2;
+        path_states = realloc(path_states, path_cap * sizeof(uint32_t));
+        path_succs = realloc(path_succs, path_cap * sizeof(uint32_t));
+        path_sites = realloc(path_sites, path_cap * sizeof(int));
+        if (!path_states || !path_succs || !path_sites) { perror("realloc"); abort(); }
+      }
+      path_states[plen] = e->to;
+      path_succs[plen - 1] = e->succ_idx;
+      path_sites[plen - 1] = e->act_site;
+      cur = e->from;
+      for (size_t p = plen - 1; p > 0; p--) {
+        path_states[p] = cur;
+        path_succs[p - 1] = bfs_psucc[cur];
+        path_sites[p - 1] = bfs_psite[cur];
+        cur = bfs_parent[cur];
+      }
+      path_states[0] = root_id;
+
+      tl_transient_begin();
+      cur_ta_end = 0;
+      succ_ta_end = 0;
+      step_ta_top = 0;
+      succ_n = 0;
+      last_act_seq = 0;
+      last_act_site = 0;
+      bfs_decode_state(bfs_keys + (size_t)root_id * kw, cur_slots, use_pack);
+      st.behaviours++;
+
+      if (on_reset) {
+        int cb_rc = on_reset(ctx, bfs_psucc[root_id]);
+        if (cb_rc == TLAC_BFS_CB_SKIP) {
+          st.skipped_behaviours++;
+          continue;
+        }
+        if (cb_rc != TLAC_BFS_CB_OK) {
+          rc = cb_rc;
+          goto cleanup;
+        }
+      }
+
+      int skipped = 0;
+      for (size_t p = 0; p < plen; p++) {
+        uint32_t nxt = path_states[p + 1];
+        const char *aname = site_to_action_name(path_sites[p]);
+        if (nxt != UINT32_MAX) {
+          tl_ta_top = 0;
+          cur_ta_end = 0;
+          succ_ta_end = 0;
+          succ_n = 0;
+          bfs_decode_state(bfs_keys + (size_t)nxt * kw, cur_slots, use_pack);
+          last_act_site = path_sites[p];
+        } else {
+          rc = tlac_fuzz_enumerate_next();
+          if (rc != TLAC_OK) goto cleanup;
+          aname = tlac_fuzz_succ_act_name(path_succs[p]);
+          rc = tlac_fuzz_select_next(path_succs[p]);
+          if (rc != TLAC_OK) goto cleanup;
+        }
+        st.steps++;
+        if (on_step) {
+          int cb_rc = on_step(ctx, aname, p + 1, path_succs[p]);
+          if (cb_rc == TLAC_BFS_CB_SKIP) {
+            st.skipped_behaviours++;
+            skipped = 1;
+            break;
+          }
+          if (cb_rc != TLAC_BFS_CB_OK) {
+            rc = cb_rc;
+            goto cleanup;
+          }
+        }
+      }
+      (void)skipped;
+    }
+  }
+
+cleanup:
+  free(bfs_keys);
+  free(bfs_ht);
+  free(bfs_parent);
+  free(bfs_psucc);
+  free(bfs_psite);
+  free(bfs_depth);
+  free(bfs_has_out);
+  free(bfs_edges);
+  free(path_states);
+  free(path_succs);
+  free(path_sites);
+  free(tmp_key);
+  st.status = rc;
+  if (stats) *stats = st;
+  return rc;
+}

@@ -79,6 +79,41 @@ size_t tlac_v_format(tlac_v v, char *buf, size_t cap);
 
 uint64_t tlac_fuzz_heap_bytes(void);
 
+enum {
+  TLAC_BFS_MIN_EDGE_COVER = 0,
+  TLAC_BFS_ALL_EDGES = 1
+};
+
+enum {
+  TLAC_BFS_CB_OK = 0,
+  TLAC_BFS_CB_SKIP = -1,
+  TLAC_BFS_CB_STOP = 1
+};
+
+typedef struct {
+  size_t max_states;
+  size_t max_depth;
+  size_t max_edges;
+  int cover_all_edges;
+} tlac_bfs_opts;
+
+typedef struct {
+  size_t states;
+  size_t edges;
+  size_t behaviours;
+  size_t skipped_behaviours;
+  size_t steps;
+  size_t max_depth_reached;
+  int truncated;
+  int status;
+} tlac_bfs_stats;
+
+typedef int (*tlac_bfs_reset_fn)(void *ctx, size_t init_idx);
+typedef int (*tlac_bfs_step_fn)(void *ctx, const char *act_name, size_t step_idx, size_t succ_idx);
+
+int tlac_bfs_replay(const tlac_bfs_opts *opts, tlac_bfs_reset_fn on_reset,
+                    tlac_bfs_step_fn on_step, void *ctx, tlac_bfs_stats *stats);
+
 #ifdef __cplusplus
 }
 #endif
