@@ -102,8 +102,10 @@ static __thread jmp_buf rjb;
 static __thread uint8_t *dun;
 static __thread uint64_t dunn;
 static const uint32_t *dreplay_prep(uint64_t p);
+static const uint32_t *dread_state(uint64_t p);
 static void dseg_event(void);
 static void replay_emit(V *s0, V *s1, int chk);
+static void ap_emit(V *s1, int chk);
 
 #if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
 __thread int tl_act_id = -1;
@@ -1275,11 +1277,64 @@ static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   finish(12);
 }
 
+static __thread V *ap_want;
+static __thread uint32_t ap_match_act;
+
+static void ap_nested(int code) {
+  (void)code;
+  longjmp(rjb, ap_match_act && ap_match_act < tl_actseq ? 2 : 1);
+}
+
+static void ap_emit(V *s1, int chk) {
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) longjmp(rjb, ap_match_act && ap_match_act < tl_actseq ? 2 : 1);
+  if (ap_match_act && ap_match_act < tl_actseq) longjmp(rjb, 2);
+  V b[NV];
+  if (tl_spec.boxall) tl_spec.boxall(s1, b);
+  else memcpy(b, s1, (size_t)NV * sizeof(V));
+  for (int i = 0; i < NV; i++) if (tl_persist(v_norm(b[i])) != ap_want[i]) return;
+  if (!ap_match_act) ap_match_act = tl_actseq;
+}
+
+static int act_trunc(int64_t from, const V *to) {
+  V want[NV], cur[2 * NS], s1[2 * NS];
+  if (tl_spec.boxall) tl_spec.boxall(to, want);
+  else memcpy(want, to, (size_t)NV * sizeof(V));
+  for (int i = 0; i < NV; i++) want[i] = tl_persist(v_norm(want[i]));
+  const uint32_t *pw = DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW;
+  uint64_t m = TL_MARK();
+  int sv_ocap = ocap, sv_ph = tl_phase;
+  void (*sv_nh)(int) = tl_nested_hook;
+  void (*sv_fh)(void) = tl_flush_hook;
+  uint32_t sv_aseq = tl_actseq;
+  ap_want = want;
+  ap_match_act = 0;
+  ocap = 4;
+  tl_nested_hook = ap_nested;
+  tl_flush_hook = NULL;
+  int r = setjmp(rjb);
+  if (r == 0) {
+    unpack(pw, cur);
+    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+    tl_actseq = 0;
+    tl_phase = PH_NEXT;
+    tl_spec.next(cur, s1);
+  }
+  tl_nested_hook = sv_nh;
+  tl_flush_hook = sv_fh;
+  ocap = sv_ocap;
+  tl_phase = sv_ph;
+  tl_actseq = sv_aseq;
+  ap_want = NULL;
+  TL_REL0(m);
+  return r == 1;
+}
+
 static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   tl_err_lock();
+  int tr = act_trunc(from, to);
   printf("Error: Action property %s is violated.\n", tl_spec.actnames[k]);
   printf("Error: The behavior up to this point is:\n");
-  print_trace(from, to);
+  print_trace(from, tr ? NULL : to);
   if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
   finish(13);
 }
@@ -1422,6 +1477,7 @@ static void close_chunk(void) {
 void tl_emit_init(V *s0) {
   tstat[tid].gen++;
   for (int i = 0; i < NS; i++) if (s0[i] == VNONE) tl_fail(256, "current state is not a legal state");
+  int out = tl_spec.cons && !tl_spec.cons(s0);
   V tmp[NS];
   uint32_t w[NW];
   if (tl_spec.canon_pack) {
@@ -1431,7 +1487,6 @@ void tl_emit_init(V *s0) {
     if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
   }
   int isnew = 1;
-  int out = tl_spec.cons && !tl_spec.cons(s0);
   int64_t ix = out ? 0 : insert(w, 0xFFFFFFFFu, &isnew);
   if (!isnew && !lreplay) return;
   if (LIVE && isnew && !out) {
@@ -1509,7 +1564,7 @@ static inline int rflt_hit(const uint32_t *w, uint64_t h) {
 }
 
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
-  if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 3) replay_emit(s0, s1, chk); else disk_emit(s0, s1, chk); return; }
+  if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 3) replay_emit(s0, s1, chk); else if (ocap == 4) ap_emit(s1, chk); else disk_emit(s0, s1, chk); return; }
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
@@ -2993,6 +3048,14 @@ static int dvis_has(const uint8_t *w, uint64_t h) {
     if (c < 0) lo = m + 1; else hi = m;
   }
   return 0;
+}
+
+static const uint32_t *dread_state(uint64_t p) {
+  static __thread uint64_t *pb;
+  free(pb);
+  pb = dalloc(RS + 8);
+  dread(flfd[dtl], pb, RS, p * RS);
+  return (const uint32_t *)pb;
 }
 
 static const uint32_t *dreplay_prep(uint64_t p) {
