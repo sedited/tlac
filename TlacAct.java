@@ -428,9 +428,10 @@ abstract class TlacAct extends TlacExpr {
     OpApplNode a = (OpApplNode) n;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
-    if (op instanceof FormalParamNode fp && g.length == 0) {
+    if (op instanceof FormalParamNode fp) {
       Bind b = x.env.get(fp);
-      if (b instanceof BExpr e) { act(e.e(), x.withSubst(e.env(), e.subst()), k, o); return; }
+      if (g.length == 0 && b instanceof BExpr e) { act(e.e(), x.withSubst(e.env(), e.subst()), k, o); return; }
+      if (b instanceof BOpArg oa) { actOpArg(oa, a, g, x, k, o); return; }
       guard(n, x, k, o);
       return;
     }
@@ -442,25 +443,9 @@ abstract class TlacAct extends TlacExpr {
           inlineAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, n);
           return;
         }
-        if (sb instanceof BSubstOp bso && bso.arg() instanceof OpArgNode on) {
-          if (on.getOp() instanceof OpDeclNode sd && sd.getKind() == ConstantDeclKind && tool.lookup(sd, Context.Empty, false) instanceof OpDefNode od
-              && od.getArity() == g.length && od.getKind() == UserDefinedOpKind && !od.getInRecursive() && Math.max(levelOf(od), a.getLevel()) >= (x.init ? 1 : 2)) {
-            inlineAct(od, new Env(null), bso.subst(), g, x, k, o, n);
-            return;
-          }
-          if (on.getOp() instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od)) {
-            Bind lfb = bso.env().get(od);
-            if (lfb instanceof BLetFn lf && !lf.def().getInRecursive() && lf.def().getArity() == g.length) {
-              inlineAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, n);
-              return;
-            }
-            Object lo = tool.lookup(od, Context.Empty, false);
-            OpDefNode dd = lo instanceof OpDefNode ood ? ood : od;
-            if (dd.getKind() == UserDefinedOpKind && !dd.getInRecursive() && dd.getArity() == g.length) {
-              inlineAct(dd, new Env(null), bso.subst(), g, x, k, o, n);
-              return;
-            }
-          }
+        if (sb instanceof BSubstOp bso && bso.arg() instanceof OpArgNode) {
+          actOpArg(new BOpArg(bso.arg(), bso.env(), bso.subst()), a, g, x, k, o);
+          return;
         }
         guard(n, x, k, o);
         return;
@@ -517,6 +502,65 @@ abstract class TlacAct extends TlacExpr {
       guard(n, x, k, o);
       return;
     }
+    actBuiltin(oc, a, g, x, k, o);
+  }
+
+  void actOpArg(BOpArg oa, OpApplNode a, ExprOrOpArgNode[] g, Ctx x, K k, StringBuilder o) {
+    oa = unwrapOpArg(oa, a);
+    SymbolNode rop = ((OpArgNode) oa.arg()).getOp();
+    if (rop instanceof OpDeclNode cd) {
+      if (oa.subst() != null && oa.subst().get(cd) instanceof BSubstOpDef bsd && bsd.def().getArity() == g.length) {
+        if (bsd.def().getInRecursive()) {
+          if (Math.max(levelOf(bsd.def()), a.getLevel()) >= (x.init ? 1 : 2)) callRecAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, a);
+          else guard(a, x, k, o);
+          return;
+        }
+        inlineAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, a);
+        return;
+      }
+      if (cd.getKind() == ConstantDeclKind) {
+        Object lo = tool.lookup(cd, Context.Empty, false);
+        OpDefNode od = lo instanceof OpDefNode ood && ood.getArity() == g.length ? ood : cfgOverrideOp(cd);
+        if (od != null && od.getArity() == g.length) rop = od;
+      }
+    }
+    if (!(rop instanceof OpDefNode d)) { guard(a, x, k, o); return; }
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc != 0) { actBuiltin(oc, a, g, x, k, o); return; }
+    OpDefNode ov = cfgOverrideOp(d);
+    if (ov != null && ov != d && ov.getArity() == g.length) {
+      int ooc = BuiltInOPs.getOpCode(ov.getName());
+      if (ooc != 0) { actBuiltin(ooc, a, g, x, k, o); return; }
+      d = ov;
+    }
+    Bind lfb = oa.env().get(d);
+    if (lfb instanceof BLetFn lf && lf.def().getArity() == g.length) {
+      if (lf.def().getInRecursive()) {
+        if (Math.max(levelOf(lf.def()), a.getLevel()) >= (x.init ? 1 : 2)) callRecAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, a);
+        else guard(a, x, k, o);
+        return;
+      }
+      inlineAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, a);
+      return;
+    }
+    if (d.getName().toString().equals("LAMBDA") && d.getArity() == g.length) {
+      inlineAct(d, oa.env(), oa.subst(), g, x, k, o, a);
+      return;
+    }
+    if (!isStd(d)) {
+      Object lo = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = lo instanceof OpDefNode ood ? ood : d;
+      if (dd.getKind() == UserDefinedOpKind && dd.getArity() == g.length && Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2)) {
+        if (dd.getInRecursive()) { callRecAct(dd, new Env(null), oa.subst(), g, x, k, o, a); return; }
+        inlineAct(dd, new Env(null), oa.subst(), g, x, k, o, a);
+        return;
+      }
+    }
+    guard(a, x, k, o);
+  }
+
+  void actBuiltin(int oc, OpApplNode a, ExprOrOpArgNode[] g, Ctx x, K k, StringBuilder o) {
+    SemanticNode n = a;
     switch (oc) {
     case OPCODE_cl: case OPCODE_land: conj(g, 0, x, k, o); return;
     case OPCODE_dl: case OPCODE_lor: {
@@ -815,8 +859,12 @@ abstract class TlacAct extends TlacExpr {
     if (n instanceof LetInNode l) return initActRef(l.getBody(), d);
     if (!(n instanceof OpApplNode a)) return false;
     if (a.getOperator() == d) return a.getArgs().length == 0;
-    if (!(a.getOperator() instanceof OpDefNode od)) return false;
     ExprOrOpArgNode[] g = a.getArgs();
+    if (a.getOperator() instanceof FormalParamNode) {
+      for (ExprOrOpArgNode b : g) if (initActRef(b, d)) return true;
+      return false;
+    }
+    if (!(a.getOperator() instanceof OpDefNode od)) return false;
     switch (BuiltInOPs.getOpCode(od.getName())) {
     case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor:
       for (ExprOrOpArgNode b : g) if (initActRef(b, d)) return true;
@@ -854,9 +902,10 @@ abstract class TlacAct extends TlacExpr {
     OpApplNode a = (OpApplNode) n;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
-    if (op instanceof FormalParamNode fp && g.length == 0) {
+    if (op instanceof FormalParamNode fp) {
       Bind b = x.env.get(fp);
-      if (b instanceof BExpr e) return canInitAssign(e.e(), x.withSubst(e.env(), e.subst()), seen, depth + 1);
+      if (g.length == 0 && b instanceof BExpr e) return canInitAssign(e.e(), x.withSubst(e.env(), e.subst()), seen, depth + 1);
+      if (b instanceof BOpArg oa) return canInitAssignOpArg(oa, a, g, x, seen, depth + 1);
       return false;
     }
     if (op instanceof OpDeclNode cd) {
@@ -865,6 +914,8 @@ abstract class TlacAct extends TlacExpr {
         if (g.length == 0 && sb instanceof BSubst bs) return canInitAssign(bs.e(), x.withSubst(bs.env(), bs.subst()), seen, depth + 1);
         if (sb instanceof BSubstOpDef bsd && !bsd.def().getInRecursive() && bsd.def().getArity() == g.length)
           return canInitAssignOp(bsd.def(), bsd.env(), bsd.subst(), g, x, seen, depth + 1);
+        if (sb instanceof BSubstOp bso && bso.arg() instanceof OpArgNode)
+          return canInitAssignOpArg(new BOpArg(bso.arg(), bso.env(), bso.subst()), a, g, x, seen, depth + 1);
         if (sb instanceof BSubstOp) return true;
         return false;
       }
@@ -901,6 +952,62 @@ abstract class TlacAct extends TlacExpr {
       }
       return false;
     }
+    return canInitAssignBuiltin(oc, a, g, x, seen, depth);
+  }
+
+  boolean canInitAssignOpArg(BOpArg oa, OpApplNode a, ExprOrOpArgNode[] g, Ctx x, Set<OpDefNode> seen, int depth) {
+    if (depth > 64) return true;
+    for (int k = 0; k < 64; k++) {
+      if (!(oa.arg() instanceof OpArgNode on)) return false;
+      SymbolNode rop = on.getOp();
+      if (rop instanceof FormalParamNode fp) {
+        Bind b = oa.env().get(fp);
+        if (b instanceof BOpArg inner) { oa = inner; continue; }
+        return false;
+      }
+      if (rop instanceof OpDeclNode cd && oa.subst() != null) {
+        Bind sb = oa.subst().get(cd);
+        if (sb instanceof BSubstOp bso) { oa = new BOpArg(bso.arg(), bso.env(), bso.subst()); continue; }
+        if (sb instanceof BSubstOpDef bsd && bsd.def().getArity() == g.length) {
+          if (bsd.def().getInRecursive()) return true;
+          return canInitAssignOp(bsd.def(), bsd.env(), bsd.subst(), g, x, seen, depth + 1);
+        }
+      }
+      if (rop instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+        Object lo = tool.lookup(cd, Context.Empty, false);
+        OpDefNode od = lo instanceof OpDefNode ood && ood.getArity() == g.length ? ood : cfgOverrideOp(cd);
+        if (od != null && od.getArity() == g.length) rop = od;
+      }
+      if (!(rop instanceof OpDefNode d)) return false;
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc != 0) return canInitAssignBuiltin(oc, a, g, x, seen, depth);
+      OpDefNode ov = cfgOverrideOp(d);
+      if (ov != null && ov != d && ov.getArity() == g.length) {
+        int ooc = BuiltInOPs.getOpCode(ov.getName());
+        if (ooc != 0) return canInitAssignBuiltin(ooc, a, g, x, seen, depth);
+        d = ov;
+      }
+      Bind lfb = oa.env().get(d);
+      if (lfb instanceof BLetFn lf && lf.def().getArity() == g.length) {
+        if (lf.def().getInRecursive()) return true;
+        return canInitAssignOp(lf.def(), lf.env(), lf.subst(), g, x, seen, depth + 1);
+      }
+      if (d.getName().toString().equals("LAMBDA") && d.getArity() == g.length)
+        return canInitAssignOp(d, oa.env(), oa.subst(), g, x, seen, depth + 1);
+      if (!isStd(d)) {
+        Object lo = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = lo instanceof OpDefNode ood ? ood : d;
+        if (dd.getKind() == UserDefinedOpKind && dd.getArity() == g.length) {
+          if (dd.getInRecursive()) return true;
+          return canInitAssignOp(dd, new Env(null), oa.subst(), g, x, seen, depth + 1);
+        }
+      }
+      return false;
+    }
+    return false;
+  }
+
+  boolean canInitAssignBuiltin(int oc, OpApplNode a, ExprOrOpArgNode[] g, Ctx x, Set<OpDefNode> seen, int depth) {
     switch (oc) {
     case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor:
       for (ExprOrOpArgNode y : g) if (canInitAssign(y, x, seen, depth + 1)) return true;
@@ -1548,8 +1655,12 @@ abstract class TlacAct extends TlacExpr {
     if (n instanceof LetInNode l) return actRef(l.getBody(), d);
     if (!(n instanceof OpApplNode a)) return false;
     if (a.getOperator() == d) return a.getArgs().length == 0;
-    if (!(a.getOperator() instanceof OpDefNode od)) return false;
     ExprOrOpArgNode[] g = a.getArgs();
+    if (a.getOperator() instanceof FormalParamNode) {
+      for (ExprOrOpArgNode b : g) if (actRef(b, d)) return true;
+      return false;
+    }
+    if (!(a.getOperator() instanceof OpDefNode od)) return false;
     switch (BuiltInOPs.getOpCode(od.getName())) {
     case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor:
       for (ExprOrOpArgNode b : g) if (actRef(b, d)) return true;

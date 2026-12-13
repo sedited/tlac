@@ -1182,3 +1182,14 @@ sb_sel_hof_not	75	Error: Attempted to apply the operator overridden by the Java 
 sb_sel_isfin	75	Error: The second argument of SelectSeq should be a operator, but instead it is:
 sb_sel_empty	0	Model checking completed. No error has been found.
 sb_ok_wrappers	0	Model checking completed. No error has been found.
+oa_init_eq	0	Model checking completed. No error has been found.
+oa_init_in	0	Model checking completed. No error has been found.
+oa_next_eq	0	Model checking completed. No error has been found.
+oa_next_in	0	Model checking completed. No error has been found.
+oa_init_and_or	0	Model checking completed. No error has been found.
+oa_next_and_or	0	Model checking completed. No error has been found.
+oa_imp	0	Model checking completed. No error has been found.
+oa_unchanged	0	Model checking completed. No error has been found.
+oa_nested	0	Model checking completed. No error has been found.
+oa_forall_init	0	Model checking completed. No error has been found.
+oa_user_lam_let	0	Model checking completed. No error has been found.

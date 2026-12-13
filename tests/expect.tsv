@@ -1406,3 +1406,14 @@ sb_sel_hof_not	sharp/SSeqBuiltinOp	Error: Attempted to apply the operator overri
 sb_sel_isfin	sharp/SSeqBuiltinOp	Error: The second argument of SelectSeq should be a operator, but instead it is:	1	0	same
 sb_sel_empty	sharp/SSeqBuiltinOp	Model checking completed. No error has been found.	2	0	same
 sb_ok_wrappers	sharp/SSeqBuiltinOp	Model checking completed. No error has been found.	2	0	same
+oa_init_eq	sharp/SOpArgAssign	Model checking completed. No error has been found.	1	0	same
+oa_init_in	sharp/SOpArgAssign	Model checking completed. No error has been found.	2	0	same
+oa_next_eq	sharp/SOpArgAssign	Model checking completed. No error has been found.	3	0	same
+oa_next_in	sharp/SOpArgAssign	Model checking completed. No error has been found.	3	0	same
+oa_init_and_or	sharp/SOpArgAssign	Model checking completed. No error has been found.	2	0	same
+oa_next_and_or	sharp/SOpArgAssign	Model checking completed. No error has been found.	3	0	same
+oa_imp	sharp/SOpArgAssign	Model checking completed. No error has been found.	2	0	same
+oa_unchanged	sharp/SOpArgAssign	Model checking completed. No error has been found.	1	0	same
+oa_nested	sharp/SOpArgAssign	Model checking completed. No error has been found.	3	0	same
+oa_forall_init	sharp/SOpArgAssign	Model checking completed. No error has been found.	1	0	same
+oa_user_lam_let	sharp/SOpArgAssign	Model checking completed. No error has been found.	2	0	same
