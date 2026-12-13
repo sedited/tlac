@@ -41,6 +41,16 @@ LibS == {"a", "b"}
 LibF(q) == <<q, q>>
 ====
 '''
+LZ_MOD = '''---- MODULE FzLz ----
+EXTENDS Naturals, Integers
+CONSTANT P
+Id(v) == v
+Ret(d) == [y \\in {1, 2} |-> 1 \\div (y - 2 + d)]
+App1(u) == u[1]
+Dom2(u) == DOMAIN u = {1, 2}
+PassP == P
+====
+'''
 FEATS = {
     'view': (0.12, 0.4), 'inst': (0.15, 0.5), 'lib': (0.1, 0.35), 'recact': (0.12, 0.4), 'mixed': (0.12, 0.4),
     'tprime': (0.1, 0.35), 'subr': (0.1, 0.35), 'any': (0.1, 0.3), 'sortseq': (0.1, 0.3), 'lazy': (0.12, 0.35),
@@ -1076,77 +1086,124 @@ class Gen:
         ])
         fb_txt = '[' + yv + ' \\in {1, 2} |-> ' + ebody + ']'
         fb = L(('fcn', 'i01', INT), fb_txt)
-        pat = s.r.randrange(19)
+        pat = s.r.randrange(33)
         if pat == 0:
-            # app before DOMAIN (ok)
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
         if pat == 1:
-            # DOMAIN before app (error)
             return N('let', BOOL, [fb, L(BOOL, '(DOMAIN ' + fn + ' = {1, 2} /\\ ' + fn + '[1] = -1)')], (fn, []))
         if pat == 2:
-            # DOMAIN alone (error)
             return N('let', BOOL, [fb, L(BOOL, '(DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
         if pat == 3:
-            # f = g equality (error)
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ ' + fn + ' = [q \\in {1, 2} |-> 0])')], (fn, []))
         if pat == 4:
-            # EXCEPT non-erroring key after app (ok)
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN [' + fn + ' EXCEPT ![1] = 5] = {1, 2})')], (fn, []))
         if pat == 5:
-            # EXCEPT OOB key after app (ok)
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN [' + fn + ' EXCEPT ![3] = 5] = {1, 2})')], (fn, []))
         if pat == 6:
-            # EXCEPT erroring key after app (error)
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN [' + fn + ' EXCEPT ![2] = 5] = {1, 2})')], (fn, []))
         if pat == 7:
-            # EXCEPT app before DOMAIN (ok)
             return N('let', BOOL, [fb, L(BOOL, '([' + fn + ' EXCEPT ![1] = 5][1] = 5 /\\ DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
         if pat == 8:
-            # Chained EXCEPT
             k2 = s.ch(['3', '1', '2'])
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN [[' + fn + ' EXCEPT ![1] = 5] EXCEPT ![' + k2 + '] = 6] = {1, 2})')], (fn, []))
         if pat == 9:
-            # Multi-binding LET alias: g == f, g[1] then DOMAIN f
             gn = s.fresh('Lg')
             return N('lets', BOOL, [fb, L(('fcn', 'i01', INT), fn), L(BOOL, '(' + gn + '[1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')], [(fn, []), (gn, [])])
         if pat == 10:
-            # Multi-binding LET alias: g == f, f[1] then DOMAIN g
             gn = s.fresh('Lg')
             return N('lets', BOOL, [fb, L(('fcn', 'i01', INT), fn), L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN ' + gn + ' = {1, 2})')], [(fn, []), (gn, [])])
         if pat == 11:
-            # Nested LET alias
             gn = s.fresh('Lg')
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ (LET ' + gn + ' == ' + fn + ' IN DOMAIN ' + gn + ' = {1, 2}))')], (fn, []))
         if pat == 12:
-            # LET a == f[1] IN a = -1 /\ DOMAIN f (ok) OR DOMAIN f /\ a = -1 (err)
             an = s.fresh('La')
             if s.p(0.6): inn = L(BOOL, '(' + an + ' = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')
             else: inn = L(BOOL, '(DOMAIN ' + fn + ' = {1, 2} /\\ ' + an + ' = -1)')
             return N('let', BOOL, [fb, N('let', BOOL, [L(INT, fn + '[1]'), inn], (an, []))], (fn, []))
         if pat == 13:
-            # Dynamic state branch before DOMAIN f
             cond = N('bin', BOOL, [N('ref', v0t, (), v0n), s.lit(v0t)], '=') if not is_init and not env['c'] else L(BOOL, s.ch(['TRUE', 'FALSE']))
             return N('let', BOOL, [fb, N('conj', BOOL, [N('if', BOOL, [cond, L(BOOL, fn + '[1] = -1'), L(BOOL, 'TRUE')]), L(BOOL, 'DOMAIN ' + fn + ' = {1, 2}')])], (fn, []))
         if pat == 14:
-            # Conditional alias LET g == IF f[1] = -1 THEN f ELSE [q \in {1} |-> 0] IN DOMAIN g = {1, 2}
             gn = s.fresh('Lg')
             return N('let', BOOL, [fb, N('let', BOOL, [L(('fcn', 'i01', INT), '(IF ' + fn + '[1] = -1 THEN ' + fn + ' ELSE [q \\in {1} |-> 0])'), L(BOOL, '(DOMAIN ' + gn + ' = {1, 2})')], (gn, []))], (fn, []))
         if pat == 15:
-            # Operator passing
-            c = s.r.randrange(3)
+            c = s.r.randrange(5)
             if c == 0: return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ LzDom(' + fn + '))')], (fn, []))
             if c == 1: return L(BOOL, 'LzAppDom(' + fb_txt + ')')
-            return L(BOOL, 'LzDomApp(' + fb_txt + ')')
+            if c == 2: return L(BOOL, 'LzDomApp(' + fb_txt + ')')
+            if c == 3: return L(BOOL, 'LzApp1(' + fb_txt + ')')
+            return L(BOOL, 'LzDom(' + fb_txt + ')')
         if pat == 16:
-            # Domain consumers (\in, \E, Cardinality)
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ 2 \\in DOMAIN ' + fn + ' /\\ (\\E k \\in DOMAIN ' + fn + ' : k = 2) /\\ Cardinality(DOMAIN ' + fn + ') = 2)')], (fn, []))
         if pat == 17 and env.get('en') and not is_init and not env['c']:
-            # ENABLED interaction (both DOMAIN inside ENABLED and LET inside ENABLED)
             sa = s.subact(env)
             if s.p(0.5):
                 return N('let', BOOL, [fb, N('conj', BOOL, [L(BOOL, fn + '[1] = -1'), N('enabled', BOOL, [N('conj', BOOL, [L(BOOL, 'DOMAIN ' + fn + ' = {1, 2}'), sa])])])], (fn, []))
             return N('enabled', BOOL, [N('let', BOOL, [fb, N('conj', BOOL, [L(BOOL, fn + '[1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2}'), sa])], (fn, []))])
-        # Both IF branches call f[1] then DOMAIN f (ok!)
+        if pat == 18:
+            darg = '0' if use_const else z_expr
+            c = s.r.randrange(4)
+            if c == 0: return L(BOOL, '(LzMk(' + darg + ')[1] = -1)')
+            if c == 1: return L(BOOL, '(LzMkNat(' + darg + ')[1] = -1 /\\ 0 \\in DOMAIN LzMkNat(' + darg + '))')
+            if c == 2: return L(BOOL, '(DOMAIN LzMk(' + darg + ') = {1, 2})')
+            return N('let', BOOL, [L(('fcn', 'i01', INT), 'LzMk(' + darg + ')'), L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
+        if pat == 19:
+            c = s.r.randrange(4)
+            if c == 0: return L(BOOL, '(<<' + fb_txt + '>>[1][1] = -1)')
+            if c == 1: return L(BOOL, '([a |-> ' + fb_txt + '].a[1] = -1)')
+            if c == 2: return L(BOOL, '([' + zv + ' \\in {1} |-> ' + fb_txt + '][1][1] = -1)')
+            return N('let', BOOL, [fb, L(BOOL, '(<<' + fn + '>>[1][1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
+        if pat == 20:
+            c = s.r.randrange(3)
+            if c == 0: return L(BOOL, '(DOMAIN (<<' + fb_txt + '>>[1]) = {1, 2})')
+            if c == 1: return L(BOOL, '(DOMAIN ([a |-> ' + fb_txt + '].a) = {1, 2})')
+            return L(BOOL, '(DOMAIN ([' + zv + ' \\in {1} |-> ' + fb_txt + '][1]) = {1, 2})')
+        if pat == 21:
+            darg = '0' if use_const else z_expr
+            c = s.r.randrange(4)
+            if c == 0: return L(BOOL, '(LzRecRet(1, ' + darg + ')[1] = -1)')
+            if c == 1: return L(BOOL, '(DOMAIN LzRecRet(1, ' + darg + ') = {1, 2})')
+            if c == 2: return L(BOOL, '(LzRecPass(1, ' + fb_txt + ') = -1)')
+            return L(BOOL, 'LzRecPassDom(1, ' + fb_txt + ')')
+        if pat == 22:
+            c = s.r.randrange(3)
+            if c == 0: return L(BOOL, '(LzRecFn[1][1] = -1)')
+            if c == 1: return L(BOOL, '(DOMAIN (LzRecFn[1]) = {1, 2})')
+            return L(BOOL, '(LzRecFn[0][1] = -1)')
+        if pat == 23:
+            darg = '0' if use_const else z_expr
+            c = s.r.randrange(6)
+            if c == 0: return L(BOOL, '(LzI!PassP[1] = -1)')
+            if c == 1: return L(BOOL, '(DOMAIN LzI!PassP = {1, 2})')
+            if c == 2: return L(BOOL, '(LzI!Ret(' + darg + ')[1] = -1)')
+            if c == 3: return L(BOOL, '(LzI!App1(' + fb_txt + ') = -1)')
+            if c == 4: return L(BOOL, 'LzI!Dom2(' + fb_txt + ')')
+            return L(BOOL, '(LzI!Id(' + fb_txt + ')[1] = -1)')
+        if pat == 24:
+            c = s.r.randrange(4)
+            if c == 0: return L(BOOL, '(LzConst[1] = -1)')
+            if c == 1: return L(BOOL, '(DOMAIN LzConst = {1, 2})')
+            if c == 2: return L(BOOL, '(LzConst[1] = -1 /\\ DOMAIN LzConst = {1, 2})')
+            return L(BOOL, '(LzConstNat[1] = -1 /\\ 0 \\in DOMAIN LzConstNat)')
+        if pat == 25:
+            return L(BOOL, '((LET ' + fn + ' == ' + fb_txt + ' IN [' + zv + ' \\in {1} |-> IF DOMAIN ' + fn + ' = {1, 2} THEN 1 ELSE 0])[1] = 1)')
+        if pat == 26:
+            return L(BOOL, '((LET ' + fn + ' == ' + fb_txt + ' IN IF ' + fn + '[1] = -1 THEN [' + zv + ' \\in {1} |-> IF DOMAIN ' + fn + ' = {1, 2} THEN 1 ELSE 0] ELSE [' + zv + ' \\in {1} |-> 0])[1] = 1)')
+        if pat == 27:
+            return N('let', BOOL, [fb, L(BOOL, '(([' + zv + ' \\in {1} |-> ' + fn + '[1]][1] = -1) /\\ DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
+        if pat == 28:
+            return N('let', BOOL, [fb, L(BOOL, '(([' + zv + ' \\in {1} |-> DOMAIN ' + fn + '][1] = {1, 2}))')], (fn, []))
+        if pat == 29:
+            darg = '0' if use_const else z_expr
+            nfb = L(('fcn', 'i12', INT), 'LzMkNested(' + darg + ')')
+            if s.p(0.65): return N('let', BOOL, [nfb, L(BOOL, '(' + fn + '[1][1] < 5 /\\ Len(' + fn + ') = 2)')], (fn, []))
+            return N('let', BOOL, [nfb, L(BOOL, '(Len(' + fn + ') = 2)')], (fn, []))
+        if pat == 30:
+            nfb = L(('fcn', 'i12', INT), '[' + yv + ' \\in 1..2 |-> [' + zv + ' \\in {1} |-> 1 \\div (' + yv + ' - 2' + z_txt + ')]]')
+            if s.p(0.65): return N('let', BOOL, [nfb, L(BOOL, '(' + fn + '[1][1] = -1 /\\ Len(' + fn + ') = 2)')], (fn, []))
+            return N('let', BOOL, [nfb, L(BOOL, '(Len(' + fn + ') = 2)')], (fn, []))
+        if pat == 31:
+            return L(BOOL, '((LET ' + fn + ' == ' + fb_txt + ' IN ' + fn + ')[1] = -1)')
         cond = N('bin', BOOL, [N('ref', v0t, (), v0n), s.lit(v0t)], '=') if not is_init and not env['c'] else L(BOOL, 'TRUE')
         return N('let', BOOL, [fb, N('conj', BOOL, [N('if', BOOL, [cond, L(BOOL, fn + '[1] = -1'), L(BOOL, fn + '[1] < 0')]), L(BOOL, 'DOMAIN ' + fn + ' = {1, 2}')])], (fn, []))
 
@@ -1435,11 +1492,23 @@ class Gen:
         cenv = {'b': [], 'v': [], 'c': True, 'en': False}
         # Helper defs for Wave 1 #9 and #7 (kept separate from s.defs so calldef won't pass wrong types)
         sp.conf_defs = []
+        sp.lzinst = s.c_lzdom
         if s.c_lzdom:
             sp.conf_defs += [
                 'LzDom(g) == DOMAIN g = {1, 2}',
                 'LzAppDom(g) == g[1] = -1 /\\ DOMAIN g = {1, 2}',
                 'LzDomApp(g) == DOMAIN g = {1, 2} /\\ g[1] = -1',
+                'LzApp1(g) == g[1] = -1',
+                'LzMk(d) == [y \\in {1, 2} |-> 1 \\div (y - 2 + d)]',
+                'LzMkNat(d) == [y \\in Nat |-> 1 \\div (y - 2 + d)]',
+                'LzMkNested(d) == [y \\in 1..2 |-> [z \\in {1} |-> 1 \\div (y - 2 + d)]]',
+                'LzConst == [y \\in {1, 2} |-> 1 \\div (y - 2)]',
+                'LzConstNat == [y \\in Nat |-> 1 \\div (y - 2)]',
+                'RECURSIVE LzRecRet(_, _)\nLzRecRet(rn, d) == IF rn <= 0 THEN [y \\in {1, 2} |-> 1 \\div (y - 2 + d)] ELSE LzRecRet(rn - 1, d)',
+                'RECURSIVE LzRecPass(_, _)\nLzRecPass(rn, u) == IF rn <= 0 THEN u[1] ELSE LzRecPass(rn - 1, u)',
+                'RECURSIVE LzRecPassDom(_, _)\nLzRecPassDom(rn, u) == IF rn <= 0 THEN DOMAIN u = {1, 2} ELSE LzRecPassDom(rn - 1, u)',
+                'LzRecFn[rn \\in 0..2] == IF rn = 0 THEN [y \\in {1, 2} |-> 1 \\div (y - 2)] ELSE LzRecFn[rn - 1]',
+                'LzI == INSTANCE FzLz WITH P <- [y \\in {1, 2} |-> 1 \\div (y - 2)]',
             ]
         if s.c_big:
             sp.conf_defs += [
@@ -1549,6 +1618,7 @@ def files(sp):
     t, c = render(sp)
     fs = {'Fz.tla': t, 'Fz.cfg': c}
     if getattr(sp, 'insts', None): fs['FzI.tla'] = INNER
+    if getattr(sp, 'lzinst', False): fs['FzLz.tla'] = LZ_MOD
     if getattr(sp, 'lib', False): fs[os.path.join('lib', 'FzL.tla')] = LIB
     return fs
 
