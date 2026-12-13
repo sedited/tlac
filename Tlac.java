@@ -1,4 +1,6 @@
 import tla2sany.semantic.*;
+import tlc2.output.EC;
+import tlc2.output.MP;
 import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
 import tlc2.tool.EvalControl;
@@ -376,7 +378,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String enSlotRead(OpDeclNode d, Ctx x) {
     int idx = x.en.slot(d);
-    return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"In evaluation, the identifier %s is either undefined or not an operator.\", " + cstr(d.getName().toString()) + "); _rv; })";
+    return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], " + cstr(d.getName().toString()) + "); _rv; })";
   }
 
   static void substConst(FastTool tool, int id, OpDeclNode d, Set<OpDeclNode> done) {
@@ -663,7 +665,38 @@ public class Tlac implements ToolGlobals, ASTConstants {
   static final String NB_IF = "A non-boolean expression (%s) was used as the condition of an IF.", NB_CASE = "A non-boolean expression (%s) was used as a condition of a CASE. ";
   static final String NB_EQUIV = "Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.";
 
-  static String nbAt(SemanticNode n) { return "TLC expected a boolean value, but did not find one. " + n.getLocation(); }
+  static String cFmtEscape(String s) { return s.replace("%", "%%"); }
+
+  static String trimNl(String s) { return s.endsWith("\n") ? s.substring(0, s.length() - 1) : s; }
+
+  static String mpFmt(boolean err, int code, String... specs) {
+    String[] toks = new String[specs.length];
+    for (int i = 0; i < specs.length; i++) toks[i] = "\u0001" + i + "\u0002";
+    String s = err ? MP.getError(code, toks) : MP.getMessage(code, toks);
+    s = s.replace("%", "%%");
+    for (int i = 0; i < specs.length; i++) s = s.replace(toks[i], specs[i]);
+    return s;
+  }
+
+  static String mpFirstLine(int code, String... p) {
+    String s = MP.getMessage(code, p);
+    int nl = s.indexOf('\n');
+    return nl >= 0 ? s.substring(0, nl) : s;
+  }
+
+  static String argErr(boolean an, String ord, String op, String exp) {
+    return trimNl(MP.getMessage(an ? EC.TLC_MODULE_ARGUMENT_ERROR_AN : EC.TLC_MODULE_ARGUMENT_ERROR,
+        new String[]{ord, op, exp, ""}));
+  }
+
+  static String mpUnexpected() {
+    String s = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", new RuntimeException("")));
+    int p = s.lastIndexOf("\n: ");
+    if (p >= 0) s = s.substring(0, p + 1);
+    return s.replace("%", "%%").replace(RuntimeException.class.getName(), "%s");
+  }
+
+  static String nbAt(SemanticNode n) { return mpFmt(false, EC.TLC_EXPECTED_VALUE, "boolean", cFmtEscape(n.toString())); }
 
   String bc(SemanticNode n, Ctx x, String ctx) {
     String sv = boolCtx;
@@ -671,10 +704,65 @@ public class Tlac implements ToolGlobals, ASTConstants {
     try { return bo(n, x); } finally { boolCtx = sv; }
   }
 
-  static final String JAVA_OV = "Attempted to apply the operator overridden by the Java method";
+  static final String JAVA_OV = mpFirstLine(EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, "", "");
   static final String NB_SSO = "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was %s.";
 
   static String cq(String m) { return "\"" + m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""; }
+
+  static String emitMsgs() {
+    StringBuilder b = new StringBuilder("const char *const tl_msgs[TL_MSG_COUNT] = {\n");
+    String[][] ms = {
+      {"TL_MSG_UNDEF_ID", trimNl(mpFmt(false, EC.TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR, "%s", ""))},
+      {"TL_MSG_ARG_MISMATCH", mpFmt(false, EC.TLC_ARGUMENT_MISMATCH)},
+      {"TL_MSG_ASSERT_PRE", MP.getMessage(EC.TLC_VALUE_ASSERT_FAILED, "")},
+      {"TL_MSG_UNEXPECTED", mpUnexpected()},
+      {"TL_MSG_INV_EVAL_FAIL", mpFmt(true, EC.TLC_INVARIANT_EVALUATION_FAILED, "%s", "%s%s") + "\n"},
+      {"TL_MSG_ACT_EVAL_FAIL", mpFmt(true, EC.TLC_ACTION_PROPERTY_EVALUATION_FAILED, "%s", "%s%s") + "\n"},
+      {"TL_MSG_OVF_UNARY", mpFmt(false, EC.TLC_MODULE_OVERFLOW, "-%lld")},
+      {"TL_MSG_OVF_BIN", mpFmt(false, EC.TLC_MODULE_OVERFLOW, "%lld%s%lld")},
+      {"TL_MSG_CMP_VAL", mpFmt(false, EC.TLC_MODULE_COMPARE_VALUE, "%s", "%s")},
+      {"TL_MSG_JAVA_OV_HEAD", JAVA_OV},
+      {"TL_MSG_JAVA_OV", mpFmt(false, EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, "%s", "%s")},
+      {"TL_MSG_CHECK_MEM", mpFmt(false, EC.TLC_MODULE_CHECK_MEMBER_OF, "%s", "%s")},
+      {"TL_MSG_CARD_VAL", mpFmt(false, EC.TLC_MODULE_COMPUTING_CARDINALITY, "%s")},
+      {"TL_MSG_ARG_LEN", trimNl(MP.getMessage(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, new String[]{"Len", "sequence", ""}))},
+      {"TL_MSG_ARG_HEAD", trimNl(MP.getMessage(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, new String[]{"Head", "sequence", ""}))},
+      {"TL_MSG_ARG_TAIL", trimNl(MP.getMessage(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, new String[]{"Tail", "sequence", ""}))},
+      {"TL_MSG_EMPTY_SEQ", mpFmt(false, EC.TLC_MODULE_APPLY_EMPTY_SEQ, "%s")},
+      {"TL_MSG_EVAL_NOT_STR", mpFmt(false, EC.TLC_MODULE_EVALUATING, "%s", "string", "%s")},
+      {"TL_MSG_EVAL_APPEND", trimNl(MP.getMessage(EC.TLC_MODULE_EVALUATING, new String[]{"Append(v, s)", "sequence", ""}))},
+      {"TL_MSG_EVAL_CAT1", trimNl(MP.getMessage(EC.TLC_MODULE_EVALUATING, new String[]{"s \\o t", "sequence", ""}))},
+      {"TL_MSG_EVAL_CAT2", trimNl(MP.getMessage(EC.TLC_MODULE_EVALUATING, new String[]{"t \\o s", "sequence", ""}))},
+      {"TL_MSG_ARG_SUBSEQ1", argErr(false, "first", "SubSeq", "sequence")},
+      {"TL_MSG_ARG_NOT_IN_DOM", mpFmt(false, EC.TLC_MODULE_ARGUMENT_NOT_IN_DOMAIN, "%s", "SubSeq", "first", "%s", "%lld")},
+      {"TL_MSG_ARG_MERGE1", argErr(false, "first", "@@", "function")},
+      {"TL_MSG_ARG_MERGE2", argErr(false, "second", "@@", "function")},
+      {"TL_MSG_APPLY_WRONG", mpFmt(false, EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, "%s", "%s", "%s")},
+      {"TL_MSG_DIV_ZERO", mpFmt(false, EC.TLC_MODULE_DIVISION_BY_ZERO)},
+      {"TL_MSG_MOD_ARG", mpFmt(false, EC.TLC_MODULE_ARGUMENT_ERROR, "second", "%%", "positive number", "%lld")},
+      {"TL_MSG_POW_ARG", mpFmt(false, EC.TLC_MODULE_ARGUMENT_ERROR, "second", "^", "natural number", "%lld")},
+      {"TL_MSG_NULL_POW", mpFmt(false, EC.TLC_MODULE_NULL_POWER_NULL)},
+      {"TL_MSG_STATS", mpFmt(false, EC.TLC_STATS, "%llu", "%llu", "%llu") + "\n"},
+      {"TL_MSG_BEHAVIOR", MP.getError(EC.TLC_BEHAVIOR_UP_TO_THIS_POINT) + "\n"},
+      {"TL_MSG_INV_VIOL", mpFmt(true, EC.TLC_INVARIANT_VIOLATED_BEHAVIOR, "%s") + "\n"},
+      {"TL_MSG_ACT_VIOL", mpFmt(true, EC.TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, "%s") + "\n"},
+      {"TL_MSG_INV_INIT", mpFmt(true, EC.TLC_INVARIANT_VIOLATED_INITIAL, "%s", "")},
+      {"TL_MSG_PROP_INIT", mpFmt(true, EC.TLC_PROPERTY_VIOLATED_INITIAL, "%s", "")},
+      {"TL_MSG_INCOMP_ACT", trimNl(mpFmt(false, EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, "%s", "%s", "%s"))},
+      {"TL_MSG_INCOMP_NEXT", trimNl(mpFmt(false, EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, "%s", "%s"))},
+      {"TL_MSG_WHILE_INIT", MP.getMessage(EC.TLC_INITIAL_STATE, new String[]{"", ""}).substring(1)},
+      {"TL_MSG_DEADLOCK", MP.getError(EC.TLC_DEADLOCK_REACHED) + "\n"},
+      {"TL_MSG_STACK_OVF", MP.getError(EC.SYSTEM_STACK_OVERFLOW) + "\n"},
+      {"TL_MSG_TEMPORAL", MP.getError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED) + "\n" + MP.getError(EC.TLC_COUNTER_EXAMPLE) + "\n"},
+      {"TL_MSG_STUTTER", mpFmt(false, EC.TLC_STATE_PRINT3, "State %d") + "\n\n"},
+      {"TL_MSG_BACK_ULL", mpFmt(false, EC.TLC_BACK_TO_STATE, "%llu") + "\n"},
+      {"TL_MSG_BACK_INT", mpFmt(false, EC.TLC_BACK_TO_STATE, "%d") + "\n"},
+      {"TL_MSG_NO_NEXT", mpFmt(false, EC.TLC_STATES_AND_NO_NEXT_ACTION)},
+      {"TL_MSG_SUCCESS", mpFirstLine(EC.TLC_SUCCESS, "", "") + "\n"}
+    };
+    for (String[] m : ms) b.append("  [").append(m[0]).append("] = ").append(cq(m[1])).append(",\n");
+    return b.append("};\n").toString();
+  }
 
   String ivm(SemanticNode n, Ctx x, String msg) {
     String r = iv(n, x);
@@ -689,8 +777,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String cmpIv(ExprOrOpArgNode[] g, Ctx x, String op, String shown) {
-    return "(" + ivm(g[0], x, "The first argument of " + shown + " should be an integer, but instead it is:") + " " + op + " "
-        + ivm(g[1], x, "The second argument of " + shown + " should be an integer, but instead it is:") + ")";
+    return "(" + ivm(g[0], x, argErr(true, "first", shown, "integer")) + " " + op + " "
+        + ivm(g[1], x, argErr(true, "second", shown, "integer")) + ")";
   }
 
   static final Set<String> IARITH = Set.of("+", "-", "*", "\\div", "%", "^", "-.");
@@ -1032,7 +1120,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String bindTuplePattern(StringBuilder o, FormalParamNode[] t, String e, Ctx[] cx) {
-    o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"Argument mismatch in operator application.%%1\"); ");
+    o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, tl_msgs[TL_MSG_ARG_MISMATCH]); ");
     Ctx c = cx[0].live(e);
     for (int k = 0; k < t.length; k++) {
       String tv = nm("_t");
@@ -1441,7 +1529,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Ctx saved = cx[0];
     if (tup[gi]) {
       FormalParamNode[] t = ps[gi];
-      o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"Argument mismatch in operator application.%%1\"); ");
+      o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, tl_msgs[TL_MSG_ARG_MISMATCH]); ");
       Ctx c = cx[0].live(e);
       for (int k = 0; k < t.length; k++) {
         String tv = nm("_t");
@@ -2388,10 +2476,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case "%": return "v_int(i_mod(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
     case "^": return "v_int(i_pow(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
     case "-.": return "v_int(i_neg(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + ")))";
-    case "<": return "v_bool(int_of_m(" + vals[0] + ", " + cstr("The first argument of < should be an integer, but instead it is:") + ") < int_of_m(" + vals[1] + ", " + cstr("The second argument of < should be an integer, but instead it is:") + "))";
-    case ">": return "v_bool(int_of_m(" + vals[0] + ", " + cstr("The first argument of > should be an integer, but instead it is:") + ") > int_of_m(" + vals[1] + ", " + cstr("The second argument of > should be an integer, but instead it is:") + "))";
-    case "\\leq": case "=<": case "<=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr("The first argument of <= should be an integer, but instead it is:") + ") <= int_of_m(" + vals[1] + ", " + cstr("The second argument of <= should be an integer, but instead it is:") + "))";
-    case "\\geq": case ">=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr("The first argument of >= should be an integer, but instead it is:") + ") >= int_of_m(" + vals[1] + ", " + cstr("The second argument of >= should be an integer, but instead it is:") + "))";
+    case "<": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(argErr(true, "first", "<", "integer")) + ") < int_of_m(" + vals[1] + ", " + cstr(argErr(true, "second", "<", "integer")) + "))";
+    case ">": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(argErr(true, "first", ">", "integer")) + ") > int_of_m(" + vals[1] + ", " + cstr(argErr(true, "second", ">", "integer")) + "))";
+    case "\\leq": case "=<": case "<=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(argErr(true, "first", "<=", "integer")) + ") <= int_of_m(" + vals[1] + ", " + cstr(argErr(true, "second", "<=", "integer")) + "))";
+    case "\\geq": case ">=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(argErr(true, "first", ">=", "integer")) + ") >= int_of_m(" + vals[1] + ", " + cstr(argErr(true, "second", ">=", "integer")) + "))";
     case "..": return "v_interval(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + "))";
     case "Seq": return "set_seqs(" + vals[0] + ")";
     case "Len": return "v_int(seq_len(" + vals[0] + "))";
@@ -3165,14 +3253,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (!NOFAST && g[0] instanceof OpApplNode ta && ta.getOperator() instanceof OpDefNode td && isStd(td) && td.getName().toString().equals("Append"))
         return "seq_tail_append(" + ev(ta.getArgs()[0], x) + ", " + ev(ta.getArgs()[1], x) + ")";
       return "seq_tail(" + ev(g[0], x) + ")";
-    case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", " + ivm(g[1], x, "The second argument of SubSeq should be a natural number, but instead it is:") + ", " + ivm(g[2], x, "The third argument of SubSeq should be a natural number, but instead it is:") + ")";
+    case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", " + ivm(g[1], x, argErr(false, "second", "SubSeq", "natural number")) + ", " + ivm(g[2], x, argErr(false, "third", "SubSeq", "natural number")) + ")";
     case "SelectSeq": {
       String sq = nm("_sq"), i = nm("_i"), w = nm("_w"), buf = nm("_b"), mk = nm("_m"), e = nm("_x");
       BOpArg oa = new BOpArg(g[1], x.env, x.subst);
       Ctx c = x.live(sq, e);
-      String test = "truth_m(" + applyOpArgVals(oa, new String[] {e}, c, n) + ", \"The second argument of SelectSeq should be a boolean-valued operator, but instead it is:\")";
+      String test = "truth_m(" + applyOpArgVals(oa, new String[] {e}, c, n) + ", " + cq(cFmtEscape(argErr(false, "second", "SelectSeq", "boolean-valued operator"))) + ")";
       String rm = nm("_rm");
-      return "({ V " + sq + " = " + ev(g[0], x) + "; int64_t " + i + "_n = seq_len_m(" + sq + ", \"The first argument of SelectSeq should be a sequence, but instead it is:\"); size_t " + mk + " = tmp_mark(); V *" + buf
+      return "({ V " + sq + " = " + ev(g[0], x) + "; int64_t " + i + "_n = seq_len_m(" + sq + ", " + cq(argErr(false, "first", "SelectSeq", "sequence")) + "); size_t " + mk + " = tmp_mark(); V *" + buf
           + " = tmp_alloc(" + i + "_n + 1); size_t " + w + " = 0; for (int64_t " + i + " = 0; " + i + " < " + i + "_n; " + i + "++) { V " + e
           + " = VD(" + sq + ")[" + i + "_n + " + i + "]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + test + "; " + rel(rm, x.live)
           + "if (" + rm + "_t) " + buf + "[" + w + "++] = " + e + "; } V " + sq + "_r = mk_seq(" + buf
@@ -3194,8 +3282,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       String sq = nm("_sq"), i = nm("_i"), j = nm("_j"), buf = nm("_b"), mk = nm("_m"), a = nm("_a"), b = nm("_b2"), rm = nm("_rm");
       BOpArg oa = new BOpArg(g[1], x.env, x.subst);
       Ctx c = x.live(sq, a, b);
-      String cmp = "truth_m(" + applyOpArgVals(oa, new String[] {a, b}, c, n) + ", \"The second argument of SortSeq should be a boolean function, but instead it is:\")";
-      return "({ V " + sq + " = " + ev(g[0], x) + "; if (VK(" + sq + ") == K_STR) " + sq + " = tl_str_tup(" + sq + "); int64_t " + i + "_n = seq_len_m(" + sq + ", \"The first argument of SortSeq should be a natural number, but instead it is:\"); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
+      String cmp = "truth_m(" + applyOpArgVals(oa, new String[] {a, b}, c, n) + ", " + cq(cFmtEscape(argErr(false, "second", "SortSeq", "boolean function"))) + ")";
+      return "({ V " + sq + " = " + ev(g[0], x) + "; if (VK(" + sq + ") == K_STR) " + sq + " = tl_str_tup(" + sq + "); int64_t " + i + "_n = seq_len_m(" + sq + ", " + cq(argErr(false, "first", "SortSeq", "natural number")) + "); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
     case "ToString": {
       if (x.subst == null && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>()) && pure(g[0], new HashSet<>())) {
@@ -3304,8 +3392,19 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case OPCODE_uf: return "({ tl_fail(75, \"TLC attempted to evaluate an unbounded \\\\A.\"); VFALSE; })";
     case OPCODE_cdot: return "({ tl_fail(75, \"The current version of TLC does not support action composition.\"); VFALSE; })";
     case OPCODE_box: case OPCODE_diamond: case OPCODE_leadto: case OPCODE_arrow:
-    case OPCODE_wf: case OPCODE_sf: case OPCODE_te: case OPCODE_tf:
-      return "({ tl_fail(75, \"TLC encountered a temporal formula when evaluating a predicate or action.\"); VFALSE; })";
+    case OPCODE_wf: case OPCODE_sf: case OPCODE_te: case OPCODE_tf: {
+      String tag = switch (oc) {
+        case OPCODE_sf -> "SF";
+        case OPCODE_wf -> "WF";
+        case OPCODE_te -> "\\EE";
+        case OPCODE_tf -> "\\AA";
+        case OPCODE_leadto -> "a ~> b";
+        case OPCODE_arrow -> "a -+-> formula";
+        case OPCODE_box -> "[]A";
+        default -> "<>A";
+      };
+      return "({ tl_fail(75, " + cq(mpFmt(false, EC.TLC_ENCOUNTERED_FORMULA_IN_PREDICATE, cFmtEscape(tag), cFmtEscape(n.toString()))) + "); VFALSE; })";
+    }
     case OPCODE_bc: {
       FormalParamNode[][] ps = n.getBdedQuantSymbolLists();
       ExprNode[] bs = n.getBdedQuantBounds();
@@ -3599,7 +3698,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Ctx saved = cx[0];
     if (tup[0]) {
       FormalParamNode[] t = ps[0];
-      o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"Argument mismatch in operator application.%%1\"); ");
+      o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, tl_msgs[TL_MSG_ARG_MISMATCH]); ");
       Ctx c = cx[0].live(e);
       for (int k = 0; k < t.length; k++) {
         String tv = nm("_t");
@@ -7825,9 +7924,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
       util.ToolIO.out = new PrintStream(cap);
       String m = null;
       try {
-        if (!tool.isValid(as[i])) m = "Assumption " + as[i].getLocation() + " is false.";
+        if (!tool.isValid(as[i])) m = MP.getMessage(EC.TLC_ASSUMPTION_FALSE, as[i].getLocation().toString());
       } catch (Throwable e) {
-        m = "Evaluating assumption " + as[i].getLocation() + " failed.\n" + e.getMessage();
+        m = MP.getMessage(EC.TLC_ASSUMPTION_EVALUATION_ERROR, new String[]{as[i].getLocation().toString(), e.getMessage()});
       } finally {
         util.ToolIO.out.flush();
         util.ToolIO.out = savedOut;
@@ -7992,7 +8091,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     String f = "lp" + (nk++);
     Ctx x = ctxOf(l.c(), l.e(), false);
     protos.append("static int ").append(f).append("(V *s0);\n");
-    String b = bo(l.e(), x);
+    String b = bc(l.e(), x, mpFmt(false, EC.TLC_LIVE_STATE_PREDICATE_NON_BOOL));
     bodies.append("static int ").append(f).append("(V *s0) {\n  V *s1 = NULL; (void)s1;\n  return ").append(b).append(";\n}\n");
     return f;
   }
@@ -8015,7 +8114,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       protos.append("static int ").append(en).append("(V *s0);\nstatic int ").append(sp).append("(V *s0, V *s1);\n");
       bodies.append("static int ").append(en).append("(V *s0) {\n  ").append(s1decl).append("\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
       Ctx x = new Ctx(ep.env(), false, false, null, new ArrayList<>(), -1L, 0L, 0, false, Map.of(), Map.of(), ep.subst(), null);
-      String chg = "!(" + unchangedBo(f.sub().e(), x, 0) + ")", ab = bo(f.act().e(), x);
+      String chg = "!(" + unchangedBo(f.sub().e(), x, 0) + ")", ab = bc(f.act().e(), x, mpFmt(false, EC.TLC_LIVE_ENCOUNTERED_NONBOOL_PREDICATE));
       bodies.append("static int ").append(sp).append("(V *s0, V *s1) {\n  return ").append(chg).append(" && ").append(ab).append(";\n}\n");
       fe.add(en);
       fs.add(sp);
@@ -8106,7 +8205,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case "LNAction": {
       ExprNode body = (ExprNode) rf(ln, "body"), sub = (ExprNode) rf(ln, "subscript");
       Ctx x = ctxOf((Context) rf(ln, "con"), body, false);
-      String f = "gx" + (nk++), r = bo(body, x);
+      String f = "gx" + (nk++), r = bc(body, x, mpFmt(false, EC.TLC_LIVE_ENCOUNTERED_NONBOOL_PREDICATE));
       if (sub != null) {
         String chg = "!(" + unchangedBo(sub, x, 0) + ")";
         r = (Boolean) rf(ln, "isBox") ? "!" + chg + " || " + r : chg + " && " + r;
@@ -8427,16 +8526,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       Ctx c = ctxOf(acts[i].con, acts[i].pred, true);
       actB.append("  TL_SITE(").append(site("property " + actNames[i])).append(");\n");
       actB.append("  tl_curk = ").append(i).append(";\n");
-      actB.append("  if (!(").append(bo(unlabel(acts[i].pred), c)).append(")) return ").append(i).append(";\n");
+      actB.append("  if (!(").append(bc(unlabel(acts[i].pred), c, nbAt(acts[i].pred))).append(")) return ").append(i).append(";\n");
     }
     StringBuilder consB = new StringBuilder(), aconsB = new StringBuilder();
     for (ExprNode e : tool.getModelConstraints()) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
-      consB.append("  TL_SITE(").append(site("constraint")).append(");\n  if (!(").append(bo(unlabel(e), c)).append(")) return 0;\n");
+      consB.append("  TL_SITE(").append(site("constraint")).append(");\n  if (!(").append(bc(unlabel(e), c, nbAt(e))).append(")) return 0;\n");
     }
     for (ExprNode e : tool.getActionConstraints()) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
-      aconsB.append("  TL_SITE(").append(site("action constraint")).append(");\n  if (!(").append(bo(unlabel(e), c)).append(")) return 0;\n");
+      aconsB.append("  TL_SITE(").append(site("action constraint")).append(");\n  if (!(").append(bc(unlabel(e), c, nbAt(e))).append(")) return 0;\n");
     }
     boolean cons = consB.length() > 0 || aconsB.length() > 0;
     if (cons && !maxNames.isEmpty()) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT with TLAC_MAX");
@@ -8444,7 +8543,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Action[] ips = tool.getImpliedInits();
     for (int i = 0; i < ips.length; i++) {
       Ctx c = ctxOf(ips[i].con, ips[i].pred, true);
-      ipB.append("  if (!(").append(bo(unlabel(ips[i].pred), c)).append(")) return ").append(i).append(";\n");
+      ipB.append("  if (!(").append(bc(unlabel(ips[i].pred), c, nbAt(ips[i].pred))).append(")) return ").append(i).append(";\n");
     }
 
     StringBuilder viewB = new StringBuilder();
@@ -8465,7 +8564,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       boxedMode = true;
       for (int i = 0; i < invs.length; i++) {
         Ctx c = ctxOf(invs[i].con, invs[i].pred, true);
-        invbB.append("  if (!(").append(bo(unlabel(invs[i].pred), c)).append(")) return ").append(i).append(";\n");
+        invbB.append("  if (!(").append(bc(unlabel(invs[i].pred), c, nbAt(invs[i].pred))).append(")) return ").append(i).append(";\n");
       }
       boxedMode = false;
       opFns.clear();
@@ -8488,8 +8587,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (anyUsed) out.append("#define TLAC_ANY 1\n");
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
-    out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"In evaluation, the identifier %s is either undefined or not an operator.\", tl_spec.slotnames[i]); _rv; })\n");
-    out.append("#define RVB(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"In evaluation, the identifier %s is either undefined or not an operator.\", tl_spec.varnames[i]); _rv; })\n");
+    out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], tl_spec.slotnames[i]); _rv; })\n");
+    out.append("#define RVB(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], tl_spec.varnames[i]); _rv; })\n");
+    out.append(emitMsgs());
     out.append("V tl_merge(V f, V g);\nstatic __thread int tl_en_flag;\n");
     for (String s : strVars.values()) out.append("static V ").append(s).append(";\n");
     for (String s : mvVars.values()) out.append("static V ").append(s).append(";\n");

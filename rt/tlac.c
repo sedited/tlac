@@ -87,13 +87,15 @@ static int is_fin(V s);
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
   char *m = NULL;
+  const char *wr = tl_wrap;
+  tl_wrap = NULL;
   if (tl_nested_hook) tl_nested_hook(code);
   pre_fail();
   va_start(ap, fmt);
   if (vasprintf(&m, fmt, ap) < 0) m = (char *)fmt;
   va_end(ap);
-  if (tl_wrap) { char *w = NULL; if (asprintf(&w, "%s%s", tl_wrap, m) >= 0) m = w; }
-  const char *pre = code == 14 ? "The first argument of Assert evaluated to FALSE; the second argument was:\n" : "";
+  if (wr) { char *w = NULL; if (asprintf(&w, tl_msgs[TL_MSG_JAVA_OV], wr, m) >= 0) m = w; }
+  const char *pre = code == 14 ? tl_msgs[TL_MSG_ASSERT_PRE] : "";
   if (tl_phase == PH_LIVEINIT && tl_liveinit_hook) tl_liveinit_hook(code, pre, m);
   tl_err_lock();
   fflush(stdout);
@@ -101,23 +103,25 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   switch (code == 175 || code == 256 ? PH_NONE : tl_phase) {
   case PH_LIVE:
     tl_oskip = 1;
-    printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a %s\n: %s%s\n", code == 75 ? "java.lang.RuntimeException" : "tlc2.tool.EvalException", pre, m);
+    printf(tl_msgs[TL_MSG_UNEXPECTED], code == 75 ? "java.lang.RuntimeException" : "tlc2.tool.EvalException");
+    printf(": %s%s\n", pre, m);
     ex = 255;
     break;
   case PH_ACONS:
-    printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.RuntimeException\n: %s: %s%s\n", code == 75 ? "util.Assert$TLCRuntimeException" : "tlc2.tool.EvalException", pre, m);
+    printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.RuntimeException");
+    printf(": %s: %s%s\n", code == 75 ? "util.Assert$TLCRuntimeException" : "tlc2.tool.EvalException", pre, m);
     ex = 75;
     break;
   case PH_INV:
-    printf("Error: Evaluating invariant %s failed.\n%s%s\n", tl_spec.invnames[tl_curk], pre, m);
+    printf(tl_msgs[TL_MSG_INV_EVAL_FAIL], tl_spec.invnames[tl_curk], pre, m);
     ex = 76;
     break;
   case PH_ACT:
-    printf("Error: Evaluating action property %s failed.\n%s%s\n", tl_spec.actnames[tl_curk], pre, m);
+    printf(tl_msgs[TL_MSG_ACT_EVAL_FAIL], tl_spec.actnames[tl_curk], pre, m);
     ex = code == 14 ? 14 : code == 255 ? 255 : 75;
     break;
   case PH_NEXT:
-    if (code == 75) printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.RuntimeException\n: %s\n", m);
+    if (code == 75) { printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.RuntimeException"); printf(": %s\n", m); }
     else { printf("Error: %s%s\n", pre, m); ex = code; }
     break;
   default:
@@ -852,8 +856,8 @@ static const char *kindw(V v) {
 }
 
 _Noreturn void tl_ovf(const char *op, int64_t a, int64_t b) {
-  if (!op) tl_fail(255, "Overflow when computing -%lld", (long long)a);
-  tl_fail(255, "Overflow when computing %lld%s%lld", (long long)a, op, (long long)b);
+  if (!op) tl_fail(255, tl_msgs[TL_MSG_OVF_UNARY], (long long)a);
+  tl_fail(255, tl_msgs[TL_MSG_OVF_BIN], (long long)a, op, (long long)b);
 }
 
 static _Noreturn void val_fail(const char *head, V v) { tl_fail(75, "%s\n%s", head, vstr(v)); }
@@ -1016,7 +1020,7 @@ static int has_any(V v) {
   for (uint32_t i = 0; i < n; i++) if (has_any(d[i])) return 1;
   return 0;
 }
-static void any_self(V v) { if (has_any(v)) tl_fail(75, "Attempted to compare ANY with the value\nANY"); }
+static void any_self(V v) { if (has_any(v)) tl_fail(75, tl_msgs[TL_MSG_CMP_VAL], "ANY", "ANY"); }
 #endif
 
 int vcmp(V a, V b) {
@@ -1033,7 +1037,7 @@ int vcmp(V a, V b) {
   if (__builtin_expect(ka == K_LAZY || kb == K_LAZY, 0)) {
     if ((ka == K_LAZY && VSUB(a) == L_ANY) || (kb == K_LAZY && VSUB(b) == L_ANY)) {
       if (ka == K_MV || kb == K_MV) { mv_check(a, b, 0); return ka == K_MV ? -1 : 1; }
-      if (ovr(a) && ovr(b)) tl_fail(75, "Attempted to compare ANY with the value\n%s", vstr(VSUB(a) == L_ANY ? b : a));
+      if (ovr(a) && ovr(b)) tl_fail(75, tl_msgs[TL_MSG_CMP_VAL], "ANY", vstr(VSUB(a) == L_ANY ? b : a));
       if (ka == K_LAZY && VSUB(a) == L_ANY) tl_fail(75, "Attempted to compare overridden value %s with non-overridden value:\n%s", vstr(a), vstr(b));
       cmp_fail(a, b);
     }
@@ -1217,7 +1221,7 @@ int veq_slow(V a, V b) {
   }
   if ((VK(a) == K_LAZY && VSUB(a) == L_ANY) || (VK(b) == K_LAZY && VSUB(b) == L_ANY)) {
     if (VK(a) == K_MV || VK(b) == K_MV) { mv_check(a, b, 1); return 0; }
-    if (ovr(a) && ovr(b)) tl_fail(75, "Attempted to compare ANY with the value\n%s", vstr(VSUB(a) == L_ANY ? b : a));
+    if (ovr(a) && ovr(b)) tl_fail(75, tl_msgs[TL_MSG_CMP_VAL], "ANY", vstr(VSUB(a) == L_ANY ? b : a));
     eq_fail(a, b);
   }
   if (VK(a) == K_LAZY) a = v_norm(a);
@@ -1428,7 +1432,7 @@ static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int per
   for (size_t i = 0; i < nk; i++) {
     uint64_t c = VN(perkey ? ranges[i] : r);
     total *= c;
-    if (total > ENUM_LIMIT) tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate a function set with more than 2^28 elements");
+    if (total > ENUM_LIMIT) tl_fail(75, "%s\nAttempted to enumerate a function set with more than 2^28 elements", tl_msgs[TL_MSG_JAVA_OV_HEAD]);
   }
   size_t m = tmp_mark();
   V *out = tmp_alloc(total ? total : 1);
@@ -1557,7 +1561,7 @@ static V set_force_raw(V s) {
     if (!can_enum(a[0]) && (VK(a[0]) != K_LAZY || ovr(a[0]))) tl_fail(75, "Attempted to compute the number of elements in %s.", tdesc(a[0]));
     V b = set_force(a[0]);
     uint32_t nb = VN(b);
-    if (nb > 28) tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate SUBSET of a set with more than 28 elements");
+    if (nb > 28) tl_fail(75, "%s\nAttempted to enumerate SUBSET of a set with more than 28 elements", tl_msgs[TL_MSG_JAVA_OV_HEAD]);
     uint64_t total = 1ull << nb;
     size_t m = tmp_mark();
     V *out = tmp_alloc(total), *el = tmp_alloc(nb + 1);
@@ -1597,7 +1601,7 @@ static V set_force_raw(V s) {
     tmp_release(m);
     return r;
   }
-  case L_INTV: tl_fail(75, "Attempted to apply the operator overridden by the Java method\n" "Attempted to enumerate a very large interval");
+  case L_INTV: tl_fail(75, "%s\nAttempted to enumerate a very large interval", tl_msgs[TL_MSG_JAVA_OV_HEAD]);
   default:
     if (tl_bctx == 1) tl_fail(75, "Attempted to enumerate { x \\in S : p(x) } when S:\n%s\nis not enumerable", vstr(s));
     if (tl_bctx == 2) tl_fail(75, "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.");
@@ -1837,7 +1841,7 @@ static void mem_kind(V s, V x, V dm) {
 
 static int set_mem_e(V s, V x) {
   TLC(TLC_SETMEM);
-  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(255, "Attempted to check if the value:\n%s\nis an element of %s", vstr(x), tdesc(s));
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), tdesc(s));
   if (VK(s) == K_SET) {
     uint32_t lo = 0, hi = VN(s);
     uint32_t *d = VD(s);
@@ -1872,7 +1876,7 @@ static int set_mem_e(V s, V x) {
     }
     if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) {
       if (xk == K_MV) return 0;
-      mem_fail("Attempted to check if the value:", x, "is an element of Seq(...).");
+      tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), "Seq(...)");
     }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[VN(x) + i])) return 0;
     return 1;
@@ -1917,9 +1921,9 @@ static int set_mem_e(V s, V x) {
     if (xk != K_SET) { if (xk == K_LAZY) return 0; mem_fail("Attempted to check if the non-enumerable value", x, "is element of SUBSET."); }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[i])) return 0;
     return 1;
-  case L_NAT: if (xk != K_INT) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of Nat."); } return ival(x) >= 0;
-  case L_INT: if (xk != K_INT) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of Int."); } return 1;
-  case L_STRING: if (xk != K_STR) { if (xk == K_MV) return 0; mem_fail("Attempted to check if the value:", x, "is an element of STRING."); } return 1;
+  case L_NAT: if (xk != K_INT) { if (xk == K_MV) return 0; tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), "Nat"); } return ival(x) >= 0;
+  case L_INT: if (xk != K_INT) { if (xk == K_MV) return 0; tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), "Int"); } return 1;
+  case L_STRING: if (xk != K_STR) { if (xk == K_MV) return 0; tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), "STRING"); } return 1;
   case L_ANY: return 1;
   case L_CUP: return set_mem(a[0], x) || set_mem(a[1], x);
   case L_DIFF: return set_mem(a[0], x) && !set_mem(a[1], x);
@@ -2001,23 +2005,24 @@ static int is_fin(V s) {
 
 V tl_isfinite(V s) {
   if (VK(s) != K_SET && VK(s) != K_LAZY) {
-    tl_fail(75, "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value),\nbut it produced the following error:\nAttempted to check if %s is a finite set.", vstr(s));
+    tl_wrap = "public static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value)";
+    tl_fail(75, "Attempted to check if %s is a finite set.", vstr(s));
   }
   return is_fin(s) ? VTRUE : VFALSE;
 }
 
 int64_t set_card_lazy(V s) {
-  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, tl_msgs[TL_MSG_CARD_VAL], vstr(s));
   if (VK(s) == K_LAZY && !is_fin(s)) {
-    const char *jm = "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),\nbut it produced the following error:\n";
+    const char *jm = "public static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value)";
     V *a = VD(s);
-    if (VSUB(s) == L_DIFF) tl_fail(75, "%sAttempted to enumerate S \\ T when S:\n%s\nis not enumerable.", jm, vstr(a[0]));
-    if (VSUB(s) == L_CAP) tl_fail(75, "%sAttempted to enumerate S \\cap T when neither S:\n%s\nnor T:\n%s\nis enumerable", jm, vstr(a[0]), vstr(a[1]));
-    if (VSUB(s) == L_CUP) tl_fail(75, "%sAttempted to enumerate S \\cup T when S:\n%s\nand T:\n%s\nare not both enumerable", jm, vstr(a[0]), vstr(a[1]));
-    tl_fail(75, "Attempted to compute cardinality of the value\n%s", vstr(s));
+    if (VSUB(s) == L_DIFF) { tl_wrap = jm; tl_fail(75, "Attempted to enumerate S \\ T when S:\n%s\nis not enumerable.", vstr(a[0])); }
+    if (VSUB(s) == L_CAP) { tl_wrap = jm; tl_fail(75, "Attempted to enumerate S \\cap T when neither S:\n%s\nnor T:\n%s\nis enumerable", vstr(a[0]), vstr(a[1])); }
+    if (VSUB(s) == L_CUP) { tl_wrap = jm; tl_fail(75, "Attempted to enumerate S \\cup T when S:\n%s\nand T:\n%s\nare not both enumerable", vstr(a[0]), vstr(a[1])); }
+    tl_fail(75, tl_msgs[TL_MSG_CARD_VAL], vstr(s));
   }
   if (VSUB(s) == L_ENUM) {
-    tl_wrap = "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),\nbut it produced the following error:\n";
+    tl_wrap = "public static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value)";
     s = set_force(s);
     tl_wrap = NULL;
   }
@@ -2477,17 +2482,17 @@ static void need_seq_m(V s, const char *msg) {
 
 int64_t seq_len_slow(V s) {
   if (VK(s) == K_STR) return (int64_t)strlen(str_txt(s));
-  need_seq_m(s, "The argument of Len should be a sequence, but instead it is:");
+  need_seq_m(s, tl_msgs[TL_MSG_ARG_LEN]);
   return VN(s);
 }
 V seq_head_slow(V s) {
   if (VK(s) == K_STR) {
     const char *t = str_txt(s);
-    if (!*t) tl_fail(255, "Attempted to apply Head to the empty sequence.");
+    if (!*t) tl_fail(255, tl_msgs[TL_MSG_EMPTY_SEQ], "Head");
     return tl_str_of(t, 1);
   }
-  need_seq_m(s, "The argument of Head should be a sequence, but instead it is:");
-  if (!VN(s)) tl_fail(255, "Attempted to apply Head to the empty sequence.");
+  need_seq_m(s, tl_msgs[TL_MSG_ARG_HEAD]);
+  if (!VN(s)) tl_fail(255, tl_msgs[TL_MSG_EMPTY_SEQ], "Head");
   return VD(s)[VN(s)];
 }
 
@@ -2502,7 +2507,7 @@ V tl_str_tup(V s) {
 }
 
 static V str_cat(V a, V b, const char *form) {
-  if (VK(b) != K_STR) tl_fail(255, "Evaluating an expression of the form %s when s is not a string:\n%s", form, vstr(b));
+  if (VK(b) != K_STR) tl_fail(255, tl_msgs[TL_MSG_EVAL_NOT_STR], form, vstr(b));
   const char *x = str_txt(a), *y = str_txt(b);
   size_t nx = strlen(x), ny = strlen(y);
   char *t = malloc(nx + ny + 1);
@@ -2519,12 +2524,12 @@ V seq_tail(V s) {
   TLC(TLC_SEQ);
   if (VK(s) == K_STR) {
     const char *t = str_txt(s);
-    if (!*t) tl_fail(255, "Attempted to apply Tail to the empty sequence.");
+    if (!*t) tl_fail(255, tl_msgs[TL_MSG_EMPTY_SEQ], "Tail");
     return tl_str_of(t + 1, strlen(t) - 1);
   }
-  need_seq_m(s, "The argument of Tail should be a sequence, but instead it is:");
+  need_seq_m(s, tl_msgs[TL_MSG_ARG_TAIL]);
   uint32_t n = VN(s);
-  if (!n) tl_fail(255, "Attempted to apply Tail to the empty sequence.");
+  if (!n) tl_fail(255, tl_msgs[TL_MSG_EMPTY_SEQ], "Tail");
   if (n == 1) return VEMPTY_SEQ;
   int can_m = tl_transient && !(s & VT);
   uint64_t mk = (uint64_t)s;
@@ -2554,7 +2559,7 @@ V seq_tail(V s) {
 V seq_tail_append(V s, V x) {
   TLC(TLC_SEQ);
   if (VK(s) == K_STR) return seq_tail(seq_append(s, x));
-  need_seq_m(s, "Evaluating an expression of the form Append(v, s) when s is not a sequence:");
+  need_seq_m(s, tl_msgs[TL_MSG_EVAL_APPEND]);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   if (!n) return VEMPTY_SEQ;
@@ -2592,7 +2597,7 @@ V seq_tail_append(V s, V x) {
 V seq_append(V s, V x) {
   TLC(TLC_SEQ);
   if (VK(s) == K_STR) return str_cat(s, x, "t \\o s");
-  need_seq_m(s, "Evaluating an expression of the form Append(v, s) when s is not a sequence:");
+  need_seq_m(s, tl_msgs[TL_MSG_EVAL_APPEND]);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   int can_m = tl_transient && !((s | x) & VT);
@@ -2631,8 +2636,8 @@ V seq_concat(V a, V b) {
   TLC(TLC_SEQ);
   if (VK(a) == K_STR) return str_cat(a, b, "t \\o s");
   if (VK(b) == K_STR && is_seqv(a)) b = tl_str_tup(b);
-  need_seq_m(a, "Evaluating an expression of the form s \\o t when s is not a sequence:");
-  need_seq_m(b, "Evaluating an expression of the form t \\o s when s is not a sequence:");
+  need_seq_m(a, tl_msgs[TL_MSG_EVAL_CAT1]);
+  need_seq_m(b, tl_msgs[TL_MSG_EVAL_CAT2]);
   uint32_t na = VN(a), nb = VN(b);
   if (!na) return b;
   if (!nb) return a;
@@ -2651,15 +2656,15 @@ V seq_subseq(V s, int64_t lo, int64_t hi) {
     const char *t = str_txt(s);
     int64_t n = (int64_t)strlen(t);
     if (lo > hi) return tl_str_of("", 0);
-    if (lo < 1 || lo > n) tl_fail(255, "The second argument of SubSeq must be in the domain of its first argument:\n%lld", (long long)lo);
-    if (hi > n) tl_fail(255, "The third argument of SubSeq must be in the domain of its first argument:\n%lld", (long long)hi);
+    if (lo < 1 || lo > n) tl_fail(255, tl_msgs[TL_MSG_ARG_NOT_IN_DOM], "second", vstr(s), (long long)lo);
+    if (hi > n) tl_fail(255, tl_msgs[TL_MSG_ARG_NOT_IN_DOM], "third", vstr(s), (long long)hi);
     return tl_str_of(t + lo - 1, (size_t)(hi - lo + 1));
   }
-  need_seq_m(s, "The first argument of SubSeq should be a sequence, but instead it is:");
+  need_seq_m(s, tl_msgs[TL_MSG_ARG_SUBSEQ1]);
   int64_t n = VN(s);
   if (lo > hi) return VEMPTY_SEQ;
-  if (lo < 1 || lo > n) tl_fail(255, "The second argument of SubSeq must be in the domain of its first argument:\n%lld", (long long)lo);
-  if (hi > n) tl_fail(255, "The third argument of SubSeq must be in the domain of its first argument:\n%lld", (long long)hi);
+  if (lo < 1 || lo > n) tl_fail(255, tl_msgs[TL_MSG_ARG_NOT_IN_DOM], "second", vstr(s), (long long)lo);
+  if (hi > n) tl_fail(255, tl_msgs[TL_MSG_ARG_NOT_IN_DOM], "third", vstr(s), (long long)hi);
   return mk_seq(VD(s) + n + lo - 1, (size_t)(hi - lo + 1));
 }
 
@@ -2881,8 +2886,8 @@ void tl_unassigned(V *s, int nvars) {
 }
 
 V tl_merge(V f, V g) {
-  if (VK(f) != K_FCN) val_fail("The first argument of @@ should be a function, but instead it is:", f);
-  if (VK(g) != K_FCN) val_fail("The second argument of @@ should be a function, but instead it is:", g);
+  if (VK(f) != K_FCN) val_fail(tl_msgs[TL_MSG_ARG_MERGE1], f);
+  if (VK(g) != K_FCN) val_fail(tl_msgs[TL_MSG_ARG_MERGE2], g);
   uint32_t nf = VN(f), ng = VN(g);
   size_t m = tmp_mark();
   V *k = tmp_alloc(nf + ng), *v = tmp_alloc(nf + ng);
@@ -2892,7 +2897,7 @@ V tl_merge(V f, V g) {
   for (uint32_t i = 0; i < ng; i++) {
     uint32_t pos;
     if (nf && (kmix(gk[i], fk[0]) || kmix(gk[i], fk[nf - 1]))) {
-      tl_wrap = "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.TLC.CombineFcn(tlc2.value.impl.Value,tlc2.value.impl.Value),\nbut it produced the following error:\n";
+      tl_wrap = "public static tlc2.value.impl.Value tlc2.module.TLC.CombineFcn(tlc2.value.impl.Value,tlc2.value.impl.Value)";
       uint32_t j = 0;
       while (j < nf && !veq(gk[i], fk[j])) j++;
       tl_wrap = NULL;
@@ -2906,10 +2911,10 @@ V tl_merge(V f, V g) {
 }
 
 V tl_permutations(V s) {
-  if (!can_enum(s)) tl_fail(255, "Applying Permutations to the following value,\nwhich is not a finite set:\n%s", vstr(s));
+  if (!can_enum(s)) tl_fail(255, tl_msgs[TL_MSG_APPLY_WRONG], "Permutations", "a finite set", vstr(s));
   s = set_force(s);
   uint32_t n = VN(s);
-  if (n > 11) tl_fail(75, "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.TLC.Permutations(tlc2.value.impl.Value),\nbut it produced the following error:\nJava heap space");
+  if (n > 11) tl_fail(75, tl_msgs[TL_MSG_JAVA_OV], "public static tlc2.value.impl.Value tlc2.module.TLC.Permutations(tlc2.value.impl.Value)", "Java heap space");
   uint64_t total = 1;
   for (uint32_t i = 2; i <= n; i++) total *= i;
   size_t m = tmp_mark();

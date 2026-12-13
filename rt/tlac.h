@@ -101,6 +101,57 @@ typedef struct { uint64_t vals[8], slab, shapes, payload, headers, heap, tails, 
 void tl_mem_stats(tl_mem *m);
 uint64_t tl_val_bytes(void);
 _Noreturn void tl_fail(int code, const char *fmt, ...);
+enum {
+  TL_MSG_UNDEF_ID,
+  TL_MSG_ARG_MISMATCH,
+  TL_MSG_ASSERT_PRE,
+  TL_MSG_UNEXPECTED,
+  TL_MSG_INV_EVAL_FAIL,
+  TL_MSG_ACT_EVAL_FAIL,
+  TL_MSG_OVF_UNARY,
+  TL_MSG_OVF_BIN,
+  TL_MSG_CMP_VAL,
+  TL_MSG_JAVA_OV_HEAD,
+  TL_MSG_JAVA_OV,
+  TL_MSG_CHECK_MEM,
+  TL_MSG_CARD_VAL,
+  TL_MSG_ARG_LEN,
+  TL_MSG_ARG_HEAD,
+  TL_MSG_ARG_TAIL,
+  TL_MSG_EMPTY_SEQ,
+  TL_MSG_EVAL_NOT_STR,
+  TL_MSG_EVAL_APPEND,
+  TL_MSG_EVAL_CAT1,
+  TL_MSG_EVAL_CAT2,
+  TL_MSG_ARG_SUBSEQ1,
+  TL_MSG_ARG_NOT_IN_DOM,
+  TL_MSG_ARG_MERGE1,
+  TL_MSG_ARG_MERGE2,
+  TL_MSG_APPLY_WRONG,
+  TL_MSG_DIV_ZERO,
+  TL_MSG_MOD_ARG,
+  TL_MSG_POW_ARG,
+  TL_MSG_NULL_POW,
+  TL_MSG_STATS,
+  TL_MSG_BEHAVIOR,
+  TL_MSG_INV_VIOL,
+  TL_MSG_ACT_VIOL,
+  TL_MSG_INV_INIT,
+  TL_MSG_PROP_INIT,
+  TL_MSG_INCOMP_ACT,
+  TL_MSG_INCOMP_NEXT,
+  TL_MSG_WHILE_INIT,
+  TL_MSG_DEADLOCK,
+  TL_MSG_STACK_OVF,
+  TL_MSG_TEMPORAL,
+  TL_MSG_STUTTER,
+  TL_MSG_BACK_ULL,
+  TL_MSG_BACK_INT,
+  TL_MSG_NO_NEXT,
+  TL_MSG_SUCCESS,
+  TL_MSG_COUNT
+};
+extern const char *const tl_msgs[TL_MSG_COUNT];
 void tl_print(FILE *f, V v);
 void tl_oprint(FILE *f, V v);
 void tl_print_dot(FILE *f, V v);
@@ -366,21 +417,21 @@ static inline int64_t i_sub(int64_t a, int64_t b) { return i_ovck(a - b, "-", a,
 static inline int64_t i_mul(int64_t a, int64_t b) { return i_ovck(a * b, "*", a, b); }
 static inline int64_t i_neg(int64_t a) { return i_ovck(-a, NULL, a, 0); }
 static inline int64_t i_div(int64_t x, int64_t y) {
-  if (y == 0) tl_fail(255, "The second argument of \\div is 0.");
+  if (y == 0) tl_fail(255, tl_msgs[TL_MSG_DIV_ZERO]);
   int64_t q = x / y;
   if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
   return i_ovck(q, " \\div ", x, y);
 }
 static inline int64_t i_mod(int64_t x, int64_t y) {
-  if (y <= 0) tl_fail(255, "The second argument of %% should be a positive number, but instead it is:\n%lld", (long long)y);
+  if (y <= 0) tl_fail(255, tl_msgs[TL_MSG_MOD_ARG], (long long)y);
   int64_t r = x % y;
   if (r < 0) r += y;
   return r;
 }
 static inline int64_t i_pow(int64_t x, int64_t y) {
   int64_t r = 1;
-  if (y < 0) tl_fail(255, "The second argument of ^ should be a natural number, but instead it is:\n%lld", (long long)y);
-  if (y == 0 && x == 0) tl_fail(255, "0^0 is undefined.");
+  if (y < 0) tl_fail(255, tl_msgs[TL_MSG_POW_ARG], (long long)y);
+  if (y == 0 && x == 0) tl_fail(255, tl_msgs[TL_MSG_NULL_POW]);
   for (int64_t i = 0; i < y; i++) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_ovf("^", x, y); }
   return r;
 }

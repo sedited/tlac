@@ -1210,7 +1210,7 @@ static void mem_stats(void) {
 }
 
 static void stats_line(void) {
-  printf("%llu states generated, %llu distinct states found, %llu states left on queue.\n",
+  printf(tl_msgs[TL_MSG_STATS],
          (unsigned long long)total_gen(), (unsigned long long)distinct(), (unsigned long long)queued());
   if (getenv("TLAC_MEMSTATS")) mem_stats();
 }
@@ -1339,7 +1339,7 @@ static void on_error(void) {
   busy = 1;
   atomic_store(&halt, 1);
   if (in_search && tl_phase != PH_LIVE && tl_phase != PH_ACONS) {
-    printf("Error: The behavior up to this point is:\n");
+    printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
     print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_ACT) ? tl_phstate : NULL);
   }
   if (in_search && tl_phase == PH_INV) inv_replay();
@@ -1355,8 +1355,8 @@ static void on_error(void) {
 
 static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   tl_err_lock();
-  printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
-  printf("Error: The behavior up to this point is:\n");
+  printf(tl_msgs[TL_MSG_INV_VIOL], tl_spec.invnames[k]);
+  printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
   print_trace(idx, (uint64_t)idx == trunc_ix && vact == trunc_act ? NULL : extra);
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(extra); fputc('\n', ofp); }
   finish(12);
@@ -1418,8 +1418,8 @@ static int act_trunc(int64_t from, const V *to) {
 static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   tl_err_lock();
   int tr = act_trunc(from, to);
-  printf("Error: Action property %s is violated.\n", tl_spec.actnames[k]);
-  printf("Error: The behavior up to this point is:\n");
+  printf(tl_msgs[TL_MSG_ACT_VIOL], tl_spec.actnames[k]);
+  printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
   print_trace(from, tr ? NULL : to);
   if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
   finish(13);
@@ -1445,12 +1445,12 @@ static _Noreturn void outside(const V *s, int init) {
   dshow += DISK;
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); ovals(b); fputc('\n', ofp); }
   if (init) {
-    printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
+    printf(tl_msgs[TL_MSG_INV_INIT], tl_spec.invnames[k]);
     print_vars(0, b, 1);
     finish(12);
   }
-  printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
-  printf("Error: The behavior up to this point is:\n");
+  printf(tl_msgs[TL_MSG_INV_VIOL], tl_spec.invnames[k]);
+  printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
   print_trace((int64_t)head_ix, NULL);
   uint64_t len = DISK ? (uint64_t)dtl + 1 : 0;
   if (!DISK) for (int64_t i = (int64_t)head_ix; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
@@ -1592,7 +1592,7 @@ void tl_emit_init(V *s0) {
   int k = tl_spec.inv(s0);
   if (k >= 0) {
     tl_err_lock();
-    printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
+    printf(tl_msgs[TL_MSG_INV_INIT], tl_spec.invnames[k]);
     print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(s0); fputc('\n', ofp); }
     finish(lreplay ? 0 : 12);
@@ -1600,7 +1600,7 @@ void tl_emit_init(V *s0) {
   k = tl_spec.initprop(s0);
   if (k >= 0) {
     tl_err_lock();
-    printf("Error: Property %s is violated by the initial state:\n", tl_spec.initnames[k]);
+    printf(tl_msgs[TL_MSG_PROP_INIT], tl_spec.initnames[k]);
     print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "P\t%d", k); oslots(s0); fputc('\n', ofp); }
     finish(lreplay ? 0 : 13);
@@ -1677,8 +1677,8 @@ static _Noreturn void unassigned_fail(V *s1) {
   for (int i = 0; i < NS; i++) if (s1[i] == VNONE) n += (size_t)snprintf(vs + n, n < sizeof vs ? sizeof vs - n : 0, "%s%s", c++ ? ", " : "", tl_spec.slotnames[i]);
   tl_phase = PH_INV; tl_phstate = s1;
   const char *an = emit_aid >= 0 && tl_spec.actopnames && emit_aid < tl_spec.nactops ? tl_spec.actopnames[emit_aid] : NULL;
-  if (an) tl_fail(175, "Successor state is not completely specified by action %s of the next-state relation. The following variable%s not assigned: %s.", an, c > 1 ? "s are" : " is", vs);
-  tl_fail(175, "Successor state is not completely specified by the next-state action. The following variable%s not assigned: %s.", c > 1 ? "s are" : " is", vs);
+  if (an) tl_fail(175, tl_msgs[TL_MSG_INCOMP_ACT], an, c > 1 ? "s are" : " is", vs);
+  tl_fail(175, tl_msgs[TL_MSG_INCOMP_NEXT], c > 1 ? "s are" : " is", vs);
 }
 
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
@@ -1983,7 +1983,7 @@ static void liveinit_fail(int code, const char *pre, const char *m) {
   tl_oskip = 1;
   if (lreplay) { tl_exit_override = 75; return; }
   printf("Error: %s%s\n", pre, m);
-  if (code == 75) { printf("While working on the initial state:\n"); print_state(0, tl_phstate, 1); }
+  if (code == 75) { printf("%s", tl_msgs[TL_MSG_WHILE_INIT]); print_state(0, tl_phstate, 1); }
   fflush(stdout);
   lreplay = 1;
   tl_exit_override = 75;
@@ -2020,8 +2020,8 @@ static void expand(uint64_t i, const uint32_t *st) {
     if (ocap == 2 && !dimm) { ddead(); return; }
     eflush(0);
     tl_err_lock();
-    printf("Error: Deadlock reached.\n");
-    printf("Error: The behavior up to this point is:\n");
+    printf("%s", tl_msgs[TL_MSG_DEADLOCK]);
+    printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
     print_trace((int64_t)i, NULL);
     if (ofp && !odone) { fputc('D', ofp); opacked(st); fputc('\n', ofp); }
     finish(11);
@@ -2047,12 +2047,13 @@ static void on_segv(int sig, siginfo_t *si, void *uc) {
   dseg_event();
   atomic_store(&halt, 1);
   if (!in_search && !dsearch) {
-    printf("Error: This was a Java StackOverflowError. It was probably the result\nof an incorrect recursive function definition that caused TLC to enter\nan infinite loop when trying to compute the function or its application\nto an element in its putative domain.\n");
+    printf("%s", tl_msgs[TL_MSG_STACK_OVF]);
     fflush(stdout);
     oracle_abort();
     _exit(75);
   }
-  printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.StackOverflowError\n\n");
+  printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.StackOverflowError");
+  printf("\n");
   stats_line();
   fflush(stdout);
   oracle_abort();
@@ -2360,12 +2361,12 @@ static _Noreturn void lasso(int kind, int kb, const uint32_t *scc, uint32_t k, u
   path_to(cur, e, tg, cyc + nc, &nc);
   }
   tl_err_lock();
-  printf("Error: Temporal properties were violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
+  printf("%s", tl_msgs[TL_MSG_TEMPORAL]);
   int n = 1;
   for (uint64_t i = 0; i < np; i++, n++) print_packed(n, states + (uint64_t)pre[i] * NW, n == 1);
   for (uint64_t i = 1; i + 1 < nc; i++, n++) print_packed(n, states + (uint64_t)cyc[i] * NW, 0);
-  if (nc == 1) printf("State %d: Stuttering\n\n", n);
-  else printf("Back to state %llu\n\n", (unsigned long long)np);
+  if (nc == 1) printf(tl_msgs[TL_MSG_STUTTER], n);
+  else printf(tl_msgs[TL_MSG_BACK_ULL], (unsigned long long)np);
   finish(13);
 }
 
@@ -2460,14 +2461,14 @@ static _Noreturn void glasso(uint32_t e, uint32_t cid, const int *aes, const int
     }
   }
   tl_err_lock();
-  printf("Error: Temporal properties were violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
+  printf("%s", tl_msgs[TL_MSG_TEMPORAL]);
   int n = 1;
   uint32_t last = NONE;
   for (uint64_t i = 0; i < npre; i++) if (gst[pre[i]] != last) { last = gst[pre[i]]; print_packed(n, states + (uint64_t)last * NW, n == 1); n++; }
   int np0 = n - 1;
   for (uint64_t i = 1; i + 1 < nc; i++) if (gst[cyc[i]] != last) { last = gst[cyc[i]]; print_packed(n, states + (uint64_t)last * NW, 0); n++; }
-  if (last == gst[e]) printf("State %d: Stuttering\n\n", n);
-  else printf("Back to state %d\n\n", np0);
+  if (last == gst[e]) printf(tl_msgs[TL_MSG_STUTTER], n);
+  else printf(tl_msgs[TL_MSG_BACK_INT], np0);
   finish(13);
 }
 
@@ -3774,7 +3775,7 @@ int main(void) {
   ninit = atomic_load(&nalloc);
   if (lreplay) finish(0);
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)distinct());
-  if (tl_spec.noact && ninit) tl_oskip = 1, tl_fail(75, "No next state actions defined to generate successor states from.");
+  if (tl_spec.noact && ninit) tl_oskip = 1, tl_fail(75, tl_msgs[TL_MSG_NO_NEXT]);
   lvl_lo = 0;
   lvl_hi = ninit;
   lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
@@ -3789,7 +3790,7 @@ int main(void) {
     for (int i = 1; i < NT; i++) pthread_join(th[i], NULL);
     bfsdone = 1;
     if (NMAX) max_print();
-    printf("Model checking completed. No error has been found.\n");
+    printf("%s", tl_msgs[TL_MSG_SUCCESS]);
     finish(0);
   }
   for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
@@ -3803,6 +3804,6 @@ int main(void) {
   bfsdone = 1;
   if (NMAX) max_print();
   if (LIVE) live_check();
-  printf("Model checking completed. No error has been found.\n");
+  printf("%s", tl_msgs[TL_MSG_SUCCESS]);
   finish(0);
 }

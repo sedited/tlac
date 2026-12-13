@@ -1258,3 +1258,9 @@ qo_A	sharp/SQOrd	Error: Invariant InvA is violated by the initial state:	0	0	sam
 qo_G	sharp/SQOrd	Model checking completed. No error has been found.	2	0	same
 ce_mixed	sharp/SConstErr	Error: Attempted to compare string "a" with non-string:	0	0	same
 k_reccache_w1	k_reccache	Model checking completed. No error has been found.	5	0	same
+mp_consinit	sharp/SMpErr	Error: TLC expected a boolean value, but did not find one. line 7, col 13 to line 7, col 17 of module SMpErr	0	0	same
+mp_acons	sharp/SMpErr	Error: TLC threw an unexpected exception.	1	0	same
+mp_initprop	sharp/SMpErr	Error: TLC expected a boolean value, but did not find one. 1	1	0	same
+mp_actprop	sharp/SMpErr	Error: Evaluating action property ActPropNb failed.	2	2	same
+mp_livepred	sharp/SMpErr	Error: A state predicate was evaluated to a non-boolean value.	1	0	same
+mp_liveact	sharp/SMpErr	Error: TLC threw an unexpected exception.	2	0	same

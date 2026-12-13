@@ -1049,3 +1049,9 @@ fz_exinit	12	Error: Invariant InvX is violated by the initial state:
 fz_exnext	12	Error: Invariant InvX is violated.
 qo_A	12	Error: Invariant InvA is violated by the initial state:
 ce_mixed	75	Error: Attempted to compare string "a" with non-string:
+mp_consinit	75	Error: TLC expected a boolean value, but did not find one. line 7, col 13 to line 7, col 17 of module SMpErr
+mp_acons	75	Error: TLC threw an unexpected exception.
+mp_initprop	75	Error: TLC expected a boolean value, but did not find one. 1
+mp_actprop	75	Error: Evaluating action property ActPropNb failed.
+mp_livepred	0	Error: A state predicate was evaluated to a non-boolean value.
+mp_liveact	255	Error: TLC threw an unexpected exception.
