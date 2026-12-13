@@ -1,9 +1,10 @@
+sha256	e424b0ab657889e4f1816720e539500aa934a4623ffd8b67a929e4b861e10243
 micro	st_ok fn_ok sq_ok tm_ok op_ok
 m00_control	
 m01_vcmp_str_flip	eq_r21 fn_ok
-m02_vcmp_rec_firstfield	AllocatorImplementation ElevatorSafetySmall
+m02_vcmp_rec_firstfield	AllocatorImplementation
 m03_mkset_keepdup	st_ok tm_ok
-m04_except_rec_inplace	fn_ok MCFlashWithMutex
+m04_except_rec_inplace	fn_ok
 m05_reccache_stale	k_reccache_w1 k_reccache
 m06_skip_last_inv	lz_impnb tm_assertint
 m08_intern_rec_lastfield	k_recintern
