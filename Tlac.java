@@ -3533,10 +3533,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
       StringBuilder b = new StringBuilder();
       EnScope en = new EnScope();
       s0Unsure++;
+      int rad = recActDepth;
+      recActDepth = 0;
       try {
         act(g[0], new Ctx(x.env, false, false, null, lv, 0L, 0L, ++fnScope, false, Map.of(), Map.of(), Env.branch(x.subst), en), simpleK((o, y) -> o.append("tl_en_flag = 1;\n")), b);
       } finally {
         s0Unsure--;
+        recActDepth = rad;
       }
       int ne = en.slots.size();
       String s1decl = ne == 0 ? "V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);" : "V s1b[2 * NS + " + ne + "]; V *s1 = s1b; tl_unassigned(s1, NS); for (int _j = 0; _j < " + ne + "; _j++) s1[2 * NS + _j] = VNONE;";

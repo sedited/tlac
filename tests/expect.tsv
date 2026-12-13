@@ -1250,3 +1250,4 @@ fz_lazydom	sharp/SFz	Error: Deadlock reached.	3	3	same
 acx_AcDiv	sharp/SAcErr	Error: TLC threw an unexpected exception.	1	0	same
 acx_AcEq	sharp/SAcErr	Error: TLC threw an unexpected exception.	1	0	same
 fz_acerr	sharp/SFz	Error: TLC threw an unexpected exception.	1	0	same
+fz_enrec	sharp/SFz	Error: Deadlock reached.	1	1	same
