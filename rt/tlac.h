@@ -476,7 +476,7 @@ _Noreturn void tl_dfail(V f, V k);
 _Noreturn void tl_lzfail(V d, V k);
 int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(void);
-enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT };
+enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT, PH_ACONS };
 extern __thread int tl_phase, tl_curk;
 extern __thread uint32_t tl_actseq;
 extern __thread const V *tl_phstate;

@@ -109,6 +109,7 @@ static const uint32_t *dread_state(uint64_t p);
 static void dseg_event(void);
 static void replay_emit(V *s0, V *s1, int chk);
 static void ap_emit(V *s1, int chk);
+static inline int acons_ph(V *s0, V *s1);
 
 #if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
 __thread int tl_act_id = -1;
@@ -1264,7 +1265,7 @@ static void replay_emit(V *s0, V *s1, int chk) {
       for (int i = 0; i < NS; i++) psb[i] = tl_persist(s1[i]);
     }
   }
-  if (!tl_spec.cons || (tl_spec.cons(s1) && tl_spec.acons(s0, s1))) {
+  if (!tl_spec.cons || (tl_spec.cons(s1) && acons_ph(s0, s1))) {
     uint32_t w[NW];
     if (tl_spec.canon_pack) { if (!tl_spec.canon_pack(ps, w)) longjmp(rjb, 1); }
     else {
@@ -1318,7 +1319,7 @@ static void on_error(void) {
   if (busy) return;
   busy = 1;
   atomic_store(&halt, 1);
-  if (in_search && tl_phase != PH_LIVE) {
+  if (in_search && tl_phase != PH_LIVE && tl_phase != PH_ACONS) {
     printf("Error: The behavior up to this point is:\n");
     print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_ACT) ? tl_phstate : NULL);
   }
@@ -1639,6 +1640,14 @@ static inline int rflt_hit(const uint32_t *w, uint64_t h) {
   return 0;
 }
 
+static inline int acons_ph(V *s0, V *s1) {
+  int p = tl_phase;
+  tl_phase = PH_ACONS;
+  int r = tl_spec.acons(s0, s1);
+  tl_phase = p;
+  return r;
+}
+
 static __thread int emit_aid = -1;
 
 static _Noreturn void unassigned_fail(V *s1) {
@@ -1662,7 +1671,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     no_trunc = 1;
-    if (!tl_spec.cons(s1) || !tl_spec.acons(s0, s1)) {
+    if (!tl_spec.cons(s1) || !acons_ph(s0, s1)) {
       for (int i = 0; i < NS; i++) if (s1[i] == VOOT) outside(s1, 0);
       int k = PHC(PH_INV, s1, tl_spec.inv(s1));
       if (k >= 0) { eflush(0); violated_inv(k, (int64_t)head_ix, s1); }
@@ -3584,7 +3593,7 @@ static void disk_emit(V *s0, V *s1, int chk) {
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) unassigned_fail(s1);
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
-    if (!tl_spec.cons(s1) || !tl_spec.acons(s0, s1)) {
+    if (!tl_spec.cons(s1) || !acons_ph(s0, s1)) {
       if (dcollect) goto rel;
       for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { if (dimm) outside(s1, 0); dev_record(key, 0, NULL); goto rel; }
       int kk = PHC(PH_INV, s1, tl_spec.inv(s1));

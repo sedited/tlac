@@ -104,6 +104,10 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
     printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a %s\n: %s%s\n", code == 75 ? "java.lang.RuntimeException" : "tlc2.tool.EvalException", pre, m);
     ex = 255;
     break;
+  case PH_ACONS:
+    printf("Error: TLC threw an unexpected exception.\nThis was probably caused by an error in the spec or model.\nSee the User Output or TLC Console for clues to what happened.\nThe exception was a java.lang.RuntimeException\n: %s: %s%s\n", code == 75 ? "util.Assert$TLCRuntimeException" : "tlc2.tool.EvalException", pre, m);
+    ex = 75;
+    break;
   case PH_INV:
     printf("Error: Evaluating invariant %s failed.\n%s%s\n", tl_spec.invnames[tl_curk], pre, m);
     ex = 76;

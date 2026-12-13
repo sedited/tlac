@@ -1247,3 +1247,6 @@ vr_wrapba_w1	sharp/SViewRep	Model checking completed. No error has been found.	2
 fz_tostrinit	sharp/SFzStr	Model checking completed. No error has been found.	0	0	same
 fz_partial	sharp/SFz	Error: Successor state is not completely specified by action Partial of the next-state relation. The following variable is not assigned: y.	1	2	same
 fz_lazydom	sharp/SFz	Error: Deadlock reached.	3	3	same
+acx_AcDiv	sharp/SAcErr	Error: TLC threw an unexpected exception.	1	0	same
+acx_AcEq	sharp/SAcErr	Error: TLC threw an unexpected exception.	1	0	same
+fz_acerr	sharp/SFz	Error: TLC threw an unexpected exception.	1	0	same

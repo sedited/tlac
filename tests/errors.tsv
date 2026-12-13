@@ -1041,3 +1041,6 @@ vr_wrapba_w1	0	Model checking completed. No error has been found.
 fz_tostrinit	0	Model checking completed. No error has been found.
 fz_partial	75	Error: Successor state is not completely specified by action Partial of the next-state relation. The following variable is not assigned: y.
 fz_lazydom	11	Error: Deadlock reached.
+acx_AcDiv	75	Error: TLC threw an unexpected exception.
+acx_AcEq	75	Error: TLC threw an unexpected exception.
+fz_acerr	75	Error: TLC threw an unexpected exception.
