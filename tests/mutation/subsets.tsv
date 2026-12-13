@@ -1,4 +1,4 @@
-sha256	15b5907a8c0312bd01b940120b3c074df79602d70046c6ed58b8dbd3661dd394
+sha256	cfa61af31bc9e0177f5de6e881f700bfde3ffb204e0985ef2967bdb84ae63532
 micro	st_ok fn_ok sq_ok tm_ok op_ok
 m00_control	
 m01_vcmp_str_flip	eq_r21 fn_ok
