@@ -26,10 +26,11 @@ if [ "$(uname -m)" = x86_64 ] && [ -r /proc/cpuinfo ]; then
 fi
 CF="-O3 $ARCHF -std=gnu11 -pthread -w"
 MF="-O1 $ARCHF -std=gnu11 -pthread -w"
-[ -n "$TLAC_LTO" ] && $CC -flto=auto -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1 && { CF="$CF -flto=auto"; MF="$CF"; }
+FUZZ_LIB=${TLAC_FUZZ_LIB:-$TLAC_LIB_ONLY}
+[ -n "$TLAC_LTO" ] && [ -z "$FUZZ_LIB" ] && $CC -flto=auto -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1 && { CF="$CF -flto=auto"; MF="$CF"; }
 CJ=${TLAC_CC_JOBS:-8}
 case $CJ in ''|*[!0-9]*) echo "invalid TLAC_CC_JOBS: $CJ" >&2; exit 2 ;; esac
-if [ -z "$TLAC_LTO" ] && [ "$CJ" -gt 1 ] && ! $CC -dM -E -x c /dev/null 2> /dev/null | grep -q __clang__ &&
+if [ -z "$TLAC_LTO" ] && [ -z "$FUZZ_LIB" ] && [ "$CJ" -gt 1 ] && ! $CC -dM -E -x c /dev/null 2> /dev/null | grep -q __clang__ &&
   $CC -flto=2 -flto-partition=balanced -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
   MF="$MF -flto=$CJ -flto-partition=balanced"
 fi
@@ -37,7 +38,6 @@ fi
 [ -n "$TLAC_STATS" ] && { CF="$CF -DTLAC_STATS"; MF="$MF -DTLAC_STATS"; }
 [ -n "$TLAC_DUMP_DOT" ] && { CF="$CF -DTLAC_DUMP_DOT"; MF="$MF -DTLAC_DUMP_DOT"; }
 [ -n "$TLAC_NOFAST" ] && { CF="$CF -DTLAC_NOFAST"; MF="$MF -DTLAC_NOFAST"; }
-FUZZ_LIB=${TLAC_FUZZ_LIB:-$TLAC_LIB_ONLY}
 [ -n "$FUZZ_LIB" ] && { CF="$CF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; MF="$MF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; }
 mkdir -p "$O/tmp"
 LK=$( (echo "$CC $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
