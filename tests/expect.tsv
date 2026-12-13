@@ -659,6 +659,7 @@ ActionLevelPropD	tlcsuite/ActionLevelProp	Error: The property ActionLivePropD is
 ActionLevelPropC	tlcsuite/ActionLevelProp	Error: The property ActionLivePropC is not correctly defined.	0	0	refused
 ActionLevelPropE	tlcsuite/ActionLevelProp	Error: The property ActionLivePropE is not correctly defined.	0	0	refused
 AssertExpressionStack	tlcsuite/AssertExpressionStack	Error: The first argument of Assert evaluated to FALSE; the second argument was:	2	2	same
+AssignmentInit	tlcsuite/AssignmentInit	Model checking completed. No error has been found.	5	0	same
 AssignmentInitExpensive	tlcsuite/AssignmentInitExpensive	Model checking completed. No error has been found.	1	0	same
 AssignmentInitNeg	tlcsuite/AssignmentInitNeg	Model checking completed. No error has been found.	1	0	same
 AssignmentNext	tlcsuite/AssignmentNext	Model checking completed. No error has been found.	2	0	same
@@ -1282,3 +1283,21 @@ lt_sf_false	sharp/SLiveTaut	Model checking completed. No error has been found.	2
 lt_ev_xx	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
 lt_alw_f	sharp/SLiveTaut	Error: Invariant FALSE is violated by the initial state:	0	0	same
 lt_ev_f	sharp/SLiveTaut	Error: Temporal properties were violated.	2	2	same
+fi_single	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_multi	sharp/SForallInit	Model checking completed. No error has been found.	0	0	same
+fi_empty_err	sharp/SForallInit	Error: current state is not a legal state	0	0	same
+fi_empty_ok	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_in	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_disj	sharp/SForallInit	Model checking completed. No error has been found.	2	0	same
+fi_nested	sharp/SForallInit	Model checking completed. No error has been found.	2	0	same
+fi_exists	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_multibound	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_tuple	sharp/SForallInit	Model checking completed. No error has been found.	2	0	same
+fi_order_ok	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_order_err	sharp/SForallInit	Error: In evaluation, the identifier y is either undefined or not an operator.	0	0	same
+fi_nonset	sharp/SForallInit	Error: TLC encountered a non-enumerable quantifier bound	0	0	same
+fi_tupbad	sharp/SForallInit	Error: Argument mismatch in operator application.%1	0	0	same
+fi_let	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_agg	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_post	sharp/SForallInit	Model checking completed. No error has been found.	0	0	same
+fi_rec	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
