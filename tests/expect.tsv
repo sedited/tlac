@@ -798,6 +798,7 @@ Github790	tlcsuite/Github790	Model checking completed. No error has been found.	
 Github971a	tlcsuite/Github971	Error: Temporal properties were violated.	2	6	same
 Github971b	tlcsuite/Github971	Error: Temporal properties were violated.	3	6	same
 Github971c	tlcsuite/Github971	Error: Temporal properties were violated.	4	5	same
+Github971d	tlcsuite/Github971	Error: Temporal properties were violated.	2	5	same
 IncompleteNext	tlcsuite/IncompleteNext	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: y.	1	2	same
 IncompleteNextMultipleActions	tlcsuite/IncompleteNextMultipleActions	Error: Successor state is not completely specified by action A1 of the next-state relation. The following variables are not assigned: y, z.	1	2	same
 InitialLivenessEvaluationErrorInvariantOnly	tlcsuite/InitialLivenessEvaluationError	Error: Invariant Inv is violated.	2	2	same

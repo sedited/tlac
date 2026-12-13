@@ -2466,8 +2466,10 @@ static _Noreturn void glasso(uint32_t e, uint32_t cid, const int *aes, const int
   uint32_t last = NONE;
   for (uint64_t i = 0; i < npre; i++) if (gst[pre[i]] != last) { last = gst[pre[i]]; print_packed(n, states + (uint64_t)last * NW, n == 1); n++; }
   int np0 = n - 1;
-  for (uint64_t i = 1; i + 1 < nc; i++) if (gst[cyc[i]] != last) { last = gst[cyc[i]]; print_packed(n, states + (uint64_t)last * NW, 0); n++; }
-  if (last == gst[e]) printf(tl_msgs[TL_MSG_STUTTER], n);
+  uint64_t ce = nc - 1;
+  while (ce > 1 && gst[cyc[ce - 1]] == gst[e]) ce--;
+  for (uint64_t i = 1; i < ce; i++) if (gst[cyc[i]] != last) { last = gst[cyc[i]]; print_packed(n, states + (uint64_t)last * NW, 0); n++; }
+  if (n == np0 + 1) printf(tl_msgs[TL_MSG_STUTTER], n);
   else printf(tl_msgs[TL_MSG_BACK_INT], np0);
   finish(13);
 }
