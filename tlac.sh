@@ -128,7 +128,7 @@ lib_hash() {
     for f in "$d"/*.tla; do [ -f "$f" ] && { printf '%s\n' "$f"; cat "$f"; }; done
   done
 }
-JOPTS=(-Djava.io.tmpdir="$O/tmp")
+JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
 JH=$(sha256sum "$JAR" | cut -c1-16)
 K=$( (echo "$M $CC $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$HERE"/*.java "$HERE/tlac_cc.c" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)

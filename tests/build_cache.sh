@@ -336,6 +336,55 @@ DPID2=$(daemon_pid "$SOCK")
 compare_pair "sigkill-respawn" cold respawn narrow ce_narrow_ok
 echo "ok   daemon_sigkill_recovery (old=$DPID new=$DPID2)"
 
+mkdir -p "$W/deep" "$W/c_deep"
+for p in "$W"/c/classes-* "$W"/c/client-* "$W"/c/cc-*; do
+  [ -e "$p" ] && ln -s "$p" "$W/c_deep/" 2>/dev/null || true
+done
+for d in "$W"/c/rt-*; do
+  [ -d "$d" ] || continue
+  b=$(basename "$d")
+  mkdir -p "$W/c_deep/$b"
+  for f in "$d"/*.o; do
+    [ -f "$f" ] && ln -s "$f" "$W/c_deep/$b/" 2>/dev/null || true
+  done
+done
+python3 - "$W/deep" <<'PY'
+import sys, os
+d = sys.argv[1]
+e = "x"
+for _ in range(600):
+    e = f"(1 + {e})"
+with open(os.path.join(d, "DeepAdd.tla"), "w") as f:
+    f.write(f"---- MODULE DeepAdd ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x < 1 /\\ x' = {e}\n====\n")
+with open(os.path.join(d, "DeepAdd.cfg"), "w") as f:
+    f.write("INIT Init\nNEXT Next\n")
+e = "x"
+for i in range(1200):
+    e = f"IF x = {i} THEN {i} ELSE {e}"
+with open(os.path.join(d, "DeepIf.tla"), "w") as f:
+    f.write(f"---- MODULE DeepIf ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x < 1 /\\ x' = {e}\n====\n")
+with open(os.path.join(d, "DeepIf.cfg"), "w") as f:
+    f.write("INIT Init\nNEXT Next\n")
+PY
+mkdir -p "$W/o/deep_cold_add" "$W/o/deep_cold_if" "$W/o/deep_r1" "$W/o/deep_r2" "$W/o/deep_r3" "$W/o/deep_late_add" "$W/o/deep_late_if"
+TLA_OUT="$W/o/deep_cold_add" TLAC_CACHE="$W/c_deep" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepAdd DeepAdd >"$W/o/deep_cold_add/sum" 2>&1 || fail "cold DeepAdd failed"
+TLA_OUT="$W/o/deep_cold_if" TLAC_CACHE="$W/c_deep" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepIf DeepIf >"$W/o/deep_cold_if/sum" 2>&1 || fail "cold DeepIf failed"
+TLA_OUT="$W/o/deep_r1" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepAdd DeepAdd >"$W/o/deep_r1/sum" 2>&1 || fail "warm req1 DeepAdd failed"
+TLA_OUT="$W/o/deep_r2" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepAdd DeepAdd >"$W/o/deep_r2/sum" 2>&1 || fail "warm req2 DeepAdd failed"
+TLA_OUT="$W/o/deep_r3" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepIf DeepIf >"$W/o/deep_r3/sum" 2>&1 || fail "warm req3 DeepIf failed"
+for i in $(seq 1 20); do
+  mkdir -p "$W/o/deep_w$i"
+  TLA_OUT="$W/o/deep_w$i" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null 2>&1
+done
+TLA_OUT="$W/o/deep_late_add" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepAdd DeepAdd >"$W/o/deep_late_add/sum" 2>&1 || fail "warm late DeepAdd failed"
+TLA_OUT="$W/o/deep_late_if" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepIf DeepIf >"$W/o/deep_late_if/sum" 2>&1 || fail "warm late DeepIf failed"
+cmp -s "$(out_dir "$W/o/deep_cold_add" DeepAdd)/model.c" "$(out_dir "$W/o/deep_r1" DeepAdd)/model.c" || fail "DeepAdd req1 model.c differs"
+cmp -s "$(out_dir "$W/o/deep_cold_add" DeepAdd)/model.c" "$(out_dir "$W/o/deep_r2" DeepAdd)/model.c" || fail "DeepAdd req2 model.c differs"
+cmp -s "$(out_dir "$W/o/deep_cold_add" DeepAdd)/model.c" "$(out_dir "$W/o/deep_late_add" DeepAdd)/model.c" || fail "DeepAdd late model.c differs"
+cmp -s "$(out_dir "$W/o/deep_cold_if" DeepIf)/model.c" "$(out_dir "$W/o/deep_r3" DeepIf)/model.c" || fail "DeepIf early model.c differs"
+cmp -s "$(out_dir "$W/o/deep_cold_if" DeepIf)/model.c" "$(out_dir "$W/o/deep_late_if" DeepIf)/model.c" || fail "DeepIf late model.c differs"
+echo "ok   daemon_deep_expr (DeepAdd 600, DeepIf 1200 identical across cold/req1/req2/req25)"
+
 cp "$R/bench/twophase/TwoPhase.tla" "$R/bench/twophase/TCommit.tla" "$R/bench/twophase/TwoPhase8.cfg" "$W/tp/"
 
 snap_fn() {

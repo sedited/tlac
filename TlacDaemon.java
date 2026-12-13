@@ -338,6 +338,8 @@ public final class TlacDaemon {
       FastTool tool;
       try {
         tool = new FastTool(specDir, mod, cfgAbs, makeResolver(specDir, tlaLib));
+      } catch (StackOverflowError e) {
+        return 125;
       } catch (Throwable t) {
         System.setOut(psOut);
         psErr.println("tlac: TLC front end failed: " + t);
@@ -359,6 +361,8 @@ public final class TlacDaemon {
         }
         try (Writer w = new FileWriter(outPath)) { w.write(c); }
         return 0;
+      } catch (StackOverflowError e) {
+        return 125;
       } catch (Tlac.Refuse r) {
         psErr.println("tlac: refused: " + r.getMessage());
         return 4;

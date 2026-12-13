@@ -76,7 +76,7 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
     unsetenv("TLAC_MAX");
     unsetenv("TLAC_DEBUG");
     unsetenv("TLA_LIBRARY");
-    execlp("java", "java", "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
+    execlp("java", "java", "-Xss16m", "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
     _exit(127);
   }
   int st = 0;

@@ -319,7 +319,7 @@ public class Tlac extends TlacLive {
       System.err.println("tlac: refused: " + r.getMessage());
       if (System.getenv("TLAC_DEBUG") != null) r.printStackTrace();
       System.exit(4);
-    } catch (RuntimeException r) {
+    } catch (Throwable r) {
       System.err.println("tlac: front end crash: " + r);
       r.printStackTrace();
       System.exit(6);
