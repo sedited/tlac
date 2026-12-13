@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+set -euo pipefail
+D=$(cd "$(dirname "$0")" && pwd)
+R=$(dirname "$D")
+T=$R/tlac.sh
+CC=${CC:-cc}
+W=$(mktemp -d)
+cleanup() {
+  local p
+  for p in $(ps -eo pid=,comm=,args= | awk -v w="$W/" '$2 == "java" && index($0, "TlacDaemon " w) {print $1}'); do
+    kill -9 "$p" 2>/dev/null || true
+  done
+  rm -rf "$W"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+daemon_pid() { ps -eo pid=,comm=,args= | awk -v s="$1" '$2 == "java" && index($0, "TlacDaemon " s) {print $1; exit}'; }
+out_dir() { find "$1/tlac" -type d -name "$2" | head -1; }
+norm_out() { grep -v '^Finished in ' "$1"; }
+
+mkdir -p "$W/c" "$W/c_modes" "$W/c_mut" "$W/o" "$W/lib1" "$W/lib2" "$W/libspec" "$W/syn" "$W/mut" "$W/tp"
+
+BASE_CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
+if [ -d "$BASE_CACHE" ]; then
+  for p in "$BASE_CACHE"/classes-* "$BASE_CACHE"/client-* "$BASE_CACHE"/cc-*; do
+    [ -e "$p" ] && ln -s "$p" "$W/c/" 2>/dev/null || true
+  done
+  for d in "$BASE_CACHE"/rt-*; do
+    [ -f "$d/tlac.o" ] && { [ -f "$d/bfs.o" ] || [ -f "$d/fuzz_rt.o" ]; } || continue
+    b=$(basename "$d")
+    mkdir -p "$W/c/$b"
+    for f in "$d"/*.o; do
+      [ -f "$f" ] && ln -s "$f" "$W/c/$b/" 2>/dev/null || true
+    done
+  done
+fi
+
+cat > "$W/lib1/LibA.tla" <<'EOF'
+---- MODULE LibA ----
+EXTENDS Naturals
+LibVal == 4
+====
+EOF
+cat > "$W/lib2/LibA.tla" <<'EOF'
+---- MODULE LibA ----
+EXTENDS Naturals
+LibVal == 7
+====
+EOF
+cat > "$W/lib2/LibB.tla" <<'EOF'
+---- MODULE LibB ----
+EXTENDS Naturals
+LibBVal == 2
+====
+EOF
+cat > "$W/libspec/LibM.tla" <<'EOF'
+---- MODULE LibM ----
+EXTENDS Naturals, LibA, LibB
+VARIABLE x
+Init == x = 0
+Next == x < LibVal + LibBVal /\ x' = x + 1
+Inv == x <= 6
+====
+EOF
+cat > "$W/libspec/LibM.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+
+cat > "$W/syn/SynErr.tla" <<'EOF'
+---- MODULE SynErr ----
+VARIABLE x
+Init == x =
+Next == x' = x
+====
+EOF
+cat > "$W/syn/SynErr.cfg" <<'EOF'
+INIT Init
+NEXT Next
+EOF
+
+write_mut1() {
+cat > "$W/mut/MutSpec.tla" <<'EOF'
+---- MODULE MutSpec ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Next == x < 3 /\ x' = x + 1
+Inv == x <= 3
+====
+EOF
+cat > "$W/mut/MutSpec.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+}
+
+write_mut2() {
+cat > "$W/mut/MutSpec.tla" <<'EOF'
+---- MODULE MutSpec ----
+EXTENDS Naturals
+VARIABLES x, y
+Init == x = 0 /\ y = 1
+Next == x < 5 /\ x' = x + 1 /\ y' = y + 2
+Inv == x <= 4 /\ y <= 10
+====
+EOF
+}
+
+write_mut1
+TLA_OUT="$W/o/boot" TLAC_CACHE="$W/c" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null
+
+for p in "$W"/c/classes-* "$W"/c/cc-*; do
+  [ -e "$p" ] && ln -s "$p" "$W/c_modes/" 2>/dev/null || true
+  [ -e "$p" ] && ln -s "$p" "$W/c_mut/" 2>/dev/null || true
+done
+for d in "$W"/c/rt-*; do
+  [ -d "$d" ] || continue
+  b=$(basename "$d")
+  mkdir -p "$W/c_modes/$b" "$W/c_mut/$b"
+  for f in "$d"/*.o; do
+    [ -f "$f" ] && ln -s "$f" "$W/c_modes/$b/" 2>/dev/null || true
+    [ -f "$f" ] && ln -s "$f" "$W/c_mut/$b/" 2>/dev/null || true
+  done
+done
+
+SP_TP=$R/tests/specs/examples/transaction_commit
+
+run_mode_cmp() {
+  local name=$1 extra_env=$2 check_dot=${3:-}
+  local oc=$W/o/mode_${name}_chunk os=$W/o/mode_${name}_single
+  mkdir -p "$oc" "$os"
+  local rc_c=0 rc_s=0
+  local dot_c="" dot_s=""
+  if [ -n "$check_dot" ]; then
+    dot_c="$W/dot_${name}_chunk.dot"
+    dot_s="$W/dot_${name}_single.dot"
+    env TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_THREADS=1 TLAC_DUMP_DOT="$dot_c" "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1 || rc_c=$?
+    env TLA_OUT="$os" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_THREADS=1 TLAC_DUMP_DOT="$dot_s" "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$os/sum" 2>&1 || rc_s=$?
+  else
+    env TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_THREADS=1 $extra_env "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1 || rc_c=$?
+    env TLA_OUT="$os" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_THREADS=1 $extra_env "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$os/sum" 2>&1 || rc_s=$?
+  fi
+  [ "$rc_c" = 0 ] && [ "$rc_s" = 0 ] || fail "mode $name rc mismatch: chunk=$rc_c single=$rc_s"
+  local fc fs
+  fc=$(out_dir "$oc" TwoPhase)/TwoPhase.out
+  fs=$(out_dir "$os" TwoPhase)/TwoPhase.out
+  diff -u <(norm_out "$fs") <(norm_out "$fc") >/dev/null || { diff -u <(norm_out "$fs") <(norm_out "$fc") | head -30 >&2; fail "mode $name output differs"; }
+  if [ "$name" = count ]; then grep -q "Work counters" "$fc" || fail "TLAC_COUNT output missing counters"; fi
+  if [ "$name" = stats ]; then grep -q "Action coverage" "$fc" || fail "TLAC_STATS output missing stats"; fi
+  if [ -n "$check_dot" ]; then
+    [ -s "$dot_c" ] || fail "TLAC_DUMP_DOT produced empty dot file"
+    cmp -s "$dot_s" "$dot_c" || fail "TLAC_DUMP_DOT chunk vs single dot file differs"
+  fi
+}
+
+run_fuzz_lib_cmp() {
+  local oc=$W/o/mode_fuzz_chunk os=$W/o/mode_fuzz_single
+  mkdir -p "$oc" "$os"
+  TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_FUZZ_LIB=1 "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1
+  TLA_OUT="$os" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_FUZZ_LIB=1 "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$os/sum" 2>&1
+  local dc ds
+  dc=$(out_dir "$oc" TwoPhase)
+  ds=$(out_dir "$os" TwoPhase)
+  [ -s "$dc/libtlac_model.a" ] && [ -s "$ds/libtlac_model.a" ] || fail "TLAC_FUZZ_LIB missing archive"
+  [ "$(ar t "$dc/libtlac_model.a" | wc -l)" -ge 4 ] || fail "chunked fuzz archive has too few members"
+  nm -g "$dc/libtlac_model.a" | grep -E ' [DRB] tl_spec$' >/dev/null || fail "chunked fuzz archive missing tl_spec"
+  cat > "$W/fuzz_drv.c" <<'EOF'
+#include "fuzz_rt.h"
+#include <stdio.h>
+int main(void) {
+  if (tlac_fuzz_init_model() != TLAC_OK) return 1;
+  if (tlac_fuzz_reset(0) != TLAC_OK) return 2;
+  if (tlac_fuzz_enumerate_next() != TLAC_OK) return 3;
+  printf("nvars=%d inits=%zu nexts=%zu\n", tlac_fuzz_nvars(), tlac_fuzz_init_count(), tlac_fuzz_next_count());
+  return 0;
+}
+EOF
+  "$CC" -O1 -std=gnu11 -I"$dc" "$W/fuzz_drv.c" "$dc/libtlac_model.a" -pthread -o "$W/drv_c"
+  "$CC" -O1 -std=gnu11 -I"$ds" "$W/fuzz_drv.c" "$ds/libtlac_model.a" -pthread -o "$W/drv_s"
+  local out_c out_s
+  out_c=$("$W/drv_c")
+  out_s=$("$W/drv_s")
+  [ "$out_c" = "$out_s" ] && echo "$out_c" | grep -q '^nvars=4 inits=1 nexts=' || fail "fuzz-lib driver mismatch: chunk='$out_c' single='$out_s'"
+}
+
+run_mode_cmp nofast "TLAC_NOFAST=1" &
+P_NF=$!
+run_mode_cmp count "TLAC_COUNT=1" &
+P_CT=$!
+run_mode_cmp stats "TLAC_STATS=1" &
+P_ST=$!
+run_mode_cmp dump_dot "" dot &
+P_DT=$!
+run_fuzz_lib_cmp &
+P_FZ=$!
+
+cat > "$W/cases.tsv" <<EOF
+normal	$R/tests/specs/examples/transaction_commit	TwoPhase	TwoPhase	-	-	-
+lib12	$W/libspec	LibM	LibM	-	$W/lib1:$W/lib2	-
+lib21	$W/libspec	LibM	LibM	-	$W/lib2:$W/lib1	-
+max_ok	$R/tests/specs	m_max	m_max	-	-	Load,Neg
+max_ref	$R/tests/specs	m_max	m_max	-	-	Arg
+as_ok	$R/tests/specs/sharp	SAssumeOk	ce_as_ok	-	-	-
+as_false	$R/tests/specs/sharp	SAssumeFalse	ce_as_false	-	-	-
+as_err	$R/tests/specs/sharp	SAssumeErr	ce_as_err	-	-	-
+sym_mv	$R/tests/specs	SymT	SymT	-	-	-
+narrow	$R/tests/specs/sharp	SConstEval	ce_narrow_ok	-	-	-
+refused	$R/tests/specs/tlcsuite	DieHardAlias	DieHardAliasSub	-	-	-
+synerr	$W/syn	SynErr	SynErr	-	-	-
+live	$R/tests/specs	j_live	j_live	-	-	-
+any_ok	$R/tests/specs/sharp	SAny	any_ok	-	-	-
+anyc_ok	$R/tests/specs/sharp	SAnyCmp	anyc_ok	-	-	-
+nofast	$R/tests/specs/examples/transaction_commit	TwoPhase	TwoPhase	1	-	-
+EOF
+
+run_one() {
+  local mode=$1 id=$2 sp=$3 mod=$4 cfg=$5 nf=$6 lib=$7 mx=$8
+  local od=$W/o/$mode/$id
+  mkdir -p "$od"
+  local -a ev=(TLA_OUT="$od" TLAC_CACHE="$W/c" TLAC_BUILD_ONLY=1)
+  if [ "$mode" = cold ]; then ev+=(TLAC_NO_DAEMON=1); else ev+=(TLAC_DAEMON_IDLE=10); fi
+  [ "$nf" != - ] && ev+=(TLAC_NOFAST=1)
+  [ "$lib" != - ] && ev+=(TLA_LIBRARY="$lib")
+  [ "$mx" != - ] && ev+=(TLAC_MAX="$mx")
+  local rc=0
+  env "${ev[@]}" "$T" "$sp" "$mod" "$cfg" >"$od/tlac.out" 2>&1 || rc=$?
+  echo "$rc" > "$od/rc"
+}
+export -f run_one
+export W T
+
+compare_pair() {
+  local label=$1 m1=$2 m2=$3 id=$4 cfg=$5
+  local o1=$W/o/$m1/$id o2=$W/o/$m2/$id
+  local r1 r2 d1 d2
+  r1=$(cat "$o1/rc")
+  r2=$(cat "$o2/rc")
+  [ "$r1" = "$r2" ] || fail "$label $id rc mismatch: $m1=$r1 $m2=$r2"
+  d1=$(out_dir "$o1" "$cfg")
+  d2=$(out_dir "$o2" "$cfg")
+  [ -n "$d1" ] && [ -n "$d2" ] || fail "$label $id missing output dir"
+  cmp -s "$d1/front.log" "$d2/front.log" || { diff -u "$d1/front.log" "$d2/front.log" | head -30 >&2; fail "$label $id front.log differs"; }
+  if [ -f "$d1/model.c" ] || [ -f "$d2/model.c" ]; then
+    cmp -s "$d1/model.c" "$d2/model.c" || { diff -u "$d1/model.c" "$d2/model.c" | head -30 >&2; fail "$label $id model.c differs"; }
+  fi
+}
+
+xargs -P 16 -L 1 bash -c 'run_one cold "$@"' _ < "$W/cases.tsv" &
+P_COLD=$!
+
+DPID=""
+SOCK=""
+COLD_WAITED=0
+while IFS=$'\t' read -r id sp mod cfg nf lib mx; do
+  if [ "$COLD_WAITED" = 0 ] && [ "$id" = any_ok ]; then
+    wait "$P_COLD"
+    COLD_WAITED=1
+  fi
+  run_one wseq "$id" "$sp" "$mod" "$cfg" "$nf" "$lib" "$mx"
+  if [ -z "$DPID" ]; then
+    SOCK=$(ls "$W"/c/d-*.sock 2>/dev/null | head -1 || true)
+    [ -n "$SOCK" ] && [ -S "$SOCK" ] || fail "daemon socket not created in $W/c"
+    DPID=$(daemon_pid "$SOCK")
+    [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "TlacDaemon not live for $SOCK"
+  fi
+done < "$W/cases.tsv"
+
+write_mut1
+run_one cold mut1 "$W/mut" MutSpec MutSpec - - -
+run_one wseq mut1 "$W/mut" MutSpec MutSpec - - -
+write_mut2
+run_one cold mut2 "$W/mut" MutSpec MutSpec - - -
+run_one wseq mut2 "$W/mut" MutSpec MutSpec - - -
+[ "$COLD_WAITED" = 1 ] || wait "$P_COLD"
+
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died or respawned during sequential pass"
+
+NSEQ=0
+while IFS=$'\t' read -r id sp mod cfg nf lib mx; do
+  compare_pair "warm-seq" cold wseq "$id" "$cfg"
+  NSEQ=$((NSEQ + 1))
+done < "$W/cases.tsv"
+compare_pair "warm-seq" cold wseq mut1 MutSpec
+compare_pair "warm-seq" cold wseq mut2 MutSpec
+NSEQ=$((NSEQ + 2))
+! cmp -s "$(out_dir "$W/o/wseq/mut1" MutSpec)/model.c" "$(out_dir "$W/o/wseq/mut2" MutSpec)/model.c" || fail "mut1 and mut2 generated identical model.c"
+echo "ok   daemon_seq ($NSEQ configs byte-identical, pid=$DPID)"
+
+xargs -P 16 -L 1 bash -c 'run_one wpar "$@"' _ < "$W/cases.tsv"
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died or respawned during concurrent -P 16 pass"
+
+NPAR=0
+while IFS=$'\t' read -r id sp mod cfg nf lib mx; do
+  compare_pair "warm-par" cold wpar "$id" "$cfg"
+  NPAR=$((NPAR + 1))
+done < "$W/cases.tsv"
+echo "ok   daemon_par16 ($NPAR configs byte-identical, same pid=$DPID)"
+
+kill -9 "$DPID" 2>/dev/null || true
+for _ in $(seq 1 40); do
+  kill -0 "$DPID" 2>/dev/null || break
+  sleep 0.05
+done
+! kill -0 "$DPID" 2>/dev/null || fail "failed to SIGKILL daemon $DPID"
+[ -e "$SOCK" ] || fail "stale socket unexpectedly missing after SIGKILL"
+
+mkdir -p "$W/o/respawn/narrow"
+rc=0
+TLA_OUT="$W/o/respawn/narrow" TLAC_CACHE="$W/c" TLAC_DAEMON_IDLE=2 TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/sharp" SConstEval ce_narrow_ok >"$W/o/respawn/narrow/tlac.out" 2>&1 || rc=$?
+echo "$rc" > "$W/o/respawn/narrow/rc"
+DPID2=$(daemon_pid "$SOCK")
+[ -n "$DPID2" ] && [ "$DPID2" != "$DPID" ] && kill -0 "$DPID2" 2>/dev/null || fail "daemon did not respawn cleanly after SIGKILL"
+compare_pair "sigkill-respawn" cold respawn narrow ce_narrow_ok
+echo "ok   daemon_sigkill_recovery (old=$DPID new=$DPID2)"
+
+cp "$R/bench/twophase/TwoPhase.tla" "$R/bench/twophase/TCommit.tla" "$R/bench/twophase/TwoPhase8.cfg" "$W/tp/"
+
+snap_fn() {
+  find "$W/c_mut/fn" -name '*.o' -print0 | xargs -0 stat -c '%i %y %n' | sort -k4 > "$1"
+}
+
+check_reuse() {
+  local prev=$1 cur=$2 total_chunks=$3 label=$4
+  local nprev ncur reused added
+  nprev=$(wc -l < "$prev")
+  ncur=$(wc -l < "$cur")
+  reused=$(comm -12 <(sort "$prev") <(sort "$cur") | wc -l)
+  added=$((ncur - nprev))
+  [ "$reused" -eq "$nprev" ] || fail "$label modified existing cached .o files (reused=$reused of $nprev)"
+  [ "$added" -gt 0 ] || fail "$label produced 0 new .o chunks"
+  [ "$added" -lt "$total_chunks" ] || fail "$label recompiled all chunks (added=$added total=$total_chunks)"
+  echo "ok   fncache_$label (reused=$((total_chunks - added))/$total_chunks, new=$added)"
+}
+
+mkdir -p "$W/o/tp0_c" "$W/o/tp0_s"
+TLA_OUT="$W/o/tp0_c" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp0_c/sum" 2>&1 &
+PT1=$!
+TLA_OUT="$W/o/tp0_s" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp0_s/sum" 2>&1 &
+PT2=$!
+wait "$PT1" "$PT2"
+TP0_BIN=$(out_dir "$W/o/tp0_c" TwoPhase8)/model
+nm "$TP0_BIN" | grep -E ' T tl_nb_' >/dev/null || fail "TwoPhase8 chunked binary missing outlined tl_nb_* symbol"
+diff -u <(norm_out "$(out_dir "$W/o/tp0_s" TwoPhase8)/TwoPhase8.out") <(norm_out "$(out_dir "$W/o/tp0_c" TwoPhase8)/TwoPhase8.out") >/dev/null || fail "TwoPhase8 base chunk vs single output differs"
+grep -q "1745408 distinct states found" "$(out_dir "$W/o/tp0_c" TwoPhase8)/TwoPhase8.out" || fail "TwoPhase8 unexpected distinct state count"
+snap_fn "$W/snap0"
+N0=$(wc -l < "$W/snap0")
+[ "$N0" -ge 8 ] || fail "TwoPhase8 produced too few chunks ($N0)"
+echo "ok   fncache_twophase8_base ($N0 chunks, tl_nb_* outlined, 1745408 states)"
+
+cp "$W/tp/TwoPhase.tla" "$W/tp/TwoPhase.orig"
+sed -i 's|  /\\ msgs \\subseteq Message|  /\\ msgs \\subseteq Message\n  /\\ tmState # "committed"|' "$W/tp/TwoPhase.tla"
+mkdir -p "$W/o/tp1_c" "$W/o/tp1_s"
+rc1c=0; rc1s=0
+TLA_OUT="$W/o/tp1_c" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_THREADS=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp1_c/sum" 2>&1 &
+PT1=$!
+TLA_OUT="$W/o/tp1_s" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_THREADS=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp1_s/sum" 2>&1 &
+PT2=$!
+wait "$PT1" || rc1c=$?
+wait "$PT2" || rc1s=$?
+[ "$rc1c" = 12 ] && [ "$rc1s" = 12 ] || fail "TwoPhase8 inv-edit rc mismatch: chunk=$rc1c single=$rc1s"
+diff -u <(norm_out "$(out_dir "$W/o/tp1_s" TwoPhase8)/TwoPhase8.out") <(norm_out "$(out_dir "$W/o/tp1_c" TwoPhase8)/TwoPhase8.out") >/dev/null || fail "TwoPhase8 inv-edit chunk vs single differs"
+grep -q "Invariant TPTypeOK is violated" "$(out_dir "$W/o/tp1_c" TwoPhase8)/TwoPhase8.out" || fail "TwoPhase8 inv-edit missing violation"
+snap_fn "$W/snap1"
+check_reuse "$W/snap0" "$W/snap1" "$N0" "inv_edit"
+
+cp "$W/tp/TwoPhase.orig" "$W/tp/TwoPhase.tla"
+sed -i '/^TMAbort ==/,/^RMPrepare/ s|  /\\ tmState = "init"|  /\\ tmState = "init" /\\ tmPrepared # RM|' "$W/tp/TwoPhase.tla"
+mkdir -p "$W/o/tp2_c" "$W/o/tp2_s"
+TLA_OUT="$W/o/tp2_c" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp2_c/sum" 2>&1 &
+PT1=$!
+TLA_OUT="$W/o/tp2_s" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp2_s/sum" 2>&1 &
+PT2=$!
+wait "$PT1" "$PT2"
+diff -u <(norm_out "$(out_dir "$W/o/tp2_s" TwoPhase8)/TwoPhase8.out") <(norm_out "$(out_dir "$W/o/tp2_c" TwoPhase8)/TwoPhase8.out") >/dev/null || fail "TwoPhase8 act-edit chunk vs single differs"
+! grep -q "1745408 distinct states found" "$(out_dir "$W/o/tp2_c" TwoPhase8)/TwoPhase8.out" || fail "TwoPhase8 act-edit did not change state count"
+snap_fn "$W/snap2"
+check_reuse "$W/snap1" "$W/snap2" "$N0" "act_edit"
+
+wait "$P_NF" "$P_CT" "$P_ST" "$P_DT" "$P_FZ"
+echo "ok   fncache_modes (nofast, count, stats, dump_dot, fuzz_lib)"
+
+EXITED=0
+for _ in $(seq 1 60); do
+  if ! kill -0 "$DPID2" 2>/dev/null && [ ! -e "$SOCK" ]; then
+    EXITED=1
+    break
+  fi
+  sleep 0.1
+done
+[ "$EXITED" = 1 ] || fail "daemon $DPID2 did not auto-exit or unlink $SOCK after idle timeout"
+echo "ok   daemon_idle_exit (pid=$DPID2 exited, socket unlinked)"
+echo "ALL BUILD CACHE TESTS PASSED"

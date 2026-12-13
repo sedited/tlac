@@ -10,3 +10,7 @@ counterexample traces, typically 30x-60x faster than TLC.
 
 Run `just` for the rest (`fuzz`, `oracle`, `disk`, `determinism`, `mutation`, `bench`). Set `TLAC_THREADS` for worker
 threads, and `TLAC_DISK_MEM=<GB>` or `TLAC_DISK=<dir>` to spill visited states to disk for safety checking.
+
+Non-empty functions whose domain consists solely of strings are canonicalized as records (`F_REC` / `K_RS`) for O(1)
+equality and slab compaction, so mixing `[s \in {"a", "b"} |-> x]` with a different-length non-string-domain function
+in one set compares as record-vs-non-record.
