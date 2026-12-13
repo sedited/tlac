@@ -1132,3 +1132,18 @@ e2_act_sa	13	Error: Action property ActPropFalse is violated.
 e2_act_err	75	Error: Evaluating action property ActPropMod0 failed.
 e2_fp_any	75	Error: Attempted to compare ANY with the value
 e2_fp_div0	75	Error: The second argument of \div is 0.
+e4_en_dup_se	0	Model checking completed. No error has been found.
+e4_lz_next_div0	75	Error: The second argument of \div is 0.
+e4_lz_next_const	75	Error: The second argument of \div is 0.
+e4_lz_act_div0	75	Error: Evaluating action property ActDom failed.
+e4_lz_init_fa	0	Model checking completed. No error has been found.
+e4_lz_act_infdom	0	Model checking completed. No error has been found.
+e4_init_disj_sc	0	Model checking completed. No error has been found.
+e4_init_disj_fa	0	Model checking completed. No error has been found.
+e4_inv_const_printt	0	Model checking completed. No error has been found.
+e4_tupfcn_lazy	0	Model checking completed. No error has been found.
+e4_live_lzdom	0	Error: The second argument of \div is 0.
+e4_cons_next_err	75	Error: TLC threw an unexpected exception.
+e4_incomp_typed	75	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: x.
+e4_inv_replay_cnt	75	Error: Evaluating invariant InvErrBig failed.
+e4_inv_live_trunc	12	Error: Invariant InvZero is violated.

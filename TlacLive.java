@@ -113,6 +113,21 @@ abstract class TlacLive extends TlacAct {
     return b.val;
   }
 
+  void constDefPrints(StringBuilder pre) {
+    Set<OpDefNode> seen = new HashSet<>();
+    for (OpDefNode d : tool.getSpecProcessor().getRootModule().getOpDefs()) {
+      if (d.getKind() != UserDefinedOpKind || d.getArity() != 0 || d.getBody() == null || d.getInRecursive() || isStd(d)) continue;
+      if (d.getLevel() != 0 || !seen.add(d)) continue;
+      if (pure(d.getBody(), new HashSet<>(), SIDE_EFFECTS)) continue;
+      if (!(tool.lookup(d, Context.Empty, false) instanceof tlc2.value.impl.Value)) continue;
+      EvalRes r = evalConstCap(d.getBody());
+      if (r.err() == null && r.printed() != null && !r.printed().isEmpty()) {
+        for (int off = 0; off < r.printed().length(); off += MAX_CONST_STR)
+          pre.append("  fputs(").append(cq(r.printed().substring(off, Math.min(r.printed().length(), off + MAX_CONST_STR)))).append(", stdout);\n");
+      }
+    }
+  }
+
   void assumeCode(StringBuilder pre) {
     ExprNode[] as = tool.getAssumptions();
     boolean[] ax = tool.getAssumptionIsAxiom();
@@ -282,8 +297,13 @@ abstract class TlacLive extends TlacAct {
   }
 
   void addLive(Live l) {
-    for (Leaf x : l.init()) if (levelOfNode(x.e()) == 0) throw refuse("constant predicate in temporal property " + l.name(), x.e());
+    for (Leaf x : l.init()) {
+      if (levelOfNode(x.e()) == 0) throw refuse("constant predicate in temporal property " + l.name(), x.e());
+      if (hasDomLetIn(x.e(), new HashSet<>(), 0)) throw refuse("lazy-function LET domain in fast-path liveness", x.e());
+    }
     if (levelOfNode(l.p().e()) == 0 || (l.q() != null && levelOfNode(l.q().e()) == 0)) throw refuse("constant predicate in temporal property " + l.name(), l.p().e());
+    if (hasDomLetIn(l.p().e(), new HashSet<>(), 0) || (l.q() != null && hasDomLetIn(l.q().e(), new HashSet<>(), 0)))
+      throw refuse("lazy-function LET domain in fast-path liveness", l.p().e());
     lives.add(l);
   }
 

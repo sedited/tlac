@@ -48,6 +48,7 @@ void (*tl_error_hook)(void);
 void (*tl_flush_hook)(void);
 void (*tl_liveinit_hook)(int code, const char *pre, const char *m);
 int tl_exit_override = -1;
+__thread int tl_in_fcn;
 void (*tl_nested_hook)(int code);
 static void pre_fail(void) { if (tl_flush_hook) tl_flush_hook(); }
 #define ENUM_LIMIT (1ull << 28)
@@ -58,7 +59,7 @@ static void *reserve(size_t bytes) {
   return p;
 }
 
-void tl_err_lock(void) { pthread_mutex_lock(&err_mu); }
+void tl_err_lock(void) { pthread_mutex_lock(&err_mu); flockfile(stdout); }
 
 #if defined(__x86_64__) || defined(__i386__)
 #define CPU_RELAX() __builtin_ia32_pause()
@@ -87,9 +88,11 @@ static int is_fin(V s);
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
   char *m = NULL;
+  int in_fcn = tl_in_fcn;
+  tl_in_fcn = 0;
   const char *wr = tl_wrap;
   tl_wrap = NULL;
-  if (tl_nested_hook) tl_nested_hook(code);
+  if (tl_nested_hook) tl_nested_hook(in_fcn && code != 75 ? 75 : code);
   pre_fail();
   va_start(ap, fmt);
   if (vasprintf(&m, fmt, ap) < 0) m = (char *)fmt;
@@ -118,11 +121,11 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
     break;
   case PH_ACT:
     printf(tl_msgs[TL_MSG_ACT_EVAL_FAIL], tl_spec.actnames[tl_curk], pre, m);
-    ex = code == 14 ? 14 : code == 255 ? 255 : 75;
+    ex = in_fcn ? 75 : code == 14 ? 14 : code == 255 ? 255 : 75;
     break;
   case PH_NEXT:
     if (code == 75) { printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.RuntimeException"); printf(": %s\n", m); }
-    else { printf("Error: %s%s\n", pre, m); ex = code == 176 ? 75 : code; }
+    else { printf("Error: %s%s\n", pre, m); ex = (in_fcn || code == 176) ? 75 : code; }
     break;
   default:
     printf("Error: %s%s\n", pre, m);

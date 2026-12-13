@@ -303,93 +303,125 @@ abstract class TlacAct extends TlacExpr {
     }
   }
 
+  void actLetIn(LetInNode l, Ctx x, K k, StringBuilder o, boolean allAsgn) {
+    Ctx c = x;
+    o.append("{\n");
+    Set<SymbolNode> stLets = !x.init ? strict(l.getBody()) : Set.of();
+    boolean noBr = !x.init && !hasActBranch(l.getBody());
+    OpDefNode[] lets = l.getLets();
+    for (int li = 0; li < lets.length; li++) {
+      OpDefNode d = lets[li];
+      boolean ar = x.init ? initActRef(l.getBody(), d) : actRef(l.getBody(), d);
+      if (d.getInRecursive()) {
+        if (levelOf(d) >= (x.init ? 1 : 2) || ar) {
+          Env e = c.env.with(d, null);
+          e.m.put(d, new BLetFn(d, e, c.subst));
+          c = c.env(e);
+          continue;
+        }
+        c = letRec(d, c);
+        continue;
+      }
+      if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
+      if (d.getArity() == 0 && d.getBody() != null && !ar && letPrimed(l, d)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null))); continue; }
+      if (d.getArity() == 0 && !ar) {
+        if (allAsgn && needsLazyDom(l, li, d, c)) {
+          String dm = nm("_Ld");
+          if (NOFAST) {
+            o.append("V ").append(dm).append(" = VNONE;\n");
+            Env e = c.env.with(d, null);
+            e.m.put(d, new BLet(d, e, c.subst, null, null, false, false, false, List.of(), dm));
+            c = c.env(e).live(dm);
+          } else {
+            String m = nm("_L");
+            o.append("V ").append(m).append(" = VNONE, ").append(dm).append(" = VNONE;\n");
+            Env e = c.env.with(d, null);
+            e.m.put(d, new BLet(d, e, c.subst, m, null, false, false, false, List.of(), dm));
+            c = c.env(e).live(m, dm);
+          }
+          continue;
+        }
+        boolean md = mentionsDomLet(d.getBody(), c.env);
+        boolean isLz = d.getBody() != null && lzRes(d.getBody(), c.env, 0, true) != null;
+        Lay sk = !md && noBr && stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 && !(isLz && appliedUse(l.getBody(), d)) ? shapeOf(d.getBody(), c, 0) : null;
+        if (sk != null && sk.kind != LLEAF) {
+          String m = nm("_Lg"), f = m + "f";
+          Lay ul = emitAggTmp(sk, m, d.getBody(), c, o, f);
+          Env e = c.env.with(d, null);
+          e.m.put(d, new BLoc(new Loc(ul, m, "0", -1, false)));
+          c = c.env(e);
+          continue;
+        }
+        String t;
+        if (NOFAST || x.init && d.getBody() != null && levelOfNode(d.getBody()) >= 1) {
+          Env e = c.env.with(d, null);
+          e.m.put(d, new BLet(d, e, c.subst, null));
+          c = c.env(e);
+          continue;
+        }
+        if ((t = thunk(d.getBody(), c, o, LETMIN)) != null) {
+          o.append("\n");
+          Env e = c.env.with(d, null);
+          e.m.put(d, new BLet(d, e, c.subst, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
+          c = c.env(e).live(t + "->memo");
+          continue;
+        }
+        String m = nm("_L");
+        if (!md && !isLz && stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
+          o.append("V ").append(m).append(" = ").append(ev(d.getBody(), c)).append(";\n");
+          Env e = c.env.with(d, null);
+          e.m.put(d, bv(m));
+          c = c.env(e).live(m);
+        } else {
+          o.append("V ").append(m).append(" = VNONE;\n");
+          Env e = c.env.with(d, null);
+          e.m.put(d, new BLet(d, e, c.subst, m));
+          c = c.env(e).live(m);
+        }
+      } else {
+        Env e = c.env.with(d, null);
+        e.m.put(d, new BLetFn(d, e, c.subst));
+        c = c.env(e);
+      }
+    }
+    act(l.getBody(), c, k, o);
+    o.append("}\n");
+  }
+
   void actBody(SemanticNode n, Ctx x, K k, StringBuilder o) {
     if (n.getKind() == LabelKind) { act(((LabelNode) n).getBody(), x, k, o); return; }
     if (n.getKind() == SubstInKind) { SubstInNode s = (SubstInNode) n; act(s.getBody(), pushSubst(s, x), k, o); return; }
     if (n.getKind() == LetInKind) {
       LetInNode l = (LetInNode) n;
-      Ctx c = x;
-      o.append("{\n");
-      Set<SymbolNode> stLets = !x.init ? strict(l.getBody()) : Set.of();
-      boolean noBr = !x.init && !hasActBranch(l.getBody());
-      boolean allAsgn = vars.length == 0 || vars.length <= 63 && x.mustAssign == ((1L << vars.length) - 1L);
-      OpDefNode[] lets = l.getLets();
-      for (int li = 0; li < lets.length; li++) {
-        OpDefNode d = lets[li];
-        boolean ar = x.init ? initActRef(l.getBody(), d) : actRef(l.getBody(), d);
-        if (d.getInRecursive()) {
-          if (levelOf(d) >= (x.init ? 1 : 2) || ar) {
-            Env e = c.env.with(d, null);
-            e.m.put(d, new BLetFn(d, e, c.subst));
-            c = c.env(e);
-            continue;
+      long allMask = vars.length <= 63 ? ((1L << vars.length) - 1L) : -1L;
+      boolean allAsgn = vars.length == 0 || (vars.length <= 63 && (x.mustAssign & allMask) == allMask);
+      boolean mayAllAsgn = !allAsgn && (vars.length > 63 || (x.mayAssign & allMask) == allMask);
+      if (mayAllAsgn) {
+        boolean anyLz = false;
+        OpDefNode[] lets0 = l.getLets();
+        for (int li = 0; li < lets0.length; li++) {
+          OpDefNode d = lets0[li];
+          boolean ar = x.init ? initActRef(l.getBody(), d) : actRef(l.getBody(), d);
+          if (!d.getInRecursive() && rfsBody(d) == null && d.getArity() == 0 && !ar && !(d.getBody() != null && letPrimed(l, d)) && needsLazyDom(l, li, d, x)) {
+            anyLz = true;
+            break;
           }
-          c = letRec(d, c);
-          continue;
         }
-        if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
-        if (d.getArity() == 0 && d.getBody() != null && !ar && letPrimed(l, d)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null))); continue; }
-        if (d.getArity() == 0 && !ar) {
-          if (allAsgn && needsLazyDom(l, li, d, c)) {
-            String dm = nm("_Ld");
-            if (NOFAST) {
-              o.append("V ").append(dm).append(" = VNONE;\n");
-              Env e = c.env.with(d, null);
-              e.m.put(d, new BLet(d, e, c.subst, null, null, false, false, false, List.of(), dm));
-              c = c.env(e).live(dm);
-            } else {
-              String m = nm("_L");
-              o.append("V ").append(m).append(" = VNONE, ").append(dm).append(" = VNONE;\n");
-              Env e = c.env.with(d, null);
-              e.m.put(d, new BLet(d, e, c.subst, m, null, false, false, false, List.of(), dm));
-              c = c.env(e).live(m, dm);
-            }
-            continue;
-          }
-          boolean md = mentionsDomLet(d.getBody(), c.env);
-          Lay sk = !md && noBr && stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 ? shapeOf(d.getBody(), c, 0) : null;
-          if (sk != null && sk.kind != LLEAF) {
-            String m = nm("_Lg"), f = m + "f";
-            Lay ul = emitAggTmp(sk, m, d.getBody(), c, o, f);
-            Env e = c.env.with(d, null);
-            e.m.put(d, new BLoc(new Loc(ul, m, "0", -1, false)));
-            c = c.env(e);
-            continue;
-          }
-          String t;
-          if (NOFAST || x.init && d.getBody() != null && levelOfNode(d.getBody()) >= 1) {
-            Env e = c.env.with(d, null);
-            e.m.put(d, new BLet(d, e, c.subst, null));
-            c = c.env(e);
-            continue;
-          }
-          if ((t = thunk(d.getBody(), c, o, LETMIN)) != null) {
-            o.append("\n");
-            Env e = c.env.with(d, null);
-            e.m.put(d, new BLet(d, e, c.subst, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
-            c = c.env(e).live(t + "->memo");
-            continue;
-          }
-          String m = nm("_L");
-          if (!md && stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
-            o.append("V ").append(m).append(" = ").append(ev(d.getBody(), c)).append(";\n");
-            Env e = c.env.with(d, null);
-            e.m.put(d, bv(m));
-            c = c.env(e).live(m);
-          } else {
-            o.append("V ").append(m).append(" = VNONE;\n");
-            Env e = c.env.with(d, null);
-            e.m.put(d, new BLet(d, e, c.subst, m));
-            c = c.env(e).live(m);
-          }
-        } else {
-          Env e = c.env.with(d, null);
-          e.m.put(d, new BLetFn(d, e, c.subst));
-          c = c.env(e);
+        if (anyLz) {
+          K kk = lift(k, x);
+          String sv = x.init ? "s0" : "s1";
+          String aa = nm("_aa"), aj = nm("_aj");
+          o.append("{ int ").append(aa).append(" = 1; for (int ").append(aj).append(" = 0; ").append(aj).append(" < NS; ").append(aj).append("++) if (").append(sv).append("[").append(aj).append("] == VNONE) { ").append(aa).append(" = 0; break; }\n");
+          o.append("if (").append(aa).append(") {\n");
+          Ctx xAll = new Ctx(x.env, x.primed, x.init, x.at, x.live, -1L, allMask, x.scope, x.s0Known, x.fcnCse, x.recCse, x.subst, x.en);
+          actLetIn(l, xAll, kk, o, true);
+          o.append("} else {\n");
+          actLetIn(l, x, kk, o, false);
+          o.append("}\n}\n");
+          return;
         }
       }
-      act(l.getBody(), c, k, o);
-      o.append("}\n");
+      actLetIn(l, x, k, o, allAsgn);
       return;
     }
     if (n.getKind() != OpApplKind) { guard(n, x, k, o); return; }
@@ -488,6 +520,31 @@ abstract class TlacAct extends TlacExpr {
     switch (oc) {
     case OPCODE_cl: case OPCODE_land: conj(g, 0, x, k, o); return;
     case OPCODE_dl: case OPCODE_lor: {
+      if (vars.length > 0 && topRecActs.isEmpty()) {
+        long allMask = vars.length <= 63 ? ((1L << vars.length) - 1L) : -1L;
+        boolean allAsgn = vars.length <= 63 && (x.mustAssign & allMask) == allMask;
+        boolean mayAllAsgn = !allAsgn && (vars.length > 63 || (x.mayAssign & allMask) == allMask);
+        if (allAsgn) { guard(n, x, k, o); return; }
+        if (mayAllAsgn) {
+          List<ExprOrOpArgNode> bs = new ArrayList<>();
+          for (ExprOrOpArgNode b : g) collectDisj(b, bs);
+          K kk = lift(k, x);
+          String sv = x.init ? "s0" : "s1";
+          String aa = nm("_aa"), aj = nm("_aj");
+          o.append("{ int ").append(aa).append(" = 1; for (int ").append(aj).append(" = 0; ").append(aj).append(" < NS; ").append(aj).append("++) if (").append(sv).append("[").append(aj).append("] == VNONE) { ").append(aa).append(" = 0; break; }\n");
+          o.append("if (").append(aa).append(") {\n");
+          guard(n, x, kk, o);
+          o.append("} else {\n");
+          for (ExprOrOpArgNode b : bs) {
+            String rm = nm("_rm");
+            o.append("{ uint64_t ").append(rm).append(" = TL_MARK();\n");
+            act(b, x, kk, o);
+            o.append(rel(rm, x.live)).append("}\n");
+          }
+          o.append("}\n}\n");
+          return;
+        }
+      }
       List<ExprOrOpArgNode> bs = new ArrayList<>();
       for (ExprOrOpArgNode b : g) collectDisj(b, bs);
       K kk = bs.size() > 1 ? lift(k, x) : k;
@@ -1602,8 +1659,9 @@ abstract class TlacAct extends TlacExpr {
           o.append("for (uint32_t ").append(k).append(" = 0; ").append(k).append(" < ").append(L.dom.n).append("u; ").append(k).append("++) { V ").append(xv).append(" = U").append(L.dom.id).append("v[").append(k).append("];\n");
           BVal kbv = new BVal(xv, et, null, null, false, null, null, null, false, null, null, -1, L.dom, k, x.scope);
           Ctx kx = new Ctx(x.env.with(ps[0][0], kbv), x.primed, x.init, x.at, x.live, x.mayAssign, x.mustAssign, x.scope, x.s0Known, x.fcnCse, x.recCse).live(xv);
+          o.append("tl_in_fcn++;\n");
           assignInto(L.el, "(" + p + " + " + k + " * " + L.el.n + ")", g[0], kx, o, f);
-          o.append("}\n");
+          o.append("tl_in_fcn--;\n}\n");
           return;
         }
       }

@@ -179,6 +179,7 @@ public class Tlac extends TlacLive {
       viewB.append("  return ").append(ev((ExprNode)viewSpec, c)).append(";\n");
     }
     StringBuilder assumePre = new StringBuilder();
+    constDefPrints(assumePre);
     if (liveTaut) assumePre.append("  tl_oskip = 1; tl_fail(77, \"%s\", ").append(cq(trimNl(MP.getMessage(EC.TLC_LIVE_FORMULA_TAUTOLOGY)))).append(");\n");
     else assumeCode(assumePre);
 

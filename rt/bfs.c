@@ -101,16 +101,17 @@ static void ddead(void);
 static void dfinish(void);
 static __thread const uint64_t *rlate;
 static __thread uint32_t rnlate;
-static __thread uint64_t rseen;
+static __thread unsigned char rseen[BK];
 static int act_trunc(int64_t from, const V *to);
 static __thread jmp_buf rjb;
 static __thread uint8_t *dun;
-static __thread uint64_t dunn;
+static __thread uint64_t dunn, dk;
 static const uint32_t *dreplay_prep(uint64_t p);
 static const uint32_t *dread_state(uint64_t p);
 static void dseg_event(void);
 static void replay_emit(V *s0, V *s1, int chk);
 static void ap_emit(V *s1, int chk);
+static inline int cons_ph(V *s1);
 static inline int acons_ph(V *s0, V *s1);
 
 #if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
@@ -1286,14 +1287,14 @@ static void replay_emit(V *s0, V *s1, int chk) {
       for (int i = 0; i < NS; i++) psb[i] = tl_persist(s1[i]);
     }
   }
-  if (!tl_spec.cons || (tl_spec.cons(s1) && acons_ph(s0, s1))) {
+  if (!tl_spec.cons || (cons_ph(s1) && acons_ph(s0, s1))) {
     uint32_t w[NW];
     if (tl_spec.canon_pack) { if (!tl_spec.canon_pack(ps, w)) longjmp(rjb, 1); }
     else {
       if ((!tl_spec.nsym || tl_spec.pack) && !pack(ps, w)) longjmp(rjb, 1);
       if (tl_spec.nsym) { memcpy(tmp, ps, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
     }
-    if (DISK) unseen = rk >= dunn || dun[rk];
+    if (DISK) { unseen = rk >= dunn || dun[rk]; if (unseen && rk > dk) dshow++; }
     else {
       int isnew;
       int64_t idx;
@@ -1306,7 +1307,8 @@ static void replay_emit(V *s0, V *s1, int chk) {
         idx = insert(w, (uint32_t)head_ix, &isnew);
       }
       unseen = isnew;
-      for (uint32_t i = 0; i < rnlate && !unseen; i++) if (rlate[i] == (uint64_t)idx && !(rseen & (1ull << i))) { rseen |= 1ull << i; tstat[tid].nnew++; unseen = 1; }
+      for (uint32_t i = 0; i < rnlate && !unseen; i++)
+        if (rlate[i] == (uint64_t)idx && !rseen[i]) { rseen[i] = 1; tstat[tid].nnew++; unseen = 1; }
     }
   }
   if (unseen && tl_spec.ninv && PHC(PH_INV, ps, tl_spec.inv(ps)) >= 0) longjmp(rjb, 1);
@@ -1317,6 +1319,7 @@ static void inv_replay(void) {
   V cur[2 * NS], s1[2 * NS];
   uint64_t p = head_ix;
   const uint32_t *pw = DISK ? dreplay_prep(p) : states + p * NW;
+  if (!DISK && rnlate) { tstat[tid].nnew -= rnlate; memset(rseen, 0, rnlate); }
   int sv = ocap;
   ocap = 3;
   tl_nested_hook = replay_nested;
@@ -1346,11 +1349,7 @@ static void on_error(void) {
     printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
     print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_INCOMP || (tl_phase == PH_ACT && !act_tr)) ? tl_phstate : NULL);
   }
-  if (in_search && tl_phase == PH_INV) {
-    if (rnlate) tstat[tid].nnew -= rnlate;
-    rseen = 0;
-    inv_replay();
-  }
+  if (in_search && tl_phase == PH_INV) inv_replay();
   if (act_tr) tl_exit_override = act_tr;
   stats_line();
   fflush(stdout);
@@ -1364,9 +1363,10 @@ static void on_error(void) {
 
 static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   tl_err_lock();
+  int tr = ((uint64_t)idx == trunc_ix && vact == trunc_act) || (!BATCH && !DISK && extra && idx >= 0 && act_trunc(idx, extra));
   printf(tl_msgs[TL_MSG_INV_VIOL], tl_spec.invnames[k]);
   printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
-  print_trace(idx, (uint64_t)idx == trunc_ix && vact == trunc_act ? NULL : extra);
+  print_trace(idx, tr ? NULL : extra);
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(extra); fputc('\n', ofp); }
   finish(12);
 }
@@ -1668,6 +1668,14 @@ static inline int rflt_hit(const uint32_t *w, uint64_t h) {
   return 0;
 }
 
+static inline int cons_ph(V *s1) {
+  int p = tl_phase;
+  tl_phase = PH_ACONS;
+  int r = tl_spec.cons(s1);
+  tl_phase = p;
+  return r;
+}
+
 static inline int acons_ph(V *s0, V *s1) {
   int p = tl_phase;
   tl_phase = PH_ACONS;
@@ -1704,7 +1712,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     no_trunc = 1;
-    if (!tl_spec.cons(s1) || !acons_ph(s0, s1)) {
+    if (!cons_ph(s1) || !acons_ph(s0, s1)) {
       for (int i = 0; i < NS; i++) if (s1[i] == VOOT) outside(s1, 0);
       int k = PHC(PH_INV, s1, tl_spec.inv(s1));
       if (k >= 0) { eflush(0); violated_inv(k, (int64_t)head_ix, s1); }
@@ -2807,7 +2815,7 @@ static __thread int dcollect;
 static __thread uint64_t dcn, dccap;
 static __thread uint8_t *dcw;
 static __thread uint64_t dvk;
-static __thread uint64_t dk, dcur_key, dbn, dbcap, dnloc;
+static __thread uint64_t dcur_key, dbn, dbcap, dnloc;
 static __thread const uint8_t *dcur_w;
 static __thread sigjmp_buf djb;
 static __thread uint8_t *dbuf, *drbuf;
@@ -3302,9 +3310,9 @@ static _Noreturn void dreport(uint64_t E) {
     tl_transient_begin();
     unpack((const uint32_t *)ev_rec, st);
     dk = g & 0xFFFFFF;
+    dshow = dprev + dcount_lt(E) + 1;
     int k = tl_spec.ninv ? PHC(PH_INV, st, tl_spec.inv(st)) : -1;
     if (k >= 0) {
-      dshow = dprev + dcount_lt(E) + 1;
       dread(flfd[dL], rb, RS, head_ix * RS);
       dprobe = 1;
       dperr = 0;
@@ -3635,7 +3643,7 @@ static void disk_emit(V *s0, V *s1, int chk) {
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) unassigned_fail(s1);
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
-    if (!tl_spec.cons(s1) || !acons_ph(s0, s1)) {
+    if (!cons_ph(s1) || !acons_ph(s0, s1)) {
       if (dcollect) goto rel;
       for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { if (dimm) outside(s1, 0); dev_record(key, 0, NULL); goto rel; }
       int kk = PHC(PH_INV, s1, tl_spec.inv(s1));

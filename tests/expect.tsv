@@ -1341,3 +1341,18 @@ e2_act_sa	sharp/SE2Fuzz	Error: Action property ActPropFalse is violated.	3	2	sam
 e2_act_err	sharp/SE2Fuzz	Error: Evaluating action property ActPropMod0 failed.	1	1	same
 e2_fp_any	sharp/SE2Fuzz	Error: Attempted to compare ANY with the value	1	1	same
 e2_fp_div0	sharp/SE2Fuzz	Error: The second argument of \div is 0.	1	1	same
+e4_en_dup_se	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
+e4_lz_next_div0	sharp/SEdge4	Error: The second argument of \div is 0.	1	1	same
+e4_lz_next_const	sharp/SEdge4	Error: The second argument of \div is 0.	1	1	same
+e4_lz_act_div0	sharp/SEdge4	Error: Evaluating action property ActDom failed.	2	2	same
+e4_lz_init_fa	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
+e4_lz_act_infdom	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
+e4_init_disj_sc	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
+e4_init_disj_fa	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
+e4_inv_const_printt	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
+e4_tupfcn_lazy	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
+e4_live_lzdom	sharp/SEdge4	Error: The second argument of \div is 0.	1	0	same
+e4_cons_next_err	sharp/SEdge4	Error: TLC threw an unexpected exception.	1	0	same
+e4_incomp_typed	sharp/SEdge4	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: x.	2	2	same
+e4_inv_replay_cnt	sharp/SEdge4	Error: Evaluating invariant InvErrBig failed.	47	2	same
+e4_inv_live_trunc	sharp/SEdge4	Error: Invariant InvZero is violated.	2	1	same

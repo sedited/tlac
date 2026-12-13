@@ -964,7 +964,7 @@ abstract class TlacExpr extends TlacTypes {
       o.append(ev(flv.body, cx[0])).append("; })");
       return o.toString();
     }
-    LzF f = lzRes(fe, x.env, 0);
+    LzF f = lzRes(fe, x.env, 0, true);
     if (f == null) return null;
     boolean track = !x.primed && x.en == null && !f.lets().isEmpty();
     String d = nm("_ld"), a = nm("_la");
@@ -1079,9 +1079,9 @@ abstract class TlacExpr extends TlacTypes {
       SetPredValue spv = bsp.spv();
       String se = nm("_se"), sd = nm("_sd"), ok = nm("_ok");
       StringBuilder o = new StringBuilder("({ V " + se + " = " + ev(e, x) + "; V " + sd + " = " + constValOf(spv.inVal, s) + "; int " + ok + " = set_mem(" + sd + ", " + se + "); if (" + ok + ") { ");
-      Ctx[] cx = { x.withSubst(bsp.env(), bsp.subst()).live(se) };
+      Ctx[] cx = { x.withSubst(bsp.env(), bsp.subst()) };
       if (spv.vars instanceof FormalParamNode fp) cx[0] = cx[0].bindVal(fp, se);
-      else if (spv.vars instanceof FormalParamNode[] fps) bindTuplePattern(o, fps, se, cx);
+      else if (spv.vars instanceof FormalParamNode[] fps) { cx[0] = cx[0].live(se); bindTuplePattern(o, fps, se, cx); }
       else throw refuse("SetPredValue bound variable kind", s);
       o.append(ok).append(" = ").append(bc(spv.pred, cx[0], NB_SSO)).append("; } ").append(ok).append("; })");
       return o.toString();
@@ -1093,8 +1093,8 @@ abstract class TlacExpr extends TlacTypes {
       if (ps.length == 1 && (tup[0] || ps[0].length == 1)) {
         String se = nm("_se"), sdm = nm("_sd"), ok = nm("_ok");
         StringBuilder o = new StringBuilder("({ V " + se + " = " + ev(e, x) + "; V " + sdm + " = " + ev(bs[0], x.live(se)) + "; int " + ok + " = set_mem(" + sdm + ", " + se + "); if (" + ok + ") { ");
-        Ctx[] cx = { x.live(se) };
-        if (tup[0]) bindTuplePattern(o, ps[0], se, cx);
+        Ctx[] cx = { x };
+        if (tup[0]) { cx[0] = cx[0].live(se); bindTuplePattern(o, ps[0], se, cx); }
         else cx[0] = cx[0].bindVal(ps[0][0], se);
         o.append(ok).append(" = ").append(bc(sa.getArgs()[0], cx[0], NB_SSO)).append("; } ").append(ok).append("; })");
         return o.toString();
@@ -3031,12 +3031,12 @@ abstract class TlacExpr extends TlacTypes {
       Ctx[] cx = {x};
       if (single) {
         String[] elemVar = new String[1];
-        loopsCapture(o, ps, bs, tup, cx, elemVar, new String[] {vb + "[" + w + " - 1]"}, () -> kb + "[" + w + "] = " + elemVar[0] + "; " + vb + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
+        loopsCapture(o, ps, bs, tup, cx, elemVar, new String[] {vb + "[" + w + " - 1]"}, () -> kb + "[" + w + "] = " + elemVar[0] + "; { tl_in_fcn++; V _fv = " + ev(g[0], cx[0]) + "; tl_in_fcn--; " + vb + "[" + w + "++] = _fv; } ");
       } else if (ps.length == 1 && tup[0]) {
         loops(o, ps, bs, tup, 0, 0, cx, new String[] {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"}, () -> {
           StringBuilder t = new StringBuilder("{ V _kt[" + ps[0].length + "]; ");
           for (int i = 0; i < ps[0].length; i++) t.append("_kt[").append(i).append("] = ").append(((BVal) cx[0].env.get(ps[0][i])).c()).append("; ");
-          t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(ps[0].length).append("); ").append(vb).append("[").append(w).append("++] = ").append(ev(g[0], cx[0])).append("; } ");
+          t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(ps[0].length).append("); { tl_in_fcn++; V _fv = ").append(ev(g[0], cx[0])).append("; tl_in_fcn--; ").append(vb).append("[").append(w).append("++] = _fv; } } ");
           return t.toString();
         });
       } else {
@@ -3056,7 +3056,7 @@ abstract class TlacExpr extends TlacTypes {
               for (int j = 0; j < ps[i].length; j++) t.append("_kt[").append(ci++).append("] = ").append(((BVal) cx[0].env.get(ps[i][j])).c()).append("; ");
             }
           }
-          t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(fncomp).append("); ").append(vb).append("[").append(w).append("++] = ").append(ev(g[0], cx[0])).append("; } ");
+          t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(fncomp).append("); { tl_in_fcn++; V _fv = ").append(ev(g[0], cx[0])).append("; tl_in_fcn--; ").append(vb).append("[").append(w).append("++] = _fv; } } ");
           return t.toString();
         };
         String[] fsl = {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"};

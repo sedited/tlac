@@ -481,7 +481,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       if (uv.userObj instanceof tlc2.module.Sequences) return "set_seqs(" + value((tlc2.value.impl.Value) rf(uv.userObj, "range"), where) + ")";
     }
     if (v instanceof FcnLambdaValue flv) {
-      tlc2.value.impl.Value fr = flv.fcnRcd != null ? flv.fcnRcd : (tlc2.value.impl.Value) flv.toFcnRcd();
+      tlc2.value.impl.Value fr = forceFcnLambda(flv);
       if (fr != null) return value(fr, where);
     }
     if (!isFinVal(v)) {
@@ -557,6 +557,14 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String deferredFail(RuntimeException ex, String printed, boolean isBool) {
+    return deferredFail(ex, printed, isBool, false);
+  }
+
+  String deferredFail(RuntimeException ex, String printed, boolean isBool, boolean fromFcn) {
+    if (ex instanceof tlc2.tool.FingerprintException fe && fe.getRootCause() instanceof RuntimeException re) {
+      ex = re;
+      fromFcn = true;
+    }
     int code;
     String msg;
     if (ex instanceof tlc2.tool.FingerprintException fe) {
@@ -585,6 +593,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     msg = trimNl(msg);
     StringBuilder b = new StringBuilder("({ ");
     if (printed != null && !printed.isEmpty()) b.append("fputs(").append(cq(printed)).append(", stdout); ");
+    if (fromFcn) b.append("tl_in_fcn++; ");
     b.append("tl_fail(").append(code).append(", \"%s\", ").append(cq(msg)).append("); ");
     b.append(isBool ? "0; })" : "VNONE; })");
     return b.toString();
@@ -661,6 +670,15 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return r2 < 0 ? -1 : 1 + r1 + r2;
   }
 
+  static tlc2.value.impl.Value forceFcnLambda(FcnLambdaValue flv) {
+    if (flv.fcnRcd != null) return flv.fcnRcd;
+    try {
+      return (tlc2.value.impl.Value) flv.toFcnRcd();
+    } catch (RuntimeException ex) {
+      throw tlc2.tool.FingerprintException.getNewHead(flv, ex);
+    }
+  }
+
   static int constNodes(tlc2.value.impl.Value v, int limit) {
     if (limit <= 0 || v == null) return -1;
     if (v instanceof BoolValue || v instanceof IntValue || v instanceof ModelValue || v instanceof IntervalValue) return 1;
@@ -697,7 +715,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       if (flv.fcnRcd != null) return constNodes(flv.fcnRcd, limit);
       long sz = fastDomSize(flv);
       if (sz < 0 || sz > limit) return -1;
-      tlc2.value.impl.Value fr = (tlc2.value.impl.Value) flv.toFcnRcd();
+      tlc2.value.impl.Value fr = forceFcnLambda(flv);
       return fr == null ? -1 : constNodes(fr, limit);
     }
     if (!isFinVal(v)) {
@@ -923,7 +941,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     try {
       nodes = constNodes(v, MAX_CONST_NODES);
     } catch (RuntimeException ex) {
-      return deferredFail(fpCheck(where, ex, true), null, false);
+      return deferredFail(fpCheck(where, ex, true), null, false, v instanceof FcnLambdaValue);
     }
     if (nodes < 0) return null;
     if (v instanceof BoolValue || v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue || isScalarUserSet(v))
@@ -984,6 +1002,8 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     SymbolNode op = n.getOperator();
     ExprOrOpArgNode[] g = n.getArgs();
     if (op instanceof OpDefNode d && x.env.get(d) == null) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if ((oc == OPCODE_fc || oc == OPCODE_nrfs) && !mentionsAny(n)) return null;
       if (isStd(d)) {
         String r = narrowStdConst(d.getName().toString(), g, x, n, isBool);
         if (r != null) return r;
