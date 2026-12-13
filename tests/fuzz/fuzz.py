@@ -72,7 +72,7 @@ def parse(out):
         elif 'Action property' in v:
             am = re.search(r'Action property ([A-Za-z0-9_]+) is violated', v)
             r['cls'], r['prop'] = 'property', am.group(1) if am else v.split()[2]
-        elif 'Temporal' in v: r['cls'] = 'temporal'
+        elif 'Temporal properties' in v: r['cls'] = 'temporal'
         elif 'Deadlock' in v: r['cls'] = 'deadlock'
         elif v.startswith('Error:'): r['cls'] = 'error'
         else: r['cls'] = 'none'
@@ -637,6 +637,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
     env = dict(os.environ, TLA_OUT=fwork, TLAC_FUZZ_LIB='1', TLA2TOOLS=JAR, CC=cc, **libenv(d))
     if use_san: env['TLAC_FUZZ_CFLAGS'] = SAN_FLAGS
     rc, out = run([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz'], env=env)
+    if rc == 'timeout': return {'cls': 'timeout'}, 'fuzz_timeout'
     if rc == 4: return {'cls': 'refused'}, None
     if rc != 0: return {'cls': 'compile', 'msg': out[:300]}, 'fuzz_compile'
     lib = out.split('|')[2].strip()
@@ -672,7 +673,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
     noval_line = next((i + 1 for i, ln in enumerate(lines) if ln.startswith('NoVal ==')), None)
     live_lines = {live_line} if live_line else set()
     if live_line and noval_line and 'NoVal' in lines[live_line - 1]: live_lines.add(noval_line)
-    live_err = bool(sp.live and a['cls'] == 'error' and (bool(live_lines & a.get('err_lines', set())) or not a.get('err_lines')))
+    live_err = bool(sp.live and a['cls'] == 'error' and (bool(live_lines & a.get('err_lines', set())) or not a.get('err_lines') or a.get('rc') == 0))
     if irc != 0:
         fcls = FUZZ_CLS.get(irc, 'error')
         if live_err:
@@ -897,7 +898,7 @@ def roots(sp):
     rs = []
     for d in sp.defs:
         if d.body is not None: rs.append((d.body, frozenset(p for p, _ in d.params)))
-    for x in sp.init + sp.actions + sp.invs + [sp.actprop, sp.constraint, sp.actcon, getattr(sp, 'view', None)] + (list(sp.live[2:]) if sp.live else []):
+    for x in sp.init + sp.actions + sp.invs + [e for _, e in getattr(sp, 'assumes', [])] + [sp.actprop, sp.constraint, sp.actcon, getattr(sp, 'view', None)] + (list(sp.live[2:]) if sp.live else []):
         if x is not None: rs.append((x, frozenset()))
     return rs
 
@@ -933,6 +934,8 @@ def size(n): return 1 + sum(size(c) for c in n.k)
 
 
 def cands_spec(sp):
+    for i in range(len(getattr(sp, 'assumes', []))):
+        yield lambda s, i=i: s.assumes.pop(i)
     for i in range(len(sp.invs)):
         yield lambda s, i=i: s.invs.pop(i)
     for i in range(len(sp.actions)):
@@ -968,7 +971,7 @@ def dropconst(s, i):
 def dropvar(s, vi):
     n = s.vars[vi][0]
     s.vars.pop(vi)
-    s.init.pop(vi)
+    if vi < len(s.init): s.init.pop(vi)
     for a in s.actions:
         c = a
         while c.op in ('ex', 'angle', 'square'):

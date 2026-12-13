@@ -15,7 +15,7 @@ BIG = ['2147483647', '2147483646', '65536', '46341', '1073741824', '(-2147483647
 BIG64_INT = ['(0..64)', '(0..65)', '(1..65)', '(0..70)', '(-33..33)', '(0..80)']
 BIG64_STR = '{' + ', '.join('"s%d"' % i for i in range(66)) + '}'
 BIG64_STR_LITS = ['"s0"', '"s1"', '"s31"', '"s63"', '"s64"', '"s65"']
-PROFILES = ('all', 'base', 'big64', 'tupfcn', 'act', 'symcon', 'liveness', 'errprec', 'struct')
+PROFILES = ('all', 'base', 'big64', 'tupfcn', 'act', 'symcon', 'liveness', 'errprec', 'struct', 'conformance')
 MIX = {
     'im': ('{0, 3, MX}', ['0', '3', 'MX']),
     'sm': ('{"a", "b", MX}', ['"a"', '"b"', 'MX']),
@@ -72,8 +72,9 @@ def bound(n, i):
     o = n.op
     if o in ('ex', 'all', 'choose', 'filter', 'map', 'fcn'): return {n.d} if i == 1 else set()
     if o in ('tupfcn', 'tupex', 'tupall', 'tupchoose', 'tupfilter', 'tupmap'): return set(n.d) if i == 1 else set()
-    if o == 'multifcn': return set(n.d) if i == 2 else set()
+    if o in ('multifcn', 'multiall'): return set(n.d) if i == 2 else set()
     if o == 'let': return set(n.d[1]) if i == 0 else {n.d[0]}
+    if o == 'lets': return ({nm for nm, _ in n.d[:i]} | set(n.d[i][1])) if i < len(n.d) else {nm for nm, _ in n.d}
     if o == 'except' and i in rhs(n): return {'@'}
     return set()
 
@@ -110,7 +111,11 @@ def R(n):
     if o == 'let':
         nm, ps = d
         return '(LET ' + nm + ('(' + ', '.join(ps) + ')' if ps else '') + ' == ' + R(k[0]) + ' IN ' + R(k[1]) + ')'
+    if o == 'lets':
+        bs = [nm + ('(' + ', '.join(ps) + ')' if ps else '') + ' == ' + R(c) for (nm, ps), c in zip(d, k[:-1])]
+        return '(LET ' + ' '.join(bs) + ' IN ' + R(k[-1]) + ')'
     if o in ('ex', 'all'): return '(' + ('\\E ' if o == 'ex' else '\\A ') + d + ' \\in ' + R(k[0]) + ' : ' + R(k[1]) + ')'
+    if o == 'multiall': return '(\\A ' + d[0] + ' \\in ' + R(k[0]) + ', ' + d[1] + ' \\in ' + R(k[1]) + ' : ' + R(k[2]) + ')'
     if o in ('tupex', 'tupall'): return '(' + ('\\E ' if o == 'tupex' else '\\A ') + '<<' + ', '.join(d) + '>> \\in ' + R(k[0]) + ' : ' + R(k[1]) + ')'
     if o == 'choose': return '(CHOOSE ' + d + ' \\in ' + R(k[0]) + ' : ' + R(k[1]) + ')'
     if o == 'tupchoose': return '(CHOOSE <<' + ', '.join(d) + '>> \\in ' + R(k[0]) + ' : ' + R(k[1]) + ')'
@@ -171,6 +176,7 @@ class Gen:
 
     def feat(s, name, base_p, boost_p):
         if s.profile == 'base': return 0.0
+        if s.profile == 'conformance' and name == 'big64': return 0.0
         if s.profile == name: return boost_p
         return base_p
 
@@ -388,6 +394,9 @@ class Gen:
 
     def g(s, t, env, d):
         if d <= 0 or s.p(0.15): return s.leaf(t, env)
+        if s.profile == 'conformance':
+            if t == BOOL and s.c_lzdom and not env['c'] and s.p(0.12): return s.conf_lzdom_expr(env, False)
+            if s.c_const and s.p(0.14): return s.conf_const_expr(t, env)
         if s.p(s.feat('errprec', 0.04, 0.25)): return s.shortcircuit(t, env, d)
         if s.p(s.feat('errprec', 0.008, 0.06)): return s.poison(t)
         if s.p(0.12):
@@ -694,6 +703,8 @@ class Gen:
         return L(('set', STR), '{"s0", "s31", "s64", "s65"}')
 
     def build(s):
+        if s.profile == 'conformance':
+            return s.build_conformance()
         sp = Spec()
         s.defs, s.consts = [], []
         s.insts = []
@@ -944,6 +955,574 @@ class Gen:
         if ex: body = N('ex', BOOL, [ex[1], body], ex[0])
         return body
 
+    # ---- Wave 1 conformance generators (#7 const eval / deferred / ASSUME, #9 lz_fcnletdom, #10 Init \A, #11 taut live) ----
+
+    def conf_const_err(s, t):
+        c = s.r.randrange(11)
+        if t == INT and c == 0: return L(t, '(1 \\div 0)')
+        if t == INT and c == 1: return L(t, '(1 % 0)')
+        if t == INT and c == 2: return L(t, '(2147483647 + 1)')
+        if t == BOOL and c == 3: return L(t, 'Assert(FALSE, "cerr")')
+        if c == 4:
+            v = s.fresh()
+            return N('app', t, [N('fcn', ('fcn', 'i01', t), [L(('set', INT), '{1}'), s.lit(t)], v), L(INT, '2')])
+        if c == 5: return N('app', t, [N('tup', ('seq', t), [s.lit(t)]), L(INT, '2')])
+        if c == 6: return N('app', t, [N('rec', ('rec', (('a', t),)), [s.lit(t)], ['a']), L(STR, '"z"')])
+        if c == 7: return N('case', t, [L(BOOL, 'FALSE'), s.lit(t)])
+        if t == BOOL and c == 8:
+            return L(t, s.ch(['(1 \\in {0, "a"})', '(ToString({0, "a"}) = "")', 'PrintT({0, "a"})', '(Any = Any)', '(Any # Any)']))
+        if t == STR and c == 9: return L(t, 'ToString({0, "a"})')
+        if c == 10 and t == INT:
+            return L(t, '(CHOOSE v \\in {0, "a"} : TRUE)')
+        return N('choose', t, [N('setlit', ('set', t), []), L(BOOL, 'TRUE')], s.fresh())
+
+    def conf_const_expr(s, t, env):
+        # Mix narrow constant evaluation, large constants, Any, Print/PrintT/ToString, and deferred errors.
+        if t == BOOL:
+            c = s.r.randrange(18)
+            if c == 0: return L(BOOL, '(ToString(1..2000) = "1..2000")')
+            if c == 1: return L(BOOL, '(ToString([i \\in 1..3 |-> i * 2]) = "<<2, 4, 6>>")')
+            if c == 2: return L(BOOL, '(ToString(Any) = "ANY")')
+            if c == 3: return L(BOOL, '(ToString(Print("p", 1)) = "1")')
+            if c == 4: return L(BOOL, '(Print("tag", 1..2) = 1..2)')
+            if c == 5: return L(BOOL, 'PrintT(<<"P", 1..3>>)')
+            if c == 6: return L(BOOL, s.ch(['(Any \\in Any)', '(~IsFiniteSet(Any))', '(<<Any, 1>>[2] = 1)', '([a |-> Any].a \\in Any)', '(1 \\in Any)', '({1, 2} \\subseteq Any)']))
+            if c == 7 and s.c_big:
+                return L(BOOL, s.ch(['(4 \\in BigFilter)', '(8 \\in BigMap)', '(BigFcn[200] = 201)', '({1, 2} \\in BigSub)', '(Cardinality(BigRange) = 2000)', '(ToString(BigRange) = "1..2000")']))
+            if c == 8: return N('if', BOOL, [L(BOOL, 'FALSE'), s.conf_const_err(BOOL), L(BOOL, 'TRUE')])
+            if c == 9: return N('if', BOOL, [L(BOOL, 'TRUE'), L(BOOL, 'TRUE'), s.conf_const_err(BOOL)])
+            if c == 10: return N('un', BOOL, [N('conj', BOOL, [L(BOOL, 'FALSE'), s.conf_const_err(BOOL)])], '~')
+            if c == 11: return N('disj', BOOL, [L(BOOL, 'TRUE'), s.conf_const_err(BOOL)])
+            if c == 12: return N('bin', BOOL, [L(BOOL, 'FALSE'), s.conf_const_err(BOOL)], '=>')
+            if c == 13: return N('case', BOOL, [L(BOOL, 'TRUE'), L(BOOL, 'TRUE'), L(BOOL, 'FALSE'), s.conf_const_err(BOOL)])
+            if c == 14: return N('case', BOOL, [L(BOOL, 'FALSE'), s.conf_const_err(BOOL), L(BOOL, 'TRUE')])
+            if c == 15:
+                nm = s.fresh('Lc')
+                return N('let', BOOL, [s.conf_const_err(INT), L(BOOL, 'TRUE')], (nm, []))
+            if c == 16 and not env['c'] and s.sp_vars:
+                # State-conditional error (taken in some states, deferred in others)
+                n, vt, _ = s.ch(s.sp_vars)
+                cond = N('bin', BOOL, [N('ref', vt, (), n), s.lit(vt)], '=')
+                return N('if', BOOL, [cond, s.conf_const_err(BOOL), L(BOOL, 'TRUE')])
+            # Directly taken deferred error (~5% when c==17)
+            if s.p(0.35):
+                return N('if', BOOL, [L(BOOL, 'TRUE'), s.conf_const_err(BOOL), L(BOOL, 'TRUE')])
+            return L(BOOL, 'PrintT(<<"P", "ok">>)')
+        if t == STR and s.p(0.5):
+            return L(STR, s.ch(['ToString(1..50)', 'ToString([i \\in 1..3 |-> i * 2])', 'ToString(Any)', 'ToString({1, 2})', 'ToString(Print("s", 1))']))
+        if t == INT and s.c_big and s.p(0.35):
+            return L(INT, s.ch(['Cardinality(BigRange)', 'BigFcn[100]', 'Cardinality(BigFilter)']))
+        # Untaken deferred error for any type t
+        c = s.r.randrange(4)
+        if c == 0: return N('if', t, [L(BOOL, 'FALSE'), s.conf_const_err(t), s.lit(t)])
+        if c == 1: return N('if', t, [L(BOOL, 'TRUE'), s.lit(t), s.conf_const_err(t)])
+        if c == 2:
+            nm = s.fresh('Lc')
+            return N('let', t, [s.conf_const_err(t), s.lit(t)], (nm, []))
+        return N('case', t, [L(BOOL, 'TRUE'), s.lit(t), L(BOOL, 'FALSE'), s.conf_const_err(t)])
+
+    def conf_lzdom_expr(s, env, is_init=False):
+        # Generate LET f == [y \in S |-> <err-on-some-y>] IN <domain/app/except/alias/op/branch/enabled combos>
+        v0n, v0t, _ = s.sp_vars[0]
+        if is_init or env['c']:
+            z_expr = '0'
+        elif v0t == INT:
+            z_expr = '(' + v0n + ' - ' + v0n + ')'
+        else:
+            z_expr = '(IF ' + v0n + ' = ' + v0n + ' THEN 0 ELSE 1)'
+        use_const = is_init or env['c'] or s.p(0.25)
+        z_txt = '' if use_const else (' + ' + z_expr)
+        fn = s.fresh('Lz')
+        yv = s.fresh('y')
+        zv = s.fresh('z')
+        # Choose base function constructor
+        kind = s.r.randrange(12)
+        if kind == 0:
+            # Multi-arg function
+            fb = L(('fcn', 'ti01', INT), '[' + yv + ' \\in {1, 2}, ' + zv + ' \\in {1, 2} |-> 1 \\div (' + yv + ' - 2' + z_txt + ')]')
+            ok = s.p(0.7)
+            if ok: body = L(BOOL, '(' + fn + '[1, 1] = -1 /\\ DOMAIN ' + fn + ' = ({1, 2} \\X {1, 2}))')
+            else: body = L(BOOL, '(DOMAIN ' + fn + ' = ({1, 2} \\X {1, 2}) /\\ ' + fn + '[1, 1] = -1)')
+            return N('let', BOOL, [fb, body], (fn, []))
+        if kind == 1:
+            # Tuple-arg function
+            fb = L(('fcn', 'ti01', INT), '[<<' + yv + ', ' + zv + '>> \\in {<<1, 1>>, <<2, 2>>} |-> 1 \\div (' + yv + ' - 2' + z_txt + ')]')
+            ok = s.p(0.7)
+            if ok: body = L(BOOL, '(' + fn + '[<<1, 1>>] = -1 /\\ DOMAIN ' + fn + ' = {<<1, 1>>, <<2, 2>>})')
+            else: body = L(BOOL, '(DOMAIN ' + fn + ' = {<<1, 1>>, <<2, 2>>} /\\ ' + fn + '[<<1, 1>>] = -1)')
+            return N('let', BOOL, [fb, body], (fn, []))
+        if kind == 2:
+            # Infinite domain Nat
+            fb = L(('fcn', 'i01', INT), '[' + yv + ' \\in Nat |-> 1 \\div (' + yv + ' - 2' + z_txt + ')]')
+            body = L(BOOL, s.ch(['(0 \\in DOMAIN ' + fn + ')', '(' + fn + '[1] = -1 /\\ 0 \\in DOMAIN ' + fn + ')', '(~((-1) \\in DOMAIN ' + fn + '))']))
+            return N('let', BOOL, [fb, body], (fn, []))
+        if kind == 3 and s.p(0.35):
+            # Erroring domain itself
+            fb = L(('fcn', 'i01', INT), '[' + yv + ' \\in {1 \\div ' + z_expr + '} |-> ' + yv + ']')
+            body = L(BOOL, '(DOMAIN ' + fn + ' = {})')
+            return N('let', BOOL, [fb, body], (fn, []))
+        if kind == 4:
+            # Outer EXCEPT on constructor
+            fb = L(('fcn', 'i01', INT), '[[' + yv + ' \\in {1, 2} |-> 1 \\div (' + yv + ' - 2' + z_txt + ')] EXCEPT ![1] = 5]')
+            if s.p(0.75): body = L(BOOL, '(' + fn + '[1] = 5 /\\ DOMAIN ' + fn + ' = {1, 2})')
+            else: body = L(BOOL, '(DOMAIN ' + fn + ' = {1, 2} /\\ ' + fn + '[1] = 5)')
+            return N('let', BOOL, [fb, body], (fn, []))
+        # Standard 1-arg lazy function with various erroring body expressions
+        ebody = s.ch([
+            '1 \\div (' + yv + ' - 2' + z_txt + ')',
+            '(IF ' + yv + ' = 1 THEN -1 ELSE (1 \\div (0' + z_txt + ')))',
+            '(IF ' + yv + ' = 1 THEN -1 ELSE (CASE FALSE -> 0))',
+            '(IF ' + yv + ' = 1 THEN -1 ELSE <<0>>[2])',
+        ])
+        fb_txt = '[' + yv + ' \\in {1, 2} |-> ' + ebody + ']'
+        fb = L(('fcn', 'i01', INT), fb_txt)
+        pat = s.r.randrange(19)
+        if pat == 0:
+            # app before DOMAIN (ok)
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
+        if pat == 1:
+            # DOMAIN before app (error)
+            return N('let', BOOL, [fb, L(BOOL, '(DOMAIN ' + fn + ' = {1, 2} /\\ ' + fn + '[1] = -1)')], (fn, []))
+        if pat == 2:
+            # DOMAIN alone (error)
+            return N('let', BOOL, [fb, L(BOOL, '(DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
+        if pat == 3:
+            # f = g equality (error)
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ ' + fn + ' = [q \\in {1, 2} |-> 0])')], (fn, []))
+        if pat == 4:
+            # EXCEPT non-erroring key after app (ok)
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN [' + fn + ' EXCEPT ![1] = 5] = {1, 2})')], (fn, []))
+        if pat == 5:
+            # EXCEPT OOB key after app (ok)
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN [' + fn + ' EXCEPT ![3] = 5] = {1, 2})')], (fn, []))
+        if pat == 6:
+            # EXCEPT erroring key after app (error)
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN [' + fn + ' EXCEPT ![2] = 5] = {1, 2})')], (fn, []))
+        if pat == 7:
+            # EXCEPT app before DOMAIN (ok)
+            return N('let', BOOL, [fb, L(BOOL, '([' + fn + ' EXCEPT ![1] = 5][1] = 5 /\\ DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
+        if pat == 8:
+            # Chained EXCEPT
+            k2 = s.ch(['3', '1', '2'])
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN [[' + fn + ' EXCEPT ![1] = 5] EXCEPT ![' + k2 + '] = 6] = {1, 2})')], (fn, []))
+        if pat == 9:
+            # Multi-binding LET alias: g == f, g[1] then DOMAIN f
+            gn = s.fresh('Lg')
+            return N('lets', BOOL, [fb, L(('fcn', 'i01', INT), fn), L(BOOL, '(' + gn + '[1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')], [(fn, []), (gn, [])])
+        if pat == 10:
+            # Multi-binding LET alias: g == f, f[1] then DOMAIN g
+            gn = s.fresh('Lg')
+            return N('lets', BOOL, [fb, L(('fcn', 'i01', INT), fn), L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN ' + gn + ' = {1, 2})')], [(fn, []), (gn, [])])
+        if pat == 11:
+            # Nested LET alias
+            gn = s.fresh('Lg')
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ (LET ' + gn + ' == ' + fn + ' IN DOMAIN ' + gn + ' = {1, 2}))')], (fn, []))
+        if pat == 12:
+            # LET a == f[1] IN a = -1 /\ DOMAIN f (ok) OR DOMAIN f /\ a = -1 (err)
+            an = s.fresh('La')
+            if s.p(0.6): inn = L(BOOL, '(' + an + ' = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')
+            else: inn = L(BOOL, '(DOMAIN ' + fn + ' = {1, 2} /\\ ' + an + ' = -1)')
+            return N('let', BOOL, [fb, N('let', BOOL, [L(INT, fn + '[1]'), inn], (an, []))], (fn, []))
+        if pat == 13:
+            # Dynamic state branch before DOMAIN f
+            cond = N('bin', BOOL, [N('ref', v0t, (), v0n), s.lit(v0t)], '=') if not is_init and not env['c'] else L(BOOL, s.ch(['TRUE', 'FALSE']))
+            return N('let', BOOL, [fb, N('conj', BOOL, [N('if', BOOL, [cond, L(BOOL, fn + '[1] = -1'), L(BOOL, 'TRUE')]), L(BOOL, 'DOMAIN ' + fn + ' = {1, 2}')])], (fn, []))
+        if pat == 14:
+            # Conditional alias LET g == IF f[1] = -1 THEN f ELSE [q \in {1} |-> 0] IN DOMAIN g = {1, 2}
+            gn = s.fresh('Lg')
+            return N('let', BOOL, [fb, N('let', BOOL, [L(('fcn', 'i01', INT), '(IF ' + fn + '[1] = -1 THEN ' + fn + ' ELSE [q \\in {1} |-> 0])'), L(BOOL, '(DOMAIN ' + gn + ' = {1, 2})')], (gn, []))], (fn, []))
+        if pat == 15:
+            # Operator passing
+            c = s.r.randrange(3)
+            if c == 0: return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ LzDom(' + fn + '))')], (fn, []))
+            if c == 1: return L(BOOL, 'LzAppDom(' + fb_txt + ')')
+            return L(BOOL, 'LzDomApp(' + fb_txt + ')')
+        if pat == 16:
+            # Domain consumers (\in, \E, Cardinality)
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ 2 \\in DOMAIN ' + fn + ' /\\ (\\E k \\in DOMAIN ' + fn + ' : k = 2) /\\ Cardinality(DOMAIN ' + fn + ') = 2)')], (fn, []))
+        if pat == 17 and env.get('en') and not is_init and not env['c']:
+            # ENABLED interaction (both DOMAIN inside ENABLED and LET inside ENABLED)
+            sa = s.subact(env)
+            if s.p(0.5):
+                return N('let', BOOL, [fb, N('conj', BOOL, [L(BOOL, fn + '[1] = -1'), N('enabled', BOOL, [N('conj', BOOL, [L(BOOL, 'DOMAIN ' + fn + ' = {1, 2}'), sa])])])], (fn, []))
+            return N('enabled', BOOL, [N('let', BOOL, [fb, N('conj', BOOL, [L(BOOL, fn + '[1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2}'), sa])], (fn, []))])
+        # Both IF branches call f[1] then DOMAIN f (ok!)
+        cond = N('bin', BOOL, [N('ref', v0t, (), v0n), s.lit(v0t)], '=') if not is_init and not env['c'] else L(BOOL, 'TRUE')
+        return N('let', BOOL, [fb, N('conj', BOOL, [N('if', BOOL, [cond, L(BOOL, fn + '[1] = -1'), L(BOOL, fn + '[1] < 0')]), L(BOOL, 'DOMAIN ' + fn + ' = {1, 2}')])], (fn, []))
+
+    def conf_init_forall(s, sp, big_flags, cenv, ienv):
+        # Build sp.init using bounded \A assignments covering all Wave 1 #10 shapes.
+        # Ensure we assign remaining vars cleanly so we control whether unassigned-var error happens.
+        nvs = len(sp.vars)
+        int_idxs = [i for i, (_, t, _) in enumerate(sp.vars) if t == INT]
+        agg_idxs = [i for i, (_, t, _) in enumerate(sp.vars) if t[0] in ('fcn', 'rec')]
+        pat = s.r.randrange(15)
+        assigned = set()
+        init = []
+        v = s.fresh('v')
+        u = s.fresh('u')
+
+        if pat == 0:
+            # Singleton \A: \A v \in {e} : x = v
+            n, t, dm = sp.vars[0]
+            val = s.lit(t) if s.p(0.5) else N('choose', t, [dm, L(BOOL, 'TRUE')], s.fresh())
+            body = N('bin', BOOL, [N('ref', t, (), n), N('ref', t, (), v)], '=')
+            if nvs >= 2 and s.p(0.6):
+                n2, t2, dm2 = sp.vars[1]
+                body = N('conj', BOOL, [body, N('bin', BOOL, [N('ref', t2, (), n2), N('choose', t2, [dm2, L(BOOL, 'TRUE')], s.fresh())], '=')])
+                assigned.add(1)
+            init.append(N('all', BOOL, [N('setlit', ('set', t), [val]), body], v))
+            assigned.add(0)
+        elif pat == 1:
+            # Multi-element conflicting \A (0 initial states)
+            n, t, dm = sp.vars[0]
+            s2 = L(('set', INT), '{0, 1}') if t == INT else (L(('set', STR), '{"a", "b"}') if t == STR else L(('set', BOOL), 'BOOLEAN'))
+            if t not in (INT, STR, BOOL): s2 = dm
+            init.append(N('all', BOOL, [s2, N('bin', BOOL, [N('ref', t, (), n), N('ref', t, (), v)], '=')], v))
+            assigned.add(0)
+        elif pat == 2:
+            # \A v \in S : x \in {v, c} (intersection yields 1 state)
+            i0 = int_idxs[0] if int_idxs else 0
+            n, t, dm = sp.vars[i0]
+            if t == INT:
+                init.append(N('all', BOOL, [L(('set', INT), '{0, 1}'), N('bin', BOOL, [N('ref', INT, (), n), N('setlit', ('set', INT), [N('ref', INT, (), v), L(INT, '1')])], '\\in')], v))
+            else:
+                el = N('choose', t, [dm, L(BOOL, 'TRUE')], s.fresh())
+                init.append(N('all', BOOL, [dm, N('bin', BOOL, [N('ref', t, (), n), N('setlit', ('set', t), [N('ref', t, (), v), el])], '\\in')], v))
+            assigned.add(i0)
+        elif pat == 3:
+            # Empty \A bound: either unassigned error (~40%) or assigned afterwards (~60%)
+            n, t, dm = sp.vars[0]
+            init.append(N('all', BOOL, [N('setlit', ('set', t), []), N('bin', BOOL, [N('ref', t, (), n), N('ref', t, (), v)], '=')], v))
+            if s.p(0.6):
+                init.append(N('bin', BOOL, [N('ref', t, (), n), N('choose', t, [dm, L(BOOL, 'TRUE')], s.fresh())], '='))
+            assigned.add(0)
+        elif pat == 4 and len(int_idxs) >= 2:
+            # Disjunctive body: \A v \in {0, 1} : (x1 = v \/ x2 = v)
+            i0, i1 = int_idxs[0], int_idxs[1]
+            n0, _, _ = sp.vars[i0]
+            n1, _, _ = sp.vars[i1]
+            body = N('disj', BOOL, [
+                N('bin', BOOL, [N('ref', INT, (), n0), N('ref', INT, (), v)], '='),
+                N('bin', BOOL, [N('ref', INT, (), n1), N('ref', INT, (), v)], '='),
+            ])
+            init.append(N('all', BOOL, [L(('set', INT), '{0, 1}'), body], v))
+            assigned |= {i0, i1}
+        elif pat == 5 and len(int_idxs) >= 2:
+            # Nested \A / \A: \A u \in {0, 1} : \A v \in {u} : (x1 = v \/ x2 = v)
+            i0, i1 = int_idxs[0], int_idxs[1]
+            n0, _, _ = sp.vars[i0]
+            n1, _, _ = sp.vars[i1]
+            inner = N('all', BOOL, [N('setlit', ('set', INT), [N('ref', INT, (), u)]),
+                                    N('disj', BOOL, [N('bin', BOOL, [N('ref', INT, (), n0), N('ref', INT, (), v)], '='),
+                                                     N('bin', BOOL, [N('ref', INT, (), n1), N('ref', INT, (), v)], '=')])], v)
+            init.append(N('all', BOOL, [L(('set', INT), '{0, 1}'), inner], u))
+            assigned |= {i0, i1}
+        elif pat == 6 and int_idxs:
+            # Mixed \E / \A and \A / \E
+            i0 = int_idxs[0]
+            n0, _, _ = sp.vars[i0]
+            if s.p(0.5):
+                sn = s.fresh('S')
+                init.append(N('ex', BOOL, [L(('set', ('set', INT)), '{{0}, {0, 1}}'),
+                                           N('all', BOOL, [N('ref', ('set', INT), (), sn), N('bin', BOOL, [N('ref', INT, (), n0), N('ref', INT, (), v)], '=')], v)], sn))
+            else:
+                w = s.fresh('w')
+                init.append(N('all', BOOL, [L(('set', INT), '{0, 1}'),
+                                            N('ex', BOOL, [N('setlit', ('set', INT), [N('ref', INT, (), v), L(INT, '1')]),
+                                                           N('bin', BOOL, [N('ref', INT, (), n0), N('ref', INT, (), w)], '=')], w)], v))
+            assigned.add(i0)
+        elif pat == 7 and len(int_idxs) >= 2:
+            # Multi-bound \A u \in {0}, v \in {1} : (x1 = u /\ x2 = v)
+            i0, i1 = int_idxs[0], int_idxs[1]
+            n0, _, _ = sp.vars[i0]
+            n1, _, _ = sp.vars[i1]
+            init.append(N('multiall', BOOL, [L(('set', INT), '{0}'), L(('set', INT), '{1}'),
+                                             N('conj', BOOL, [N('bin', BOOL, [N('ref', INT, (), n0), N('ref', INT, (), u)], '='),
+                                                              N('bin', BOOL, [N('ref', INT, (), n1), N('ref', INT, (), v)], '=')])], (u, v)))
+            assigned |= {i0, i1}
+        elif pat == 8 and len(int_idxs) >= 2:
+            # Tuple pattern \A <<u, v>> \in S : ... (valid or bad arity)
+            i0, i1 = int_idxs[0], int_idxs[1]
+            n0, _, _ = sp.vars[i0]
+            n1, _, _ = sp.vars[i1]
+            if s.p(0.75):
+                init.append(N('tupall', BOOL, [L(('set', ('tup', (INT, INT))), '{<<0, 1>>, <<1, 0>>}'),
+                                               N('disj', BOOL, [N('bin', BOOL, [N('ref', INT, (), n0), N('ref', INT, (), u)], '='),
+                                                                N('bin', BOOL, [N('ref', INT, (), n1), N('ref', INT, (), v)], '=')])], (u, v)))
+            else:
+                # Bad tuple arity error
+                init.append(N('tupall', BOOL, [L(('set', ('tup', (INT, INT))), '{<<0, 1>>, <<1, 2, 3>>}'),
+                                               N('conj', BOOL, [N('bin', BOOL, [N('ref', INT, (), n0), N('ref', INT, (), u)], '='), L(BOOL, 'FALSE')])], (u, v)))
+            assigned |= {i0, i1}
+        elif pat == 9 and len(int_idxs) >= 2:
+            # Order-dependent IF or CASE inside \A (both valid and erroring)
+            i0, i1 = int_idxs[0], int_idxs[1]
+            n0, _, _ = sp.vars[i0]
+            n1, _, _ = sp.vars[i1]
+            c = s.r.randrange(3)
+            if c == 0:
+                # Valid order: v=1 assigns n0, v=2 assigns n1, v=3 checks n1 = n0 + 1
+                body = L(BOOL, 'IF ' + v + ' = 1 THEN ' + n0 + ' = 0 ELSE IF ' + v + ' = 3 THEN ' + n1 + ' = ' + n0 + ' + 1 ELSE ' + n1 + ' = 1')
+                init.append(N('all', BOOL, [L(('set', INT), '{1, 2, 3}'), body], v))
+            elif c == 1:
+                # Valid CASE order
+                body = L(BOOL, 'CASE ' + v + ' = 1 -> ' + n0 + ' = 0 [] ' + v + ' = 2 -> ' + n1 + ' = ' + n0 + ' + 1')
+                init.append(N('all', BOOL, [L(('set', INT), '{1, 2}'), body], v))
+            else:
+                # Error order: v=2 references unassigned n1 before v=3 assigns it (or n0 = n1)
+                body = L(BOOL, 'IF ' + v + ' = 1 THEN ' + n0 + ' = 0 ELSE IF ' + v + ' = 2 THEN ' + n0 + ' = ' + n1 + ' ELSE ' + n1 + ' = 1')
+                init.append(N('all', BOOL, [L(('set', INT), '{1, 2, 3}'), body], v))
+            assigned |= {i0, i1}
+        elif pat == 10 and int_idxs:
+            # LET inside Init with \A
+            i0 = int_idxs[0]
+            n0, _, _ = sp.vars[i0]
+            ln = s.fresh('Li')
+            if s.p(0.5):
+                init.append(N('let', BOOL, [N('bin', BOOL, [N('ref', INT, (), n0), L(INT, '1')], '='),
+                                            N('all', BOOL, [L(('set', INT), '{1, 2}'), N('ref', BOOL, (), ln)], v)], (ln, [])))
+            else:
+                init.append(N('let', BOOL, [L(INT, '(0 + 1)'),
+                                            N('all', BOOL, [L(('set', INT), '{0}'),
+                                                            N('bin', BOOL, [N('ref', INT, (), n0), N('bin', INT, [N('ref', INT, (), ln), N('ref', INT, (), v)], '+')], '=')], v)], (ln, [])))
+            assigned.add(i0)
+        elif pat == 11 and agg_idxs:
+            # Aggregate var (fcn or rec) assigned inside \A
+            ia = agg_idxs[0]
+            na, ta, dma = sp.vars[ia]
+            if ta[0] == 'fcn' and ta[1] == 'i01' and ta[2] == INT:
+                body = L(BOOL, '(' + na + ' \\in ' + R(dma) + ' /\\ ' + na + '[' + v + '] = ' + v + ')')
+                init.append(N('all', BOOL, [L(('set', INT), '0..1'), body], v))
+                assigned.add(ia)
+            elif ta[0] == 'rec' and ta[1][0][1] == INT:
+                body = L(BOOL, '(' + na + ' = ' + R(s.lit(ta)) + ' /\\ ' + na + '.a <= ' + v + ' + 10)')
+                init.append(N('all', BOOL, [L(('set', INT), '{0, 1}'), body], v))
+                assigned.add(ia)
+            else:
+                init.append(N('all', BOOL, [N('setlit', ('set', ta), [s.lit(ta)]), N('bin', BOOL, [N('ref', ta, (), na), N('ref', ta, (), v)], '=')], v))
+                assigned.add(ia)
+        elif pat == 12 and s.p(0.35):
+            # Non-set bound error: \A v \in 42 : x1 = v
+            n0, t0, _ = sp.vars[0]
+            init.append(N('all', BOOL, [L(('set', INT), '42'), N('bin', BOOL, [N('ref', t0, (), n0), N('ref', INT, (), v)], '=')], v))
+            assigned.add(0)
+        elif pat == 13 and int_idxs:
+            # Implication inside \A: \A v \in {0, 1} : (v = 0 => x1 = 0)
+            i0 = int_idxs[0]
+            n0, _, _ = sp.vars[i0]
+            body = N('bin', BOOL, [N('bin', BOOL, [N('ref', INT, (), v), L(INT, '0')], '='),
+                                   N('bin', BOOL, [N('ref', INT, (), n0), L(INT, '0')], '=')], '=>')
+            init.append(N('all', BOOL, [L(('set', INT), '{0, 1}'), body], v))
+            assigned.add(i0)
+        else:
+            # Operator / recursive operator called inside \A in Init
+            i0 = int_idxs[0] if int_idxs else 0
+            n0, t0, dm0 = sp.vars[i0]
+            if t0 == INT and s.p(0.5):
+                sp.conf_defs.append('RECURSIVE InitRec(_)\nInitRec(rn) == IF rn = 0 THEN ' + n0 + ' = 1 ELSE InitRec(rn - 1)')
+                init.append(N('all', BOOL, [L(('set', INT), '{0, 1}'), L(BOOL, 'InitRec(' + v + ')')], v))
+            else:
+                sp.conf_defs.append('InitHelper(hv) == ' + n0 + ' = hv')
+                val = s.lit(t0) if s.p(0.5) else N('choose', t0, [dm0, L(BOOL, 'TRUE')], s.fresh())
+                init.append(N('all', BOOL, [N('setlit', ('set', t0), [val]), L(BOOL, 'InitHelper(' + v + ')')], v))
+            assigned.add(i0)
+
+        # Assign any remaining unassigned variables normally
+        for i, ((n, t, dm), is_big) in enumerate(zip(sp.vars, big_flags)):
+            if i in assigned: continue
+            sdm = s.small_dom(t, dm, is_big)
+            if is_big:
+                init.append(N('bin', BOOL, [N('ref', t, (), n), sdm], '\\in'))
+                init.append(N('bin', BOOL, [N('ref', t, (), n), dm], '\\in'))
+            elif s.p(0.5):
+                init.append(N('bin', BOOL, [N('ref', t, (), n), N('choose', t, [dm, L(BOOL, 'TRUE')], s.fresh())], '='))
+            else:
+                init.append(N('bin', BOOL, [N('ref', t, (), n), dm], '\\in'))
+
+        # Optional post-\A constraint (~35%)
+        if s.p(0.35):
+            n0, t0, dm0 = sp.vars[0]
+            if t0 == INT and s.p(0.4):
+                init.append(N('bin', BOOL, [N('ref', INT, (), n0), L(INT, s.ch(['0', '1', '2']))], '='))
+            else:
+                init.append(N('bin', BOOL, [N('ref', t0, (), n0), dm0], '\\in'))
+        return init
+
+    def conf_assumes(s, sp):
+        # Generate 1..2 ASSUME / AXIOM statements covering true, PrintT, Print, deferred, Any, big consts, false, non-bool, error.
+        assumes = []
+        n = 2 if s.p(0.25) else 1
+        for _ in range(n):
+            r = s.r.random()
+            if r < 0.65:
+                # True ASSUME (or AXIOM FALSE)
+                c = s.r.randrange(9)
+                if c == 0: assumes.append((False, L(BOOL, '1 + 1 = 2')))
+                elif c == 1: assumes.append((False, L(BOOL, 'Cardinality(1..5) = 5')))
+                elif c == 2: assumes.append((False, L(BOOL, 'ToString(1..3) = "1..3"')))
+                elif c == 3: assumes.append((False, L(BOOL, 'PrintT(<<"P", "as">>)')))
+                elif c == 4: assumes.append((False, L(BOOL, 'Print("as", TRUE)')))
+                elif c == 5: assumes.append((False, L(BOOL, 'IF FALSE THEN (1 \\div 0 = 0) ELSE TRUE')))
+                elif c == 6: assumes.append((False, L(BOOL, 'Any \\in Any /\\ ~IsFiniteSet(Any)')))
+                elif c == 7 and s.c_big: assumes.append((False, L(BOOL, 'Cardinality(BigRange) = 2000 /\\ BigFcn[10] = 11')))
+                else: assumes.append((True, L(BOOL, 'FALSE')))  # AXIOM FALSE (ignored by TLC)
+            elif r < 0.80:
+                # False ASSUME
+                assumes.append((False, L(BOOL, s.ch(['FALSE', '1 = 2', 'PrintT(<<"P", "asf">>) /\\ FALSE']))))
+            elif r < 0.90:
+                # Non-boolean ASSUME
+                assumes.append((False, L(INT, s.ch(['42', '"abc"', '{1, 2}']))))
+            else:
+                # Erroring ASSUME
+                assumes.append((False, L(BOOL, s.ch(['(1 \\div 0 = 0)', 'Assert(FALSE, "aserr")', '(1 \\in {0, "a"})', 'PrintT(<<"P", "ase">>) /\\ (1 \\div 0 = 0)']))))
+        return assumes
+
+    def build_conformance(s):
+        sp = Spec()
+        s.defs, s.consts, s.insts = [], [], []
+        # Wave 1 feature switches: ensure dense single & multi-feature combinations
+        s.c_forall = s.p(0.55)
+        s.c_lzdom = s.p(0.65)
+        s.c_taut = s.p(0.45)
+        s.c_const = s.p(0.70)
+        if not (s.c_forall or s.c_lzdom or s.c_taut or s.c_const):
+            setattr(s, s.ch(['c_forall', 'c_lzdom', 'c_taut', 'c_const']), True)
+        s.c_big = s.c_const and s.p(0.45)
+        # Keep regular FEATS lightly active for realistic interactions (INSTANCE, lib, view, mixed, etc.)
+        for f in FEATS:
+            setattr(s, 'f_' + f, s.p(0.18 if f in ('inst', 'any', 'printt', 'lazy', 'mixed') else 0.08))
+        s.hasM = s.f_symlive or s.p(0.3)
+        s.seqpos = s.p(0.3)
+        s.nonev = s.p(0.06)
+        sp.hasM, sp.nonev = s.hasM, s.nonev
+        sp.nonev_override = s.p(0.8)
+        sp.cfgconst, sp.consts = [], []
+        if s.p(0.25):
+            sp.consts.append('N')
+            sp.cfgconst.append('N = ' + s.ch(['1', '2']))
+            s.consts.append('N')
+        nv = s.ch([2, 2, 2, 3, 1]) if s.c_forall else s.ch([1, 2, 2, 3])
+        sp.vars, big_flags = [], []
+        for i in range(nv):
+            if i == 0 and s.f_symlive:
+                t, dt, is_big = MV, 'M', False
+            elif s.c_forall and i < 2 and s.p(0.75):
+                t, dt, is_big = INT, s.ch(['0..2', '0..1', '0..3']), False
+            elif s.c_forall and i == 1 and s.p(0.35):
+                t, dt, is_big = s.ch([(('fcn', 'i01', INT), '[0..1 -> 0..1]', False),
+                                      (('rec', (('a', INT), ('b', INT))), None, False)])
+            else:
+                t, dt, is_big = s.vtype()
+            sp.vars.append(('x' + str(i + 1), t, L(('set', t), dt) if dt else s.dom(t)))
+            big_flags.append(is_big)
+        s.sp_vars = sp.vars
+        sp.mx = any(t[0] == 'mix' for _, t, _ in sp.vars)
+        sp.lib = s.f_lib
+        sp.insts = []
+        if s.f_inst:
+            for i, (n, t, dm) in enumerate(sp.vars):
+                if i > 0 and s.p(0.5): continue
+                kt = s.ch([INT, STR, BOOL])
+                par = s.p(0.4)
+                nm = ('P' if par else 'I') + str(i + 1)
+                kx = R(s.lit(kt))
+                ref = nm + '(' + kx + ')' if par else nm
+                sp.insts.append({'name': nm, 'var': n, 'kt': kt, 'k': kx, 'par': par})
+                s.insts.append({'ref': ref, 'vt': t, 'kt': kt, 'var': n})
+        venv = {'b': [], 'v': [(n, t) for n, t, _ in sp.vars], 'c': False, 'en': True}
+        ienv = {'b': [], 'v': [(n, t) for n, t, _ in sp.vars], 'c': False, 'en': False}
+        cenv = {'b': [], 'v': [], 'c': True, 'en': False}
+        # Helper defs for Wave 1 #9 and #7 (kept separate from s.defs so calldef won't pass wrong types)
+        sp.conf_defs = []
+        if s.c_lzdom:
+            sp.conf_defs += [
+                'LzDom(g) == DOMAIN g = {1, 2}',
+                'LzAppDom(g) == g[1] = -1 /\\ DOMAIN g = {1, 2}',
+                'LzDomApp(g) == DOMAIN g = {1, 2} /\\ g[1] = -1',
+            ]
+        if s.c_big:
+            sp.conf_defs += [
+                'BigRange == 1..2000',
+                'BigFilter == {i \\in 1..400 : i % 2 = 0}',
+                'BigMap == {i * 2 : i \\in 1..400}',
+                'BigFcn == [i \\in 1..400 |-> i + 1]',
+                'BigSub == SUBSET (1..9)',
+            ]
+        if s.c_const and s.p(0.4):
+            sp.conf_defs.append('UnusedErr == ' + R(s.conf_const_err(INT)))
+        for _ in range(s.r.randrange(0, 3)):
+            s.mkdef(ienv, cenv)
+        sp.assumes = s.conf_assumes(sp) if (s.c_const and s.p(0.45)) or (s.c_taut and s.p(0.25)) else []
+        sp.extra_defs = []
+        sp.initop = None
+        if s.c_forall:
+            sp.init = s.conf_init_forall(sp, big_flags, cenv, ienv)
+        else:
+            sp.init, sp.initchk = [], []
+            for (n, t, dm), is_big in zip(sp.vars, big_flags):
+                sdm = s.small_dom(t, dm, is_big)
+                if is_big:
+                    sp.init.append(N('bin', BOOL, [N('ref', t, (), n), sdm], '\\in'))
+                    sp.initchk.append(N('bin', BOOL, [N('ref', t, (), n), dm], '\\in'))
+                elif s.p(0.5):
+                    sp.init.append(N('bin', BOOL, [N('ref', t, (), n), N('choose', t, [dm, L(BOOL, 'TRUE')], s.fresh())], '='))
+                else:
+                    sp.init.append(N('bin', BOOL, [N('ref', t, (), n), dm], '\\in'))
+            sp.init += sp.initchk
+        if s.c_lzdom and s.p(0.22):
+            sp.init.append(s.conf_lzdom_expr(ienv, is_init=True))
+        if s.c_const and s.p(0.22):
+            sp.init.append(s.conf_const_expr(BOOL, ienv))
+        sp.actions = [s.action(sp, venv, big_flags) for _ in range(s.r.randrange(1, 4))]
+        if s.c_lzdom and s.p(0.45):
+            # Inject lazy-function LET into an action conjunct
+            ai = s.r.randrange(len(sp.actions))
+            sp.actions[ai] = N('conj', BOOL, [s.conf_lzdom_expr(venv, False), sp.actions[ai]])
+        if s.c_const and s.p(0.4):
+            ai = s.r.randrange(len(sp.actions))
+            sp.actions[ai] = N('conj', BOOL, [s.conf_const_expr(BOOL, venv), sp.actions[ai]])
+        sp.tprime = s.f_tprime
+        sp.view = None
+        sp.invs = []
+        if s.c_lzdom and s.p(0.7):
+            sp.invs.append(s.conf_lzdom_expr(venv, False))
+        if s.c_const and s.p(0.7):
+            sp.invs.append(s.conf_const_expr(BOOL, venv))
+        for _ in range(s.r.randrange(0, 2)):
+            sp.invs.append(s.stateexp(venv, 2))
+        sp.typeok = s.p(0.5)
+        penv = dict(ienv)
+        penv['v'] = ienv['v'] + [(n + "'", t) for n, t, _ in sp.vars]
+        if s.p(0.2):
+            sp.actprop = s.conf_lzdom_expr(penv, False) if (s.c_lzdom and s.p(0.4)) else s.stateexp(penv, 2)
+        else:
+            sp.actprop = None
+        sp.constraint = s.stateexp(venv, 2) if s.p(0.1) else None
+        sp.actcon = s.stateexp(penv, 2) if s.p(0.08) else None
+        sp.deadlock = s.p(0.35)
+        sp.sym = s.hasM and (s.f_symlive or s.p(0.35)) and any('mv' in repr(t) for _, t, _ in sp.vars)
+        sp.live = None
+        if s.c_taut and (not sp.sym or s.f_symlive):
+            fair = []
+            if s.p(0.6):
+                for i in range(len(sp.actions)):
+                    if s.p(0.35): fair.append((s.ch(['WF', 'SF']), 'A' + str(i + 1)))
+                if s.p(0.4): fair.append(('WF', 'Next'))
+            P, Q = s.stateexp(venv, 2), s.stateexp(venv, 2)
+            form = s.r.randrange(9, 33)
+            sp.live = (fair, form, P, Q)
+        elif (not sp.sym or s.f_symlive) and s.p(0.2):
+            fair = [('WF', 'Next')]
+            P, Q = s.stateexp(venv, 2), s.stateexp(venv, 2)
+            sp.live = (fair, s.r.randrange(9), P, Q)
+        if s.f_view and not sp.live and not sp.sym:
+            ks = s.r.sample(sp.vars, s.r.randrange(1, len(sp.vars) + 1))
+            sp.view = N('tup', ('tup', tuple(t for _, t, _ in ks)), [N('ref', t, (), n) for n, t, _ in ks])
+        sp.spec = sp.live is not None or s.p(0.2)
+        sp.defs = s.defs
+        return sp
+
 
 FEATURE_RE = [
     ('view', r'^VIEW View$'), ('instance', r'== INSTANCE FzI'), ('instance_param', r'\(k\) == INSTANCE FzI'),
@@ -954,6 +1533,9 @@ FEATURE_RE = [
     ('any', r'\bAny\b'), ('sortseq', r'SortSeq\('), ('tostring', r'ToString\('), ('printt', r'PrintT\('),
     ('lazy_fcn', r'\\in (Nat|Int) \|->'), ('action_fn', r'^Move\d+\('), ('action_fn_multi', r'^Move\d+\(p1, p2'),
     ('init_op', r'^InitOp\('),
+    ('init_forall', r'^Init == .*\\A '), ('lz_letdom', r'LET Lz\d+ == \[.*DOMAIN |Lz(App)?Dom\('),
+    ('live_taut', r'^Live == .*(TRUE|FALSE|WF_.*\(FALSE\)|SF_.*\(FALSE\)| = x1\))'),
+    ('assume', r'^(ASSUME|AXIOM) '), ('const_defer', r'\b(Assert\(|BigRange|BigFilter|BigMap|BigFcn|BigSub|Print\()'),
 ]
 
 
@@ -989,9 +1571,12 @@ def render(sp, name='Fz'):
         if i['par']: out.append(i['name'] + '(k) == INSTANCE FzI WITH K <- k, a <- ' + i['var'])
         else: out.append(i['name'] + ' == INSTANCE FzI WITH K <- ' + i['k'] + ', a <- ' + i['var'])
     if sp.nonev: out.append('NoVal == CHOOSE v : v \\notin {"a", "b"}')
+    out += getattr(sp, 'conf_defs', [])
     for d in sp.defs:
         if d.pre: out.append(d.pre)
         else: out.append(d.name + ('(' + ', '.join(p for p, _ in d.params) + ')' if d.params else '') + ' == ' + R(d.body))
+    for is_ax, ae in getattr(sp, 'assumes', []):
+        out.append(('AXIOM ' if is_ax else 'ASSUME ') + R(ae))
     out.append('TypeOK == ' + ' /\\ '.join(n + ' \\in ' + R(dm) for n, _, dm in sp.vars))
     io = getattr(sp, 'initop', None)
     if io:
@@ -1023,6 +1608,7 @@ def render(sp, name='Fz'):
         fair = ''.join(fparts)
         p, q = R(P), R(Q)
         a1 = 'A1' if na >= 1 else 'Next'
+        v0 = sp.vars[0][0]
         forms = [
             '<>' + p,
             '[]<>' + p,
@@ -1033,6 +1619,30 @@ def render(sp, name='Fz'):
             '[]<><<Next>>_vars',
             '([]<>(ENABLED ' + a1 + ') \\/ <>[]' + p + ')',
             '((' + p + ' ~> ' + q + ') /\\ []<>' + p + ')',
+            '<>[]TRUE => TRUE',
+            'FALSE => <>' + p,
+            '<>' + p + ' \\/ TRUE',
+            '[]TRUE',
+            '<>[]TRUE',
+            '[]<>TRUE',
+            'WF_vars(FALSE)',
+            'SF_vars(FALSE)',
+            '[]FALSE',
+            '<>FALSE',
+            '((<>[]TRUE => TRUE) /\\ (FALSE => <>' + p + '))',
+            '((<>[]TRUE => TRUE) /\\ <>' + p + ')',
+            '(<>' + p + ' /\\ (<>[]TRUE => TRUE))',
+            '([]' + p + ' \\/ <>~' + p + ')',
+            '(<>' + p + ' \\/ ~(<>( ' + p + ' )))',
+            'WF_' + v0 + '(FALSE)',
+            'SF_' + v0 + '(FALSE)',
+            '<>(' + v0 + ' = ' + v0 + ')',
+            '(' + p + ' ~> TRUE)',
+            '(FALSE ~> ' + q + ')',
+            '<>[]FALSE',
+            '[]<>(' + p + ' \\/ ~' + p + ')',
+            '~([]FALSE)',
+            '~(<>TRUE)',
         ]
         out.append('Live == ' + forms[form % len(forms)])
     out.append('Spec == Init /\\ [][Next]_vars' + fair)

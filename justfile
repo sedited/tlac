@@ -16,6 +16,7 @@ check: test build-cache order-oracle oracle nofast disk determinism
     tests/validate_traces.sh 100 1
     python3 tests/fuzz/fuzz.py 150 1 --parity --cross-mode --no-shrink --expect tests/fuzz/expected.tsv
     python3 tests/fuzz/fuzz.py 150 1000 --profile struct --parity --cross-mode --no-shrink --expect tests/fuzz/expected.tsv
+    python3 tests/fuzz/fuzz.py 100 3000 --profile conformance --parity --cross-mode --no-shrink --expect tests/fuzz/expected.tsv
 
 build-cache:
     tests/build_cache.sh
