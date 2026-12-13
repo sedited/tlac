@@ -16,12 +16,12 @@ trap 'rm -rf "$W"' EXIT
 C=0; S=0
 for m in ${*:-$(python3 -I "$D/tests/mutation/muts.py" list)}; do
   rm -rf "$W/t"; mkdir -p "$W/t"
-  cp -a "$D"/*.java "$D/tlac.sh" "$D/rt" "$D/tests" "$W/t/"
+  cp -a "$D"/*.java "$D"/*.c "$D/tlac.sh" "$D/rt" "$D/tests" "$W/t/"
   python3 -I "$D/tests/mutation/muts.py" "$m" "$W/t" || { echo "$m | mutation does not apply"; continue; }
   [ -n "$FULL" ] || python3 -I "$D/tests/mutation/subset.py" "$SUB" "$m" "$W/t/tests" || { echo "$m | no subset in $SUB"; continue; }
   case "$m" in
-  n*) N=$(NOFAST_NO_MICRO=1 "$W/t/tests/nofast.sh" 2>&1 | grep -c '^DIFF') ;;
-  *) N=$(TLAC_THREADS=${TLAC_THREADS:-1} TLA_OUT=$W/out "$W/t/tests/run.sh" 2>&1 | grep -c '^FAIL') ;;
+  n*) N=$(TLAC_NO_DAEMON=1 NOFAST_NO_MICRO=1 "$W/t/tests/nofast.sh" 2>&1 | grep -c '^DIFF') ;;
+  *) N=$(TLAC_NO_DAEMON=1 TLAC_THREADS=${TLAC_THREADS:-1} TLA_OUT=$W/out "$W/t/tests/run.sh" 2>&1 | grep -c '^FAIL') ;;
   esac
   if [ "$m" = m00_control ]; then echo "$m | $N failures"
   elif [ "$N" -gt 0 ]; then C=$((C + 1)); echo "$m | caught, $N failures"

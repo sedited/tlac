@@ -153,8 +153,8 @@ def find_subset_for_mutant(root, mutant, prev_cfgs, micro, hdr, by_cfg, dist, ba
     try:
         tdir = os.path.join(work, 't')
         os.makedirs(tdir)
-        java_files = [fn for fn in sorted(os.listdir(root)) if fn.endswith('.java') and os.path.isfile(os.path.join(root, fn))]
-        for item in (*java_files, 'tlac.sh', 'rt', 'tests'):
+        root_files = [fn for fn in sorted(os.listdir(root)) if fn.endswith(('.java', '.c')) and os.path.isfile(os.path.join(root, fn))]
+        for item in (*root_files, 'tlac.sh', 'rt', 'tests'):
             src = os.path.join(root, item)
             dst = os.path.join(tdir, item)
             if os.path.isdir(src):
@@ -185,6 +185,7 @@ def find_subset_for_mutant(root, mutant, prev_cfgs, micro, hdr, by_cfg, dist, ba
             env['TLAC_CC_JOBS'] = '2'
             env['CAP'] = '15' if mutant.startswith('n') else '10'
             env['TLAC_THREADS'] = '1'
+            env['TLAC_NO_DAEMON'] = '1'
             if mutant.startswith('n'):
                 env['NOFAST_NO_MICRO'] = '1'
                 cmd = [os.path.join(tdir, 'tests', 'nofast.sh')]
