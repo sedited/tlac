@@ -192,6 +192,7 @@ abstract class TlacExpr extends TlacTypes {
     if (n.getKind() != OpApplKind) return null;
     OpApplNode a = (OpApplNode) n;
     if (!(a.getOperator() instanceof OpDeclNode d) || d.getKind() != ConstantDeclKind || a.getArgs().length > 0) return null;
+    if (!pureSym(tool, d, new HashSet<>(), SIDE_EFFECTS)) return null;
     return tool.lookup(d, Context.Empty, false) instanceof tlc2.value.impl.IntValue v ? v : null;
   }
 

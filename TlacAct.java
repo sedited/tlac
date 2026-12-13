@@ -1643,7 +1643,7 @@ abstract class TlacAct extends TlacExpr {
         if (isClosedConst(a, x) && pure(a, new HashSet<>(), SIDE_EFFECTS) && probeSafe(a, new HashSet<>(), 0)) {
           EvalRes er = evalConstCap(a);
           if (er.err() != null) { o.append("(void)").append(deferredFail(er.err(), null, false)).append(";\n"); return; }
-          if (er.val() != null) {
+          if (er.val() != null && valSmallForForce(er.val(), new int[]{MAX_CONST_NODES})) {
             try { er.val().fingerPrint(0L); } catch (RuntimeException ex) {
               o.append("(void)").append(deferredFail(fpCheck(a, ex, true), null, false)).append(";\n");
               return;

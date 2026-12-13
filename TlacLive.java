@@ -118,7 +118,8 @@ abstract class TlacLive extends TlacAct {
     for (OpDefNode d : tool.getSpecProcessor().getRootModule().getOpDefs()) {
       if (d.getKind() != UserDefinedOpKind || d.getArity() != 0 || d.getBody() == null || d.getInRecursive() || isStd(d)) continue;
       if (d.getLevel() != 0 || !seen.add(d)) continue;
-      if (pure(d.getBody(), new HashSet<>(), SIDE_EFFECTS)) continue;
+      if (pure(d.getBody(), new HashSet<>(), PRINT_OPS)) continue;
+      if (!pure(d.getBody(), new HashSet<>(), NON_CONST) || !probeSafe(d.getBody(), new HashSet<>(), 0)) continue;
       if (!(tool.lookup(d, Context.Empty, false) instanceof tlc2.value.impl.Value)) continue;
       EvalRes r = evalConstCap(d.getBody());
       if (r.err() == null && r.printed() != null && !r.printed().isEmpty()) {
@@ -133,6 +134,7 @@ abstract class TlacLive extends TlacAct {
     boolean[] ax = tool.getAssumptionIsAxiom();
     for (int i = 0; i < as.length; i++) {
       if (ax[i]) continue;
+      if (!pure(as[i], new HashSet<>(), NON_CONST)) throw refuse("assumption with non-constant operator", as[i]);
       PrintStream savedOut = util.ToolIO.out;
       ByteArrayOutputStream cap = new ByteArrayOutputStream();
       util.ToolIO.out = new PrintStream(cap);

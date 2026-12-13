@@ -786,7 +786,6 @@ test208	0	Model checking completed. No error has been found.
 test209	0	Model checking completed. No error has been found.
 test21	0	Model checking completed. No error has been found.
 test22	0	Model checking completed. No error has been found.
-test220	10	Error: Evaluating assumption line 7, col 8 to line 7, col 40 of module test220 failed.
 test23	0	Model checking completed. No error has been found.
 test25	0	Model checking completed. No error has been found.
 test26	0	Model checking completed. No error has been found.
@@ -1147,3 +1146,6 @@ e4_cons_next_err	75	Error: TLC threw an unexpected exception.
 e4_incomp_typed	75	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: x.
 e4_inv_replay_cnt	75	Error: Evaluating invariant InvErrBig failed.
 e4_inv_live_trunc	12	Error: Invariant InvZero is violated.
+ce_imp_print_ok	0	Model checking completed. No error has been found.
+ce_bigseq_live	0	Model checking completed. No error has been found.
+ce_bigseq_dead	0	Model checking completed. No error has been found.

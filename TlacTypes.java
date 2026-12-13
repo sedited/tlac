@@ -602,6 +602,7 @@ abstract class TlacTypes extends TlacFront {
         }
       }
       if (d.getKind() == ConstantDeclKind) {
+        if (!pureSym(tool, d, new HashSet<>(), SIDE_EFFECTS)) return null;
         Object o = tool.lookup(d, Context.Empty, false);
         if (o instanceof tlc2.value.impl.Value v) return constTx(v);
         if (o instanceof OpDefNode od && od.getArity() == 0 && constDef(od)) { tlc2.value.impl.Value v = fold(od); return v == null ? null : constTx(v); }
@@ -621,6 +622,7 @@ abstract class TlacTypes extends TlacFront {
     if (x.env.get(d) != null) return g.length == 0 && x.env.get(d) instanceof BLoc ? tvBind(x.env.get(d), x) : null;
     if (isStd(d)) return tvStd(d, g, x);
     if (x.subst != null) return null;
+    if (!pureSym(tool, d, new HashSet<>(), SIDE_EFFECTS)) return null;
     Object o = tool.lookup(d, Context.Empty, false);
     OpDefNode dd = o instanceof OpDefNode od ? od : d;
     if (o instanceof tlc2.value.impl.Value v) return g.length == 0 ? constTx(v) : null;
