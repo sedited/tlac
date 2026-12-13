@@ -1198,3 +1198,34 @@ ra_ok	sharp/SRecAct	Model checking completed. No error has been found.	8	0	same
 ra_inv	sharp/SRecAct	Error: Invariant InvBad is violated.	8	5	same
 de_ok	sharp/SDeadErr	Model checking completed. No error has been found.	2	0	same
 de_boxnext	sharp/SDeadErr	Error: TLC threw an unexpected exception.	1	1	same
+pm_x	sharp/SPrimeMem	Model checking completed. No error has been found.	3	0	same
+pm_f	sharp/SPrimeMem	Model checking completed. No error has been found.	9	0	same
+pm_init	sharp/SPrimeMem	Model checking completed. No error has been found.	3	0	same
+so_str	sharp/SSubsetOrd	Error: Invariant Inv is violated by the initial state:	0	0	same
+so_int	sharp/SSubsetOrd	Error: Invariant InvG is violated by the initial state:	0	0	same
+anyc_e1	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e2	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e3	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e4	sharp/SAnyCmp	Error: Attempted to check equality of integer 1 with non-integer:	1	0	same
+anyc_e5	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e6	sharp/SAnyCmp	Error: Attempted to compare ANY with the value	1	0	same
+anyc_e7	sharp/SAnyCmp	Error: Attempted to compare overridden value ANY with non-overridden value:	1	0	same
+anyc_ok	sharp/SAnyCmp	Model checking completed. No error has been found.	2	0	same
+afn_init	sharp/SActFn	Error: In evaluation, the identifier x is either undefined or not an operator.	0	0	same
+afn_inita	sharp/SActFn	Model checking completed. No error has been found.	4	0	same
+afn_two	sharp/SActFn	Model checking completed. No error has been found.	4	0	same
+afn_grp	sharp/SActFn	Model checking completed. No error has been found.	5	0	same
+afn_dom	sharp/SActFn	Error: TLC threw an unexpected exception.	3	1	same
+rm_ab	sharp/SRecMut	Model checking completed. No error has been found.	6	0	same
+rm_h	sharp/SRecMut	Model checking completed. No error has been found.	5	0	same
+rm_live	sharp/SRecMut	Model checking completed. No error has been found.	3	0	same
+tstr_ok	sharp/SToStr	Model checking completed. No error has been found.	3	0	same
+tstr_iv	sharp/SToStr	Model checking completed. No error has been found.	6	0	refused
+tstr_fcn	sharp/SToStr	Model checking completed. No error has been found.	3	0	refused
+sst_ok	sharp/SSortStr	Model checking completed. No error has been found.	2	0	same
+sst_lt	sharp/SSortStr	Error: The first argument of < should be an integer, but instead it is:	1	0	same
+rfi_ok	sharp/SRecFnIn	Model checking completed. No error has been found.	2	0	same
+rfi_self	sharp/SRecFnIn	Model checking completed. No error has been found.	2	0	same
+test17	tlcsuite/suite/test17	Model checking completed. No error has been found.	2	0	same
+test45	tlcsuite/suite/test45	Model checking completed. No error has been found.	1	0	refused
+Github1487Infinite	tlcsuite/Github1487Infinite	Model checking completed. No error has been found.	256	0	refused

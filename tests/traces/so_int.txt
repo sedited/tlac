@@ -1,0 +1,4 @@
+Error: Invariant InvG is violated by the initial state:
+/\ f = <<{}, {}>>
+/\ g = <<{}, {1, 4}>>
+

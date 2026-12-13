@@ -993,12 +993,37 @@ static inline __attribute__((always_inline)) int vcmp_fast(V a, V b) {
 }
 
 static int ovr(V v) { return VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ || VSUB(v) == L_ANY); }
+#ifdef TLAC_ANY
+static int is_any(V v) { return v != VNONE && VK(v) == K_LAZY && VSUB(v) == L_ANY; }
+static int has_any(V v) {
+  if (v == VNONE || v == VOOT) return 0;
+  if (VRS(v)) {
+    uint32_t n = VN(v), *p = rs_vals(v);
+    for (uint32_t i = 0; i < n; i++) if (has_any(p[i])) return 1;
+    return 0;
+  }
+  uint32_t k = VK(v), n, *d;
+  if (k == K_LAZY && VSUB(v) == L_ANY) return 1;
+  if (k != K_SET && k != K_FCN && k != K_LAZY) return 0;
+  n = VN(v); d = VD(v);
+  if (k == K_FCN) {
+    if (vp(v)[0] & F_REC) { d++; } else n *= 2;
+  }
+  for (uint32_t i = 0; i < n; i++) if (has_any(d[i])) return 1;
+  return 0;
+}
+static void any_self(V v) { if (has_any(v)) tl_fail(75, "Attempted to compare ANY with the value\nANY"); }
+#endif
 
 int vcmp(V a, V b) {
 #ifdef TLAC_NOFAST
   uint32_t ka = VK(a), kb = VK(b);
 #else
+#ifdef TLAC_ANY
+  if (a == b) { any_self(a); return 0; }
+#else
   if (a == b) return 0;
+#endif
   uint32_t ka = VK(a), kb = VK(b);
 #endif
   if (__builtin_expect(ka == K_LAZY || kb == K_LAZY, 0)) {
@@ -1175,7 +1200,11 @@ int veq_fr(V a, V b) {
   return a == b || teq_f(a, b, RC_FD);
 }
 int veq_slow(V a, V b) {
+#ifdef TLAC_ANY
+  if (a == b) { any_self(a); return 1; }
+#else
   if (a == b) return 1;
+#endif
   if (a == VNONE || b == VNONE) return 0;
   if (VK(a) == K_SET && VK(b) == K_LAZY && !is_fin(b)) eq_fail(a, b);
   if (ovr(a) && !ovr(b)) {
@@ -1185,6 +1214,7 @@ int veq_slow(V a, V b) {
   if ((VK(a) == K_LAZY && VSUB(a) == L_ANY) || (VK(b) == K_LAZY && VSUB(b) == L_ANY)) {
     if (VK(a) == K_MV || VK(b) == K_MV) { mv_check(a, b, 1); return 0; }
     if (ovr(a) && ovr(b)) tl_fail(75, "Attempted to compare ANY with the value\n%s", vstr(VSUB(a) == L_ANY ? b : a));
+    eq_fail(a, b);
   }
   if (VK(a) == K_LAZY) a = v_norm(a);
   if (VK(b) == K_LAZY) b = v_norm(b);
@@ -1227,7 +1257,10 @@ static int set_mixed(const V *e, size_t n) {
 V mk_set(V *e, size_t n) {
   TLC(TLC_SETMK);
   if (n == 0) return VEMPTY_SET;
-  for (size_t i = 0; i < n; i++) if (VK(e[i]) == K_LAZY) e[i] = v_norm(e[i]);
+  for (size_t i = 0; i < n; i++) if (VK(e[i]) == K_LAZY) e[i] = EL_NORM(e[i]);
+#ifdef TLAC_ANY
+  for (size_t i = 0; i < n && n > 1; i++) if (is_any(e[i])) { vcmp(e[i], e[i == 0]); break; }
+#endif
   if (n > 1 && set_mixed(e, n)) return mk_lazy(L_ENUM, e, n);
   int sorted = 1;
   for (size_t i = 1; i < n; i++) if (vcmp(e[i], e[i - 1]) <= 0) { sorted = 0; break; }
@@ -1292,7 +1325,7 @@ V mk_rec_shape(const V *k, size_t n) { return intern(K_SET, (uint32_t)n, k); }
 
 V mk_rec_v(V shape, V *v, size_t n) {
   TLC(TLC_FCNMK);
-  for (size_t i = 0; i < n; i++) if (VK(v[i]) == K_LAZY) v[i] = v_norm(v[i]);
+  for (size_t i = 0; i < n; i++) if (VK(v[i]) == K_LAZY) v[i] = EL_NORM(v[i]);
   return mk_rec(shape, v, n);
 }
 
@@ -1316,8 +1349,8 @@ static V mk_fcn_sorted(V *k, V *v, size_t n) {
 
 V mk_fcn(V *k, V *v, size_t n) {
   for (size_t i = 0; i < n; i++) {
-    if (VK(k[i]) == K_LAZY) k[i] = v_norm(k[i]);
-    if (VK(v[i]) == K_LAZY) v[i] = v_norm(v[i]);
+    if (VK(k[i]) == K_LAZY) k[i] = EL_NORM(k[i]);
+    if (VK(v[i]) == K_LAZY) v[i] = EL_NORM(v[i]);
   }
   int sorted = 1;
   for (size_t i = 1; i < n; i++) if (vcmp(k[i - 1], k[i]) >= 0) { sorted = 0; break; }
@@ -1343,7 +1376,7 @@ V mk_fcn(V *k, V *v, size_t n) {
 V mk_seq(V *v, size_t n) {
   TLC(TLC_FCNMK);
   if (n == 0) return VEMPTY_SEQ;
-  for (size_t i = 0; i < n; i++) if (VK(v[i]) == K_LAZY) v[i] = v_norm(v[i]);
+  for (size_t i = 0; i < n; i++) if (VK(v[i]) == K_LAZY) v[i] = EL_NORM(v[i]);
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + 2 * n + 3) & ~3ull;
@@ -1735,6 +1768,12 @@ static __thread tl_mc sm_mc;
 int set_mem(V s, V x) {
   if (__builtin_expect(VK(x) == K_LAZY, 0)) {
     if (VK(s) == K_LAZY && VSUB(s) == L_ANY) return 1;
+#ifdef TLAC_ANY
+    if (is_any(x) && VK(s) == K_SET) {
+      for (uint32_t i = 0; i < VN(s); i++) if (veq(VD(s)[i], x)) return 1;
+      return 0;
+    }
+#endif
     x = v_norm(x);
   }
 #ifdef TLAC_NOFAST
@@ -2448,7 +2487,7 @@ V seq_head_slow(V s) {
   return VD(s)[VN(s)];
 }
 
-static V str_tup(V s) {
+V tl_str_tup(V s) {
   const char *t = str_txt(s);
   size_t n = strlen(t), m = tmp_mark();
   V *e = tmp_alloc(n + 1);
@@ -2587,7 +2626,7 @@ V seq_append(V s, V x) {
 V seq_concat(V a, V b) {
   TLC(TLC_SEQ);
   if (VK(a) == K_STR) return str_cat(a, b, "t \\o s");
-  if (VK(b) == K_STR && is_seqv(a)) b = str_tup(b);
+  if (VK(b) == K_STR && is_seqv(a)) b = tl_str_tup(b);
   need_seq_m(a, "Evaluating an expression of the form s \\o t when s is not a sequence:");
   need_seq_m(b, "Evaluating an expression of the form t \\o s when s is not a sequence:");
   uint32_t na = VN(a), nb = VN(b);
@@ -2636,8 +2675,7 @@ V tl_tostring(V v) {
   return r;
 }
 
-static void pstr(FILE *f, const char *s, int q) {
-  if (!q) { fprintf(f, "\"%s\"", s); return; }
+static void pstr(FILE *f, const char *s) {
   fputc('"', f);
   for (; *s; s++) {
     if (*s == '"' || *s == '\\') { fputc('\\', f); fputc(*s, f); }
@@ -2661,7 +2699,7 @@ static void pr(FILE *f, V v, int q) {
   switch (VK(v)) {
   case K_BOOL: fputs(v == VTRUE ? "TRUE" : "FALSE", f); return;
   case K_INT: fprintf(f, "%lld", (long long)ival(v)); return;
-  case K_STR: { uint32_t r = v & VIDX; pstr(f, r < nstrnames && strnames[r] ? strnames[r] : "?", q); return; }
+  case K_STR: { uint32_t r = v & VIDX; pstr(f, r < nstrnames && strnames[r] ? strnames[r] : "?"); return; }
   case K_SET:
     fputc('{', f);
     for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); pr(f, VD(v)[i], q); }
@@ -2679,7 +2717,7 @@ static void pr(FILE *f, V v, int q) {
         if (i) fputs(", ", f);
         uint32_t r = k[i] & VIDX;
         const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
-        if (q && !is_ident(nm)) pstr(f, nm, 1); else fputs(nm, f);
+        if (q && !is_ident(nm)) pstr(f, nm); else fputs(nm, f);
         fputs(" |-> ", f);
         pr(f, x[i], q);
       }

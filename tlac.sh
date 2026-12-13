@@ -44,7 +44,7 @@ stop() {
   trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
   for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
   wait
-  rm -rf "$LIB.tmp$$" "$CLS.tmp$$"
+  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB/tlac_any.o.tmp$$"
   echo "$C | interrupted"
   exit "$1"
 }
@@ -59,6 +59,23 @@ classes() {
 }
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
+front_rc() {
+  [ $RC = 0 ] && return 0
+  if [ $RC = 3 ] || [ $RC = 4 ]; then
+    echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
+    exit 4
+  fi
+  echo "$C | front end crash | exit $RC: $(grep -m1 -E 'Exception|Error' "$O/front.log" | head -c 300) | ? | trace 0 states"
+  exit 6
+}
+rt_obj() {
+  TO=tlac.o
+  head -1 "$O/model.c" | grep -q '^#define TLAC_ANY' || return 0
+  TO=tlac_any.o
+  [ -f "$LIB/$TO" ] && return 0
+  $CC $CF -DTLAC_ANY -c "$RT/tlac.c" -o "$LIB/$TO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$TO.tmp$$" "$LIB/$TO"
+  rm -f "$LIB/$TO.tmp$$"
+}
 lib_hash() {
   [ -n "$TLA_LIBRARY" ] || return 0
   local -a ds
@@ -94,16 +111,14 @@ if [ -n "$FUZZ_LIB" ]; then
     wait $!
     RC=$?
     [ -z "$RTP" ] || wait $RTP
-    if [ $RC != 0 ]; then
-      echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
-      exit 4
-    fi
+    front_rc
     cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
     rm -f "$O"/rt?.log
+    rt_obj
     $CC $MF -I "$RT" -c "$O/model.c" -o "$O/model.o" >> "$O/cc.log" 2>&1 &
     wait $! || {
       echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
-    ${AR:-ar} rcs "$O/libtlac_model.a" "$O/model.o" "$LIB/tlac.o" "$LIB/fuzz_rt.o" >> "$O/cc.log" 2>&1 || {
+    ${AR:-ar} rcs "$O/libtlac_model.a" "$O/model.o" "$LIB/$TO" "$LIB/fuzz_rt.o" >> "$O/cc.log" 2>&1 || {
       echo "$C | archive error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
     cp "$RT/fuzz_rt.h" "$O/fuzz_rt.h"
     T1=$(date +%s.%N)
@@ -134,13 +149,11 @@ else
   wait $!
   RC=$?
   [ -z "$RTP" ] || wait $RTP
-  if [ $RC != 0 ]; then
-    echo "$C | refused | $(grep -m1 -oE 'refused: .*|failed: .*' "$O/front.log" | head -c 300) | ? | trace 0 states"
-    exit 4
-  fi
+  front_rc
   cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
   rm -f "$O"/rt?.log
-  $CC $MF -I "$RT" "$O/model.c" "$LIB/tlac.o" "$LIB/bfs.o" -o "$O/model" >> "$O/cc.log" 2>&1 &
+  rt_obj
+  $CC $MF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/bfs.o" -o "$O/model" >> "$O/cc.log" 2>&1 &
   wait $! || {
     echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
   T1=$(date +%s.%N)
