@@ -229,17 +229,20 @@ public class Tlac implements ToolGlobals, ASTConstants {
   static final Set<String> STD = Set.of("Naturals", "Integers", "Sequences", "FiniteSets", "TLC");
   static final boolean NOFAST = System.getenv("TLAC_NOFAST") != null;
 
-  Tlac(FastTool tool) throws Exception {
-    this.tool = tool;
+  static OpDeclNode[] stateVars() throws Exception {
     java.lang.reflect.Field f = tlc2.tool.TLCState.class.getDeclaredField("vars");
     f.setAccessible(true);
-    this.vars = (OpDeclNode[]) f.get(null);
+    return (OpDeclNode[]) f.get(null);
+  }
+
+  Tlac(FastTool tool) throws Exception {
+    this.tool = tool;
+    this.vars = stateVars();
     for (int i = 0; i < vars.length; i++) varIndex.put(vars[i], i);
     for (OpDeclNode d : substs.keySet()) {
       if (d.getKind() != VariableDeclKind) continue;
-      OpDeclNode r = d;
-      for (int k = 0; k < 64 && r != null && !varIndex.containsKey(r); k++) r = substVar(r);
-      if (r != null && varIndex.containsKey(r)) varIndex.put(d, varIndex.get(r));
+      OpDeclNode r = resolveSubstVar(d, varIndex.keySet());
+      if (r != null) varIndex.put(d, varIndex.get(r));
     }
   }
 
@@ -250,6 +253,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
   static OpDeclNode substVar(OpDeclNode d) {
     if (badSubsts.contains(d)) return null;
     return substs.get(d) instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() instanceof OpDeclNode v && v.getKind() == VariableDeclKind ? v : null;
+  }
+
+  static OpDeclNode resolveSubstVar(OpDeclNode d, Set<OpDeclNode> roots) {
+    OpDeclNode r = d;
+    for (int k = 0; k < 64 && r != null && !roots.contains(r); k++) r = substVar(r);
+    return r != null && roots.contains(r) ? r : null;
   }
 
   static ExprNode unlabel(SemanticNode n) {
@@ -272,9 +281,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       OpDeclNode op = u.getOp();
       if (badSubsts.contains(op) || aliasedVars.contains(op)) return false;
       if (op.getKind() == VariableDeclKind) {
-        OpDeclNode r = op;
-        for (int k = 0; k < 64 && r != null && !rootVars.contains(r); k++) r = substVar(r);
-        if (r == null || !rootVars.contains(r)) return false;
+        if (resolveSubstVar(op, rootVars) == null) return false;
       } else if (op.getKind() == ConstantDeclKind) {
         if (op.getToolObject(id) == null) return false;
       } else return false;
@@ -287,9 +294,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     badSubsts.clear();
     aliasedVars.clear();
     int id = tool.getId();
-    java.lang.reflect.Field vf = tlc2.tool.TLCState.class.getDeclaredField("vars");
-    vf.setAccessible(true);
-    Set<OpDeclNode> rootVars = new HashSet<>(Arrays.asList((OpDeclNode[]) vf.get(null)));
+    Set<OpDeclNode> rootVars = new HashSet<>(Arrays.asList(stateVars()));
     List<OpDefNode> defs = new ArrayList<>();
     for (ModuleNode m : tool.getSpecProcessor().getModuleTbl().getModuleNodes())
       for (OpDefNode d : m.getOpDefs()) {
@@ -310,17 +315,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       ch = false;
       for (OpDeclNode d : substs.keySet()) {
         if (d.getKind() != VariableDeclKind || badSubsts.contains(d)) continue;
-        OpDeclNode r = d;
-        for (int k = 0; k < 64 && r != null && !rootVars.contains(r); k++) r = substVar(r);
-        if (r == null || !rootVars.contains(r)) { badSubsts.add(d); ch = true; }
+        if (resolveSubstVar(d, rootVars) == null) { badSubsts.add(d); ch = true; }
       }
     }
     Map<OpDeclNode, List<OpDeclNode>> by = new HashMap<>();
     for (OpDeclNode d : substs.keySet()) {
       if (d.getKind() != VariableDeclKind || badSubsts.contains(d)) continue;
-      OpDeclNode r = d;
-      for (int k = 0; k < 64 && r != null && !rootVars.contains(r); k++) r = substVar(r);
-      if (r != null && rootVars.contains(r)) by.computeIfAbsent(r, k -> new ArrayList<>()).add(d);
+      OpDeclNode r = resolveSubstVar(d, rootVars);
+      if (r != null) by.computeIfAbsent(r, k -> new ArrayList<>()).add(d);
     }
     for (List<OpDeclNode> l : by.values()) if (l.size() > 1) aliasedVars.addAll(l);
     Set<OpDeclNode> done = new HashSet<>();
@@ -383,7 +385,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String enSlotRead(OpDeclNode d, Ctx x) {
     int idx = x.en.slot(d);
-    return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], " + cstr(d.getName().toString()) + "); _rv; })";
+    return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], " + cq(d.getName().toString()) + "); _rv; })";
   }
 
   static void substConst(FastTool tool, int id, OpDeclNode d, Set<OpDeclNode> done) {
@@ -413,14 +415,18 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return strVars.computeIfAbsent(k, kk -> "S" + strVars.size());
   }
 
-  String cstr(String s) {
-    StringBuilder b = new StringBuilder("\"");
-    for (char ch : s.toCharArray()) {
-      if (ch == '"' || ch == '\\') b.append('\\');
-      if (ch == '\n') { b.append("\\n"); continue; }
-      b.append(ch);
-    }
-    return b.append('"').toString();
+  String userSetExpr(tlc2.value.impl.Value v) {
+    if (!(v instanceof UserValue uv)) return null;
+    if (uv.userObj instanceof tlc2.module.AnySet) return anyVal();
+    if (uv.userObj instanceof tlc2.module.Naturals) return "mk_lazy(L_NAT, NULL, 0)";
+    if (uv.userObj instanceof tlc2.module.Integers) return "mk_lazy(L_INT, NULL, 0)";
+    if (uv.userObj instanceof tlc2.module.Strings) return "mk_lazy(L_STRING, NULL, 0)";
+    return null;
+  }
+
+  static boolean isScalarUserSet(tlc2.value.impl.Value v) {
+    return v instanceof UserValue uv && (uv.userObj instanceof tlc2.module.AnySet || uv.userObj instanceof tlc2.module.Naturals
+        || uv.userObj instanceof tlc2.module.Integers || uv.userObj instanceof tlc2.module.Strings);
   }
 
   String value(tlc2.value.impl.Value v, SemanticNode where) {
@@ -467,10 +473,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return b.append("mk_fcn(_k, _v, ").append(n).append("); })").toString();
     }
     if (v instanceof UserValue uv) {
-      if (uv.userObj instanceof tlc2.module.AnySet) return anyVal();
-      if (uv.userObj instanceof tlc2.module.Naturals) return "mk_lazy(L_NAT, NULL, 0)";
-      if (uv.userObj instanceof tlc2.module.Integers) return "mk_lazy(L_INT, NULL, 0)";
-      if (uv.userObj instanceof tlc2.module.Strings) return "mk_lazy(L_STRING, NULL, 0)";
+      String us = userSetExpr(v);
+      if (us != null) return us;
       if (uv.userObj instanceof tlc2.module.Sequences) return "set_seqs(" + value((tlc2.value.impl.Value) rf(uv.userObj, "range"), where) + ")";
     }
     if (v instanceof FcnLambdaValue flv) {
@@ -564,6 +568,18 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return captures(n, x, caps, -1) && caps.isEmpty();
   }
 
+  static long fastProdSize(tlc2.value.impl.Value[] arr) {
+    long p = 1;
+    for (tlc2.value.impl.Value s : arr) {
+      long sz = fastFinSize(s);
+      if (sz < 0) return -1L;
+      if (sz == 0) return 0L;
+      if (p > 100000L / sz) return -1L;
+      p *= sz;
+    }
+    return p;
+  }
+
   static long fastFinSize(tlc2.value.impl.Value v) {
     if (v instanceof IntervalValue iv) return iv.high < iv.low ? 0L : (long) iv.high - iv.low + 1L;
     if (v instanceof SetEnumValue se) return se.elems.size();
@@ -581,28 +597,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       for (int i = 0; i < d; i++) { p *= r; if (p > 100000L) return -1L; }
       return p;
     }
-    if (v instanceof SetOfTuplesValue st) {
-      long p = 1;
-      for (tlc2.value.impl.Value s : st.sets) {
-        long sz = fastFinSize(s);
-        if (sz < 0) return -1L;
-        if (sz == 0) return 0L;
-        if (p > 100000L / sz) return -1L;
-        p *= sz;
-      }
-      return p;
-    }
-    if (v instanceof SetOfRcdsValue sr) {
-      long p = 1;
-      for (tlc2.value.impl.Value s : sr.values) {
-        long sz = fastFinSize(s);
-        if (sz < 0) return -1L;
-        if (sz == 0) return 0L;
-        if (p > 100000L / sz) return -1L;
-        p *= sz;
-      }
-      return p;
-    }
+    if (v instanceof SetOfTuplesValue st) return fastProdSize(st.sets);
+    if (v instanceof SetOfRcdsValue sr) return fastProdSize(sr.values);
     if (v instanceof SetPredValue spv) return fastFinSize(spv.inVal);
     if (v instanceof SetCupValue sc) {
       long a = fastFinSize(sc.set1), b = fastFinSize(sc.set2);
@@ -618,43 +614,37 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   static long fastDomSize(FcnLambdaValue flv) {
     if (flv.fcnRcd != null) return flv.fcnRcd.values.length;
-    if (flv.params == null) return -1L;
-    long p = 1;
-    for (tlc2.value.impl.Value dv : flv.params.domains) {
-      long sz = fastFinSize(dv);
-      if (sz < 0) return -1L;
-      if (sz == 0) return 0L;
-      if (p > 100000L / sz) return -1L;
-      p *= sz;
-    }
-    return p;
+    return flv.params == null ? -1L : fastProdSize(flv.params.domains);
+  }
+
+  static int constNodesArr(tlc2.value.impl.Value[] arr, int limit) {
+    if (arr.length > limit) return -1;
+    int c = 1;
+    for (tlc2.value.impl.Value e : arr) { int r = constNodes(e, limit - c); if (r < 0) return -1; c += r; }
+    return c;
+  }
+
+  static int constNodesPair(tlc2.value.impl.Value a, tlc2.value.impl.Value b, int limit) {
+    int r1 = constNodes(a, limit - 1);
+    if (r1 < 0) return -1;
+    int r2 = constNodes(b, limit - 1 - r1);
+    return r2 < 0 ? -1 : 1 + r1 + r2;
   }
 
   static int constNodes(tlc2.value.impl.Value v, int limit) {
     if (limit <= 0 || v == null) return -1;
     if (v instanceof BoolValue || v instanceof IntValue || v instanceof ModelValue || v instanceof IntervalValue) return 1;
     if (v instanceof StringValue sv) return sv.getVal().length() <= MAX_CONST_STR ? 1 : -1;
+    if (isScalarUserSet(v)) return 1;
     if (v instanceof UserValue uv) {
-      if (uv.userObj instanceof tlc2.module.AnySet || uv.userObj instanceof tlc2.module.Naturals
-          || uv.userObj instanceof tlc2.module.Integers || uv.userObj instanceof tlc2.module.Strings) return 1;
       if (uv.userObj instanceof tlc2.module.Sequences) {
         int r = constNodes((tlc2.value.impl.Value) rf(uv.userObj, "range"), limit - 1);
         return r < 0 ? -1 : 1 + r;
       }
       return -1;
     }
-    if (v instanceof TupleValue tv) {
-      if (tv.elems.length > limit) return -1;
-      int c = 1;
-      for (tlc2.value.impl.Value e : tv.elems) { int r = constNodes(e, limit - c); if (r < 0) return -1; c += r; }
-      return c;
-    }
-    if (v instanceof RecordValue rv) {
-      if (rv.names.length > limit) return -1;
-      int c = 1;
-      for (tlc2.value.impl.Value e : rv.values) { int r = constNodes(e, limit - c); if (r < 0) return -1; c += r; }
-      return c;
-    }
+    if (v instanceof TupleValue tv) return constNodesArr(tv.elems, limit);
+    if (v instanceof RecordValue rv) return constNodesArr(rv.values, limit);
     if (v instanceof SetEnumValue se) {
       if (se.elems.size() > limit) return -1;
       se.normalize();
@@ -682,20 +672,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     if (!isFinVal(v)) {
       if (v instanceof SubsetValue sv) { int r = constNodes(sv.set, limit - 1); return r < 0 ? -1 : 1 + r; }
-      if (v instanceof SetCupValue sc) { int r1 = constNodes(sc.set1, limit - 1); if (r1 < 0) return -1; int r2 = constNodes(sc.set2, limit - 1 - r1); return r2 < 0 ? -1 : 1 + r1 + r2; }
-      if (v instanceof SetCapValue sc) { int r1 = constNodes(sc.set1, limit - 1); if (r1 < 0) return -1; int r2 = constNodes(sc.set2, limit - 1 - r1); return r2 < 0 ? -1 : 1 + r1 + r2; }
-      if (v instanceof SetDiffValue sd) { int r1 = constNodes(sd.set1, limit - 1); if (r1 < 0) return -1; int r2 = constNodes(sd.set2, limit - 1 - r1); return r2 < 0 ? -1 : 1 + r1 + r2; }
-      if (v instanceof SetOfFcnsValue sf) { int r1 = constNodes(sf.domain, limit - 1); if (r1 < 0) return -1; int r2 = constNodes(sf.range, limit - 1 - r1); return r2 < 0 ? -1 : 1 + r1 + r2; }
-      if (v instanceof SetOfTuplesValue st) {
-        int c = 1;
-        for (tlc2.value.impl.Value s : st.sets) { int r = constNodes(s, limit - c); if (r < 0) return -1; c += r; }
-        return c;
-      }
-      if (v instanceof SetOfRcdsValue sr) {
-        int c = 1;
-        for (tlc2.value.impl.Value s : sr.values) { int r = constNodes(s, limit - c); if (r < 0) return -1; c += r; }
-        return c;
-      }
+      if (v instanceof SetCupValue sc) return constNodesPair(sc.set1, sc.set2, limit);
+      if (v instanceof SetCapValue sc) return constNodesPair(sc.set1, sc.set2, limit);
+      if (v instanceof SetDiffValue sd) return constNodesPair(sd.set1, sd.set2, limit);
+      if (v instanceof SetOfFcnsValue sf) return constNodesPair(sf.domain, sf.range, limit);
+      if (v instanceof SetOfTuplesValue st) return constNodesArr(st.sets, limit);
+      if (v instanceof SetOfRcdsValue sr) return constNodesArr(sr.values, limit);
       return -1;
     }
     if (v instanceof Enumerable) {
@@ -914,10 +896,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return deferredFail(ex, null, false);
     }
     if (nodes < 0) return null;
-    if (v instanceof BoolValue || v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue)
-      return value(v, where);
-    if (v instanceof UserValue uv && (uv.userObj instanceof tlc2.module.AnySet || uv.userObj instanceof tlc2.module.Naturals
-        || uv.userObj instanceof tlc2.module.Integers || uv.userObj instanceof tlc2.module.Strings))
+    if (v instanceof BoolValue || v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue || isScalarUserSet(v))
       return value(v, where);
     try {
       return klConst(v, where);
@@ -1006,16 +985,11 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String constValOf(tlc2.value.impl.Value v, SemanticNode where) {
-    if (v instanceof UserValue uv) {
-      if (uv.userObj instanceof tlc2.module.AnySet) return anyVal();
-      if (uv.userObj instanceof tlc2.module.Naturals) return "mk_lazy(L_NAT, NULL, 0)";
-      if (uv.userObj instanceof tlc2.module.Integers) return "mk_lazy(L_INT, NULL, 0)";
-      if (uv.userObj instanceof tlc2.module.Strings) return "mk_lazy(L_STRING, NULL, 0)";
-    }
-    return klConst(v, where);
+    String us = userSetExpr(v);
+    return us != null ? us : klConst(v, where);
   }
 
-  String klConst(tlc2.value.impl.Value v, SemanticNode where) {
+  String emitConstSlot(Supplier<String> nameFn, tlc2.value.impl.Value v, SemanticNode where) {
     String valC;
     try {
       valC = value(v, where);
@@ -1024,10 +998,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
     } catch (RuntimeException ex) {
       return deferredFail(ex, null, false);
     }
-    String kc = "KL" + (nkl++);
-    protos.append("static V ").append(kc).append(";\n");
-    consts.append("  ").append(kc).append(" = ").append(valC).append(";\n");
-    return kc;
+    String name = nameFn.get();
+    protos.append("static V ").append(name).append(";\n");
+    consts.append("  ").append(name).append(" = ").append(valC).append(";\n");
+    return name;
+  }
+
+  String klConst(tlc2.value.impl.Value v, SemanticNode where) {
+    return emitConstSlot(() -> "KL" + (nkl++), v, where);
   }
 
   String constOf(SymbolNode s, SemanticNode where) {
@@ -1036,19 +1014,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     Object o = tool.lookup(s, Context.Empty, false);
     if (o instanceof OpDefNode od && od.getArity() == 0) return cdef(od) + "()";
     if (!(o instanceof tlc2.value.impl.Value v)) throw refuse("constant " + s.getName() + " has no value", where);
-    String valC;
-    try {
-      valC = value(v, where);
-    } catch (Refuse r) {
-      throw r;
-    } catch (RuntimeException ex) {
-      return deferredFail(ex, null, false);
-    }
-    c = "K" + constVals.size();
-    constVals.put(s, c);
-    protos.append("static V ").append(c).append(";\n");
-    consts.append("  ").append(c).append(" = ").append(valC).append(";\n");
-    return c;
+    return emitConstSlot(() -> { String k = "K" + constVals.size(); constVals.put(s, k); return k; }, v, where);
   }
 
   String varRead(OpDeclNode d, Ctx x, SemanticNode where) {
@@ -2548,16 +2514,21 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return cfgValued;
   }
 
-  boolean isCfgValued(OpDefNode d) {
-    Set<String> cv = cfgValued();
+  static <T> T findSource(OpDefNode d, Function<OpDefNode, T> f) {
     for (OpDefNode cur = d; cur != null; ) {
-      if (cv.contains(cur.getName().toString())) return true;
-      if (cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName())) return true;
+      T r = f.apply(cur);
+      if (r != null) return r;
       OpDefNode nxt = cur.getSource();
       if (nxt == cur) break;
       cur = nxt;
     }
-    return false;
+    return null;
+  }
+
+  boolean isCfgValued(OpDefNode d) {
+    Set<String> cv = cfgValued();
+    return findSource(d, cur -> cv.contains(cur.getName().toString())
+        || cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName()) ? Boolean.TRUE : null) != null;
   }
 
   Map<String, OpDefNode> rootOpByName;
@@ -2576,15 +2547,9 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (tgt == null && sym instanceof OpDefNode od) {
       Map<?, ?> mov = tool.getModelConfig().getModOverrides();
       if (mov != null) {
-        for (OpDefNode cur = od; cur != null; ) {
-          if (cur.getOriginallyDefinedInModuleNode() != null && mov.get(cur.getOriginallyDefinedInModuleNode().getName().toString()) instanceof Map<?, ?> mm) {
-            Object t = mm.get(cur.getName().toString());
-            if (t instanceof String s) { tgt = s; break; }
-          }
-          OpDefNode nxt = cur.getSource();
-          if (nxt == cur) break;
-          cur = nxt;
-        }
+        tgt = findSource(od, cur -> cur.getOriginallyDefinedInModuleNode() != null
+            && mov.get(cur.getOriginallyDefinedInModuleNode().getName().toString()) instanceof Map<?, ?> mm
+            && mm.get(cur.getName().toString()) instanceof String s ? s : null);
       }
     }
     return tgt == null ? null : rootOp(tgt);
@@ -9156,12 +9121,6 @@ public class Tlac implements ToolGlobals, ASTConstants {
   final List<Live> lives = new ArrayList<>();
   int nkl = 0;
 
-  static Object field(Context c, String f) throws ReflectiveOperationException {
-    java.lang.reflect.Field fl = Context.class.getDeclaredField(f);
-    fl.setAccessible(true);
-    return fl.get(c);
-  }
-
   record EnvPair(Env env, Env subst) {}
 
   Bind bindOfCtxVal(SymbolNode s, Object v, SemanticNode where) {
@@ -9215,22 +9174,18 @@ public class Tlac implements ToolGlobals, ASTConstants {
   EnvPair envPairOf(Context c, SemanticNode where) {
     Env e = new Env(null);
     Env se = null;
-    try {
-      for (Context k = c; k != null; k = (Context) field(k, "next")) {
-        SymbolNode s = (SymbolNode) field(k, "name");
-        if (s == null) continue;
-        boolean isDecl = s instanceof OpDeclNode;
-        if (isDecl ? (se != null && se.m.containsKey(s)) : e.m.containsKey(s)) continue;
-        Bind b = bindOfCtxVal(s, field(k, "value"), where);
-        if (isDecl) {
-          if (se == null) se = new Env(null);
-          se.m.put(s, b);
-        } else {
-          e.m.put(s, b);
-        }
+    for (Context k = c; k != null; k = (Context) rf(k, "next")) {
+      SymbolNode s = (SymbolNode) rf(k, "name");
+      if (s == null) continue;
+      boolean isDecl = s instanceof OpDeclNode;
+      if (isDecl ? (se != null && se.m.containsKey(s)) : e.m.containsKey(s)) continue;
+      Bind b = bindOfCtxVal(s, rf(k, "value"), where);
+      if (isDecl) {
+        if (se == null) se = new Env(null);
+        se.m.put(s, b);
+      } else {
+        e.m.put(s, b);
       }
-    } catch (ReflectiveOperationException ex) {
-      throw new RuntimeException(ex);
     }
     return new EnvPair(e, se);
   }
@@ -9920,12 +9875,12 @@ public class Tlac implements ToolGlobals, ASTConstants {
     sorted.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
     StringBuilder strInit = new StringBuilder();
     for (int r = 0; r < sorted.size(); r++)
-      strInit.append("  ").append(strVars.get(sorted.get(r))).append(" = v_str(").append(r).append(", ").append(cstr(sorted.get(r))).append(");\n");
+      strInit.append("  ").append(strVars.get(sorted.get(r))).append(" = v_str(").append(r).append(", ").append(cq(sorted.get(r))).append(");\n");
     for (String k : sorted) if (k.length() == 1 && k.charAt(0) < 128) strInit.append("  tl_chr[").append((int) k.charAt(0)).append("] = ").append(strVars.get(k)).append(";\n");
     List<String> mvs = new ArrayList<>(mvVars.keySet());
     mvs.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
     for (int r = 0; r < mvs.size(); r++)
-      strInit.append("  ").append(mvVars.get(mvs.get(r))).append(" = v_mv(").append(r).append(", ").append(cstr(mvs.get(r))).append(");\n");
+      strInit.append("  ").append(mvVars.get(mvs.get(r))).append(" = v_mv(").append(r).append(", ").append(cq(mvs.get(r))).append(");\n");
 
     StringBuilder out = new StringBuilder();
     if (anyUsed) out.append("#define TLAC_ANY 1\n");
@@ -9959,23 +9914,23 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (viewSpec != null) out.append("static V tl_view(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(viewB).append("}\n");
     out.append(liveDefs);
     out.append("static const char *const tl_varnames[] = {");
-    for (OpDeclNode v : vars) out.append(cstr(v.getName().toString())).append(", ");
+    for (OpDeclNode v : vars) out.append(cq(v.getName().toString())).append(", ");
     out.append("NULL};\n");
     String layout = anyTyped ? typedPost(invbB, !symInit.isEmpty(), out) : null;
     out.append("static const char *const tl_slotnames_[] = {");
-    for (int i = 0; i < vars.length; i++) for (int j = agg(i) ? vlay[i].n : 1; j > 0; j--) out.append(cstr(vars[i].getName().toString())).append(", ");
+    for (int i = 0; i < vars.length; i++) for (int j = agg(i) ? vlay[i].n : 1; j > 0; j--) out.append(cq(vars[i].getName().toString())).append(", ");
     out.append("NULL};\nstatic const char *const tl_invnames[] = {");
-    for (String s : tool.getInvNames()) out.append(cstr(s)).append(", ");
+    for (String s : tool.getInvNames()) out.append(cq(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_actnames[] = {");
-    for (String s : tool.getImpliedActNames()) out.append(cstr(s)).append(", ");
+    for (String s : tool.getImpliedActNames()) out.append(cq(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_initnames[] = {");
-    for (String s : tool.getImpliedInitNames()) out.append(cstr(s)).append(", ");
+    for (String s : tool.getImpliedInitNames()) out.append(cq(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_maxnames[] = {");
-    for (String s : maxNames) out.append(cstr(s)).append(", ");
+    for (String s : maxNames) out.append(cq(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_sitenames[] = {");
-    for (String s : sites.keySet()) out.append(cstr(s)).append(", ");
+    for (String s : sites.keySet()) out.append(cq(s)).append(", ");
     out.append("NULL};\nstatic const char *const tl_actopnames[] = {");
-    for (String s : actOps.keySet()) out.append(cstr(s)).append(", ");
+    for (String s : actOps.keySet()) out.append(cq(s)).append(", ");
     out.append("NULL};\n");
     out.append("const tl_model tl_spec = {").append(vars.length).append(", tl_varnames, ").append(invs.length).append(", ").append(acts.length).append(", ")
        .append(ips.length).append(", tl_invnames, tl_actnames, tl_initnames, ").append(mc.getCheckDeadlock() ? 1 : 0)
