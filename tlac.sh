@@ -27,6 +27,12 @@ fi
 CF="-O3 $ARCHF -std=gnu11 -pthread -w"
 MF="-O1 $ARCHF -std=gnu11 -pthread -w"
 [ -n "$TLAC_LTO" ] && $CC -flto=auto -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1 && { CF="$CF -flto=auto"; MF="$CF"; }
+CJ=${TLAC_CC_JOBS:-8}
+case $CJ in ''|*[!0-9]*) echo "invalid TLAC_CC_JOBS: $CJ" >&2; exit 2 ;; esac
+if [ -z "$TLAC_LTO" ] && [ "$CJ" -gt 1 ] && ! $CC -dM -E -x c /dev/null 2> /dev/null | grep -q __clang__ &&
+  $CC -flto=2 -flto-partition=balanced -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
+  MF="$MF -flto=$CJ -flto-partition=balanced"
+fi
 [ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
 [ -n "$TLAC_STATS" ] && { CF="$CF -DTLAC_STATS"; MF="$MF -DTLAC_STATS"; }
 [ -n "$TLAC_DUMP_DOT" ] && { CF="$CF -DTLAC_DUMP_DOT"; MF="$MF -DTLAC_DUMP_DOT"; }
