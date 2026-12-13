@@ -17,6 +17,7 @@ import util.UniqueString;
 
 import java.io.*;
 import java.util.*;
+import java.util.function.*;
 
 public class Tlac implements ToolGlobals, ASTConstants {
 
@@ -1098,6 +1099,63 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
   }
 
+  String boOp(int oc, OpApplNode a, ExprOrOpArgNode[] g, Ctx x) {
+    switch (oc) {
+    case OPCODE_cl: case OPCODE_land: {
+      StringBuilder b = new StringBuilder("(");
+      for (int i = 0; i < g.length; i++) { if (i > 0) b.append(" && "); b.append(bc(g[i], x, i == 0 ? NB_AND_P : NB_AND_Q)); }
+      return b.append(")").toString();
+    }
+    case OPCODE_dl: case OPCODE_lor: {
+      StringBuilder b = new StringBuilder("(");
+      for (int i = 0; i < g.length; i++) { if (i > 0) b.append(" || "); b.append(bc(g[i], x, i == 0 ? NB_OR_P : NB_OR_Q)); }
+      return b.append(")").toString();
+    }
+    case OPCODE_lnot: return "(!" + bc(g[0], x, NB_NOT) + ")";
+    case OPCODE_implies: return "(!" + bc(g[0], x, NB_IMP_P) + " || " + bc(g[1], x, NB_IMP_Q) + ")";
+    case OPCODE_equiv: return "(" + bc(g[0], x, NB_EQUIV) + " == " + bc(g[1], x, NB_EQUIV) + ")";
+    case OPCODE_eq: {
+      String t = tvEq(g[0], g[1], x);
+      if (t != null) return t;
+      String ag = aggEq(g[0], g[1], x);
+      if (ag != null) return ag;
+      String fe = filterEmptyBo(g[0], g[1], x, true);
+      if (fe != null) return fe;
+      if (!NOFAST && isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " == " + iv(g[1], x) + ")";
+      return veqOf(g[0], g[1], x);
+    }
+    case OPCODE_noteq: {
+      String t = tvEq(g[0], g[1], x);
+      if (t != null) return "(!" + t + ")";
+      String ag = aggEq(g[0], g[1], x);
+      if (ag != null) return "(!" + ag + ")";
+      String fe = filterEmptyBo(g[0], g[1], x, false);
+      if (fe != null) return fe;
+      if (!NOFAST && isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " != " + iv(g[1], x) + ")";
+      return "(!" + veqOf(g[0], g[1], x) + ")";
+    }
+    case OPCODE_in: {
+      String t = tvIn(g[0], g[1], x);
+      if (t != null) return t;
+      String sa = smallAtomIn(g[0], g[1], x);
+      return sa != null ? sa : memIn(g[0], g[1], x);
+    }
+    case OPCODE_notin: {
+      String t = tvIn(g[0], g[1], x);
+      if (t != null) return "(!" + t + ")";
+      String sa = smallAtomIn(g[0], g[1], x);
+      return "(!" + (sa != null ? sa : memIn(g[0], g[1], x)) + ")";
+    }
+    case OPCODE_subseteq: { TX t = tv(a, x); return t != null ? t.c : "set_subseteq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")"; }
+    case OPCODE_be: return quant(a, x, true);
+    case OPCODE_bf: return quant(a, x, false);
+    case OPCODE_unchanged: return unchangedBo(g[0], x, 0);
+    case OPCODE_sa: return "(" + bo(g[0], x) + " || " + unchangedBo(g[1], x, 0) + ")";
+    case OPCODE_aa: return "(" + bo(g[0], x) + " && !(" + unchangedBo(g[1], x, 0) + "))";
+    default: return null;
+    }
+  }
+
   String bo(SemanticNode n, Ctx x) {
     if (n.getKind() == LabelKind) return bo(((LabelNode) n).getBody(), x);
     if (n.getKind() == SubstInKind) {
@@ -1111,69 +1169,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
       SymbolNode op = a.getOperator();
       ExprOrOpArgNode[] g = a.getArgs();
       int oc = op instanceof OpDefNode ? BuiltInOPs.getOpCode(op.getName()) : 0;
-      switch (oc) {
-      case OPCODE_cl: case OPCODE_land: {
-        StringBuilder b = new StringBuilder("(");
-        for (int i = 0; i < g.length; i++) { if (i > 0) b.append(" && "); b.append(bc(g[i], x, i == 0 ? NB_AND_P : NB_AND_Q)); }
-        return b.append(")").toString();
-      }
-      case OPCODE_dl: case OPCODE_lor: {
-        StringBuilder b = new StringBuilder("(");
-        for (int i = 0; i < g.length; i++) { if (i > 0) b.append(" || "); b.append(bc(g[i], x, i == 0 ? NB_OR_P : NB_OR_Q)); }
-        return b.append(")").toString();
-      }
-      case OPCODE_lnot: return "(!" + bc(g[0], x, "Attempted to apply the operator ~ to a non-boolean\n(%s)") + ")";
-      case OPCODE_implies: return "(!" + bc(g[0], x, NB_IMP_P) + " || " + bc(g[1], x, NB_IMP_Q) + ")";
-      case OPCODE_equiv: return "(" + bc(g[0], x, NB_EQUIV) + " == " + bc(g[1], x, NB_EQUIV) + ")";
-      case OPCODE_eq: {
-        String t = tvEq(g[0], g[1], x);
-        if (t != null) return t;
-        String ag = aggEq(g[0], g[1], x);
-        if (ag != null) return ag;
-        String fe = filterEmptyBo(g[0], g[1], x, true);
-        if (fe != null) return fe;
-        if (!NOFAST && isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " == " + iv(g[1], x) + ")";
-        return veqOf(g[0], g[1], x);
-      }
-      case OPCODE_noteq: {
-        String t = tvEq(g[0], g[1], x);
-        if (t != null) return "(!" + t + ")";
-        String ag = aggEq(g[0], g[1], x);
-        if (ag != null) return "(!" + ag + ")";
-        String fe = filterEmptyBo(g[0], g[1], x, false);
-        if (fe != null) return fe;
-        if (!NOFAST && isInt(g[0], x) && isInt(g[1], x)) return "(" + iv(g[0], x) + " != " + iv(g[1], x) + ")";
-        return "(!" + veqOf(g[0], g[1], x) + ")";
-      }
-      case OPCODE_in: {
-        String t = tvIn(g[0], g[1], x);
-        if (t != null) return t;
-        String sa = smallAtomIn(g[0], g[1], x);
-        return sa != null ? sa : memIn(g[0], g[1], x);
-      }
-      case OPCODE_notin: {
-        String t = tvIn(g[0], g[1], x);
-        if (t != null) return "(!" + t + ")";
-        String sa = smallAtomIn(g[0], g[1], x);
-        return "(!" + (sa != null ? sa : memIn(g[0], g[1], x)) + ")";
-      }
-      case OPCODE_subseteq: { TX t = tv(n, x); return t != null ? t.c : "set_subseteq(" + ev(g[0], x) + ", " + ev(g[1], x) + ")"; }
-      case OPCODE_be: return quant(a, x, true);
-      case OPCODE_bf: return quant(a, x, false);
-      case OPCODE_unchanged: return unchangedBo(g[0], x, 0);
-      case OPCODE_sa: return "(" + bo(g[0], x) + " || " + unchangedBo(g[1], x, 0) + ")";
-      case OPCODE_aa: return "(" + bo(g[0], x) + " && !(" + unchangedBo(g[1], x, 0) + "))";
-      default:
+      if (oc != 0) {
+        String r = boOp(oc, a, g, x);
+        if (r != null) return r;
       }
       if (op instanceof OpDefNode d && oc == 0 && isStd(d)) {
-        String nmS = d.getName().toString();
-        switch (nmS) {
-        case "<": return cmpIv(g, x, "<", "<");
-        case ">": return cmpIv(g, x, ">", ">");
-        case "\\leq": case "=<": case "<=": return cmpIv(g, x, "<=", "<=");
-        case "\\geq": case ">=": return cmpIv(g, x, ">=", ">=");
-        default:
-        }
+        String co = cmpOp(d.getName().toString());
+        if (co != null) return cmpIv(g, x, co, co);
       }
     }
     TX t = tv(n, x);
@@ -1182,6 +1184,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String boolCtx;
+  static final String NB_NOT = "Attempted to apply the operator ~ to a non-boolean\n(%s)";
   static final String NB_AND_P = "Attempted to evaluate an expression of form P /\\ Q when P was\n%s.", NB_AND_Q = "Attempted to evaluate an expression of form P /\\ Q when Q was\n%s.";
   static final String NB_OR_P = "Attempted to evaluate an expression of form P \\/ Q when P was\n%s.", NB_OR_Q = "Attempted to evaluate an expression of form P \\/ Q when Q was\n%s.";
   static final String NB_IMP_P = "Attempted to evaluate an expression of form P => Q when P was\n%s.", NB_IMP_Q = "Attempted to evaluate an expression of form P => Q when Q was\n%s.";
@@ -1299,9 +1302,35 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return "int_of_m(" + r.substring(7, r.length() - 1) + ", " + cq(msg) + ")";
   }
 
+  static String arithFn(String s) {
+    return switch (s) {
+      case "+" -> "i_add";
+      case "-" -> "i_sub";
+      case "*" -> "i_mul";
+      case "\\div" -> "i_div";
+      case "%" -> "i_mod";
+      case "^" -> "i_pow";
+      default -> null;
+    };
+  }
+
+  static String cmpOp(String s) {
+    return switch (s) {
+      case "<" -> "<";
+      case ">" -> ">";
+      case "\\leq", "=<", "<=" -> "<=";
+      case "\\geq", ">=" -> ">=";
+      default -> null;
+    };
+  }
+
+  static String cmpStr(BiFunction<Integer, String, String> ivf, String op, String shown) {
+    return "(" + ivf.apply(0, argErr(true, "first", shown, "integer")) + " " + op + " "
+        + ivf.apply(1, argErr(true, "second", shown, "integer")) + ")";
+  }
+
   String cmpIv(ExprOrOpArgNode[] g, Ctx x, String op, String shown) {
-    return "(" + ivm(g[0], x, argErr(true, "first", shown, "integer")) + " " + op + " "
-        + ivm(g[1], x, argErr(true, "second", shown, "integer")) + ")";
+    return cmpStr((i, m) -> ivm(g[i], x, m), op, shown);
   }
 
   static final Set<String> IARITH = Set.of("+", "-", "*", "\\div", "%", "^", "-.");
@@ -1376,13 +1405,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (c != null) return "(" + c.val + ")";
     OpDefNode d = stdOp(n);
     if (d != null) {
-      switch (d.getName().toString()) {
-      case "+": return "i_add(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
-      case "-": return "i_sub(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
-      case "*": return "i_mul(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
-      case "\\div": return "i_div(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
-      case "%": return "i_mod(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
-      case "^": return "i_pow(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
+      String sn = d.getName().toString();
+      String af = arithFn(sn);
+      if (af != null) return af + "(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
+      switch (sn) {
       case "-.": return "i_neg(" + ivm(g[0], x, JAVA_OV) + ")";
       case "Len": return "seq_len(" + ev(g[0], x) + ")";
       case "Cardinality": {
@@ -2657,7 +2683,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   String evStdOrDef(OpDefNode od, ExprOrOpArgNode[] g, Ctx x, OpApplNode n) {
     int oc = BuiltInOPs.getOpCode(od.getName());
-    if (oc != 0) return builtinArgs(oc, g, n, x);
+    if (oc != 0) return builtin(oc, n, x);
     if (isStd(od)) return std(od, g, x, n);
     return evApplDef(od, g, x, n);
   }
@@ -3393,7 +3419,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
     SymbolNode op = ((OpArgNode) resolved.arg()).getOp();
     if (op instanceof OpDefNode d) {
       int oc = BuiltInOPs.getOpCode(d.getName());
-      if (oc != 0) return builtinArgs(oc, g, n, x);
+      if (oc != 0) {
+        if (n instanceof OpApplNode an) return builtin(oc, an, x);
+        throw refuse("builtin passed as operator argument", n);
+      }
       if (isStd(d)) return std(d, g, x, n);
       OpDefNode ov = cfgOverrideOp(d);
       if (ov != null && ov != d && ov.getArity() == g.length && n instanceof OpApplNode an) return evStdOrDef(ov, g, x, an);
@@ -3416,53 +3445,33 @@ public class Tlac implements ToolGlobals, ASTConstants {
   String applyBuiltinStdVals(OpDefNode d, String[] vals, SemanticNode n) {
     int oc = BuiltInOPs.getOpCode(d.getName());
     if (oc != 0) {
-      switch (oc) {
-      case OPCODE_lnot: return "v_bool(!truth_m(" + vals[0] + ", \"Attempted to apply the operator ~ to a non-boolean\"))";
-      case OPCODE_land: case OPCODE_cl: return "v_bool(truth(" + vals[0] + ") && truth(" + vals[1] + "))";
-      case OPCODE_lor: case OPCODE_dl: return "v_bool(truth(" + vals[0] + ") || truth(" + vals[1] + "))";
-      case OPCODE_implies: return "v_bool(!truth(" + vals[0] + ") || truth(" + vals[1] + "))";
-      case OPCODE_equiv: return "v_bool(truth(" + vals[0] + ") == truth(" + vals[1] + "))";
-      case OPCODE_eq: return "v_bool(veq(" + vals[0] + ", " + vals[1] + "))";
-      case OPCODE_noteq: return "v_bool(!veq(" + vals[0] + ", " + vals[1] + "))";
-      case OPCODE_in: return "v_bool(set_mem(" + vals[1] + ", " + vals[0] + "))";
-      case OPCODE_notin: return "v_bool(!set_mem(" + vals[1] + ", " + vals[0] + "))";
-      case OPCODE_subseteq: return "v_bool(set_subseteq(" + vals[0] + ", " + vals[1] + "))";
-      case OPCODE_cup: return "set_union(" + vals[0] + ", " + vals[1] + ")";
-      case OPCODE_cap: return "set_inter(" + vals[0] + ", " + vals[1] + ")";
-      case OPCODE_setdiff: return "set_diff(" + vals[0] + ", " + vals[1] + ")";
-      case OPCODE_subset: return "set_subset(" + vals[0] + ")";
-      case OPCODE_union: return "set_bigunion(" + vals[0] + ")";
-      case OPCODE_domain: return "fcn_domain(" + vals[0] + ")";
-      default: throw refuse("builtin passed as operator argument " + d.getName(), n);
-      }
+      String r = switch (oc) {
+        case OPCODE_lnot -> "v_bool(!truth_m(" + vals[0] + ", " + cq(NB_NOT) + "))";
+        case OPCODE_land, OPCODE_cl -> "v_bool(truth_m(" + vals[0] + ", " + cq(NB_AND_P) + ") && truth_m(" + vals[1] + ", " + cq(NB_AND_Q) + "))";
+        case OPCODE_lor, OPCODE_dl -> "v_bool(truth_m(" + vals[0] + ", " + cq(NB_OR_P) + ") || truth_m(" + vals[1] + ", " + cq(NB_OR_Q) + "))";
+        case OPCODE_implies -> "v_bool(!truth_m(" + vals[0] + ", " + cq(NB_IMP_P) + ") || truth_m(" + vals[1] + ", " + cq(NB_IMP_Q) + "))";
+        case OPCODE_equiv -> "v_bool(truth_m(" + vals[0] + ", " + cq(NB_EQUIV) + ") == truth_m(" + vals[1] + ", " + cq(NB_EQUIV) + "))";
+        case OPCODE_eq -> "v_bool(veq(" + vals[0] + ", " + vals[1] + "))";
+        case OPCODE_noteq -> "v_bool(!veq(" + vals[0] + ", " + vals[1] + "))";
+        case OPCODE_in -> "v_bool(set_mem(" + vals[1] + ", " + vals[0] + "))";
+        case OPCODE_notin -> "v_bool(!set_mem(" + vals[1] + ", " + vals[0] + "))";
+        case OPCODE_subseteq -> "v_bool(set_subseteq(" + vals[0] + ", " + vals[1] + "))";
+        case OPCODE_cup -> "set_union(" + vals[0] + ", " + vals[1] + ")";
+        case OPCODE_cap -> "set_inter(" + vals[0] + ", " + vals[1] + ")";
+        case OPCODE_setdiff -> "set_diff(" + vals[0] + ", " + vals[1] + ")";
+        case OPCODE_subset -> "set_subset(" + vals[0] + ")";
+        case OPCODE_union -> "set_bigunion(" + vals[0] + ")";
+        case OPCODE_domain -> "fcn_domain(" + vals[0] + ")";
+        default -> null;
+      };
+      if (r != null) return r;
+      throw refuse("builtin passed as operator argument " + d.getName(), n);
     }
-    switch (d.getName().toString()) {
-    case "+": return "v_int(i_add(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
-    case "-": return "v_int(i_sub(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
-    case "*": return "v_int(i_mul(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
-    case "\\div": return "v_int(i_div(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
-    case "%": return "v_int(i_mod(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
-    case "^": return "v_int(i_pow(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + ")))";
-    case "-.": return "v_int(i_neg(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + ")))";
-    case "<": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(argErr(true, "first", "<", "integer")) + ") < int_of_m(" + vals[1] + ", " + cstr(argErr(true, "second", "<", "integer")) + "))";
-    case ">": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(argErr(true, "first", ">", "integer")) + ") > int_of_m(" + vals[1] + ", " + cstr(argErr(true, "second", ">", "integer")) + "))";
-    case "\\leq": case "=<": case "<=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(argErr(true, "first", "<=", "integer")) + ") <= int_of_m(" + vals[1] + ", " + cstr(argErr(true, "second", "<=", "integer")) + "))";
-    case "\\geq": case ">=": return "v_bool(int_of_m(" + vals[0] + ", " + cstr(argErr(true, "first", ">=", "integer")) + ") >= int_of_m(" + vals[1] + ", " + cstr(argErr(true, "second", ">=", "integer")) + "))";
-    case "..": return "v_interval(int_of_m(" + vals[0] + ", " + cstr(JAVA_OV) + "), int_of_m(" + vals[1] + ", " + cstr(JAVA_OV) + "))";
-    case "Seq": return "set_seqs(" + vals[0] + ")";
-    case "Len": return "v_int(seq_len(" + vals[0] + "))";
-    case "\\o": case "\\circ": return "seq_concat(" + vals[0] + ", " + vals[1] + ")";
-    case "Append": return "seq_append(" + vals[0] + ", " + vals[1] + ")";
-    case "Head": return "seq_head(" + vals[0] + ")";
-    case "Tail": return "seq_tail(" + vals[0] + ")";
-    case "Cardinality": return "v_int(set_card(" + vals[0] + "))";
-    case "IsFiniteSet": return "tl_isfinite(" + vals[0] + ")";
-    case "Permutations": return "tl_permutations(" + vals[0] + ")";
-    case ":>": return "({ V _k = " + vals[0] + ", _v = " + vals[1] + "; mk_fcn(&_k, &_v, 1); })";
-    case "@@": return "tl_merge(" + vals[0] + ", " + vals[1] + ")";
-    case "ToString": return "tl_tostring(" + vals[0] + ")";
-    default: throw refuse("builtin passed as operator argument " + d.getName(), n);
-    }
+    String s = d.getName().toString();
+    if (s.equals("ToString")) return "tl_tostring(" + vals[0] + ")";
+    String r = stdCore(s, i -> vals[i], (i, m) -> "int_of_m(" + vals[i] + ", " + cq(m) + ")");
+    if (r != null) return r;
+    throw refuse("builtin passed as operator argument " + d.getName(), n);
   }
 
   String applyOpArgVals(BOpArg oa, String[] vals, Ctx x, SemanticNode n) {
@@ -4215,32 +4224,38 @@ public class Tlac implements ToolGlobals, ASTConstants {
     return b.toString();
   }
 
+  String stdCore(String s, IntFunction<String> v, BiFunction<Integer, String, String> ivf) {
+    String af = arithFn(s);
+    if (af != null) return "v_int(" + af + "(" + ivf.apply(0, JAVA_OV) + ", " + ivf.apply(1, JAVA_OV) + "))";
+    String co = cmpOp(s);
+    if (co != null) return "v_bool(" + cmpStr(ivf, co, co) + ")";
+    return switch (s) {
+      case "-." -> "v_int(i_neg(" + ivf.apply(0, JAVA_OV) + "))";
+      case ".." -> "v_interval(" + ivf.apply(0, JAVA_OV) + ", " + ivf.apply(1, JAVA_OV) + ")";
+      case "Seq" -> "set_seqs(" + v.apply(0) + ")";
+      case "Len" -> "v_int(seq_len(" + v.apply(0) + "))";
+      case "\\o", "\\circ" -> "seq_concat(" + v.apply(0) + ", " + v.apply(1) + ")";
+      case "Append" -> "seq_append(" + v.apply(0) + ", " + v.apply(1) + ")";
+      case "Head" -> "seq_head(" + v.apply(0) + ")";
+      case "Tail" -> "seq_tail(" + v.apply(0) + ")";
+      case "Cardinality" -> "v_int(set_card(" + v.apply(0) + "))";
+      case "IsFiniteSet" -> "tl_isfinite(" + v.apply(0) + ")";
+      case "Permutations" -> "tl_permutations(" + v.apply(0) + ")";
+      case ":>" -> "({ V _k = " + v.apply(0) + ", _v = " + v.apply(1) + "; mk_fcn(&_k, &_v, 1); })";
+      case "@@" -> "tl_merge(" + v.apply(0) + ", " + v.apply(1) + ")";
+      default -> null;
+    };
+  }
+
   String std(OpDefNode d, ExprOrOpArgNode[] g, Ctx x, SemanticNode n) {
     String s = d.getName().toString();
     switch (s) {
-    case "+": return "v_int(i_add(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + "))";
-    case "-": return "v_int(i_sub(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + "))";
-    case "*": return "v_int(i_mul(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + "))";
-    case "\\div": return "v_int(i_div(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + "))";
-    case "%": return "v_int(i_mod(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + "))";
-    case "^": return "v_int(i_pow(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + "))";
-    case "-.": return "v_int(i_neg(" + ivm(g[0], x, JAVA_OV) + "))";
-    case "<": return "v_bool(" + cmpIv(g, x, "<", "<") + ")";
-    case ">": return "v_bool(" + cmpIv(g, x, ">", ">") + ")";
-    case "\\leq": case "=<": case "<=": return "v_bool(" + cmpIv(g, x, "<=", "<=") + ")";
-    case "\\geq": case ">=": return "v_bool(" + cmpIv(g, x, ">=", ">=") + ")";
-    case "..": return "v_interval(" + ivm(g[0], x, JAVA_OV) + ", " + ivm(g[1], x, JAVA_OV) + ")";
     case "Nat": return "mk_lazy(L_NAT, NULL, 0)";
     case "Int": return "mk_lazy(L_INT, NULL, 0)";
-    case "Seq": return "set_seqs(" + ev(g[0], x) + ")";
-    case "Len": return "v_int(seq_len(" + ev(g[0], x) + "))";
-    case "\\o": case "\\circ": return "seq_concat(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-    case "Append": return "seq_append(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-    case "Head": return "seq_head(" + ev(g[0], x) + ")";
     case "Tail":
       if (!NOFAST && g[0] instanceof OpApplNode ta && ta.getOperator() instanceof OpDefNode td && isStd(td) && td.getName().toString().equals("Append"))
         return "seq_tail_append(" + ev(ta.getArgs()[0], x) + ", " + ev(ta.getArgs()[1], x) + ")";
-      return "seq_tail(" + ev(g[0], x) + ")";
+      break;
     case "SubSeq": return "seq_subseq(" + ev(g[0], x) + ", " + ivm(g[1], x, argErr(false, "second", "SubSeq", "natural number")) + ", " + ivm(g[2], x, argErr(false, "third", "SubSeq", "natural number")) + ")";
     case "SelectSeq": {
       String sq = nm("_sq"), i = nm("_i"), w = nm("_w"), buf = nm("_b"), mk = nm("_m"), e = nm("_x");
@@ -4256,24 +4271,13 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case "Cardinality": {
       String fc = filterCardIv(g[0], x);
-      return fc != null ? "v_int(" + fc + ")" : "v_int(set_card(" + ev(g[0], x) + "))";
+      if (fc != null) return "v_int(" + fc + ")";
+      break;
     }
-    case "IsFiniteSet": return "tl_isfinite(" + ev(g[0], x) + ")";
     case "Assert": return "({ tl_assert(" + ev(g[0], x) + ", " + ev(g[1], x) + "); VTRUE; })";
-    case "Print": {
-      String ce = narrowStdConst(s, g, x, n, false);
-      if (ce != null) return ce;
-      return "({ V _po = " + ev(g[0], x) + "; V _pv = " + ev(g[1], x) + "; tl_print(stdout, _po); printf(\"  \"); tl_print(stdout, _pv); printf(\"\\n\"); _pv; })";
-    }
-    case "PrintT": {
-      String ce = narrowStdConst(s, g, x, n, false);
-      if (ce != null) return ce;
-      return "({ tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); VTRUE; })";
-    }
+    case "Print": return "({ V _po = " + ev(g[0], x) + "; V _pv = " + ev(g[1], x) + "; tl_print(stdout, _po); printf(\"  \"); tl_print(stdout, _pv); printf(\"\\n\"); _pv; })";
+    case "PrintT": return "({ tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); VTRUE; })";
     case "TLCEval": return ev(g[0], x);
-    case "Permutations": return "tl_permutations(" + ev(g[0], x) + ")";
-    case ":>": return "({ V _k = " + ev(g[0], x) + ", _v = " + ev(g[1], x) + "; mk_fcn(&_k, &_v, 1); })";
-    case "@@": return "tl_merge(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     case "SortSeq": {
       String sq = nm("_sq"), i = nm("_i"), j = nm("_j"), buf = nm("_b"), mk = nm("_m"), a = nm("_a"), b = nm("_b2"), rm = nm("_rm");
       BOpArg oa = new BOpArg(g[1], x.env, x.subst);
@@ -4282,65 +4286,45 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return "({ V " + sq + " = " + ev(g[0], x) + "; if (VK(" + sq + ") == K_STR) " + sq + " = tl_str_tup(" + sq + "); int64_t " + i + "_n = seq_len_m(" + sq + ", " + cq(argErr(false, "first", "SortSeq", "natural number")) + "); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
     case "ToString": {
-      String ce = narrowStdConst(s, g, x, n, false);
-      if (ce != null) return ce;
       if (!tsSafe(g[0], x, Map.of(), 0)) throw refuse("ToString of a value whose TLC form tlac cannot determine", n);
       return "tl_tostring(" + ev(g[0], x) + ")";
     }
     case "Any": return anyVal();
     default:
-      throw refuse("standard operator " + s, n);
     }
-  }
-
-  String builtinArgs(int oc, ExprOrOpArgNode[] g, SemanticNode n, Ctx x) {
-    switch (oc) {
-    case OPCODE_lnot: return "v_bool(!" + bc(g[0], x, "Attempted to apply the operator ~ to a non-boolean") + ")";
-    case OPCODE_land: case OPCODE_cl: return "v_bool((" + bo(g[0], x) + ") && (" + bo(g[1], x) + "))";
-    case OPCODE_lor: case OPCODE_dl: return "v_bool((" + bo(g[0], x) + ") || (" + bo(g[1], x) + "))";
-    case OPCODE_implies: return "v_bool(!(" + bo(g[0], x) + ") || (" + bo(g[1], x) + "))";
-    case OPCODE_equiv: return "v_bool((" + bo(g[0], x) + ") == (" + bo(g[1], x) + "))";
-    case OPCODE_eq: return "v_bool(veq(" + ev(g[0], x) + ", " + ev(g[1], x) + "))";
-    case OPCODE_noteq: return "v_bool(!veq(" + ev(g[0], x) + ", " + ev(g[1], x) + "))";
-    case OPCODE_in: return "v_bool(set_mem(" + ev(g[1], x) + ", " + ev(g[0], x) + "))";
-    case OPCODE_notin: return "v_bool(!set_mem(" + ev(g[1], x) + ", " + ev(g[0], x) + "))";
-    case OPCODE_subseteq: return "v_bool(set_subseteq(" + ev(g[0], x) + ", " + ev(g[1], x) + "))";
-    case OPCODE_unchanged: return "v_bool(veq(" + ev(g[0], x) + ", " + ev(g[0], x.prime()) + "))";
-    default:
-      if (n instanceof OpApplNode an) return builtin(oc, an, x);
-      throw refuse("builtin passed as operator argument", n);
-    }
+    String r = stdCore(s, i -> ev(g[i], x), (i, m) -> ivm(g[i], x, m));
+    if (r != null) return r;
+    throw refuse("standard operator " + s, n);
   }
 
   String builtin(int oc, OpApplNode n, Ctx x) {
     ExprOrOpArgNode[] g = n.getArgs();
+    String br = boOp(oc, n, g, x);
+    if (br != null) return "v_bool(" + br + ")";
     switch (oc) {
-    case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor: case OPCODE_lnot: case OPCODE_implies: case OPCODE_equiv:
-    case OPCODE_eq: case OPCODE_noteq: case OPCODE_in: case OPCODE_notin: case OPCODE_subseteq: case OPCODE_be: case OPCODE_bf:
-    case OPCODE_unchanged: case OPCODE_sa: case OPCODE_aa:
-      return "v_bool(" + bo(n, x) + ")";
     case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: {
       TX t = tv(n, x);
       String b = t == null || t.t.fixed == null ? null : boxTx(t);
       if (b != null) return b;
-      if (NOFAST) return (oc == OPCODE_cup ? "set_union(" : oc == OPCODE_cap ? "set_inter(" : "set_diff(") + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-      if (oc == OPCODE_cup) {
-        if (g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1)
-          return "set_add(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
-        if (g[0] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
-          String sv = nm("_se");
-          return "({ V " + sv + " = " + ev(se.getArgs()[0], x) + "; set_add(" + ev(g[1], x) + ", " + sv + "); })";
+      if (!NOFAST) {
+        if (oc == OPCODE_cup) {
+          if (g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1)
+            return "set_add(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
+          if (g[0] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
+            String sv = nm("_se");
+            return "({ V " + sv + " = " + ev(se.getArgs()[0], x) + "; set_add(" + ev(g[1], x) + ", " + sv + "); })";
+          }
         }
-      }
-      if (oc == OPCODE_setdiff && g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
-        BVal sbv = resolveBVal(se.getArgs()[0], x.env, 0);
-        if (sbv != null && sbv.setIdx() != null && sbv.setScope() == x.scope && sbv.setPrimed() == x.primed
-            && sameExpr(g[0], sbv.setExpr(), x.env, sbv.setEnv()))
-          return "set_del_at(" + sbv.setV() + ", " + sbv.setIdx() + ")";
-        ExprNode chs = chooseTrueBound(se.getArgs()[0], x.env);
-        if (chs != null && sameExpr(g[0], chs, x.env, chooseTrueEnv(se.getArgs()[0], x.env)))
-          return "set_del_first(" + ev(g[0], x) + ")";
-        return "set_del(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
+        if (oc == OPCODE_setdiff && g[1] instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
+          BVal sbv = resolveBVal(se.getArgs()[0], x.env, 0);
+          if (sbv != null && sbv.setIdx() != null && sbv.setScope() == x.scope && sbv.setPrimed() == x.primed
+              && sameExpr(g[0], sbv.setExpr(), x.env, sbv.setEnv()))
+            return "set_del_at(" + sbv.setV() + ", " + sbv.setIdx() + ")";
+          ExprNode chs = chooseTrueBound(se.getArgs()[0], x.env);
+          if (chs != null && sameExpr(g[0], chs, x.env, chooseTrueEnv(se.getArgs()[0], x.env)))
+            return "set_del_first(" + ev(g[0], x) + ")";
+          return "set_del(" + ev(g[0], x) + ", " + ev(se.getArgs()[0], x) + ")";
+        }
       }
       return (oc == OPCODE_cup ? "set_union(" : oc == OPCODE_cap ? "set_inter(" : "set_diff(") + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     }
@@ -6630,7 +6614,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return true;
     case 0: {
       String s = d.getName().toString();
-      return isStd(d) && (s.equals("<") || s.equals(">") || s.equals("\\leq") || s.equals("=<") || s.equals("<=") || s.equals("\\geq") || s.equals(">="));
+      return isStd(d) && cmpOp(s) != null;
     }
     default: return false;
     }
@@ -6854,8 +6838,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
           if (lo >= Integer.MIN_VALUE && hi <= Integer.MAX_VALUE) return txInt("(" + a.c + " - " + b.c + ")", lo, hi);
         }
       }
-      String f = s.equals("+") ? "i_add" : s.equals("-") ? "i_sub" : s.equals("*") ? "i_mul" : s.equals("%") ? "i_mod" : "i_div";
-      return txInt(f + "(" + a.c + ", " + b.c + ")", Long.MIN_VALUE, Long.MAX_VALUE);
+      return txInt(arithFn(s) + "(" + a.c + ", " + b.c + ")", Long.MIN_VALUE, Long.MAX_VALUE);
     }
     case "-.": {
       TX a = tv(g[0], x);
