@@ -25,8 +25,17 @@ while IFS=$'\t' read -r C _; do TT[$C]=1; done < <(tail -n +2 "$D/trace-tolerate
 th() { case "$1" in *_w1) echo 1 ;; *) echo "$TLAC_THREADS" ;; esac; }
 sp() { case "$1" in */*) echo "$D/specs/${1%/*} ${1##*/}" ;; *) echo "$D/specs $1" ;; esac; }
 outf() { local N; N=$(basename "$1"); [ "$N" = specs ] && N=$(basename "$(dirname "$1")"); echo "$TLA_OUT/tlac/$N/$2/$2.out"; }
-tail -n +2 "$E" | awk -F'\t' '$6 != "refused" {print $2, $1}' | while read -r M C; do echo $(sp "$M") "$C"; done | xargs -P "$J" -n 3 env TLAC_BUILD_ONLY=1 "$T" > /dev/null
-P=0; F=0; NE=0; NT=0
+K=$D/known-mismatch.tsv
+{ tail -n +2 "$E" | awk -F'\t' '$6 != "refused" {print $2, $1}'; tail -n +2 "$K" | awk -F'\t' '{print $2, $1}'; } | while read -r M C; do echo $(sp "$M") "$C"; done | xargs -P "$J" -n 3 env TLAC_BUILD_ONLY=1 "$T" > /dev/null
+trace_ok() {
+  case "$1" in
+    pass) [ "$2" = 0 ] && [ "${3:-0}" = 0 ] ;;
+    temporal) [ "${3:-0}" -gt 0 ] && [ "${3:-0}" -le "$2" ] ;;
+    *) [ "${3:-0}" = "$2" ] ;;
+  esac
+}
+P=0; F=0; NE=0; NT=0; NK=0
+declare -A SEEN
 while IFS=$'\t' read -r C M V N R W; do
   read -r SD MM <<< "$(sp "$M")"
   L=$(TLAC_THREADS=$(th "$C") "$T" "$SD" "$MM" "$C" "$CAP" < /dev/null)
@@ -35,11 +44,13 @@ while IFS=$'\t' read -r C M V N R W; do
   A=$(echo $A); GV=$(echo $GV)
   GN=$(echo "$GS" | grep -oE '[0-9,]+' | tr -d ,); GR=$(echo "$GT" | grep -oE '[0-9]+')
   WHY=
+  SEEN[$C]=1
   if [ "$W" = refused ]; then
     OK=$([ $RC = 4 ] && [ "$A" = refused ] && echo y)
+    case "$(echo $GV)" in "refused: front end error: java."*) OK=; WHY="front end crashed" ;; refused:*|failed:*) ;; *) OK=; WHY="front end crashed" ;; esac
   else
     EC=$(class "$V")
-    OK=$([ "$(class "$GV")" = "$EC" ] && { { [ "$EC" != pass ] && [ "$C" = "${C%_w1}" ]; } || [ "$GN" = "$N" ]; } && { [ "$R" = 0 ] || [ "${GR:-0}" -le "$R" ]; } && echo y)
+    OK=$([ "$(class "$GV")" = "$EC" ] && { { [ "$EC" != pass ] && [ "$C" = "${C%_w1}" ]; } || [ "$GN" = "$N" ]; } && trace_ok "$EC" "$R" "$GR" && echo y)
     O=$(outf "$SD" "$C")
     if [ -n "$OK" ] && [ -n "${XC[$C]}" ]; then
       case "${TE[$C]}" in exit|both) ;; *) [ "$RC" = "${XC[$C]}" ] || { OK=; WHY="exit $RC, TLC ${XC[$C]}"; } ;; esac
@@ -52,5 +63,20 @@ while IFS=$'\t' read -r C M V N R W; do
   fi
   if [ -n "$OK" ]; then P=$((P + 1)); echo "ok   $C"; else F=$((F + 1)); echo "FAIL $C | expected $V | $N | trace $R | $W${WHY:+ | $WHY}"; echo "     $L"; fi
 done < <(tail -n +2 "$E")
-echo "$P passed, $F failed ($NE exact errors, $NT exact traces)"
+while IFS=$'\t' read -r C M TV TN TR LV LN LR _; do
+  read -r SD MM <<< "$(sp "$M")"
+  L=$(TLAC_THREADS=1 "$T" "$SD" "$MM" "$C" "$CAP" < /dev/null)
+  RC=$?
+  IFS='|' read -r _ _ _ GS GT _ <<< "$L"
+  GN=$(echo "$GS" | grep -oE '[0-9,]+' | tr -d ,); GR=$(echo "$GT" | grep -oE '[0-9]+')
+  GL=$(grep -m1 -E '^Error: |^Model checking completed' "$(outf "$SD" "$C")" 2> /dev/null)
+  case $RC in 4) GN=; GR=; GL=refused ;; 5) GN=; GR=; GL="compile error" ;; esac
+  G="exit $RC: $GL"$'\t'"${GN:--}"$'\t'"${GR:-0}"
+  WHY=
+  [ -n "${SEEN[$C]}" ] && WHY="also in expect.tsv"
+  [ "$TV"$'\t'"$TN"$'\t'"$TR" = "$LV"$'\t'"$LN"$'\t'"$LR" ] && WHY="TLC and tlac rows agree: move it to expect.tsv"
+  [ "$G" = "$LV"$'\t'"$LN"$'\t'"$LR" ] || WHY="${WHY:+$WHY; }tlac now gives $G"
+  if [ -z "$WHY" ]; then P=$((P + 1)); NK=$((NK + 1)); echo "ok   $C (known mismatch)"; else F=$((F + 1)); echo "FAIL $C | known mismatch: expected $LV | $LN | trace $LR | $WHY"; fi
+done < <(tail -n +2 "$K")
+echo "$P passed, $F failed ($NE exact errors, $NT exact traces, $NK known mismatches)"
 [ $F = 0 ]

@@ -30,6 +30,8 @@ if [ -f "$FM/tools/check/micro.txt" ] && [ -z "$NOFAST_NO_MICRO" ]; then
     M=$(python3 -I "$FM/tools/tlcmod.py" "$S" "$S/$C.cfg")
     echo "$S $M $C"
   done < "$FM/tools/check/micro.txt" >> "$W/list"
+else
+  echo "skip micro configs: no $FM/tools/check/micro.txt (set FM=<formal-methods checkout>)"
 fi
 awk '{print NR, "fast", $0; print NR, "nofast", $0}' "$W/list" | BUILD=1 xargs -P "$J" -L1 "$0" --one
 awk '{print NR, "fast", $0; print NR, "nofast", $0}' "$W/list" | xargs -P "$J" -L1 "$0" --one

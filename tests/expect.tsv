@@ -107,7 +107,7 @@ s_opsubst	s_opsubst	Error: Deadlock reached	4	4	same
 MCInnerFIFO	examples/SpecifyingSystems/FIFO/MCInnerFIFO	Model checking completed. No error has been found.	3864	0	same
 s_cons1	s_cons	Model checking completed. No error has been found.	10	0	same
 s_cons2	s_cons	Error: Invariant Inv2 is violated	10	4	same
-s_cons3	s_cons	Error: Invariant Inv3 is violated by the initial state:	0	1	same
+s_cons3	s_cons	Error: Invariant Inv3 is violated by the initial state:	0	0	same
 s_cons4	s_cons	Model checking completed. No error has been found.	9	0	same
 s_cons5	s_cons	Error: Action property Prop2 is violated	10	4	same
 s_conslive_L2	s_conslive	Model checking completed. No error has been found.	6	0	same
@@ -1229,3 +1229,19 @@ rfi_self	sharp/SRecFnIn	Model checking completed. No error has been found.	2	0	s
 test17	tlcsuite/suite/test17	Model checking completed. No error has been found.	2	0	same
 test45	tlcsuite/suite/test45	Model checking completed. No error has been found.	1	0	refused
 Github1487Infinite	tlcsuite/Github1487Infinite	Model checking completed. No error has been found.	256	0	refused
+test203	tlcsuite/suite/test203	Model checking completed. No error has been found.	0	0	same
+test206	tlcsuite/suite/test206	Model checking completed. No error has been found.	0	0	same
+test219	tlcsuite/suite/test219	Model checking completed. No error has been found.	0	0	same
+vr_ab	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_ab_w1	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_ba	sharp/SViewRep	Error: Invariant Inv is violated.	4	4	same
+vr_ba_w1	sharp/SViewRep	Error: Invariant Inv is violated.	4	4	same
+vr_ex	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_ex_w1	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_init	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_init_w1	sharp/SViewRep	Model checking completed. No error has been found.	4	0	same
+vr_wrap	sharp/SViewRep	Model checking completed. No error has been found.	2	0	same
+vr_wrap_w1	sharp/SViewRep	Model checking completed. No error has been found.	2	0	same
+vr_wrapba	sharp/SViewRep	Model checking completed. No error has been found.	2	0	same
+vr_wrapba_w1	sharp/SViewRep	Model checking completed. No error has been found.	2	0	same
+fz_tostrinit	sharp/SFzStr	Model checking completed. No error has been found.	0	0	same

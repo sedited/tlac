@@ -1,0 +1,17 @@
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = 0
+/\ y = 0
+
+State 2: <B line 8, col 6 to line 8, col 38 of module SViewRep>
+/\ x = 1
+/\ y = 1
+
+State 3: <B line 8, col 6 to line 8, col 38 of module SViewRep>
+/\ x = 2
+/\ y = 0
+
+State 4: <B line 8, col 6 to line 8, col 38 of module SViewRep>
+/\ x = 3
+/\ y = 1
+

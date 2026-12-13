@@ -1023,3 +1023,19 @@ anyc_e7	75	Error: Attempted to compare overridden value ANY with non-overridden 
 afn_init	75	Error: In evaluation, the identifier x is either undefined or not an operator.
 afn_dom	75	Error: TLC threw an unexpected exception.
 sst_lt	75	Error: The first argument of < should be an integer, but instead it is:
+test203	0	Model checking completed. No error has been found.
+test206	0	Model checking completed. No error has been found.
+test219	0	Model checking completed. No error has been found.
+vr_ab	0	Model checking completed. No error has been found.
+vr_ab_w1	0	Model checking completed. No error has been found.
+vr_ba	12	Error: Invariant Inv is violated.
+vr_ba_w1	12	Error: Invariant Inv is violated.
+vr_ex	0	Model checking completed. No error has been found.
+vr_ex_w1	0	Model checking completed. No error has been found.
+vr_init	0	Model checking completed. No error has been found.
+vr_init_w1	0	Model checking completed. No error has been found.
+vr_wrap	0	Model checking completed. No error has been found.
+vr_wrap_w1	0	Model checking completed. No error has been found.
+vr_wrapba	0	Model checking completed. No error has been found.
+vr_wrapba_w1	0	Model checking completed. No error has been found.
+fz_tostrinit	0	Model checking completed. No error has been found.

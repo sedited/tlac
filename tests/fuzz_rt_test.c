@@ -1,16 +1,16 @@
 #include "fuzz_rt.h"
 #include <assert.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <pthread.h>
+#include <sys/wait.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 static uint64_t rng_state = 0x123456789abcdef0ull;
@@ -125,7 +125,7 @@ static int run_rich(void) {
   tlac_bfs_opts bopts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER};
   tlac_bfs_stats bst;
   assert(tlac_bfs_replay(&bopts, rich_bfs_reset, rich_bfs_step, &bctx, &bst) == TLAC_OK);
-  assert(bst.states > 0 && bst.states <= 120);
+  assert(bst.states == 30 && bst.edges == 56);
   assert(bst.edges > 0 && bst.behaviours == bctx.resets && bst.steps == bctx.steps);
   assert(bctx.saw_push && bctx.saw_pop && bctx.saw_flip);
   uint64_t heap_bfs1 = tlac_fuzz_heap_bytes();
@@ -152,12 +152,16 @@ static int run_rich(void) {
 }
 
 typedef struct {
+  size_t resets;
+  size_t steps;
+  int saw_push;
+  int saw_pop;
+  int saw_flip;
+} par_counts;
+
+typedef struct {
   int ix_cnt;
-  _Atomic size_t resets;
-  _Atomic size_t steps;
-  _Atomic int saw_push;
-  _Atomic int saw_pop;
-  _Atomic int saw_flip;
+  par_counts n;
   int fail_cnt;
   int skip_init;
   int skip_on_pop;
@@ -167,7 +171,7 @@ static int par_bfs_reset(void *p, size_t init_idx) {
   par_bfs_ctx *c = (par_bfs_ctx *)p;
   int64_t v = tlac_v_int(tlac_fuzz_cur_var(c->ix_cnt));
   assert(v == 0 || v == 1);
-  atomic_fetch_add(&c->resets, 1);
+  c->n.resets++;
   if (c->skip_init >= 0 && (int)init_idx == c->skip_init) return TLAC_BFS_CB_SKIP;
   return TLAC_BFS_CB_OK;
 }
@@ -177,12 +181,12 @@ static int par_bfs_step(void *p, const char *act, size_t step_idx, size_t succ_i
   (void)succ_idx;
   assert(step_idx >= 1);
   assert(act && act[0] != 0);
-  if (strcmp(act, "Push") == 0) atomic_store(&c->saw_push, 1);
-  if (strcmp(act, "Pop") == 0) atomic_store(&c->saw_pop, 1);
-  if (strcmp(act, "Flip") == 0) atomic_store(&c->saw_flip, 1);
+  if (strcmp(act, "Push") == 0) c->n.saw_push = 1;
+  if (strcmp(act, "Pop") == 0) c->n.saw_pop = 1;
+  if (strcmp(act, "Flip") == 0) c->n.saw_flip = 1;
   int64_t v = tlac_v_int(tlac_fuzz_cur_var(c->ix_cnt));
   assert(v >= 0 && v <= 6);
-  atomic_fetch_add(&c->steps, 1);
+  c->n.steps++;
   if (c->skip_on_pop && strcmp(act, "Pop") == 0) return TLAC_BFS_CB_SKIP;
   if (c->fail_cnt >= 0 && v == c->fail_cnt) {
     fprintf(stderr, "mismatch at step=%zu act=%s cnt=%lld\n", step_idx, act, (long long)v);
@@ -191,7 +195,46 @@ static int par_bfs_step(void *p, const char *act, size_t step_idx, size_t succ_i
   return TLAC_BFS_CB_OK;
 }
 
-static size_t capture_mismatch_stderr(const tlac_bfs_opts *opts, par_bfs_ctx *shm, const char *jobs_str,
+static size_t par_save(void *p, void **buf) {
+  par_bfs_ctx *c = (par_bfs_ctx *)p;
+  *buf = malloc(sizeof(par_counts));
+  assert(*buf);
+  memcpy(*buf, &c->n, sizeof(par_counts));
+  return sizeof(par_counts);
+}
+
+static int par_merge(void *p, const void *buf, size_t len) {
+  par_bfs_ctx *c = (par_bfs_ctx *)p;
+  if (len != sizeof(par_counts)) return 1;
+  par_counts o;
+  memcpy(&o, buf, sizeof(o));
+  c->n.resets += o.resets;
+  c->n.steps += o.steps;
+  c->n.saw_push |= o.saw_push;
+  c->n.saw_pop |= o.saw_pop;
+  c->n.saw_flip |= o.saw_flip;
+  return 0;
+}
+
+static void par_init(par_bfs_ctx *c, int ix_cnt, int fail_cnt, int skip_init, int skip_on_pop) {
+  memset(c, 0, sizeof(*c));
+  c->ix_cnt = ix_cnt;
+  c->fail_cnt = fail_cnt;
+  c->skip_init = skip_init;
+  c->skip_on_pop = skip_on_pop;
+}
+
+static int par_run(const tlac_bfs_opts *o, par_bfs_ctx *c, const char *jobs, tlac_bfs_stats *st) {
+  tlac_bfs_opts m = *o;
+  m.save = par_save;
+  m.merge = par_merge;
+  setenv("TLAC_BFS_JOBS", jobs, 1);
+  int rc = tlac_bfs_replay(&m, par_bfs_reset, par_bfs_step, c, st);
+  unsetenv("TLAC_BFS_JOBS");
+  return rc;
+}
+
+static size_t capture_mismatch_stderr(const tlac_bfs_opts *opts, par_bfs_ctx *c, const char *jobs_str,
                                       tlac_bfs_stats *st, char *out, size_t cap) {
   int pfd[2];
   assert(pipe(pfd) == 0);
@@ -200,8 +243,7 @@ static size_t capture_mismatch_stderr(const tlac_bfs_opts *opts, par_bfs_ctx *sh
   assert(saved_err >= 0);
   assert(dup2(pfd[1], STDERR_FILENO) >= 0);
   close(pfd[1]);
-  setenv("TLAC_BFS_JOBS", jobs_str, 1);
-  int rc = tlac_bfs_replay(opts, par_bfs_reset, par_bfs_step, shm, st);
+  int rc = par_run(opts, c, jobs_str, st);
   fflush(stderr);
   assert(dup2(saved_err, STDERR_FILENO) >= 0);
   close(saved_err);
@@ -218,122 +260,107 @@ static size_t capture_mismatch_stderr(const tlac_bfs_opts *opts, par_bfs_ctx *sh
   return got;
 }
 
-static void run_rich_parallel(int ix_cnt) {
-  par_bfs_ctx *shm = mmap(NULL, sizeof(par_bfs_ctx), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  assert(shm != MAP_FAILED);
+static void same_counts(const par_bfs_ctx *a, const par_bfs_ctx *b) {
+  assert(a->n.resets == b->n.resets && a->n.steps == b->n.steps);
+  assert(a->n.saw_push == b->n.saw_push && a->n.saw_pop == b->n.saw_pop && a->n.saw_flip == b->n.saw_flip);
+}
 
+static void run_rich_parallel(int ix_cnt) {
+  par_bfs_ctx c1, c4;
   int modes[2] = {TLAC_BFS_MIN_EDGE_COVER, TLAC_BFS_ALL_EDGES};
   for (int mi = 0; mi < 2; mi++) {
-    tlac_bfs_opts opts = {120, 4, 0, modes[mi]};
+    tlac_bfs_opts opts = {120, 4, 0, modes[mi], NULL, NULL};
     tlac_bfs_stats st1, st4;
-
-    memset(shm, 0, sizeof(*shm));
-    shm->ix_cnt = ix_cnt;
-    shm->fail_cnt = -1;
-    shm->skip_init = -1;
-    setenv("TLAC_BFS_JOBS", "1", 1);
-    assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, shm, &st1) == TLAC_OK);
-    assert(atomic_load(&shm->resets) == st1.behaviours);
-    assert(atomic_load(&shm->steps) == st1.steps);
-
-    memset(shm, 0, sizeof(*shm));
-    shm->ix_cnt = ix_cnt;
-    shm->fail_cnt = -1;
-    shm->skip_init = -1;
-    setenv("TLAC_BFS_JOBS", "4", 1);
-    assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, shm, &st4) == TLAC_OK);
-    assert(st4.states == st1.states);
-    assert(st4.edges == st1.edges);
-    assert(st4.behaviours == st1.behaviours);
-    assert(st4.skipped_behaviours == st1.skipped_behaviours);
-    assert(st4.steps == st1.steps);
-    assert(st4.max_depth_reached == st1.max_depth_reached);
+    par_init(&c1, ix_cnt, -1, -1, 0);
+    assert(par_run(&opts, &c1, "1", &st1) == TLAC_OK);
+    assert(st1.states == 30 && st1.edges == 56);
+    assert(c1.n.resets == st1.behaviours && c1.n.steps == st1.steps);
+    par_init(&c4, ix_cnt, -1, -1, 0);
+    assert(par_run(&opts, &c4, "4", &st4) == TLAC_OK);
+    assert(st4.states == st1.states && st4.edges == st1.edges);
+    assert(st4.behaviours == st1.behaviours && st4.skipped_behaviours == st1.skipped_behaviours);
+    assert(st4.steps == st1.steps && st4.max_depth_reached == st1.max_depth_reached);
     assert(st4.truncated == st1.truncated);
-    assert(atomic_load(&shm->resets) == st4.behaviours);
-    assert(atomic_load(&shm->steps) == st4.steps);
-    assert(atomic_load(&shm->saw_push) && atomic_load(&shm->saw_pop) && atomic_load(&shm->saw_flip));
+    same_counts(&c1, &c4);
+    assert(c4.n.saw_push && c4.n.saw_pop && c4.n.saw_flip);
+    tlac_bfs_stats stn;
+    par_bfs_ctx cn;
+    par_init(&cn, ix_cnt, -1, -1, 0);
+    setenv("TLAC_BFS_JOBS", "4", 1);
+    assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, &cn, &stn) == TLAC_OK);
+    unsetenv("TLAC_BFS_JOBS");
+    same_counts(&c1, &cn);
   }
 
-  tlac_bfs_opts fopts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_opts fopts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER, NULL, NULL};
   tlac_bfs_stats f1, f4;
   char e1[1024], e4[1024];
-  memset(shm, 0, sizeof(*shm));
-  shm->ix_cnt = ix_cnt;
-  shm->fail_cnt = 3;
-  shm->skip_init = -1;
-  size_t n1 = capture_mismatch_stderr(&fopts, shm, "1", &f1, e1, sizeof(e1));
-
-  memset(shm, 0, sizeof(*shm));
-  shm->ix_cnt = ix_cnt;
-  shm->fail_cnt = 3;
-  shm->skip_init = -1;
-  size_t n4 = capture_mismatch_stderr(&fopts, shm, "4", &f4, e4, sizeof(e4));
+  par_init(&c1, ix_cnt, 3, -1, 0);
+  size_t n1 = capture_mismatch_stderr(&fopts, &c1, "1", &f1, e1, sizeof(e1));
+  par_init(&c4, ix_cnt, 3, -1, 0);
+  size_t n4 = capture_mismatch_stderr(&fopts, &c4, "4", &f4, e4, sizeof(e4));
   assert(f4.status == TLAC_BFS_CB_STOP);
-  assert(f4.behaviours == f1.behaviours);
-  assert(f4.steps == f1.steps);
+  assert(f4.behaviours == f1.behaviours && f4.steps == f1.steps);
   assert(n1 > 0 && n4 == n1 && memcmp(e1, e4, n1) == 0);
+  same_counts(&c1, &c4);
 
   tlac_bfs_stats sk1, sk4;
-  memset(shm, 0, sizeof(*shm));
-  shm->ix_cnt = ix_cnt;
-  shm->fail_cnt = -1;
-  shm->skip_init = 1;
-  shm->skip_on_pop = 1;
-  setenv("TLAC_BFS_JOBS", "1", 1);
-  assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, shm, &sk1) == TLAC_OK);
+  par_init(&c1, ix_cnt, -1, 1, 1);
+  assert(par_run(&fopts, &c1, "1", &sk1) == TLAC_OK);
   assert(sk1.skipped_behaviours > 0);
-
-  memset(shm, 0, sizeof(*shm));
-  shm->ix_cnt = ix_cnt;
-  shm->fail_cnt = -1;
-  shm->skip_init = 1;
-  shm->skip_on_pop = 1;
-  setenv("TLAC_BFS_JOBS", "4", 1);
-  assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, shm, &sk4) == TLAC_OK);
-  assert(sk4.behaviours == sk1.behaviours);
-  assert(sk4.skipped_behaviours == sk1.skipped_behaviours);
+  par_init(&c4, ix_cnt, -1, 1, 1);
+  assert(par_run(&fopts, &c4, "4", &sk4) == TLAC_OK);
+  assert(sk4.behaviours == sk1.behaviours && sk4.skipped_behaviours == sk1.skipped_behaviours);
   assert(sk4.steps == sk1.steps);
+  same_counts(&c1, &c4);
 
-  tlac_bfs_opts tiny = {2, 1, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_opts tiny = {2, 1, 0, TLAC_BFS_MIN_EDGE_COVER, NULL, NULL};
   tlac_bfs_stats t1, t8;
-  memset(shm, 0, sizeof(*shm));
-  shm->ix_cnt = ix_cnt;
-  shm->fail_cnt = -1;
-  shm->skip_init = -1;
-  setenv("TLAC_BFS_JOBS", "1", 1);
-  assert(tlac_bfs_replay(&tiny, par_bfs_reset, par_bfs_step, shm, &t1) == TLAC_OK);
-  memset(shm, 0, sizeof(*shm));
-  shm->ix_cnt = ix_cnt;
-  shm->fail_cnt = -1;
-  shm->skip_init = -1;
-  setenv("TLAC_BFS_JOBS", "8", 1);
-  assert(tlac_bfs_replay(&tiny, par_bfs_reset, par_bfs_step, shm, &t8) == TLAC_OK);
+  par_init(&c1, ix_cnt, -1, -1, 0);
+  assert(par_run(&tiny, &c1, "1", &t1) == TLAC_OK);
+  par_init(&c4, ix_cnt, -1, -1, 0);
+  assert(par_run(&tiny, &c4, "8", &t8) == TLAC_OK);
   assert(t8.behaviours == t1.behaviours && t8.steps == t1.steps);
-
-  unsetenv("TLAC_BFS_JOBS");
+  same_counts(&c1, &c4);
 
   tlac_bfs_stats s_all, s_sum;
   memset(&s_sum, 0, sizeof(s_sum));
-  memset(shm, 0, sizeof(*shm));
-  shm->ix_cnt = ix_cnt;
-  shm->fail_cnt = -1;
-  shm->skip_init = -1;
-  assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, shm, &s_all) == TLAC_OK);
+  par_init(&c1, ix_cnt, -1, -1, 0);
+  assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, &c1, &s_all) == TLAC_OK);
+  par_init(&c4, ix_cnt, -1, -1, 0);
   for (int si = 0; si < 4; si++) {
     char sbuf[16];
     snprintf(sbuf, sizeof(sbuf), "%d/4", si);
     setenv("TLAC_BFS_SHARD", sbuf, 1);
     tlac_bfs_stats sp;
-    assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, shm, &sp) == TLAC_OK);
+    assert(tlac_bfs_replay(&fopts, par_bfs_reset, par_bfs_step, &c4, &sp) == TLAC_OK);
     s_sum.behaviours += sp.behaviours;
     s_sum.skipped_behaviours += sp.skipped_behaviours;
     s_sum.steps += sp.steps;
   }
   unsetenv("TLAC_BFS_SHARD");
   assert(s_sum.behaviours == s_all.behaviours && s_sum.steps == s_all.steps && s_sum.skipped_behaviours == s_all.skipped_behaviours);
+  same_counts(&c1, &c4);
 
-  munmap(shm, sizeof(par_bfs_ctx));
-  printf("rich bfs parallel ok: jobs=4 exact match (min+all+mismatch+skip+tiny+shard)\n");
+  tlac_bfs_opts full = {0, 0, 0, TLAC_BFS_MIN_EDGE_COVER, NULL, NULL};
+  tlac_bfs_stats fs1, fs4;
+  par_init(&c1, ix_cnt, -1, -1, 0);
+  assert(par_run(&full, &c1, "1", &fs1) == TLAC_OK);
+  assert(fs1.states == 1014 && fs1.edges == 2800 && fs1.truncated == 0);
+  par_init(&c4, ix_cnt, -1, -1, 0);
+  tlac_fuzz_stats_enable(1);
+  assert(par_run(&full, &c4, "4", &fs4) == TLAC_OK);
+  assert(fs4.states == 1014 && fs4.edges == 2800 && fs4.behaviours == fs1.behaviours && fs4.steps == fs1.steps);
+  same_counts(&c1, &c4);
+  uint64_t sum_edges = 0;
+  for (int a = 0; a < tlac_fuzz_nactions(); a++) {
+    tlac_act_stat as;
+    assert(tlac_fuzz_stats_get(a, &as));
+    sum_edges += as.edges;
+  }
+  assert(sum_edges == 2800);
+  tlac_fuzz_stats_enable(0);
+  printf("rich bfs parallel ok: jobs=4 exact match (min+all+mismatch+skip+tiny+shard+full)\n");
 }
 
 static atomic_int mt_stop;
@@ -348,31 +375,59 @@ static int run_rich_mt(void) {
   assert(tlac_fuzz_init_model() == TLAC_OK);
   int ix_cnt = tlac_fuzz_var_index("cnt");
   assert(ix_cnt >= 0);
-  tlac_bfs_opts opts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER};
-  par_bfs_ctx ctx;
-  memset(&ctx, 0, sizeof(ctx));
-  ctx.ix_cnt = ix_cnt;
-  ctx.fail_cnt = -1;
-  ctx.skip_init = -1;
-  if (getenv("TLAC_BFS_SHARD")) {
-    tlac_bfs_stats st;
-    int rc = tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, &ctx, &st);
-    return rc == TLAC_OK ? 0 : 1;
-  }
+  tlac_bfs_opts first = {0, 0, 0, TLAC_BFS_MIN_EDGE_COVER, NULL, NULL};
+  par_bfs_ctx ca;
+  par_init(&ca, ix_cnt, -1, -1, 0);
+  tlac_bfs_stats sa;
+  assert(par_run(&first, &ca, "1", &sa) == TLAC_OK);
+  assert(sa.states == 1014 && ca.n.resets == sa.behaviours);
+  printf("rich mt marker\n");
+  fflush(stdout);
+  tlac_bfs_opts opts = {120, 4, 0, TLAC_BFS_ALL_EDGES, NULL, NULL};
+  par_bfs_ctx c1, c4;
   tlac_bfs_stats st1, st4;
-  setenv("TLAC_BFS_JOBS", "1", 1);
-  assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, &ctx, &st1) == TLAC_OK);
   pthread_t th;
   atomic_store(&mt_stop, 0);
   assert(pthread_create(&th, NULL, mt_idle_thread, NULL) == 0);
-  setenv("TLAC_BFS_JOBS", "4", 1);
-  assert(tlac_bfs_replay(&opts, par_bfs_reset, par_bfs_step, &ctx, &st4) == TLAC_OK);
-  unsetenv("TLAC_BFS_JOBS");
+  par_init(&c4, ix_cnt, -1, -1, 0);
+  assert(par_run(&opts, &c4, "4", &st4) == TLAC_OK);
   atomic_store(&mt_stop, 1);
   pthread_join(th, NULL);
+  par_init(&c1, ix_cnt, -1, -1, 0);
+  assert(par_run(&opts, &c1, "1", &st1) == TLAC_OK);
+  assert(st1.states == 30 && st1.edges == 56);
   assert(st4.states == st1.states && st4.edges == st1.edges && st4.behaviours == st1.behaviours && st4.steps == st1.steps);
+  same_counts(&c1, &c4);
+  assert(c4.n.resets == st1.behaviours && c4.n.steps == st1.steps);
   printf("rich bfs mt-reexec ok: states=%zu edges=%zu behaviours=%zu steps=%zu\n",
          st4.states, st4.edges, st4.behaviours, st4.steps);
+  return 0;
+}
+
+static int inv_par_step(void *p, const char *act, size_t step_idx, size_t succ_idx) {
+  (void)p; (void)act; (void)step_idx; (void)succ_idx;
+  if (tlac_v_int(tlac_fuzz_cur_var(0)) == 2 && tlac_fuzz_enumerate_next() == TLAC_ERR_INV) return TLAC_BFS_CB_STOP;
+  return TLAC_BFS_CB_OK;
+}
+
+static size_t none_save(void *p, void **buf) { (void)p; *buf = NULL; return 0; }
+static int none_merge(void *p, const void *buf, size_t len) { (void)p; (void)buf; (void)len; return 0; }
+
+static int run_inv_par(void) {
+  assert(tlac_fuzz_init_model() == TLAC_OK);
+  tlac_bfs_opts opts = {0, 2, 0, TLAC_BFS_ALL_EDGES, none_save, none_merge};
+  const char *jobs[2] = {"1", "4"};
+  for (int j = 0; j < 2; j++) {
+    setenv("TLAC_BFS_JOBS", jobs[j], 1);
+    tlac_bfs_stats st;
+    int rc = tlac_bfs_replay(&opts, NULL, inv_par_step, NULL, &st);
+    unsetenv("TLAC_BFS_JOBS");
+    assert(rc == TLAC_BFS_CB_STOP);
+    assert(st.states == 3 && st.truncated == 1);
+    const tlac_fuzz_err *e = tlac_fuzz_last_error();
+    assert(e->status == TLAC_ERR_INV && e->prop_name && strcmp(e->prop_name, "Small") == 0);
+  }
+  printf("inv parallel ok: last error crosses the worker boundary\n");
   return 0;
 }
 
@@ -385,7 +440,7 @@ static int pdeathsig_reset(void *p, size_t init_idx) {
     int fd = open(pf, O_WRONLY | O_APPEND | O_CREAT, 0600);
     if (fd >= 0) {
       char buf[64];
-      int n = snprintf(buf, sizeof(buf), "%ld %d\n", (long)getpid(), getenv("TLAC_BFS_SHARD") != NULL ? 1 : 0);
+      int n = snprintf(buf, sizeof(buf), "%ld %d\n", (long)getpid(), getenv("TLAC_BFS_PARENT_PID") != NULL ? 1 : 0);
       if (n > 0) {
         ssize_t wr = write(fd, buf, (size_t)n);
         (void)wr;
@@ -407,12 +462,8 @@ static int pdeathsig_step(void *p, const char *act, size_t step_idx, size_t succ
 
 static int run_pdeathsig_worker(int use_mt) {
   assert(tlac_fuzz_init_model() == TLAC_OK);
-  tlac_bfs_opts opts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_opts opts = {120, 4, 0, TLAC_BFS_MIN_EDGE_COVER, none_save, none_merge};
   tlac_bfs_stats st;
-  if (getenv("TLAC_BFS_SHARD")) {
-    int rc = tlac_bfs_replay(&opts, pdeathsig_reset, pdeathsig_step, NULL, &st);
-    return rc == TLAC_OK ? 0 : 1;
-  }
   pthread_t th;
   if (use_mt) {
     atomic_store(&mt_stop, 0);
@@ -512,6 +563,41 @@ static int run_pdeathsig(const char *exe) {
   return 0;
 }
 #endif
+
+static int run_pack(void) {
+  assert(tlac_fuzz_init_model() == TLAC_OK);
+  assert(tlac_fuzz_init_count() == 2);
+  int ix_x = tlac_fuzz_var_index("x");
+  assert(ix_x >= 0);
+  tlac_bfs_opts full = {0, 0, 0, TLAC_BFS_ALL_EDGES, NULL, NULL};
+  tlac_bfs_stats st;
+  assert(tlac_bfs_replay(&full, NULL, NULL, NULL, &st) == TLAC_OK);
+  assert(st.states == 24 && st.edges == 72 && st.truncated == 0);
+  int seen[3] = {0, 0, 0};
+  for (int iter = 0; iter < 2000; iter++) {
+    assert(tlac_fuzz_reset(next_u64()) == TLAC_OK);
+    for (int step = 0; step < 4; step++) {
+      assert(tlac_fuzz_enumerate_next() == TLAC_OK);
+      size_t n = tlac_fuzz_next_count();
+      assert(n == 4);
+      for (size_t i = 0; i < n; i++) {
+        char b[32];
+        tlac_v_format(tlac_fuzz_succ_var(i, ix_x), b, sizeof(b));
+        assert(strcmp(b, "0") == 0 || strcmp(b, "7") == 0 || strcmp(b, "m1") == 0);
+      }
+      assert(tlac_fuzz_select_next((size_t)(next_u64() % n)) == TLAC_OK);
+      char b[32];
+      tlac_v_format(tlac_fuzz_cur_var(ix_x), b, sizeof(b));
+      if (strcmp(b, "0") == 0) seen[0] = 1;
+      else if (strcmp(b, "7") == 0) seen[1] = 1;
+      else if (strcmp(b, "m1") == 0) seen[2] = 1;
+      else assert(0);
+    }
+  }
+  assert(seen[0] && seen[1] && seen[2]);
+  printf("pack ok: states=%zu edges=%zu\n", st.states, st.edges);
+  return 0;
+}
 
 static int run_inv(void) {
   assert(tlac_fuzz_init_model() == TLAC_OK);
@@ -658,6 +744,8 @@ int main(int argc, char **argv) {
   if (strcmp(argv[1], "pdeathsig_mt") == 0) return run_pdeathsig_worker(1);
 #endif
   if (strcmp(argv[1], "inv") == 0) return run_inv();
+  if (strcmp(argv[1], "pack") == 0) return run_pack();
+  if (strcmp(argv[1], "inv_par") == 0) return run_inv_par();
   if (strcmp(argv[1], "act") == 0) return run_act();
   if (strcmp(argv[1], "deadlock") == 0) return run_deadlock();
   if (strcmp(argv[1], "addrman") == 0) return run_addrman();

@@ -1,0 +1,115 @@
+profile	seed	where	kind	reason
+all	7	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	7	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	10	disk	verdict	F7 typed string from ToString outside the derived type (fz_tostrinit)
+all	10	fuzz_rt	fuzz_verdict	F7 typed string from ToString outside the derived type (fz_tostrinit)
+all	10	stats	verdict	F7 typed string from ToString outside the derived type (fz_tostrinit)
+all	10	t1	verdict	F7 typed string from ToString outside the derived type (fz_tostrinit)
+all	10	t4	verdict	F7 typed string from ToString outside the derived type (fz_tostrinit)
+all	34	fuzz_rt	fuzz_verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	34	nofast	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	34	stats	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	34	t1	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	34	t4	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	38	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	38	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	95	disk	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	95	fuzz_rt	fuzz_verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	95	nofast	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	95	stats	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	95	t1	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	95	t4	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+all	98	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	98	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	109	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	109	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	113	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	113	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	115	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	115	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	117	nofast	printt	F5 PrintT prints a string containing quotes unescaped
+all	117	stats_full	printt	F5 PrintT prints a string containing quotes unescaped
+all	117	t1	printt	F5 PrintT prints a string containing quotes unescaped
+all	146	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	146	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	148	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+all	148	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1002	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1002	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1021	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1021	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1028	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1028	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1029	disk	errline	F1 unassigned-variable error names the action (fz_partial)
+struct	1029	nofast	errline	F1 unassigned-variable error names the action (fz_partial)
+struct	1029	stats	errline	F1 unassigned-variable error names the action (fz_partial)
+struct	1029	t1	errline	F1 unassigned-variable error names the action (fz_partial)
+struct	1029	t4	errline	F1 unassigned-variable error names the action (fz_partial)
+struct	1034	nofast	verdict	stab-fix: TLC!Any self-comparison
+struct	1034	stats	verdict	stab-fix: TLC!Any self-comparison
+struct	1034	t1	verdict	stab-fix: TLC!Any self-comparison
+struct	1034	t4	verdict	stab-fix: TLC!Any self-comparison
+struct	1035	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1035	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1036	fuzz_rt	fuzz_verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1036	nofast	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1036	stats	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1036	t1	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1036	t4	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1038	fuzz_rt	fuzz_spurious_safety	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1038	nofast	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1038	stats	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1038	t1	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1038	t4	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1039	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1039	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1052	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1052	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1053	disk	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1053	nofast	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1053	stats	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1053	t1	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1053	t4	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1057	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1057	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1060	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1060	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1068	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1068	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1070	t1	compile	F4 ENABLED inside a recursive action does not compile (fz_enrec)
+struct	1070	t4	compile	F4 ENABLED inside a recursive action does not compile (fz_enrec)
+struct	1074	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1074	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1081	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1081	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1087	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1087	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1092	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1092	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1101	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1101	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1105	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1105	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1112	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1112	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1116	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1116	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1120	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1120	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1122	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1122	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1123	disk	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1123	nofast	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1123	stats	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1123	t1	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1123	t4	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
+struct	1130	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1130	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1132	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1132	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1135	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1135	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1136	t1	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1136	t4	frontcrash	stab-fix: mutually recursive actions crash the front end
+struct	1095	stats	stats_edges	F8 TLAC_STATS counts distinct successors by full state under VIEW; TLC dot counts view classes
+struct	1125	stats	stats_edges	F8 TLAC_STATS counts distinct successors by full state under VIEW; TLC dot counts view classes

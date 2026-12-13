@@ -18,15 +18,6 @@
 extern char **environ;
 
 #ifdef __linux__
-static pid_t bfs_parse_parent_pid(void) {
-  const char *e = getenv("TLAC_BFS_PARENT_PID");
-  if (!e || !*e) return 0;
-  char *end = NULL;
-  long v = strtol(e, &end, 10);
-  if (end == e || v <= 1) return 0;
-  return (pid_t)v;
-}
-
 static void bfs_arm_pdeathsig(pid_t parent_pid) {
   if (parent_pid <= 1) return;
   (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
@@ -34,7 +25,7 @@ static void bfs_arm_pdeathsig(pid_t parent_pid) {
 }
 #endif
 
-#define FUZZ_TA_WORDS (1ull << 30)
+#define FUZZ_TA_LIMIT ((1ull << 30) - (1ull << 16))
 #define FUZZ_PERS 0xFFFFFFFEu
 #define FUZZ_STR_RING 16
 
@@ -245,7 +236,7 @@ void tl_emit_init(V *s0) {
   for (int i = 0; i < ns; i++) {
     V x = s0[i];
     if (tl_spec.typed && tl_spec.typed[i]) {
-      dst[i] = x;
+      dst[i] = (x == VOOT) ? x : tl_persist(x);
       dst[ns + i] = (x == VOOT) ? tl_persist(s0[ns + i]) : VNONE;
     } else {
       dst[i] = tl_persist(x);
@@ -319,7 +310,7 @@ static void fuzz_emit_impl(V *s0, V *s1, int chk) {
   for (int i = 0; i < ns; i++) {
     V x = s1[i];
     if (tl_spec.typed && tl_spec.typed[i]) {
-      dst[i] = x;
+      dst[i] = stage_val(x);
       dst[ns + i] = (x == VOOT) ? stage_val(s1[ns + i]) : VNONE;
     } else {
       dst[i] = stage_val(x);
@@ -342,12 +333,16 @@ void tlac_fuzz_set_abort_on_error(int enable) { abort_on_err = enable ? 1 : 0; }
 const tlac_fuzz_err *tlac_fuzz_last_error(void) { return &last_err; }
 
 int tlac_fuzz_init_model(void) {
-#ifdef __linux__
-  bfs_arm_pdeathsig(bfs_parse_parent_pid());
-#endif
   if (model_ready) {
     ensure_thr();
     last_err = init_err;
+    return init_status;
+  }
+  if (tl_spec.view) {
+    init_status = TLAC_ERR_UNSUPPORTED;
+    init_err = (tlac_fuzz_err){TLAC_ERR_UNSUPPORTED, -1, NULL, 0};
+    last_err = init_err;
+    model_ready = 1;
     return init_status;
   }
   tl_rt_init();
@@ -449,7 +444,7 @@ int tlac_fuzz_enumerate_next(void) {
   }
   tl_ta_top = cur_ta_end;
   if (step_ta_top > 0) {
-    if (cur_ta_end + step_ta_top > FUZZ_TA_WORDS) {
+    if (cur_ta_end + step_ta_top > FUZZ_TA_LIMIT) {
       fail_trip(TLAC_ERR_RUNTIME, -1, NULL, 75);
       return TLAC_ERR_RUNTIME;
     }
@@ -483,6 +478,7 @@ int tlac_fuzz_select_next(size_t idx) {
   for (int i = 0; i < ns; i++) {
     if (tl_spec.typed && tl_spec.typed[i]) {
       if (cur_slots[i] == VOOT) roots_buf[nr++] = &cur_slots[ns + i];
+      else if ((cur_slots[i] & VT) && cur_slots[i] != VNONE) roots_buf[nr++] = &cur_slots[i];
     } else {
       roots_buf[nr++] = &cur_slots[i];
     }
@@ -784,7 +780,7 @@ static int bfs_encode_state(const V *s, uint32_t *out, int use_pack) {
   for (int i = 0; i < ns; i++) {
     V x = s[i];
     if (tl_spec.typed && tl_spec.typed[i]) {
-      out[i] = x;
+      out[i] = (x == VOOT) ? x : tl_persist(x);
       out[ns + i] = (x == VOOT) ? tl_persist(s[ns + i]) : VNONE;
     } else {
       out[i] = tl_persist(x);
@@ -852,7 +848,63 @@ typedef struct {
   size_t skipped_behaviours;
   size_t steps;
   int rc;
+  int err_status;
+  int err_prop_idx;
+  int err_code;
+  uint64_t payload;
 } bfs_wres_t;
+
+static uint64_t bfs_calls;
+static int bfs_child;
+static uint64_t bfs_child_call;
+static size_t bfs_child_idx, bfs_child_tot;
+static int bfs_child_fd = -1, bfs_child_out = -1, bfs_child_err = -1;
+static char bfs_child_sig[192];
+
+__attribute__((constructor)) static void bfs_child_ctor(void) {
+#ifdef __linux__
+  const char *pp = getenv("TLAC_BFS_PARENT_PID");
+  if (pp) bfs_arm_pdeathsig((pid_t)strtol(pp, NULL, 10));
+#endif
+  const char *fd = getenv("TLAC_BFS_RES_FD");
+  const char *sh = getenv("TLAC_BFS_SHARD");
+  const char *cl = getenv("TLAC_BFS_CALL");
+  if (!fd || !sh || !cl) return;
+  unsigned long long i, t, c;
+  char sig[192];
+  if (sscanf(sh, "%llu/%llu", &i, &t) != 2 || sscanf(cl, "%llu/%191s", &c, sig) != 2) return;
+  bfs_child_fd = atoi(fd);
+  bfs_child_idx = (size_t)i;
+  bfs_child_tot = (size_t)t;
+  bfs_child_call = c;
+  snprintf(bfs_child_sig, sizeof(bfs_child_sig), "%s", sig);
+  unsetenv("TLAC_BFS_RES_FD");
+  unsetenv("TLAC_BFS_SHARD");
+  unsetenv("TLAC_BFS_CALL");
+  unsetenv("TLAC_BFS_JOBS");
+  bfs_child_out = dup(STDOUT_FILENO);
+  bfs_child_err = dup(STDERR_FILENO);
+  int nul = open("/dev/null", O_WRONLY);
+  if (bfs_child_out < 0 || bfs_child_err < 0 || nul < 0) _exit(126);
+  dup2(nul, STDOUT_FILENO);
+  dup2(nul, STDERR_FILENO);
+  close(nul);
+  bfs_child = 1;
+}
+
+static void bfs_call_sig(char *buf, size_t cap, const tlac_bfs_opts *o, size_t n_states, size_t n_behavs,
+                         int cbs) {
+  snprintf(buf, cap, "%zu:%zu:%zu:%d:%d:%d:%d:%zu:%zu", o->max_states, o->max_depth, o->max_edges,
+           o->cover_all_edges, cbs, o->save != NULL, o->merge != NULL, n_states, n_behavs);
+}
+
+static const char *err_prop_name(int status, int idx) {
+  if (idx < 0) return NULL;
+  if (status == TLAC_ERR_INV && tl_spec.invnames && idx < tl_spec.ninv) return tl_spec.invnames[idx];
+  if (status == TLAC_ERR_ACT && tl_spec.actnames && idx < tl_spec.nact) return tl_spec.actnames[idx];
+  if (status == TLAC_ERR_INITPROP && tl_spec.initnames && idx < tl_spec.ninit) return tl_spec.initnames[idx];
+  return NULL;
+}
 
 typedef struct {
   char *buf;
@@ -886,6 +938,21 @@ static void bfs_write_all(int fd, const void *buf, size_t n) {
   }
 }
 
+static void bfs_send_result(int fd, bfs_wres_t *wr, const tlac_bfs_opts *opts, void *ctx) {
+  void *pb = NULL;
+  size_t pn = opts->save ? opts->save(ctx, &pb) : 0;
+  wr->err_status = last_err.status;
+  wr->err_prop_idx = last_err.prop_idx;
+  wr->err_code = last_err.fail_code;
+  wr->payload = pb ? pn : 0;
+  fflush(stdout);
+  fflush(stderr);
+  bfs_write_all(fd, wr, sizeof(*wr));
+  if (wr->payload) bfs_write_all(fd, pb, pn);
+  free(pb);
+  close(fd);
+}
+
 static size_t bfs_parse_jobs(void) {
   const char *e = getenv("TLAC_BFS_JOBS");
   if (!e || !*e) return 1;
@@ -908,15 +975,6 @@ static int bfs_parse_shard(size_t *idx_out, size_t *total_out) {
   *idx_out = (size_t)idx;
   *total_out = (size_t)tot;
   return 1;
-}
-
-static int bfs_parse_res_fd(void) {
-  const char *e = getenv("TLAC_BFS_RES_FD");
-  if (!e || !*e) return -1;
-  char *end = NULL;
-  long v = strtol(e, &end, 10);
-  if (end == e || v < 3) return -1;
-  return (int)v;
 }
 
 static int bfs_is_single_threaded(void) {
@@ -983,7 +1041,7 @@ static void bfs_free_self_argv(char **argv) {
   free(argv);
 }
 
-static char **bfs_build_child_env(size_t w, size_t jobs, int res_fd, pid_t parent_pid) {
+static char **bfs_build_child_env(size_t w, size_t jobs, int res_fd, uint64_t call, const char *sig) {
   size_t n = 0;
   if (environ) while (environ[n]) n++;
   char **envp = malloc((n + 5) * sizeof(char *));
@@ -993,21 +1051,22 @@ static char **bfs_build_child_env(size_t w, size_t jobs, int res_fd, pid_t paren
     if (strncmp(environ[i], "TLAC_BFS_JOBS=", 14) == 0) continue;
     if (strncmp(environ[i], "TLAC_BFS_SHARD=", 15) == 0) continue;
     if (strncmp(environ[i], "TLAC_BFS_RES_FD=", 16) == 0) continue;
+    if (strncmp(environ[i], "TLAC_BFS_CALL=", 14) == 0) continue;
     if (strncmp(environ[i], "TLAC_BFS_PARENT_PID=", 20) == 0) continue;
     envp[out++] = environ[i];
   }
-  char *s_jobs = malloc(32);
   char *s_shard = malloc(64);
   char *s_fd = malloc(32);
+  char *s_call = malloc(256);
   char *s_ppid = malloc(48);
-  if (!s_jobs || !s_shard || !s_fd || !s_ppid) { perror("malloc"); abort(); }
-  snprintf(s_jobs, 32, "TLAC_BFS_JOBS=1");
+  if (!s_shard || !s_fd || !s_call || !s_ppid) { perror("malloc"); abort(); }
+  snprintf(s_ppid, 48, "TLAC_BFS_PARENT_PID=%ld", (long)getpid());
   snprintf(s_shard, 64, "TLAC_BFS_SHARD=%zu/%zu", w, jobs);
   snprintf(s_fd, 32, "TLAC_BFS_RES_FD=%d", res_fd);
-  snprintf(s_ppid, 48, "TLAC_BFS_PARENT_PID=%ld", (long)parent_pid);
-  envp[out++] = s_jobs;
+  snprintf(s_call, 256, "TLAC_BFS_CALL=%llu/%s", (unsigned long long)call, sig);
   envp[out++] = s_shard;
   envp[out++] = s_fd;
+  envp[out++] = s_call;
   envp[out++] = s_ppid;
   envp[out] = NULL;
   return envp;
@@ -1165,6 +1224,28 @@ static int bfs_replay_edge_one(const bfs_edge_t *e, const uint32_t *bfs_keys, si
   return TLAC_OK;
 }
 
+static int bfs_replay_range(const bfs_behav_t *behavs, size_t b0, size_t b1,
+                            const uint32_t *bfs_keys, size_t kw, int use_pack,
+                            const uint32_t *bfs_parent, const uint32_t *bfs_psucc,
+                            const int *bfs_psite, const int *bfs_paid,
+                            const bfs_edge_t *bfs_edges,
+                            uint32_t **path_states_p, uint32_t **path_succs_p,
+                            int **path_sites_p, int **path_aids_p, size_t *path_cap_p,
+                            tlac_bfs_reset_fn on_reset, tlac_bfs_step_fn on_step, void *ctx,
+                            size_t *behaviours, size_t *skipped, size_t *steps) {
+  for (size_t bi = b0; bi < b1; bi++) {
+    int brc = behavs[bi].is_init
+        ? bfs_replay_init_one(behavs[bi].idx, bfs_keys, kw, use_pack, bfs_psucc,
+                              on_reset, ctx, behaviours, skipped)
+        : bfs_replay_edge_one(&bfs_edges[behavs[bi].idx], bfs_keys, kw, use_pack,
+                              bfs_parent, bfs_psucc, bfs_psite, bfs_paid,
+                              path_states_p, path_succs_p, path_sites_p, path_aids_p, path_cap_p,
+                              on_reset, on_step, ctx, behaviours, skipped, steps);
+    if (brc != TLAC_OK) return brc;
+  }
+  return TLAC_OK;
+}
+
 static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_behavs, uint64_t total_weight,
                                const uint32_t *bfs_keys, size_t kw, int use_pack,
                                const uint32_t *bfs_parent, const uint32_t *bfs_psucc,
@@ -1173,6 +1254,7 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
                                uint32_t **path_states_p, uint32_t **path_succs_p,
                                int **path_sites_p, int **path_aids_p, size_t *path_cap_p,
                                tlac_bfs_reset_fn on_reset, tlac_bfs_step_fn on_step, void *ctx,
+                               const tlac_bfs_opts *opts, uint64_t call, const char *sig,
                                tlac_bfs_stats *st) {
   if (jobs > n_behavs) jobs = n_behavs;
   size_t *starts = malloc(jobs * sizeof(size_t));
@@ -1183,13 +1265,13 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
   int *res_rfd = malloc(jobs * sizeof(int));
   bfs_obuf_t *out_bufs = calloc(jobs, sizeof(bfs_obuf_t));
   bfs_obuf_t *err_bufs = calloc(jobs, sizeof(bfs_obuf_t));
+  bfs_obuf_t *res_bufs = calloc(jobs, sizeof(bfs_obuf_t));
   bfs_wres_t *wres = calloc(jobs, sizeof(bfs_wres_t));
-  size_t *res_got = calloc(jobs, sizeof(size_t));
   uint8_t *res_ok = calloc(jobs, sizeof(uint8_t));
   uint8_t *killed = calloc(jobs, sizeof(uint8_t));
   struct pollfd *pfds = malloc(jobs * 3 * sizeof(struct pollfd));
   if (!starts || !ends || !pids || !out_rfd || !err_rfd || !res_rfd ||
-      !out_bufs || !err_bufs || !wres || !res_got || !res_ok || !killed || !pfds) {
+      !out_bufs || !err_bufs || !res_bufs || !wres || !res_ok || !killed || !pfds) {
     perror("malloc");
     abort();
   }
@@ -1203,26 +1285,19 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
 
   int use_reexec = !bfs_is_single_threaded();
   char **self_argv = use_reexec ? bfs_read_self_argv() : NULL;
+  int rc = TLAC_OK;
   if (use_reexec && !self_argv) {
-    free(starts); free(ends); free(pids); free(out_rfd); free(err_rfd); free(res_rfd);
-    free(out_bufs); free(err_bufs); free(wres); free(res_got); free(res_ok); free(killed); free(pfds);
-    for (size_t bi = 0; bi < n_behavs; bi++) {
-      int brc = behavs[bi].is_init
-          ? bfs_replay_init_one(behavs[bi].idx, bfs_keys, kw, use_pack, bfs_psucc,
-                                on_reset, ctx, &st->behaviours, &st->skipped_behaviours)
-          : bfs_replay_edge_one(&bfs_edges[behavs[bi].idx], bfs_keys, kw, use_pack,
-                                bfs_parent, bfs_psucc, bfs_psite, bfs_paid,
-                                path_states_p, path_succs_p, path_sites_p, path_aids_p, path_cap_p,
-                                on_reset, on_step, ctx, &st->behaviours, &st->skipped_behaviours, &st->steps);
-      if (brc != TLAC_OK) return brc;
-    }
-    return TLAC_OK;
+    rc = bfs_replay_range(behavs, 0, n_behavs, bfs_keys, kw, use_pack, bfs_parent, bfs_psucc, bfs_psite, bfs_paid,
+                          bfs_edges, path_states_p, path_succs_p, path_sites_p, path_aids_p, path_cap_p,
+                          on_reset, on_step, ctx, &st->behaviours, &st->skipped_behaviours, &st->steps);
+    goto done;
   }
 
   fflush(stdout);
   fflush(stderr);
 
   pid_t parent_pid = getpid();
+  (void)parent_pid;
   size_t forked = 0;
   int fork_err = 0;
   for (size_t w = 0; w < jobs; w++) {
@@ -1233,7 +1308,7 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
     fcntl(op[0], F_SETFD, FD_CLOEXEC);
     fcntl(ep[0], F_SETFD, FD_CLOEXEC);
     fcntl(rp[0], F_SETFD, FD_CLOEXEC);
-    char **child_env = use_reexec ? bfs_build_child_env(w, jobs, rp[1], parent_pid) : NULL;
+    char **child_env = use_reexec ? bfs_build_child_env(w, jobs, rp[1], call, sig) : NULL;
     pid_t pid = fork();
     if (pid < 0) {
       bfs_free_child_env(child_env);
@@ -1262,27 +1337,11 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
       }
       bfs_wres_t wr;
       memset(&wr, 0, sizeof(wr));
-      wr.rc = TLAC_OK;
-      for (size_t bi = starts[w]; bi < ends[w]; bi++) {
-        int brc;
-        if (behavs[bi].is_init) {
-          brc = bfs_replay_init_one(behavs[bi].idx, bfs_keys, kw, use_pack, bfs_psucc,
-                                    on_reset, ctx, &wr.behaviours, &wr.skipped_behaviours);
-        } else {
-          brc = bfs_replay_edge_one(&bfs_edges[behavs[bi].idx], bfs_keys, kw, use_pack,
-                                    bfs_parent, bfs_psucc, bfs_psite, bfs_paid,
-                                    path_states_p, path_succs_p, path_sites_p, path_aids_p, path_cap_p,
-                                    on_reset, on_step, ctx, &wr.behaviours, &wr.skipped_behaviours, &wr.steps);
-        }
-        if (brc != TLAC_OK) {
-          wr.rc = brc;
-          break;
-        }
-      }
-      fflush(stdout);
-      fflush(stderr);
-      bfs_write_all(rp[1], &wr, sizeof(wr));
-      close(rp[1]);
+      wr.rc = bfs_replay_range(behavs, starts[w], ends[w], bfs_keys, kw, use_pack, bfs_parent, bfs_psucc,
+                               bfs_psite, bfs_paid, bfs_edges, path_states_p, path_succs_p, path_sites_p,
+                               path_aids_p, path_cap_p, on_reset, on_step, ctx,
+                               &wr.behaviours, &wr.skipped_behaviours, &wr.steps);
+      bfs_send_result(rp[1], &wr, opts, ctx);
       _exit(0);
     }
     bfs_free_child_env(child_env);
@@ -1310,20 +1369,19 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
         while (waitpid(pids[k], &ws, 0) < 0 && errno == EINTR) {}
       }
     }
-    free(starts); free(ends); free(pids); free(out_rfd); free(err_rfd); free(res_rfd);
-    free(out_bufs); free(err_bufs); free(wres); free(res_got); free(res_ok); free(killed); free(pfds);
-    return TLAC_ERR_RUNTIME;
+    rc = TLAC_ERR_RUNTIME;
+    goto done;
   }
 
   size_t first_fail = jobs;
   char rbuf[8192];
   for (;;) {
     nfds_t nf = 0;
-    for (size_t w = 0; w < jobs; w++) {
-      if (out_rfd[w] >= 0) { pfds[nf].fd = out_rfd[w]; pfds[nf].events = POLLIN; pfds[nf].revents = 0; nf++; }
-      if (err_rfd[w] >= 0) { pfds[nf].fd = err_rfd[w]; pfds[nf].events = POLLIN; pfds[nf].revents = 0; nf++; }
-      if (res_rfd[w] >= 0) { pfds[nf].fd = res_rfd[w]; pfds[nf].events = POLLIN; pfds[nf].revents = 0; nf++; }
-    }
+    int *fds[3] = {out_rfd, err_rfd, res_rfd};
+    bfs_obuf_t *bufs[3] = {out_bufs, err_bufs, res_bufs};
+    for (size_t w = 0; w < jobs; w++)
+      for (int k = 0; k < 3; k++)
+        if (fds[k][w] >= 0) { pfds[nf].fd = fds[k][w]; pfds[nf].events = POLLIN; pfds[nf].revents = 0; nf++; }
     if (nf == 0) break;
     int pr = poll(pfds, nf, -1);
     if (pr < 0) {
@@ -1332,64 +1390,30 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
     }
     nfds_t pi = 0;
     for (size_t w = 0; w < jobs; w++) {
-      if (out_rfd[w] >= 0) {
+      for (int k = 0; k < 3; k++) {
+        if (fds[k][w] < 0) continue;
         short rev = pfds[pi++].revents;
-        if (rev & (POLLIN | POLLHUP | POLLERR)) {
-          ssize_t n = read(out_rfd[w], rbuf, sizeof(rbuf));
-          if (n > 0) {
-            bfs_obuf_append(&out_bufs[w], rbuf, (size_t)n);
-          } else if (n == 0 || errno != EINTR) {
-            close(out_rfd[w]);
-            out_rfd[w] = -1;
-          }
+        if (!(rev & (POLLIN | POLLHUP | POLLERR))) continue;
+        ssize_t n = read(fds[k][w], rbuf, sizeof(rbuf));
+        if (n > 0) {
+          bfs_obuf_append(&bufs[k][w], rbuf, (size_t)n);
+          continue;
         }
-      }
-      if (err_rfd[w] >= 0) {
-        short rev = pfds[pi++].revents;
-        if (rev & (POLLIN | POLLHUP | POLLERR)) {
-          ssize_t n = read(err_rfd[w], rbuf, sizeof(rbuf));
-          if (n > 0) {
-            bfs_obuf_append(&err_bufs[w], rbuf, (size_t)n);
-          } else if (n == 0 || errno != EINTR) {
-            close(err_rfd[w]);
-            err_rfd[w] = -1;
-          }
+        if (n < 0 && errno == EINTR) continue;
+        close(fds[k][w]);
+        fds[k][w] = -1;
+        if (k != 2) continue;
+        if (res_bufs[w].len >= sizeof(bfs_wres_t)) {
+          memcpy(&wres[w], res_bufs[w].buf, sizeof(bfs_wres_t));
+          res_ok[w] = res_bufs[w].len == sizeof(bfs_wres_t) + wres[w].payload;
         }
-      }
-      if (res_rfd[w] >= 0) {
-        short rev = pfds[pi++].revents;
-        if (rev & (POLLIN | POLLHUP | POLLERR)) {
-          ssize_t n = read(res_rfd[w], ((char *)&wres[w]) + res_got[w], sizeof(bfs_wres_t) - res_got[w]);
-          if (n > 0) {
-            res_got[w] += (size_t)n;
-            if (res_got[w] == sizeof(bfs_wres_t)) {
-              res_ok[w] = 1;
-              close(res_rfd[w]);
-              res_rfd[w] = -1;
-              if (wres[w].rc != TLAC_OK && w < first_fail) {
-                first_fail = w;
-                for (size_t k = first_fail + 1; k < jobs; k++) {
-                  if (!killed[k] && pids[k] > 0) {
-                    killed[k] = 1;
-                    kill(pids[k], SIGTERM);
-                  }
-                }
-              }
-            }
-          } else if (n == 0 || errno != EINTR) {
-            close(res_rfd[w]);
-            res_rfd[w] = -1;
-            if (!res_ok[w] && !killed[w]) {
-              wres[w].rc = TLAC_ERR_RUNTIME;
-              if (w < first_fail) {
-                first_fail = w;
-                for (size_t k = first_fail + 1; k < jobs; k++) {
-                  if (!killed[k] && pids[k] > 0) {
-                    killed[k] = 1;
-                    kill(pids[k], SIGTERM);
-                  }
-                }
-              }
+        if (!res_ok[w]) wres[w].rc = TLAC_ERR_RUNTIME;
+        if ((wres[w].rc != TLAC_OK || !res_ok[w]) && !killed[w] && w < first_fail) {
+          first_fail = w;
+          for (size_t j = first_fail + 1; j < jobs; j++) {
+            if (!killed[j] && pids[j] > 0) {
+              killed[j] = 1;
+              kill(pids[j], SIGTERM);
             }
           }
         }
@@ -1401,7 +1425,6 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
     int ws = 0;
     while (waitpid(pids[w], &ws, 0) < 0 && errno == EINTR) {}
     if (!killed[w] && (!res_ok[w] || !WIFEXITED(ws) || WEXITSTATUS(ws) != 0)) {
-      if (!res_ok[w]) wres[w].rc = TLAC_ERR_RUNTIME;
       if (wres[w].rc == TLAC_OK) wres[w].rc = TLAC_ERR_RUNTIME;
       if (w < first_fail) first_fail = w;
     }
@@ -1411,30 +1434,42 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
   for (size_t w = 0; w < upto; w++) {
     if (out_bufs[w].len > 0) (void)fwrite(out_bufs[w].buf, 1, out_bufs[w].len, stdout);
     if (err_bufs[w].len > 0) (void)fwrite(err_bufs[w].buf, 1, err_bufs[w].len, stderr);
+    fflush(stdout);
+    fflush(stderr);
     st->behaviours += wres[w].behaviours;
     st->skipped_behaviours += wres[w].skipped_behaviours;
     st->steps += wres[w].steps;
+    if (res_ok[w] && opts->merge && wres[w].payload &&
+        opts->merge(ctx, res_bufs[w].buf + sizeof(bfs_wres_t), (size_t)wres[w].payload) != 0 &&
+        wres[w].rc == TLAC_OK) {
+      wres[w].rc = TLAC_ERR_RUNTIME;
+      if (w < first_fail) first_fail = w;
+      upto = w + 1;
+    }
   }
-  fflush(stdout);
-  fflush(stderr);
-  int rc = first_fail < jobs ? wres[first_fail].rc : TLAC_OK;
+  size_t lw = first_fail < jobs ? first_fail : jobs - 1;
+  last_err.status = wres[lw].err_status;
+  last_err.prop_idx = wres[lw].err_prop_idx;
+  last_err.prop_name = err_prop_name(wres[lw].err_status, wres[lw].err_prop_idx);
+  last_err.fail_code = wres[lw].err_code;
+  rc = first_fail < jobs ? wres[first_fail].rc : TLAC_OK;
 
+done:
   for (size_t w = 0; w < jobs; w++) {
     free(out_bufs[w].buf);
     free(err_bufs[w].buf);
+    free(res_bufs[w].buf);
   }
   free(starts); free(ends); free(pids); free(out_rfd); free(err_rfd); free(res_rfd);
-  free(out_bufs); free(err_bufs); free(wres); free(res_got); free(res_ok); free(killed); free(pfds);
+  free(out_bufs); free(err_bufs); free(res_bufs); free(wres); free(res_ok); free(killed); free(pfds);
   return rc;
 }
 
 int tlac_bfs_replay(const tlac_bfs_opts *opts, tlac_bfs_reset_fn on_reset,
                     tlac_bfs_step_fn on_step, void *ctx, tlac_bfs_stats *stats) {
-#ifdef __linux__
-  bfs_arm_pdeathsig(bfs_parse_parent_pid());
-#endif
-  tlac_bfs_opts def_opts = {0, 0, 0, TLAC_BFS_MIN_EDGE_COVER};
+  tlac_bfs_opts def_opts = {0, 0, 0, TLAC_BFS_MIN_EDGE_COVER, NULL, NULL};
   if (!opts) opts = &def_opts;
+  uint64_t call = ++bfs_calls;
   tlac_bfs_stats st;
   memset(&st, 0, sizeof(st));
   st.status = TLAC_OK;
@@ -1659,10 +1694,11 @@ retry_bfs:;
   st.edges = n_edges;
 
   if (on_reset || on_step) {
-    size_t shard_idx = 0, shard_tot = 0;
-    int has_shard = bfs_parse_shard(&shard_idx, &shard_tot);
-    int res_fd = has_shard ? bfs_parse_res_fd() : -1;
-    size_t jobs = has_shard ? 1 : bfs_parse_jobs();
+    int target = bfs_child && call == bfs_child_call;
+    size_t shard_idx = bfs_child_idx, shard_tot = bfs_child_tot;
+    int has_shard = target || bfs_parse_shard(&shard_idx, &shard_tot);
+    size_t jobs = (has_shard || bfs_child) ? 1 : bfs_parse_jobs();
+    if (jobs > 1 && !(opts->save && opts->merge)) jobs = 1;
     if (has_shard || jobs > 1) {
       size_t bcap = n_edges + 64;
       size_t n_behavs = 0;
@@ -1697,12 +1733,24 @@ retry_bfs:;
         total_weight += wt;
         n_behavs++;
       }
+      char sig[192];
+      bfs_call_sig(sig, sizeof(sig), opts, n_states, n_behavs, (on_reset ? 1 : 0) | (on_step ? 2 : 0));
       if (has_shard) {
         size_t eff_tot = shard_tot > n_behavs ? n_behavs : shard_tot;
         bfs_wres_t wr;
         memset(&wr, 0, sizeof(wr));
         wr.rc = TLAC_OK;
-        if (eff_tot > 0 && shard_idx < eff_tot) {
+        if (target) {
+          fflush(stdout);
+          fflush(stderr);
+          dup2(bfs_child_out, STDOUT_FILENO);
+          dup2(bfs_child_err, STDERR_FILENO);
+        }
+        if (target && strcmp(sig, bfs_child_sig) != 0) {
+          fprintf(stderr, "tlac_bfs_replay: re-executed worker reached call %llu as %s, parent %s\n",
+                  (unsigned long long)call, sig, bfs_child_sig);
+          wr.rc = TLAC_ERR_RUNTIME;
+        } else if (eff_tot > 0 && shard_idx < eff_tot) {
           size_t *starts = malloc(eff_tot * sizeof(size_t));
           size_t *ends = malloc(eff_tot * sizeof(size_t));
           if (!starts || !ends) { perror("malloc"); abort(); }
@@ -1723,11 +1771,8 @@ retry_bfs:;
           free(starts);
           free(ends);
         }
-        if (res_fd >= 0) {
-          fflush(stdout);
-          fflush(stderr);
-          bfs_write_all(res_fd, &wr, sizeof(wr));
-          close(res_fd);
+        if (target) {
+          bfs_send_result(bfs_child_fd, &wr, opts, ctx);
           _exit(0);
         }
         st.behaviours = wr.behaviours;
@@ -1741,7 +1786,7 @@ retry_bfs:;
         rc = bfs_replay_parallel(jobs, behavs, n_behavs, total_weight,
                                  bfs_keys, kw, use_pack, bfs_parent, bfs_psucc, bfs_psite, bfs_paid,
                                  bfs_edges, &path_states, &path_succs, &path_sites, &path_aids, &path_cap,
-                                 on_reset, on_step, ctx, &st);
+                                 on_reset, on_step, ctx, opts, call, sig, &st);
         free(behavs);
         goto cleanup;
       }
