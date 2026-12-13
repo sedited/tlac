@@ -617,6 +617,7 @@ static void act_stats_report(void) {
 
 #ifdef TLAC_DUMP_DOT
 static FILE *dot_fp;
+static long dot_hdr;
 static int dot_actlabels;
 static int dot_err;
 static pthread_mutex_t dot_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -635,6 +636,21 @@ static void dot_open(void) {
   if (!dot_fp) { perror("fopen"); exit(75); }
   setvbuf(dot_fp, NULL, _IOFBF, 1 << 18);
   fputs("strict digraph DiskGraph {\nnodesep=0.35;\nsubgraph cluster_graph {\ncolor=\"white\";\n", dot_fp);
+  dot_hdr = ftell(dot_fp);
+}
+
+static void dot_thread_flush(int reopen);
+
+static void dot_stop(int searched) {
+  if (!dot_fp) return;
+  if (searched) {
+    dot_thread_flush(0);
+    fputs("}\n}\n", dot_fp);
+  }
+  fflush(dot_fp);
+  if (!searched && ftruncate(fileno(dot_fp), dot_hdr) != 0) dot_err = 1;
+  fclose(dot_fp);
+  dot_fp = NULL;
 }
 
 static void dot_thread_open(void) {
@@ -1230,6 +1246,9 @@ static void max_print(void) {
 
 static _Noreturn void finish(int code) {
   atomic_store(&halt, 1);
+#ifdef TLAC_DUMP_DOT
+  dot_stop(in_search);
+#endif
   if (code != 143) oracle_end();
   else if (opid > 0) kill(opid, SIGKILL);
   if (NMAX) max_print();
@@ -1798,6 +1817,9 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     idx = insert(w, (uint32_t)head_ix, &isnew);
   }
   uint64_t m = TL_MARK();
+#ifdef TLAC_DUMP_DOT
+  if (dot_fp) dot_emit_edge(head_ix, (uint64_t)idx, isnew, w, tl_act_id);
+#endif
   if (isnew && tl_spec.ninv) {
     rnlate = 0;
     int k = PHC(PH_INV, ps, tl_spec.inv(ps));
@@ -1808,9 +1830,6 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     int k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
     if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
   }
-#ifdef TLAC_DUMP_DOT
-  if (dot_fp) dot_emit_edge(head_ix, (uint64_t)idx, isnew, w, tl_act_id);
-#endif
   if (LIVE && (uint64_t)idx != head_ix) {
     elog_t *l = &elogs[tid];
     elog_need(l, (uint64_t)ES);

@@ -188,7 +188,7 @@ def parse_state_label(raw):
     return tuple(sorted(vals.items()))
 
 
-def load_dot(path):
+def load_dot(path, open_ok=False):
     nodes = {}
     inits = set()
     edges = []
@@ -196,7 +196,7 @@ def load_dot(path):
         lines = [l.rstrip('\n') for l in f]
     if not lines or lines[0] != 'strict digraph DiskGraph {':
         raise ValueError(f'bad header in {path}: {lines[:2]}')
-    if lines[-2:] != ['}', '}']:
+    if lines[-2:] != ['}', '}'] and not (open_ok and lines[-1] == 'color="white";'):
         raise ValueError(f'bad footer in {path}: {lines[-3:]}')
     for line in lines:
         m = EDGE_RE.match(line)
@@ -332,35 +332,56 @@ def run_synth_cases(tmp_root):
     with open(os.path.join(sp, 'RichVals.cfg'), 'w', encoding='utf-8') as f:
         f.write('INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n')
 
+    with open(os.path.join(sp, 'Violate.tla'), 'w', encoding='utf-8') as f:
+        f.write(
+            '---- MODULE Violate ----\n'
+            'EXTENDS Naturals\n'
+            'VARIABLE x\n'
+            'Init == x \\in {0, 1}\n'
+            'Next == x\' \\in {x + 1, x + 2, x + 3}\n'
+            'Inv == x < 4\n'
+            'InvInit == x # 1\n'
+            'Prop == [][x < 3]_x\n'
+            '====\n'
+        )
+    for cfg, body in [('ViolateInv', 'INVARIANT Inv\n'), ('ViolateInit', 'INVARIANT InvInit\n'), ('ViolateAct', 'PROPERTY Prop\n')]:
+        with open(os.path.join(sp, cfg + '.cfg'), 'w', encoding='utf-8') as f:
+            f.write('INIT Init\nNEXT Next\n' + body)
+
     jar = find_jar()
     res = []
-    for mod, fmt in [('OneVar', 'dot,actionlabels'), ('OneVar', 'dot'), ('RichVals', 'dot,actionlabels')]:
-        od = os.path.join(tmp_root, f'synth_{mod}_{fmt.replace(",", "_")}')
+    for mod, cfg, fmt, workers, rc in [('OneVar', 'OneVar', 'dot,actionlabels', '2', 0), ('OneVar', 'OneVar', 'dot', '2', 0), ('RichVals', 'RichVals', 'dot,actionlabels', '2', 0),
+                                       ('Violate', 'ViolateInv', 'dot,actionlabels', '1', 12), ('Violate', 'ViolateInit', 'dot', '1', 12), ('Violate', 'ViolateAct', 'dot', '1', 13)]:
+        od = os.path.join(tmp_root, f'synth_{cfg}_{fmt.replace(",", "_")}')
         os.makedirs(od, exist_ok=True)
         tlc_base = os.path.join(od, 'tlc')
         tlac_dot = os.path.join(od, 'tlac.dot')
         jtmp = os.path.join(od, 'jtmp')
         meta = os.path.join(od, 'meta')
         os.makedirs(jtmp, exist_ok=True)
-        subprocess.run(
+        r1 = subprocess.run(
             ['java', '-XX:+UseParallelGC', f'-Djava.io.tmpdir={jtmp}', '-cp', jar, 'tlc2.TLC',
-             '-nowarning', '-workers', '2', '-dump', fmt, tlc_base, '-metadir', meta,
-             '-config', f'{mod}.cfg', f'{mod}.tla'],
-            cwd=sp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+             '-nowarning', '-workers', workers, '-dump', fmt, tlc_base, '-metadir', meta,
+             '-config', f'{cfg}.cfg', f'{mod}.tla'],
+            cwd=sp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         env = os.environ.copy()
         env['TLA_OUT'] = od
         env['TLAC_SPECS'] = sp
-        env['TLAC_THREADS'] = '4'
+        env['TLAC_THREADS'] = '4' if workers != '1' else '1'
         env['TLAC_DUMP_DOT'] = tlac_dot
         if 'actionlabels' in fmt:
             env['TLAC_DUMP_ACTIONLABELS'] = '1'
         else:
             env.pop('TLAC_DUMP_ACTIONLABELS', None)
-        subprocess.run(['bash', TLAC_SH, sp, mod, mod, '60'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        g_tlc = load_dot(tlc_base + '.dot')
-        g_tlac = load_dot(tlac_dot)
-        res.append(compare_graphs(f'synth/{mod} ({fmt})', g_tlc, g_tlac))
+        r2 = subprocess.run(['bash', TLAC_SH, sp, mod, cfg, '60'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r1.returncode != rc or r2.returncode != rc:
+            print(f'FAIL synth/{cfg} ({fmt}) | exit TLC {r1.returncode}, tlac {r2.returncode}, expected {rc}')
+            res.append(False)
+            continue
+        g_tlc = load_dot(tlc_base + '.dot', rc != 0)
+        g_tlac = load_dot(tlac_dot, rc != 0)
+        res.append(compare_graphs(f'synth/{cfg} ({fmt})', g_tlc, g_tlac))
     return res
 
 
