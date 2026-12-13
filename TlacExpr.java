@@ -2226,9 +2226,41 @@ abstract class TlacExpr extends TlacTypes {
         if (b instanceof BOpArg inner) { oa = inner; continue; }
         throw refuse("operator parameter", n);
       }
+      if (op instanceof OpDeclNode cd && oa.subst() != null) {
+        Bind sb = oa.subst().get(cd);
+        if (sb instanceof BSubstOp bso) { oa = new BOpArg(bso.arg(), bso.env(), bso.subst()); continue; }
+      }
       return oa;
     }
     throw refuse("operator parameter cycle", n);
+  }
+
+  static final int OPAK_OP = 0, OPAK_BUILTIN = 1, OPAK_METHOD = 2;
+
+  int opArgKind(BOpArg oa, int arity, SemanticNode n) {
+    oa = unwrapOpArg(oa, n);
+    SymbolNode op = ((OpArgNode) oa.arg()).getOp();
+    if (op instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+      if (oa.subst() != null && oa.subst().get(cd) instanceof BSubstOpDef bsd && bsd.def().getArity() == arity) {
+        op = bsd.def();
+        oa = new BOpArg(oa.arg(), bsd.env(), bsd.subst());
+      } else {
+        Object lo = tool.lookup(cd, Context.Empty, false);
+        if (lo instanceof MethodValue) return OPAK_METHOD;
+        OpDefNode od = lo instanceof OpDefNode o && o.getArity() == arity ? o : cfgOverrideOp(cd);
+        if (od != null && od.getArity() == arity) op = od;
+      }
+    }
+    if (!(op instanceof OpDefNode d)) return OPAK_OP;
+    if (BuiltInOPs.getOpCode(d.getName()) != 0) return OPAK_BUILTIN;
+    OpDefNode ov = cfgOverrideOp(d);
+    if (ov != null && ov != d && ov.getArity() == arity) {
+      if (BuiltInOPs.getOpCode(ov.getName()) != 0) return OPAK_BUILTIN;
+      d = ov;
+    }
+    if (oa.env().get(d) instanceof BLetFn || d.getName().toString().equals("LAMBDA")) return OPAK_OP;
+    if (tool.lookup(d, Context.Empty, false) instanceof MethodValue) return OPAK_METHOD;
+    return OPAK_OP;
   }
 
   String applyOpArg(BOpArg oa, ExprOrOpArgNode[] g, Ctx x, SemanticNode n) {
@@ -2294,9 +2326,14 @@ abstract class TlacExpr extends TlacTypes {
     oa = unwrapOpArg(oa, n);
     SymbolNode op = ((OpArgNode) oa.arg()).getOp();
     if (op instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
-      Object lo = tool.lookup(cd, Context.Empty, false);
-      OpDefNode od = lo instanceof OpDefNode o && o.getArity() == vals.length ? o : cfgOverrideOp(cd);
-      if (od != null && od.getArity() == vals.length) op = od;
+      if (oa.subst() != null && oa.subst().get(cd) instanceof BSubstOpDef bsd && bsd.def().getArity() == vals.length) {
+        op = bsd.def();
+        oa = new BOpArg(oa.arg(), bsd.env(), bsd.subst());
+      } else {
+        Object lo = tool.lookup(cd, Context.Empty, false);
+        OpDefNode od = lo instanceof OpDefNode o && o.getArity() == vals.length ? o : cfgOverrideOp(cd);
+        if (od != null && od.getArity() == vals.length) op = od;
+      }
     }
     if (!(op instanceof OpDefNode d)) throw refuse("operator argument kind", n);
     if (BuiltInOPs.getOpCode(d.getName()) != 0 || isStd(d)) return applyBuiltinStdVals(d, vals, n);
@@ -2804,6 +2841,13 @@ abstract class TlacExpr extends TlacTypes {
     case "SelectSeq": {
       String sq = nm("_sq"), i = nm("_i"), w = nm("_w"), buf = nm("_b"), mk = nm("_m"), e = nm("_x");
       BOpArg oa = new BOpArg(g[1], x.env, x.subst);
+      int oak = opArgKind(oa, 1, n);
+      if (oak != OPAK_OP) {
+        String fail = oak == OPAK_BUILTIN
+            ? "tl_fail(75, tl_msgs[TL_MSG_JAVA_OV], \"public static tlc2.value.impl.Value tlc2.module.Sequences.SelectSeq(tlc2.value.impl.Value,tlc2.value.impl.Value)\", \"null\")"
+            : "tl_fail(75, \"%s\", " + cq(argErr(false, "second", "SelectSeq", "operator")) + ")";
+        return "({ V " + sq + " = " + ev(g[0], x) + "; int64_t " + i + "_n = seq_len_m(" + sq + ", " + cq(argErr(false, "first", "SelectSeq", "sequence")) + "); if (" + i + "_n > 0) " + fail + "; VEMPTY_SEQ; })";
+      }
       Ctx c = x.live(sq, e);
       String test = "truth_m(" + applyOpArgVals(oa, new String[] {e}, c, n) + ", " + cq(cFmtEscape(argErr(false, "second", "SelectSeq", "boolean-valued operator"))) + ")";
       String rm = nm("_rm");
@@ -2826,7 +2870,9 @@ abstract class TlacExpr extends TlacTypes {
       String sq = nm("_sq"), i = nm("_i"), j = nm("_j"), buf = nm("_b"), mk = nm("_m"), a = nm("_a"), b = nm("_b2"), rm = nm("_rm");
       BOpArg oa = new BOpArg(g[1], x.env, x.subst);
       Ctx c = x.live(sq, a, b);
-      String cmp = "truth_m(" + applyOpArgVals(oa, new String[] {a, b}, c, n) + ", " + cq(cFmtEscape(argErr(false, "second", "SortSeq", "boolean function"))) + ")";
+      String cmp = opArgKind(oa, 2, n) == OPAK_BUILTIN
+          ? "({ tl_fail(75, tl_msgs[TL_MSG_JAVA_OV], \"public static tlc2.value.impl.Value tlc2.module.TLC.SortSeq(tlc2.value.impl.Value,tlc2.value.impl.Value)\", \"null\"); 0; })"
+          : "truth_m(" + applyOpArgVals(oa, new String[] {a, b}, c, n) + ", " + cq(cFmtEscape(argErr(false, "second", "SortSeq", "boolean function"))) + ")";
       return "({ V " + sq + " = " + ev(g[0], x) + "; if (VK(" + sq + ") == K_STR) " + sq + " = tl_str_tup(" + sq + "); int64_t " + i + "_n = seq_len_m(" + sq + ", " + cq(argErr(false, "first", "SortSeq", "natural number")) + "); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
     case "ToString": {

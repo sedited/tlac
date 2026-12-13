@@ -1174,3 +1174,11 @@ mp2_inv_sso_bit	75	Error: Attempted to evaluate an expression of form {x \in S :
 mp2_inv_inc_and	75	Error: Attempted to evaluate an expression of form P /\ Q when Q was
 mp2_inv_inc_bf	75	Error: TLC expected a boolean value, but did not find one. line 18, col 41 to line 18, col 60 of module SMpErr2
 mp2_inv_en_nb	75	Error: In computing ENABLED, TLC expected a boolean expression,
+sb_sort_eq	75	Error: Attempted to apply the operator overridden by the Java method
+sb_sort_hof_eq	75	Error: Attempted to apply the operator overridden by the Java method
+sb_sort_eq_len1	0	Model checking completed. No error has been found.
+sb_sel_not	75	Error: Attempted to apply the operator overridden by the Java method
+sb_sel_hof_not	75	Error: Attempted to apply the operator overridden by the Java method
+sb_sel_isfin	75	Error: The second argument of SelectSeq should be a operator, but instead it is:
+sb_sel_empty	0	Model checking completed. No error has been found.
+sb_ok_wrappers	0	Model checking completed. No error has been found.
