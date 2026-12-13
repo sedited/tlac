@@ -1722,7 +1722,16 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (v instanceof IntervalValue iv) return iv.size() == 0;
     if (v instanceof SetEnumValue se) { for (int i = 0; i < se.elems.size(); i++) if (!tsValSafe(se.elems.elementAt(i))) return false; return true; }
     if (v instanceof TupleValue tv) { for (tlc2.value.impl.Value e : tv.elems) if (!tsValSafe(e)) return false; return true; }
-    if (v instanceof RecordValue rv) { for (tlc2.value.impl.Value e : rv.values) if (!tsValSafe(e)) return false; return true; }
+    if (v instanceof RecordValue rv) {
+      int prev = -1;
+      for (int i = 0; i < rv.names.length; i++) {
+        int tok = rv.names[i].getTok();
+        if (tok <= prev) return false;
+        prev = tok;
+        if (!tsValSafe(rv.values[i])) return false;
+      }
+      return true;
+    }
     return false;
   }
 
@@ -1876,6 +1885,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   boolean tsSafe(ExprOrOpArgNode e, Ctx x, Map<SymbolNode, Boolean> ps, int depth, int[] budget) {
     if (depth > 64 || --budget[0] < 0) return false;
     if (e instanceof LabelNode l) return tsSafe(unlabel(l), x, ps, depth + 1, budget);
+    if (e instanceof SubstInNode s) return x != null && tsSafe(s.getBody(), pushSubst(s, x), ps, depth + 1, budget);
     if (e instanceof LetInNode l) return tsSafe(l.getBody(), x, ps, depth + 1, budget);
     if (e instanceof NumeralNode || e instanceof StringNode) return true;
     if (!(e instanceof OpApplNode a)) return false;
@@ -1886,11 +1896,19 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
     if (ps.containsKey(op)) return ps.get(op);
-    if (op instanceof OpDeclNode od && od.getKind() == VariableDeclKind) {
-      Integer i = varIndex.get(od);
-      if (i == null) return false;
-      if (tsVars == null) tsVarsFix();
-      return tsVars[i];
+    if (op instanceof OpDeclNode od) {
+      if (g.length == 0 && x != null && x.subst != null) {
+        Bind sb = lookupSubst(od, x);
+        if (sb instanceof BSubst bs) return tsSafe(bs.e(), x.withSubst(bs.env(), bs.subst()), Map.of(), depth + 1, budget);
+        if (sb != null) return false;
+      }
+      if (od.getKind() == VariableDeclKind) {
+        Integer i = varIndex.get(od);
+        if (i == null) return false;
+        if (tsVars == null) tsVarsFix();
+        return tsVars[i];
+      }
+      return false;
     }
     if (op instanceof FormalParamNode) {
       if (x == null) return false;
@@ -1915,9 +1933,17 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     case OPCODE_tup: case OPCODE_se:
       for (ExprOrOpArgNode y : g) if (!tsSafe(y, x, ps, depth + 1, budget)) return false;
       return true;
-    case OPCODE_rc:
-      for (ExprOrOpArgNode y : g) if (!(y instanceof OpApplNode p && p.getArgs().length == 2 && tsSafe(p.getArgs()[1], x, ps, depth + 1, budget))) return false;
+    case OPCODE_rc: {
+      int prev = -1;
+      for (ExprOrOpArgNode y : g) {
+        if (!(y instanceof OpApplNode p && p.getArgs().length == 2 && p.getArgs()[0] instanceof StringNode sn)) return false;
+        int tok = sn.getRep().getTok();
+        if (tok <= prev) return false;
+        prev = tok;
+        if (!tsSafe(p.getArgs()[1], x, ps, depth + 1, budget)) return false;
+      }
       return true;
+    }
     case OPCODE_ite: return tsSafe(g[1], x, ps, depth + 1, budget) && tsSafe(g[2], x, ps, depth + 1, budget);
     case 0: break;
     default: return false;

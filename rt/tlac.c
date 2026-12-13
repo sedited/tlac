@@ -2687,6 +2687,27 @@ V tl_tostring(V v) {
   return r;
 }
 
+V tl_tostring_rec(const V *k, const V *v, size_t n) {
+  char *t = NULL;
+  size_t len = 0;
+  FILE *f = open_memstream(&t, &len);
+  if (!f) { perror("open_memstream"); exit(75); }
+  fputc('[', f);
+  for (size_t i = 0; i < n; i++) {
+    if (i) fputs(", ", f);
+    uint32_t r = k[i] & VIDX;
+    const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
+    fputs(nm, f);
+    fputs(" |-> ", f);
+    tl_print(f, v[i]);
+  }
+  fputc(']', f);
+  fclose(f);
+  V r = tl_str_of(t, len);
+  free(t);
+  return r;
+}
+
 static void pstr(FILE *f, const char *s) {
   fputc('"', f);
   for (; *s; s++) {

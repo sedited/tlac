@@ -1149,3 +1149,5 @@ e4_inv_live_trunc	12	Error: Invariant InvZero is violated.
 ce_imp_print_ok	0	Model checking completed. No error has been found.
 ce_bigseq_live	0	Model checking completed. No error has been found.
 ce_bigseq_dead	0	Model checking completed. No error has been found.
+tstr_inst_rec	0	Model checking completed. No error has been found.
+tstr_inst_op	0	Model checking completed. No error has been found.

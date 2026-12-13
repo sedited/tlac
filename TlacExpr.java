@@ -2225,7 +2225,6 @@ abstract class TlacExpr extends TlacTypes {
       throw refuse("builtin passed as operator argument " + d.getName(), n);
     }
     String s = d.getName().toString();
-    if (s.equals("ToString")) return "tl_tostring(" + vals[0] + ")";
     String r = stdCore(s, i -> vals[i], (i, m) -> "int_of_m(" + vals[i] + ", " + cq(m) + ")");
     if (r != null) return r;
     throw refuse("builtin passed as operator argument " + d.getName(), n);
@@ -2762,8 +2761,10 @@ abstract class TlacExpr extends TlacTypes {
       return "({ V " + sq + " = " + ev(g[0], x) + "; if (VK(" + sq + ") == K_STR) " + sq + " = tl_str_tup(" + sq + "); int64_t " + i + "_n = seq_len_m(" + sq + ", " + cq(argErr(false, "first", "SortSeq", "natural number")) + "); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
     case "ToString": {
-      if (!tsSafe(g[0], x, Map.of(), 0)) throw refuse("ToString of a value whose TLC form tlac cannot determine", n);
-      return "tl_tostring(" + ev(g[0], x) + ")";
+      if (tsSafe(g[0], x, Map.of(), 0)) return "tl_tostring(" + ev(g[0], x) + ")";
+      String rr = toStrRec(g[0], x, 0);
+      if (rr != null) return rr;
+      throw refuse("ToString of a value whose TLC form tlac cannot determine", n);
     }
     case "Any": return anyVal();
     default:
@@ -2771,6 +2772,44 @@ abstract class TlacExpr extends TlacTypes {
     String r = stdCore(s, i -> ev(g[i], x), (i, m) -> ivm(g[i], x, m));
     if (r != null) return r;
     throw refuse("standard operator " + s, n);
+  }
+
+  String toStrRec(ExprOrOpArgNode e, Ctx x, int depth) {
+    if (depth > 16) return null;
+    if (e instanceof LabelNode l) return toStrRec(unlabel(l), x, depth + 1);
+    if (e instanceof SubstInNode s) return toStrRec(s.getBody(), pushSubst(s, x), depth + 1);
+    if (!(e instanceof OpApplNode a)) return null;
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (op instanceof OpDeclNode od && g.length == 0 && x.subst != null) {
+      Bind sb = lookupSubst(od, x);
+      if (sb instanceof BSubst bs) return toStrRec(bs.e(), x.withSubst(bs.env(), bs.subst()), depth + 1);
+      return null;
+    }
+    if (!(op instanceof OpDefNode d)) return null;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    if (oc == OPCODE_rc && g.length > 0) {
+      Set<String> seen = new HashSet<>();
+      for (int i = 0; i < g.length; i++) {
+        if (!(g[i] instanceof OpApplNode p && p.getArgs().length == 2 && p.getArgs()[0] instanceof StringNode sn)) return null;
+        if (!seen.add(sn.getRep().toString()) || !tsSafe(p.getArgs()[1], x, Map.of(), 0)) return null;
+      }
+      String k = nm("_k"), v = nm("_v");
+      StringBuilder o = new StringBuilder("({ V " + k + "[" + g.length + "], " + v + "[" + g.length + "]; ");
+      for (int i = 0; i < g.length; i++) {
+        ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
+        o.append(k).append("[").append(i).append("] = ").append(str(((StringNode) pa[0]).getRep())).append("; ");
+        o.append(v).append("[").append(i).append("] = ").append(ev(pa[1], x)).append("; ");
+      }
+      return o.append("tl_tostring_rec(").append(k).append(", ").append(v).append(", ").append(g.length).append("); })").toString();
+    }
+    if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && d.getBody() != null && !d.getInRecursive()
+        && d.getLevel() > 0 && x.env.get(d) == null && cfgOverrideName(tool, d) == null) {
+      Object lo = tool.lookup(d, Context.Empty, false);
+      if (!(lo instanceof OpDefNode od && od != d))
+        return toStrRec(d.getBody(), new Ctx(new Env(null), x.primed, x.init, x.at, x.live, -1L, 0L, x.scope, false, Map.of(), Map.of(), x.subst, x.en), depth + 1);
+    }
+    return null;
   }
 
   String builtin(int oc, OpApplNode n, Ctx x) {

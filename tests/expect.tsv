@@ -1372,3 +1372,6 @@ ce_imp_as_tlc	sharp/SAssumeTlcGet	Model checking completed. No error has been fo
 ce_bigseq_live	sharp/SConstBigSeq	Model checking completed. No error has been found.	1	0	same
 ce_bigseq_dead	sharp/SConstBigSeq	Model checking completed. No error has been found.	1	0	same
 ce_bigseq_tstr	sharp/SConstBigSeq	Model checking completed. No error has been found.	1	0	refused
+tstr_inst_rec	sharp/SToStrRec	Model checking completed. No error has been found.	1	0	same
+tstr_inst_op	sharp/SToStrRecOp	Model checking completed. No error has been found.	1	0	same
+tstr_init_rec	sharp/SToStrInitRec	Model checking completed. No error has been found.	1	0	refused

@@ -445,6 +445,7 @@ void tl_assert(V cond, V msg);
 V tl_merge(V f, V g);
 V tl_isfinite(V s);
 V tl_tostring(V v);
+V tl_tostring_rec(const V *k, const V *v, size_t n);
 
 typedef struct {
   int kind;
