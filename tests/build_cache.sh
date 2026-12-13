@@ -19,7 +19,7 @@ daemon_pid() { ps -eo pid=,comm=,args= | awk -v s="$1" '$2 == "java" && index($0
 out_dir() { find "$1/tlac" -type d -name "$2" | head -1; }
 norm_out() { grep -v '^Finished in ' "$1"; }
 
-mkdir -p "$W/c" "$W/c_modes" "$W/c_mut" "$W/o" "$W/lib1" "$W/lib2" "$W/libspec" "$W/syn" "$W/mut" "$W/tp"
+mkdir -p "$W/c" "$W/c_modes" "$W/c_mut" "$W/o" "$W/lib1" "$W/lib2" "$W/libspec" "$W/syn" "$W/mut" "$W/tp" "$W/sany" "$W/miss" "$W/badcfg"
 
 BASE_CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
 if [ -d "$BASE_CACHE" ]; then
@@ -80,6 +80,43 @@ EOF
 cat > "$W/syn/SynErr.cfg" <<'EOF'
 INIT Init
 NEXT Next
+EOF
+
+cat > "$W/sany/SanyStr.tla" <<'EOF'
+---- MODULE SanyStr ----
+EXTENDS Naturals, Sequences
+CONSTANT C
+VARIABLE x
+Init == x = "<<"
+Next == (x = "<<" /\ x' = "\\E") \/ (x = "\\E" /\ x' = C) \/ (x = C /\ x' = "<<")
+Inv == x \in {"<<", "\\E", C}
+====
+EOF
+cat > "$W/sany/SanyStr.cfg" <<'EOF'
+CONSTANT C = "<<"
+INIT Init
+NEXT Next
+INVARIANT Inv
+EOF
+
+cat > "$W/miss/Other.tla" <<'EOF'
+---- MODULE Other ----
+====
+EOF
+cat > "$W/miss/NoSuchMod.cfg" <<'EOF'
+INIT Init
+NEXT Next
+EOF
+
+cat > "$W/badcfg/BadCfg.tla" <<'EOF'
+---- MODULE BadCfg ----
+VARIABLE x
+Init == x = 0
+Next == x' = x
+====
+EOF
+cat > "$W/badcfg/BadCfg.cfg" <<'EOF'
+NOT_A_VALID_KEYWORD ???
 EOF
 
 write_mut1() {
@@ -213,6 +250,8 @@ sym_mv	$R/tests/specs	SymT	SymT	-	-	-
 narrow	$R/tests/specs/sharp	SConstEval	ce_narrow_ok	-	-	-
 refused	$R/tests/specs/tlcsuite	DieHardAlias	DieHardAliasSub	-	-	-
 synerr	$W/syn	SynErr	SynErr	-	-	-
+sany_str	$W/sany	SanyStr	SanyStr	-	-	-
+bad_cfg	$W/badcfg	BadCfg	BadCfg	-	-	-
 live	$R/tests/specs	j_live	j_live	-	-	-
 any_ok	$R/tests/specs/sharp	SAny	any_ok	-	-	-
 anyc_ok	$R/tests/specs/sharp	SAnyCmp	anyc_ok	-	-	-
@@ -268,6 +307,7 @@ while IFS=$'\t' read -r id sp mod cfg nf lib mx; do
   if [ -z "$DPID" ]; then
     SOCK=$(ls "$W"/c/d-*/s 2>/dev/null | head -1 || true)
     [ -n "$SOCK" ] && [ -S "$SOCK" ] || fail "daemon socket not created in $W/c"
+    [ "$(stat -c '%a' "$(dirname "$SOCK")")" = 700 ] || fail "daemon socket dir not 0700"
     DPID=$(daemon_pid "$SOCK")
     [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "TlacDaemon not live for $SOCK"
   fi
@@ -291,6 +331,11 @@ done < "$W/cases.tsv"
 compare_pair "warm-seq" cold wseq mut1 MutSpec
 compare_pair "warm-seq" cold wseq mut2 MutSpec
 NSEQ=$((NSEQ + 2))
+run_one cold missing_tla "$W/miss" NoSuchMod NoSuchMod - - -
+run_one wseq missing_tla "$W/miss" NoSuchMod NoSuchMod - - -
+[ "$(cat "$W/o/cold/missing_tla/rc")" = 4 ] && [ "$(cat "$W/o/wseq/missing_tla/rc")" = 4 ] || fail "missing_tla unexpected rc"
+grep -q "Parsing or semantic analysis failed" "$(out_dir "$W/o/wseq/missing_tla" NoSuchMod)/front.log" || fail "missing_tla missing parse error"
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died after missing_tla"
 ! cmp -s "$(out_dir "$W/o/wseq/mut1" MutSpec)/model.c" "$(out_dir "$W/o/wseq/mut2" MutSpec)/model.c" || fail "mut1 and mut2 generated identical model.c"
 for cr in cfgrank_ok cfgrank_builtin; do
   mkdir -p "$W/o/cr_run/$cr"
@@ -318,6 +363,83 @@ while IFS=$'\t' read -r id sp mod cfg nf lib mx; do
   NPAR=$((NPAR + 1))
 done < "$W/cases.tsv"
 echo "ok   daemon_par16 ($NPAR configs byte-identical, same pid=$DPID)"
+
+mkdir -p "$W/plib_spec"
+cat > "$W/plib_spec/PLib.tla" <<'EOF'
+---- MODULE PLib ----
+EXTENDS Naturals, PLibMod
+VARIABLE x
+Init == x = 0
+Next == x < PVal /\ x' = x + 1
+====
+EOF
+cat > "$W/plib_spec/PLib.cfg" <<'EOF'
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+EOF
+PIDS_PL=()
+for k in $(seq 1 8); do
+  mkdir -p "$W/plib_$k" "$W/o/plib_c_$k" "$W/o/plib_w_$k"
+  printf '%s\n' "---- MODULE PLibMod ----" "EXTENDS Naturals" "PVal == $k" "====" > "$W/plib_$k/PLibMod.tla"
+  (TLA_OUT="$W/o/plib_w_$k" TLAC_CACHE="$W/c" TLAC_DAEMON_IDLE=10 TLAC_BUILD_ONLY=1 TLA_LIBRARY="$W/plib_$k" "$T" "$W/plib_spec" PLib PLib >/dev/null 2>&1) &
+  PIDS_PL+=($!)
+done
+for pid in "${PIDS_PL[@]}"; do wait "$pid" || fail "parallel TLA_LIBRARY build failed"; done
+for k in $(seq 1 8); do
+  TLA_OUT="$W/o/plib_c_$k" TLAC_CACHE="$W/c" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 TLA_LIBRARY="$W/plib_$k" "$T" "$W/plib_spec" PLib PLib >/dev/null 2>&1 || fail "cold PLib $k failed"
+  cmp -s "$(out_dir "$W/o/plib_c_$k" PLib)/model.c" "$(out_dir "$W/o/plib_w_$k" PLib)/model.c" || fail "parallel TLA_LIBRARY $k model.c differs"
+done
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died during 8-way TLA_LIBRARY pass"
+echo "ok   daemon_par8_tla_lib (8 concurrent distinct TLA_LIBRARY builds byte-identical, same pid=$DPID)"
+
+mkdir -p "$W/slow" "$W/o/cancel"
+python3 - "$W/slow" <<'PY'
+import sys, os
+d = sys.argv[1]
+ops = []
+calls = []
+for k in range(30):
+    e = "x"
+    for i in range(400):
+        e = f"IF x = {i} THEN {(i + k) % 7} ELSE {e}"
+    ops.append(f"Op{k} == {e}")
+    calls.append(f"x' = Op{k}")
+with open(os.path.join(d, "SlowCancel.tla"), "w") as f:
+    f.write("---- MODULE SlowCancel ----\nEXTENDS Integers\nVARIABLE x\n" + "\n".join(ops) + "\nInit == x = 0\nNext == " + " \\/ ".join(calls) + "\n====\n")
+with open(os.path.join(d, "SlowCancel.cfg"), "w") as f:
+    f.write("INIT Init\nNEXT Next\n")
+PY
+TLA_OUT="$W/o/cancel" TLAC_CACHE="$W/c" TLAC_DAEMON_IDLE=10 TLAC_BUILD_ONLY=1 "$T" "$W/slow" SlowCancel SlowCancel >"$W/o/cancel/sum" 2>&1 &
+CPID=$!
+sleep 0.25
+kill -TERM "$CPID" 2>/dev/null || true
+crc=0
+wait "$CPID" || crc=$?
+[ "$crc" = 143 ] || fail "SIGTERM cancel returned unexpected rc=$crc"
+sleep 1.5
+[ ! -f "$(out_dir "$W/o/cancel" SlowCancel)/model.c" ] || fail "cancelled daemon request still wrote model.c"
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died after client SIGTERM cancellation"
+mkdir -p "$W/o/after_cancel"
+TLA_OUT="$W/o/after_cancel" TLAC_CACHE="$W/c" TLAC_DAEMON_IDLE=10 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "daemon failed on request after cancellation"
+echo "ok   daemon_sigterm_cancel (abandoned build dropped, model.c not written, daemon pid=$DPID alive)"
+
+mkdir -p "$W/c_umask" "$W/o/umask_t"
+for p in "$W"/c/classes-* "$W"/c/client-* "$W"/c/cc-*; do
+  [ -e "$p" ] && ln -s "$p" "$W/c_umask/" 2>/dev/null || true
+done
+for d in "$W"/c/rt-*; do
+  [ -d "$d" ] || continue
+  b=$(basename "$d")
+  mkdir -p "$W/c_umask/$b"
+  for f in "$d"/*.o; do
+    [ -f "$f" ] && ln -s "$f" "$W/c_umask/$b/" 2>/dev/null || true
+  done
+done
+(umask 0022; TLA_OUT="$W/o/umask_t" TLAC_CACHE="$W/c_umask" TLAC_DAEMON_IDLE=2 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1)
+USOCK=$(ls "$W/c_umask"/d-*/s 2>/dev/null | head -1 || true)
+[ -n "$USOCK" ] && [ "$(stat -c '%a' "$(dirname "$USOCK")")" = 700 ] || fail "socket dir not 0700 under umask 0022"
+echo "ok   daemon_socket_0700 (dir mode 700 under umask 0022)"
 
 kill -9 "$DPID" 2>/dev/null || true
 for _ in $(seq 1 40); do
@@ -351,44 +473,77 @@ done
 python3 - "$W/deep" <<'PY'
 import sys, os
 d = sys.argv[1]
-e = "x"
-for _ in range(600):
-    e = f"(1 + {e})"
-with open(os.path.join(d, "DeepAdd.tla"), "w") as f:
-    f.write(f"---- MODULE DeepAdd ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x < 1 /\\ x' = {e}\n====\n")
-with open(os.path.join(d, "DeepAdd.cfg"), "w") as f:
-    f.write("INIT Init\nNEXT Next\n")
-e = "x"
-for i in range(1200):
-    e = f"IF x = {i} THEN {i} ELSE {e}"
-with open(os.path.join(d, "DeepIf.tla"), "w") as f:
-    f.write(f"---- MODULE DeepIf ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x < 1 /\\ x' = {e}\n====\n")
-with open(os.path.join(d, "DeepIf.cfg"), "w") as f:
-    f.write("INIT Init\nNEXT Next\n")
+for n in [600, 12000, 13000]:
+    e = "x"
+    for _ in range(n):
+        e = f"(1 + {e})"
+    nm = "DeepAdd" if n == 600 else f"DeepAdd{n}"
+    with open(os.path.join(d, f"{nm}.tla"), "w") as f:
+        f.write(f"---- MODULE {nm} ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x < 1 /\\ x' = {e}\n====\n")
+    with open(os.path.join(d, f"{nm}.cfg"), "w") as f:
+        f.write("INIT Init\nNEXT Next\n")
+for n in [1200, 4000, 12000, 13000]:
+    e = "x"
+    for i in range(n):
+        e = f"IF x = {i} THEN {i} ELSE {e}"
+    nm = "DeepIf" if n == 1200 else f"DeepIf{n}"
+    with open(os.path.join(d, f"{nm}.tla"), "w") as f:
+        f.write(f"---- MODULE {nm} ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x < 1 /\\ x' = {e}\n====\n")
+    with open(os.path.join(d, f"{nm}.cfg"), "w") as f:
+        f.write("INIT Init\nNEXT Next\n")
 PY
-mkdir -p "$W/o/deep_cold_add" "$W/o/deep_cold_if" "$W/o/deep_r1" "$W/o/deep_r2" "$W/o/deep_r3" "$W/o/deep_late_add" "$W/o/deep_late_if"
-TLA_OUT="$W/o/deep_cold_add" TLAC_CACHE="$W/c_deep" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepAdd DeepAdd >"$W/o/deep_cold_add/sum" 2>&1 || fail "cold DeepAdd failed"
-TLA_OUT="$W/o/deep_cold_if" TLAC_CACHE="$W/c_deep" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepIf DeepIf >"$W/o/deep_cold_if/sum" 2>&1 || fail "cold DeepIf failed"
-TLA_OUT="$W/o/deep_r1" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepAdd DeepAdd >"$W/o/deep_r1/sum" 2>&1 || fail "warm req1 DeepAdd failed"
-TLA_OUT="$W/o/deep_r2" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepAdd DeepAdd >"$W/o/deep_r2/sum" 2>&1 || fail "warm req2 DeepAdd failed"
-TLA_OUT="$W/o/deep_r3" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepIf DeepIf >"$W/o/deep_r3/sum" 2>&1 || fail "warm req3 DeepIf failed"
-for i in $(seq 1 20); do
+deep_run() {
+  local tag=$1 mode=$2 mod=$3 exp=$4
+  local od="$W/o/deep_${tag}_${mod}"
+  mkdir -p "$od"
+  local rc=0
+  if [ "$mode" = cold ]; then
+    TLA_OUT="$od" TLAC_CACHE="$W/c_deep" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/deep" "$mod" "$mod" >"$od/sum" 2>&1 || rc=$?
+  else
+    TLA_OUT="$od" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=10 TLAC_BUILD_ONLY=1 "$T" "$W/deep" "$mod" "$mod" >"$od/sum" 2>&1 || rc=$?
+  fi
+  [ "$rc" = "$exp" ] || fail "deep $tag $mod rc=$rc expected $exp ($(cat "$od/sum"))"
+}
+deep_run cold cold DeepAdd 0
+deep_run cold cold DeepIf 0
+deep_run cold cold DeepIf4000 0
+deep_run cold cold DeepIf12000 4
+deep_run cold cold DeepIf13000 4
+deep_run cold cold DeepAdd12000 4
+deep_run cold cold DeepAdd13000 4
+deep_run r1 warm DeepAdd 0
+deep_run r2 warm DeepAdd 0
+deep_run r3 warm DeepIf 0
+deep_run r4 warm DeepIf4000 0
+deep_run r5 warm DeepIf12000 4
+deep_run r6 warm DeepIf13000 4
+deep_run r7 warm DeepAdd12000 4
+deep_run r8 warm DeepAdd13000 4
+for i in $(seq 1 17); do
   mkdir -p "$W/o/deep_w$i"
-  TLA_OUT="$W/o/deep_w$i" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null 2>&1
+  TLA_OUT="$W/o/deep_w$i" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=10 TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null 2>&1
 done
-TLA_OUT="$W/o/deep_late_add" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepAdd DeepAdd >"$W/o/deep_late_add/sum" 2>&1 || fail "warm late DeepAdd failed"
-TLA_OUT="$W/o/deep_late_if" TLAC_CACHE="$W/c_deep" TLAC_DAEMON_IDLE=5 TLAC_BUILD_ONLY=1 "$T" "$W/deep" DeepIf DeepIf >"$W/o/deep_late_if/sum" 2>&1 || fail "warm late DeepIf failed"
-cmp -s "$(out_dir "$W/o/deep_cold_add" DeepAdd)/model.c" "$(out_dir "$W/o/deep_r1" DeepAdd)/model.c" || fail "DeepAdd req1 model.c differs"
-cmp -s "$(out_dir "$W/o/deep_cold_add" DeepAdd)/model.c" "$(out_dir "$W/o/deep_r2" DeepAdd)/model.c" || fail "DeepAdd req2 model.c differs"
-cmp -s "$(out_dir "$W/o/deep_cold_add" DeepAdd)/model.c" "$(out_dir "$W/o/deep_late_add" DeepAdd)/model.c" || fail "DeepAdd late model.c differs"
-cmp -s "$(out_dir "$W/o/deep_cold_if" DeepIf)/model.c" "$(out_dir "$W/o/deep_r3" DeepIf)/model.c" || fail "DeepIf early model.c differs"
-cmp -s "$(out_dir "$W/o/deep_cold_if" DeepIf)/model.c" "$(out_dir "$W/o/deep_late_if" DeepIf)/model.c" || fail "DeepIf late model.c differs"
-echo "ok   daemon_deep_expr (DeepAdd 600, DeepIf 1200 identical across cold/req1/req2/req25)"
+deep_run late warm DeepAdd 0
+deep_run late warm DeepIf 0
+deep_run late warm DeepIf4000 0
+deep_run late warm DeepIf12000 4
+deep_run late warm DeepIf13000 4
+deep_run late warm DeepAdd12000 4
+deep_run late warm DeepAdd13000 4
+for pair in "DeepAdd:r1" "DeepAdd:r2" "DeepAdd:late" "DeepIf:r3" "DeepIf:late" "DeepIf4000:r4" "DeepIf4000:late"; do
+  m=${pair%%:*}; tg=${pair##*:}
+  cmp -s "$(out_dir "$W/o/deep_cold_$m" "$m")/model.c" "$(out_dir "$W/o/deep_${tg}_$m" "$m")/model.c" || fail "$m $tg model.c differs"
+done
+for m in DeepIf12000 DeepIf13000; do
+  grep -q "expression nesting too deep" "$W/o/deep_cold_$m/sum" || fail "cold $m missing nesting refusal"
+  grep -q "expression nesting too deep" "$W/o/deep_late_$m/sum" || fail "warm $m missing nesting refusal"
+done
+echo "ok   daemon_deep_expr (600, 1200, 4000, 12000, 13000 deterministic across cold/early/req25)"
 
 cp "$R/bench/twophase/TwoPhase.tla" "$R/bench/twophase/TCommit.tla" "$R/bench/twophase/TwoPhase8.cfg" "$W/tp/"
 
 snap_fn() {
-  find "$W/c_mut/fn" -name '*.o' -print0 | xargs -0 stat -c '%i %y %n' | sort -k4 > "$1"
+  find "$W/c_mut/fn" -name '*.o' -print0 | xargs -0 stat -c '%i %s %n' | sort -k3 > "$1"
 }
 
 check_reuse() {
@@ -419,7 +574,7 @@ cp "$W/tp/TwoPhase.tla" "$W/tp/TwoPhase.orig"
 sed -i 's|  /\\ msgs \\subseteq Message|  /\\ msgs \\subseteq Message\n  /\\ tmState # "committed"|' "$W/tp/TwoPhase.tla"
 mkdir -p "$W/o/tp1_s"
 rc1c=0; rc1s=0
-TLA_OUT="$W/o/tp0_c" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_THREADS=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp0_c/sum1" 2>&1 &
+TLA_OUT="$W/o/tp0_c" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 TLAC_THREADS=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp0_c/sum1" 2>&1 &
 PT1=$!
 TLA_OUT="$W/o/tp1_s" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_THREADS=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp1_s/sum" 2>&1 &
 PT2=$!
@@ -438,18 +593,32 @@ echo "ok   fncache_repeat_populate ($N0 chunks, tl_nb_* outlined)"
 O_CORR1=$(awk 'NR==1 {print $NF}' "$W/snap0")
 O_CORR2=$(awk 'NR==2 {print $NF}' "$W/snap0")
 O_CORR3=$(awk 'NR==3 {print $NF}' "$W/snap0")
+O_CORR4=$(awk 'NR==4 {print $NF}' "$W/snap0")
+O_CORR4_ORIG_SHA=$(sha256sum "$O_CORR4" | cut -d' ' -f1)
 truncate -s 100 "$O_CORR1"
 truncate -s 0 "$O_CORR2"
 dd if=/dev/zero of="$O_CORR3" bs=256 count=1 2>/dev/null
+python3 - "$O_CORR4" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, "r+b") as f:
+    b = bytearray(f.read())
+    pos = len(b) // 2
+    b[pos] ^= 0xff
+    f.seek(0)
+    f.write(b)
+PY
+[ "$(sha256sum "$O_CORR4" | cut -d' ' -f1)" != "$O_CORR4_ORIG_SHA" ] || fail "failed to flip payload byte"
 mkdir -p "$W/o/tp_evict"
 rc_ev=0
 TLA_OUT="$W/o/tp_evict" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp_evict/sum" 2>&1 || rc_ev=$?
 [ "$rc_ev" = 12 ] || fail "rebuild after corrupting cached .o files gave unexpected rc=$rc_ev"
-for oc in "$O_CORR1" "$O_CORR2" "$O_CORR3"; do
+for oc in "$O_CORR1" "$O_CORR2" "$O_CORR3" "$O_CORR4"; do
   [ -f "$oc" ] && [ "$(stat -c '%s' "$oc")" -gt 256 ] || fail "corrupt .o was not replaced with valid object: $oc"
-  head -c 4 "$oc" | grep -q $'\x7fELF' || fail "rebuilt .o does not start with ELF magic: $oc"
+  [ -f "${oc%.o}.sum" ] || fail "rebuilt .o missing .sum sidecar: $oc"
+  [ "$(sha256sum "$oc" | cut -d' ' -f1)" = "$(cat "${oc%.o}.sum")" ] || fail "rebuilt .o sha256 mismatch with .sum: $oc"
 done
-echo "ok   fncache_corrupt_eviction (0B, 100B, zeroed .o evicted and rebuilt cleanly)"
+echo "ok   fncache_corrupt_eviction (0B, 100B, zeroed, and flipped-payload .o evicted and rebuilt cleanly)"
 snap_fn "$W/snap0"
 
 cp "$W/tp/TwoPhase.orig" "$W/tp/TwoPhase.tla"
@@ -465,9 +634,52 @@ diff -u <(norm_out "$(out_dir "$W/o/tp2_s" TwoPhase8)/TwoPhase8.out") <(norm_out
 snap_fn "$W/snap1"
 check_reuse "$W/snap0" "$W/snap1" "$N0" "act_edit"
 
+N_BEFORE_FB=$(find "$W/c_mut/fn" -name '*.o' | wc -l)
+cp "$W/tp/TwoPhase.orig" "$W/tp/TwoPhase.tla"
+sed -i 's|VARIABLES|VARIABLES extraVar,|; s|tmState = "init"|extraVar = 0 /\\ tmState = "init"|; s|UNCHANGED <<rmState|UNCHANGED <<extraVar, rmState|g; s|UNCHANGED <<tmState|UNCHANGED <<extraVar, tmState|g; s|tmPrepared'\'' = tmPrepared|extraVar'\'' = extraVar /\\ tmPrepared'\'' = tmPrepared|g' "$W/tp/TwoPhase.tla"
+TLA_OUT="$W/o/tp2_c" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/tp" TwoPhase TwoPhase8 >"$W/o/tp2_c/sum_fb" 2>&1 || fail "full-rebuild fallback failed"
+N_AFTER_FB=$(find "$W/c_mut/fn" -name '*.o' | wc -l)
+[ "$N_AFTER_FB" -eq "$N_BEFORE_FB" ] || fail "full rebuild with <50% hits populated fn cache ($N_BEFORE_FB -> $N_AFTER_FB)"
+! nm "$(out_dir "$W/o/tp2_c" TwoPhase8)/model" | grep -E ' T tl_nb_' >/dev/null || fail "full rebuild did not fall back to single compile"
+echo "ok   fncache_full_rebuild_fallback (<50% hits fell back cleanly to single compile)"
+
+mkdir -p "$W/c_ev" "$W/o/ev1" "$W/o/ev2"
+for p in "$W"/c/classes-* "$W"/c/cc-*; do
+  [ -e "$p" ] && ln -s "$p" "$W/c_ev/" 2>/dev/null || true
+done
+for d in "$W"/c/rt-*; do
+  [ -d "$d" ] || continue
+  b=$(basename "$d")
+  mkdir -p "$W/c_ev/$b"
+  for f in "$d"/*.o; do
+    [ -f "$f" ] && ln -s "$f" "$W/c_ev/$b/" 2>/dev/null || true
+  done
+done
+mkdir -p "$W/c_ev/fn/aa"
+for k in 1 2 3 4 5; do
+  h=$(printf '%032d' "$k")
+  dd if=/dev/urandom of="$W/c_ev/fn/aa/$h.o" bs=1024 count=300 2>/dev/null
+  sha256sum "$W/c_ev/fn/aa/$h.o" | cut -d' ' -f1 | tr -d '\n' > "$W/c_ev/fn/aa/$h.sum"
+  touch -d "$((10 + k)) minutes ago" "$W/c_ev/fn/aa/$h.o" "$W/c_ev/fn/aa/$h.sum"
+done
+TLA_OUT="$W/o/ev1" TLAC_CACHE="$W/c_ev" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 TLAC_CACHE_MAX_MB=1 TLAC_CACHE_GRACE_SEC=0 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "eviction build failed"
+EV_BYTES=$(find "$W/c_ev/fn" -name '*.o' -printf '%s\n' | awk '{s+=$1} END {print s+0}')
+[ "$EV_BYTES" -le 1048576 ] || fail "fn cache exceeded 1 MB cap after eviction ($EV_BYTES bytes)"
+[ ! -e "$W/c_ev/fn/aa/$(printf '%032d' 5).o" ] && [ ! -e "$W/c_ev/fn/aa/$(printf '%032d' 5).sum" ] || fail "oldest .o/.sum pair was not evicted"
+mkdir -p "$W/c_gc" "$W/o/gc1"
+for k in 1 2 3 4 5 6 7 8; do
+  touch "$W/c_gc/cc-000000000000000$k"
+  touch -d "$((10 + k)) minutes ago" "$W/c_gc/cc-000000000000000$k"
+done
+touch "$W/c_gc/cc-0000000000000009"
+TLA_OUT="$W/o/gc1" TLAC_CACHE="$W/c_gc" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 TLAC_CACHE_GRACE_SEC=300 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "gc_cache build failed"
+[ -e "$W/c_gc/cc-0000000000000009" ] || fail "fresh cc-* entry within grace window was deleted"
+[ "$(ls "$W/c_gc"/cc-* | wc -l)" -le 6 ] || fail "old cc-* entries were not pruned (count=$(ls "$W/c_gc"/cc-* | wc -l))"
+echo "ok   cache_eviction (fn trimmed to ${EV_BYTES}B <= 1MB, old cc-* pruned to $(ls "$W/c_gc"/cc-* | wc -l))"
+
 REAL_CC=$(command -v "$CC")
 REAL_JAVA=$(command -v java)
-mkdir -p "$W/vcc" "$W/vjv" "$W/c_ver" "$W/o/v1" "$W/o/v2" "$W/o/vj1" "$W/o/vj2"
+mkdir -p "$W/vcc" "$W/vjv" "$W/c_ver" "$W/o/v1" "$W/o/v2" "$W/o/vj1" "$W/o/vj2" "$W/o/vj1_jto" "$W/o/vj2_jto"
 cat > "$W/vcc/fakecc" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = "--version" ]; then echo "fakecc (Test) \${FAKE_CCV}"; exit 0; fi
@@ -475,7 +687,11 @@ exec "$REAL_CC" "\$@"
 EOF
 cat > "$W/vjv/java" <<EOF
 #!/usr/bin/env bash
-if [ "\$1" = "-version" ]; then echo "openjdk version \\"\${FAKE_JV}\\"" >&2; exit 0; fi
+if [ "\$1" = "-version" ]; then
+  [ -n "\${JAVA_TOOL_OPTIONS:-}" ] && echo "Picked up JAVA_TOOL_OPTIONS: \${JAVA_TOOL_OPTIONS}" >&2
+  echo "openjdk version \\"\${FAKE_JV}\\"" >&2
+  exit 0
+fi
 exec "$REAL_JAVA" "\$@"
 EOF
 chmod +x "$W/vcc/fakecc" "$W/vjv/java"
@@ -490,13 +706,16 @@ K_CC2=$(cut -d' ' -f1 "$(out_dir "$W/o/v2" TwoPhase)/model.key")
 [ "$(ls "$W/c_ver"/cc-* | wc -l)" -eq 2 ] || fail "cc-* helper not keyed by CC --version"
 [ "$N_FN2" -eq $((N_FN1 * 2)) ] || fail "fn/*.o chunk cache not keyed by CC --version ($N_FN1 -> $N_FN2)"
 FAKE_JV=21.0.1-test1 PATH="$W/vjv:$PATH" TLA_OUT="$W/o/vj1" TLAC_CACHE="$W/c_ver" TLAC_DAEMON_IDLE=15 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1
-FAKE_JV=21.0.2-test2 PATH="$W/vjv:$PATH" TLA_OUT="$W/o/vj2" TLAC_CACHE="$W/c_ver" TLAC_DAEMON_IDLE=15 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1
+FAKE_JV=21.0.1-test1 JAVA_TOOL_OPTIONS="-Dtlac.test.opt=1" PATH="$W/vjv:$PATH" TLA_OUT="$W/o/vj1_jto" TLAC_CACHE="$W/c_ver" TLAC_DAEMON_IDLE=15 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1
+FAKE_JV=21.0.2-test2 JAVA_TOOL_OPTIONS="-Dtlac.test.opt=1" PATH="$W/vjv:$PATH" TLA_OUT="$W/o/vj2" TLAC_CACHE="$W/c_ver" TLAC_DAEMON_IDLE=15 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1
 K_JV1=$(cut -d' ' -f1 "$(out_dir "$W/o/vj1" TwoPhase)/model.key")
+K_JV1_JTO=$(cut -d' ' -f1 "$(out_dir "$W/o/vj1_jto" TwoPhase)/model.key")
 K_JV2=$(cut -d' ' -f1 "$(out_dir "$W/o/vj2" TwoPhase)/model.key")
-[ "$K_JV1" != "$K_JV2" ] || fail "model.key did not change when java -version changed"
+[ "$K_JV1" = "$K_JV1_JTO" ] || fail "JAVA_TOOL_OPTIONS polluted JV cache key ($K_JV1 vs $K_JV1_JTO)"
+[ "$K_JV1" != "$K_JV2" ] || fail "model.key did not change when java -version changed under JAVA_TOOL_OPTIONS"
 [ "$(ls -d "$W/c_ver"/classes-* | wc -l)" -ge 3 ] || fail "classes-* cache dir not keyed by java -version"
 [ "$(ls "$W/c_ver"/d-*/s | wc -l)" -eq 2 ] || fail "daemon socket not keyed by java -version"
-echo "ok   cache_version_keys (CC --version and java -version isolated across rt/cc/fn/classes/daemon/model.key)"
+echo "ok   cache_version_keys (CC --version, java -version, and JAVA_TOOL_OPTIONS immunity verified)"
 
 wait "$P_NF" "$P_CT" "$P_ST" "$P_DT" "$P_FZ"
 echo "ok   fncache_modes (nofast, count, stats, dump_dot, fuzz_lib)"

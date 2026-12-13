@@ -1,13 +1,16 @@
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct {
@@ -532,66 +535,83 @@ static void update_brace_depth(const char *s, size_t n, int *depth, int *in_s, i
   }
 }
 
-static uint16_t rd16le(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
-static uint32_t rd32le(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
-static uint64_t rd64le(const uint8_t *p) { return (uint64_t)rd32le(p) | ((uint64_t)rd32le(p + 4) << 32); }
-
-static int valid_obj_file(const char *p) {
-  struct stat st;
-  if (stat(p, &st) != 0) return 0;
+static int hash_file(const char *p, char hex[65]) {
   int fd = open(p, O_RDONLY);
   if (fd < 0) return 0;
-  int ok = 0;
-  uint64_t fsz = (uint64_t)st.st_size;
-  if (fsz >= 64) {
-    uint8_t eh[64];
-    if (pread(fd, eh, 64, 0) == 64) {
-      if (eh[0] == 0x7f && eh[1] == 'E' && eh[2] == 'L' && eh[3] == 'F' && eh[5] == 1) {
-        if (eh[4] == 2) {
-          uint16_t etype = rd16le(eh + 16);
-          uint64_t shoff = rd64le(eh + 40);
-          uint16_t shent = rd16le(eh + 58);
-          uint16_t shnum = rd16le(eh + 60);
-          if (etype == 1 && shoff >= 64 && shent >= 64 && shnum > 0 &&
-              shoff <= fsz && (uint64_t)shent * shnum <= fsz - shoff) {
-            ok = 1;
-            for (uint16_t i = 0; i < shnum; i++) {
-              uint8_t sh[64];
-              if (pread(fd, sh, 64, (off_t)(shoff + (uint64_t)i * shent)) != 64) { ok = 0; break; }
-              uint32_t sht = rd32le(sh + 4);
-              if (sht == 8) continue;
-              uint64_t so = rd64le(sh + 24);
-              uint64_t ss = rd64le(sh + 32);
-              if (so > fsz || ss > fsz - so) { ok = 0; break; }
-            }
-          }
-        } else if (eh[4] == 1) {
-          uint16_t etype = rd16le(eh + 16);
-          uint32_t shoff = rd32le(eh + 32);
-          uint16_t shent = rd16le(eh + 46);
-          uint16_t shnum = rd16le(eh + 48);
-          if (etype == 1 && shoff >= 52 && shent >= 40 && shnum > 0 &&
-              shoff <= fsz && (uint64_t)shent * shnum <= fsz - shoff) {
-            ok = 1;
-            for (uint16_t i = 0; i < shnum; i++) {
-              uint8_t sh[40];
-              if (pread(fd, sh, 40, (off_t)(shoff + (uint64_t)i * shent)) != 40) { ok = 0; break; }
-              uint32_t sht = rd32le(sh + 4);
-              if (sht == 8) continue;
-              uint32_t so = rd32le(sh + 16);
-              uint32_t ss = rd32le(sh + 20);
-              if (so > fsz || ss > fsz - so) { ok = 0; break; }
-            }
-          }
-        }
-      } else if (eh[0] == 0xcf && eh[1] == 0xfa && eh[2] == 0xed && eh[3] == 0xfe) {
-        ok = 1;
-      }
+  sha256_t sh;
+  sha256_init(&sh);
+  uint8_t buf[16384];
+  uint64_t total = 0;
+  for (;;) {
+    ssize_t r = read(fd, buf, sizeof(buf));
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return 0;
     }
+    if (r == 0) break;
+    sha256_update(&sh, buf, (size_t)r);
+    total += (uint64_t)r;
   }
   close(fd);
-  if (!ok) unlink(p);
-  return ok;
+  if (total == 0) return 0;
+  sha256_hex(&sh, hex);
+  return 1;
+}
+
+static int valid_obj_file(const char *obj_path, const char *sum_path) {
+  int fd = open(sum_path, O_RDONLY);
+  if (fd < 0) {
+    unlink(obj_path);
+    return 0;
+  }
+  char expect[65];
+  ssize_t r = read(fd, expect, 65);
+  close(fd);
+  char actual[65];
+  if (r != 64 || !hash_file(obj_path, actual) || memcmp(actual, expect, 64) != 0) {
+    unlink(obj_path);
+    unlink(sum_path);
+    return 0;
+  }
+  utimensat(AT_FDCWD, obj_path, NULL, 0);
+  return 1;
+}
+
+static int store_obj(const char *tmp_o, const char *obj_path, const char *tmp_sum, const char *sum_path) {
+  char hex[65];
+  if (!hash_file(tmp_o, hex)) {
+    unlink(tmp_o);
+    return 0;
+  }
+  int fd = open(tmp_sum, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0) {
+    unlink(tmp_o);
+    return 0;
+  }
+  size_t off = 0;
+  while (off < 64) {
+    ssize_t w = write(fd, hex + off, 64 - off);
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      unlink(tmp_sum);
+      unlink(tmp_o);
+      return 0;
+    }
+    off += (size_t)w;
+  }
+  close(fd);
+  if (rename(tmp_o, obj_path) != 0) {
+    unlink(tmp_o);
+    unlink(tmp_sum);
+    return 0;
+  }
+  if (rename(tmp_sum, sum_path) != 0) {
+    unlink(tmp_sum);
+    return 0;
+  }
+  return 1;
 }
 
 typedef struct {
@@ -599,10 +619,147 @@ typedef struct {
   size_t src_len;
   char sub_dir[512];
   char obj_path[512];
+  char sum_path[512];
   char tmp_c[512];
   char tmp_o[512];
+  char tmp_sum[512];
   int hit;
 } job_t;
+
+typedef struct {
+  char *obj_path;
+  char *sum_path;
+  uint64_t size;
+  time_t mtime_sec;
+  long mtime_nsec;
+  int keep;
+} gc_ent_t;
+
+static int cmp_gc_ent(const void *a, const void *b) {
+  const gc_ent_t *x = (const gc_ent_t *)a;
+  const gc_ent_t *y = (const gc_ent_t *)b;
+  if (x->mtime_sec != y->mtime_sec) return x->mtime_sec < y->mtime_sec ? -1 : 1;
+  if (x->mtime_nsec != y->mtime_nsec) return x->mtime_nsec < y->mtime_nsec ? -1 : 1;
+  return 0;
+}
+
+static void maybe_gc(const char *cache_dir, const job_t *jobs, int nchunks) {
+  long max_mb = 256;
+  const char *em = getenv("TLAC_CACHE_MAX_MB");
+  if (em && *em) max_mb = strtol(em, NULL, 10);
+  if (max_mb <= 0) return;
+  uint64_t max_bytes = (uint64_t)max_mb * 1024ull * 1024ull;
+
+  long grace = 300;
+  const char *eg = getenv("TLAC_CACHE_GRACE_SEC");
+  if (eg && *eg) grace = strtol(eg, NULL, 10);
+  if (grace < 0) grace = 0;
+
+  char lock_path[512];
+  snprintf(lock_path, sizeof(lock_path), "%s/.gc.lock", cache_dir);
+  int lfd = open(lock_path, O_CREAT | O_RDWR, 0644);
+  if (lfd < 0) return;
+  if (flock(lfd, LOCK_EX | LOCK_NB) != 0) {
+    close(lfd);
+    return;
+  }
+
+  time_t now = time(NULL);
+  time_t iv = grace < 60 ? (time_t)grace : 60;
+  if (iv > 0) {
+    char tbuf[32];
+    ssize_t r = pread(lfd, tbuf, sizeof(tbuf) - 1, 0);
+    if (r > 0) {
+      tbuf[r] = 0;
+      long long last = strtoll(tbuf, NULL, 10);
+      if (last > 0 && now - (time_t)last < iv) {
+        flock(lfd, LOCK_UN);
+        close(lfd);
+        return;
+      }
+    }
+  }
+  if (ftruncate(lfd, 0) == 0) {
+    lseek(lfd, 0, SEEK_SET);
+    dprintf(lfd, "%lld\n", (long long)now);
+  }
+
+  strset_t keep;
+  ss_init(&keep, 64);
+  for (int i = 0; i < nchunks; i++) ss_addn(&keep, jobs[i].obj_path, strlen(jobs[i].obj_path));
+
+  gc_ent_t *ents = NULL;
+  size_t nents = 0, cap = 0;
+  uint64_t total_bytes = 0;
+  time_t tmp_grace = grace > 60 ? (time_t)grace : 60;
+
+  DIR *top = opendir(cache_dir);
+  if (top) {
+    struct dirent *de;
+    while ((de = readdir(top)) != NULL) {
+      if (strlen(de->d_name) != 2 || !isxdigit((unsigned char)de->d_name[0]) || !isxdigit((unsigned char)de->d_name[1])) continue;
+      char sub[512];
+      snprintf(sub, sizeof(sub), "%s/%s", cache_dir, de->d_name);
+      DIR *sd = opendir(sub);
+      if (!sd) continue;
+      struct dirent *fe;
+      while ((fe = readdir(sd)) != NULL) {
+        size_t fl = strlen(fe->d_name);
+        if (fl == 34 && memcmp(fe->d_name + 32, ".o", 2) == 0) {
+          char op[1024], sp[1024];
+          snprintf(op, sizeof(op), "%s/%s", sub, fe->d_name);
+          snprintf(sp, sizeof(sp), "%s/%.32s.sum", sub, fe->d_name);
+          struct stat st;
+          if (lstat(op, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (nents >= cap) {
+              cap = cap ? cap * 2 : 128;
+              ents = (gc_ent_t *)realloc(ents, sizeof(gc_ent_t) * cap);
+              if (!ents) break;
+            }
+            ents[nents].obj_path = strdup(op);
+            ents[nents].sum_path = strdup(sp);
+            ents[nents].size = (uint64_t)st.st_size;
+            ents[nents].mtime_sec = st.st_mtim.tv_sec;
+            ents[nents].mtime_nsec = st.st_mtim.tv_nsec;
+            ents[nents].keep = ss_has(&keep, op);
+            total_bytes += (uint64_t)st.st_size;
+            nents++;
+          }
+        } else if (fl > 34 && fe->d_name[32] == '.') {
+          char tp[1024];
+          snprintf(tp, sizeof(tp), "%s/%s", sub, fe->d_name);
+          struct stat st;
+          if (lstat(tp, &st) == 0 && S_ISREG(st.st_mode) && now - st.st_mtim.tv_sec > tmp_grace) {
+            unlink(tp);
+          }
+        }
+      }
+      closedir(sd);
+    }
+    closedir(top);
+  }
+
+  if (total_bytes > max_bytes && ents) {
+    qsort(ents, nents, sizeof(gc_ent_t), cmp_gc_ent);
+    for (size_t i = 0; i < nents && total_bytes > max_bytes; i++) {
+      if (ents[i].keep) continue;
+      if (grace > 0 && now - ents[i].mtime_sec <= grace) break;
+      unlink(ents[i].obj_path);
+      unlink(ents[i].sum_path);
+      if (total_bytes >= ents[i].size) total_bytes -= ents[i].size;
+      else total_bytes = 0;
+    }
+  }
+
+  for (size_t i = 0; i < nents; i++) {
+    free(ents[i].obj_path);
+    free(ents[i].sum_path);
+  }
+  free(ents);
+  ss_free(&keep);
+  flock(lfd, LOCK_UN);
+  close(lfd);
+}
 
 int main(int argc, char **argv) {
   if (argc < 11) return 2;
@@ -907,9 +1064,11 @@ int main(int argc, char **argv) {
     sha256_hex(&sh, hex);
     snprintf(jobs[i].sub_dir, sizeof(jobs[i].sub_dir), "%s/%.2s", cache_dir, hex);
     snprintf(jobs[i].obj_path, sizeof(jobs[i].obj_path), "%s/%.32s.o", jobs[i].sub_dir, hex);
+    snprintf(jobs[i].sum_path, sizeof(jobs[i].sum_path), "%s/%.32s.sum", jobs[i].sub_dir, hex);
     snprintf(jobs[i].tmp_c, sizeof(jobs[i].tmp_c), "%s/%.32s.%d.%d.c", jobs[i].sub_dir, hex, (int)mypid, i);
     snprintf(jobs[i].tmp_o, sizeof(jobs[i].tmp_o), "%s/%.32s.%d.%d.o", jobs[i].sub_dir, hex, (int)mypid, i);
-    if (valid_obj_file(jobs[i].obj_path)) {
+    snprintf(jobs[i].tmp_sum, sizeof(jobs[i].tmp_sum), "%s/%.32s.%d.%d.sum", jobs[i].sub_dir, hex, (int)mypid, i);
+    if (valid_obj_file(jobs[i].obj_path, jobs[i].sum_path)) {
       jobs[i].hit = 1;
       nhits++;
       sb_free(&tu);
@@ -937,7 +1096,7 @@ int main(int argc, char **argv) {
     int nact = 0;
     for (int i = 0; i < nchunks && !failed; i++) {
       if (jobs[i].hit) continue;
-      if (valid_obj_file(jobs[i].obj_path)) { jobs[i].hit = 1; nhits++; continue; }
+      if (valid_obj_file(jobs[i].obj_path, jobs[i].sum_path)) { jobs[i].hit = 1; nhits++; continue; }
       while (nact >= max_jobs) {
         int st = 0;
         pid_t wp = waitpid(-1, &st, 0);
@@ -946,10 +1105,10 @@ int main(int argc, char **argv) {
           if (active[s].pid == wp) {
             int ji = active[s].idx;
             unlink(jobs[ji].tmp_c);
-            if (WIFEXITED(st) && WEXITSTATUS(st) == 0 && valid_obj_file(jobs[ji].tmp_o)) {
-              if (rename(jobs[ji].tmp_o, jobs[ji].obj_path) != 0) unlink(jobs[ji].tmp_o);
+            if (WIFEXITED(st) && WEXITSTATUS(st) == 0 && store_obj(jobs[ji].tmp_o, jobs[ji].obj_path, jobs[ji].tmp_sum, jobs[ji].sum_path)) {
             } else {
               unlink(jobs[ji].tmp_o);
+              unlink(jobs[ji].tmp_sum);
               failed = 1;
             }
             active[s] = active[--nact];
@@ -996,10 +1155,10 @@ int main(int argc, char **argv) {
         if (active[s].pid == wp) {
           int ji = active[s].idx;
           unlink(jobs[ji].tmp_c);
-          if (!failed && WIFEXITED(st) && WEXITSTATUS(st) == 0 && valid_obj_file(jobs[ji].tmp_o)) {
-            if (rename(jobs[ji].tmp_o, jobs[ji].obj_path) != 0) unlink(jobs[ji].tmp_o);
+          if (!failed && WIFEXITED(st) && WEXITSTATUS(st) == 0 && store_obj(jobs[ji].tmp_o, jobs[ji].obj_path, jobs[ji].tmp_sum, jobs[ji].sum_path)) {
           } else {
             unlink(jobs[ji].tmp_o);
+            unlink(jobs[ji].tmp_sum);
             failed = 1;
           }
           active[s] = active[--nact];
@@ -1056,10 +1215,15 @@ int main(int argc, char **argv) {
 
   if (link_rc != 0 && nhits > 0) {
     for (int i = 0; i < nchunks; i++) {
-      if (jobs[i].hit) unlink(jobs[i].obj_path);
+      if (jobs[i].hit) {
+        unlink(jobs[i].obj_path);
+        unlink(jobs[i].sum_path);
+      }
     }
     link_rc = 75;
   }
+
+  if (link_rc == 0 && nmiss > 0) maybe_gc(cache_dir, jobs, nchunks);
 
   for (int i = 0; i < nchunks; i++) free(jobs[i].src);
   free(jobs);

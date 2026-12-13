@@ -17,7 +17,7 @@ O=$OUTD/tlac/$NAME/$C
 RT=$HERE/rt
 CC=${CC:-cc}
 CCV=$($CC --version 2>&1 | head -n 1)
-JV=$(java -version 2>&1 | head -n 1)
+JV=$(JAVA_TOOL_OPTIONS= java -version 2>&1 | head -n 1)
 ARCHF=
 if [ "$(uname -m)" = x86_64 ] && [ -r /proc/cpuinfo ]; then
   if grep -qE '\bavx2\b' /proc/cpuinfo && grep -qE '\bbmi2\b' /proc/cpuinfo && grep -qE '\bpopcnt\b' /proc/cpuinfo; then
@@ -57,24 +57,46 @@ stop() {
 }
 trap 'stop 130' INT
 trap 'stop 143' TERM HUP
+gc_cache() {
+  local grace=${TLAC_CACHE_GRACE_SEC:-300}
+  (
+    flock -n 9 || exit 0
+    local now p k f mt
+    now=$(date +%s)
+    for p in classes rt cc client; do
+      k=0
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        case "$f" in *.tmp*) continue ;; esac
+        k=$((k + 1))
+        [ "$k" -le 6 ] && continue
+        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$CCBIN" ] && continue
+        mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
+        if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
+          rm -rf "$f"
+        fi
+      done < <(ls -1dt "$CACHE"/"$p"-* 2>/dev/null)
+    done
+  ) 9>"$CACHE/.gc.lock" 2>/dev/null || true
+}
 classes() {
   [ -f "$CLS/Tlac.class" ] && [ -f "$CLS/TlacDaemon.class" ] && [ -f "$CLS/cls.key" ] && return
   mkdir -p "$CLS.tmp$$"
   if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
   "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$HERE"/*.java > "$O/javac.log" 2>&1 &&
     (LC_ALL=C cat "$CLS.tmp$$"/*.class | sha256sum | cut -c1-16 > "$CLS.tmp$$/cls.key") &&
-    mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null
+    mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null && gc_cache
   rm -rf "$CLS.tmp$$"
 }
 client_bin() {
   [ -x "$CLIENT" ] && return 0
-  $CC -O2 -std=gnu11 "$HERE/tlac_client.c" -o "$CLIENT.tmp$$" > /dev/null 2>&1 && mv -f "$CLIENT.tmp$$" "$CLIENT"
+  $CC -O2 -std=gnu11 "$HERE/tlac_client.c" -o "$CLIENT.tmp$$" > /dev/null 2>&1 && mv -f "$CLIENT.tmp$$" "$CLIENT" && gc_cache
   rm -f "$CLIENT.tmp$$"
   [ -x "$CLIENT" ]
 }
 cc_bin() {
   [ -x "$CCBIN" ] && return 0
-  $CC -O2 -std=gnu11 "$HERE/tlac_cc.c" -o "$CCBIN.tmp$$" > /dev/null 2>&1 && mv -f "$CCBIN.tmp$$" "$CCBIN"
+  $CC -O2 -std=gnu11 "$HERE/tlac_cc.c" -o "$CCBIN.tmp$$" > /dev/null 2>&1 && mv -f "$CCBIN.tmp$$" "$CCBIN" && gc_cache
   rm -f "$CCBIN.tmp$$"
   [ -x "$CCBIN" ]
 }
@@ -160,7 +182,6 @@ if [ -n "$FUZZ_LIB" ]; then
   if [ -f "$O/libtlac_model.a" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$O/fuzzlib.key" 2>/dev/null)" = "$K" ]; then
     BT=$(cut -d" " -f2 "$O/fuzzlib.key")
   else
-    if [ -f "$O/libtlac_model.a" ] || [ -f "$O/model.c" ]; then REBUILD=1; else REBUILD=0; fi
     rm -f "$O/fuzzlib.key" "$O/libtlac_model.a"
     T0=$(date +%s.%N)
     RTP=
@@ -169,7 +190,7 @@ if [ -n "$FUZZ_LIB" ]; then
         mkdir -p "$LIB.tmp$$"
         $CC $CF -c "$RT/tlac.c" -o "$LIB.tmp$$/tlac.o" > "$O/rt1.log" 2>&1 &
         $CC $CF -c "$RT/fuzz_rt.c" -o "$LIB.tmp$$/fuzz_rt.o" > "$O/rt2.log" 2>&1
-        B=$?; wait $! && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null
+        B=$?; wait $! && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null && gc_cache
         rm -rf "$LIB.tmp$$"
       ) &
       RTP=$!
@@ -181,10 +202,10 @@ if [ -n "$FUZZ_LIB" ]; then
     rm -f "$O"/rt?.log
     rt_obj
     CC_RC=75
-    if [ -z "$TLAC_LTO" ] && [ -z "$TLAC_NO_FNCACHE" ] && { [ "$REBUILD" = 1 ] || [ -n "$TLAC_FNCACHE" ] || [ -d "$CACHE/fn" ]; } && cc_bin; then
+    if [ -z "$TLAC_LTO" ] && [ -z "$TLAC_NO_FNCACHE" ] && { [ -n "$TLAC_FNCACHE" ] || [ -d "$CACHE/fn" ]; } && cc_bin; then
       FK=$(echo "$CC $CCV $MF $LK" | sha256sum | cut -c1-16)
       CM=ar-hit
-      if [ "$REBUILD" = 1 ] || [ -n "$TLAC_FNCACHE" ]; then CM=ar; fi
+      if [ -n "$TLAC_FNCACHE" ]; then CM=ar; fi
       "$CCBIN" "$CACHE/fn" "$CJ" "$FK" "$O/model.c" "$O/libtlac_model.a" "$CM" "$CC" "${AR:-ar}" -- $MF -I "$RT" -- "$LIB/$TO" "$LIB/$FO" >> "$O/cc.log" 2>&1 &
       wait $!
       CC_RC=$?
@@ -209,7 +230,6 @@ fi
 if [ -x "$O/model" ] && [ "$(cut -d" " -f1 "$O/model.key" 2>/dev/null)" = "$K" ]; then
   BT=$(cut -d" " -f2 "$O/model.key")
 else
-  if [ -x "$O/model" ] || [ -f "$O/model.c" ]; then REBUILD=1; else REBUILD=0; fi
   rm -f "$O/model.key"
   T0=$(date +%s.%N)
   RTP=
@@ -218,7 +238,7 @@ else
       mkdir -p "$LIB.tmp$$"
       $CC $CF -c "$RT/tlac.c" -o "$LIB.tmp$$/tlac.o" > "$O/rt1.log" 2>&1 &
       $CC $CF -c "$RT/bfs.c" -o "$LIB.tmp$$/bfs.o" > "$O/rt2.log" 2>&1
-      B=$?; wait $! && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null
+      B=$?; wait $! && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null && gc_cache
       rm -rf "$LIB.tmp$$"
     ) &
     RTP=$!
@@ -230,10 +250,10 @@ else
   rm -f "$O"/rt?.log
   rt_obj
   CC_RC=75
-  if [ -z "$TLAC_LTO" ] && [ -z "$TLAC_NO_FNCACHE" ] && { [ "$REBUILD" = 1 ] || [ -n "$TLAC_FNCACHE" ] || [ -d "$CACHE/fn" ]; } && cc_bin; then
+  if [ -z "$TLAC_LTO" ] && [ -z "$TLAC_NO_FNCACHE" ] && { [ -n "$TLAC_FNCACHE" ] || [ -d "$CACHE/fn" ]; } && cc_bin; then
     FK=$(echo "$CC $CCV $MF $LK" | sha256sum | cut -c1-16)
     CM=bin-hit
-    if [ "$REBUILD" = 1 ] || [ -n "$TLAC_FNCACHE" ]; then CM=bin; fi
+    if [ -n "$TLAC_FNCACHE" ]; then CM=bin; fi
     "$CCBIN" "$CACHE/fn" "$CJ" "$FK" "$O/model.c" "$O/model" "$CM" "$CC" "${AR:-ar}" -- $MF -I "$RT" -- "$LIB/$TO" "$LIB/$BO" >> "$O/cc.log" 2>&1 &
     wait $!
     CC_RC=$?
