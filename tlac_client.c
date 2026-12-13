@@ -1,16 +1,31 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+static void ensure_dir0700(const char *path) {
+  const char *slash = strrchr(path, '/');
+  if (!slash || slash == path) return;
+  size_t n = (size_t)(slash - path);
+  char *dir = (char *)malloc(n + 1);
+  if (!dir) return;
+  memcpy(dir, path, n);
+  dir[n] = 0;
+  mkdir(dir, 0700);
+  chmod(dir, 0700);
+  free(dir);
+}
 
 static void sleep_ms(int ms) {
   struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
@@ -86,12 +101,15 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
 
 int main(int argc, char **argv) {
   if (argc != 14) return 125;
+  signal(SIGPIPE, SIG_IGN);
   const char *sock = argv[1];
   const char *lock = argv[2];
   const char *stddir = argv[3];
   const char *idle = argv[4];
   const char *cp = argv[5];
 
+  ensure_dir0700(sock);
+  ensure_dir0700(lock);
   int fd = try_connect(sock);
   if (fd < 0) {
     int lfd = open(lock, O_CREAT | O_RDWR, 0600);

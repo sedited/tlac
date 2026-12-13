@@ -266,7 +266,7 @@ while IFS=$'\t' read -r id sp mod cfg nf lib mx; do
   fi
   run_one wseq "$id" "$sp" "$mod" "$cfg" "$nf" "$lib" "$mx"
   if [ -z "$DPID" ]; then
-    SOCK=$(ls "$W"/c/d-*.sock 2>/dev/null | head -1 || true)
+    SOCK=$(ls "$W"/c/d-*/s 2>/dev/null | head -1 || true)
     [ -n "$SOCK" ] && [ -S "$SOCK" ] || fail "daemon socket not created in $W/c"
     DPID=$(daemon_pid "$SOCK")
     [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "TlacDaemon not live for $SOCK"
@@ -495,7 +495,7 @@ K_JV1=$(cut -d' ' -f1 "$(out_dir "$W/o/vj1" TwoPhase)/model.key")
 K_JV2=$(cut -d' ' -f1 "$(out_dir "$W/o/vj2" TwoPhase)/model.key")
 [ "$K_JV1" != "$K_JV2" ] || fail "model.key did not change when java -version changed"
 [ "$(ls -d "$W/c_ver"/classes-* | wc -l)" -ge 3 ] || fail "classes-* cache dir not keyed by java -version"
-[ "$(ls "$W/c_ver"/d-*.sock | wc -l)" -eq 2 ] || fail "daemon socket not keyed by java -version"
+[ "$(ls "$W/c_ver"/d-*/s | wc -l)" -eq 2 ] || fail "daemon socket not keyed by java -version"
 echo "ok   cache_version_keys (CC --version and java -version isolated across rt/cc/fn/classes/daemon/model.key)"
 
 wait "$P_NF" "$P_CT" "$P_ST" "$P_DT" "$P_FZ"

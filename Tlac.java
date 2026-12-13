@@ -16,12 +16,67 @@ import util.SimpleFilenameToStream;
 import util.UniqueString;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
 import java.util.*;
 import java.util.function.*;
 
 public class Tlac extends TlacLive {
+  private static final int MAX_AST_DEPTH = 5000;
+
   Tlac(FastTool tool) throws Exception { super(tool); }
+
+  private void checkDepthNode(SemanticNode root) {
+    if (root == null) return;
+    ArrayDeque<SemanticNode> ns = new ArrayDeque<>();
+    ArrayDeque<Integer> ds = new ArrayDeque<>();
+    IdentityHashMap<SemanticNode, Boolean> vis = new IdentityHashMap<>();
+    ns.add(root);
+    ds.add(1);
+    vis.put(root, Boolean.TRUE);
+    while (!ns.isEmpty()) {
+      checkCancel();
+      SemanticNode cur = ns.poll();
+      int d = ds.poll();
+      if (d > MAX_AST_DEPTH) throw new Refuse("expression nesting too deep");
+      SemanticNode[] ch = cur.getChildren();
+      if (ch == null) continue;
+      for (SemanticNode c : ch) {
+        if (c != null && vis.put(c, Boolean.TRUE) == null) {
+          ns.add(c);
+          ds.add(d + 1);
+        }
+      }
+    }
+  }
+
+  private void checkDepth() {
+    for (ModuleNode mn : tool.getSpecProcessor().getModuleTbl().getModuleNodes()) {
+      for (OpDefNode od : mn.getOpDefs())
+        if (od.getKind() == UserDefinedOpKind && od.getBody() != null) checkDepthNode(od.getBody());
+      for (AssumeNode an : mn.getAssumptions()) checkDepthNode(an.getAssume());
+    }
+    Vect<Action> inits = tool.getInitStateSpec();
+    for (int i = 0; i < inits.size(); i++) checkDepthNode(inits.elementAt(i).pred);
+    Action next = tool.getNextStateSpec();
+    if (next != null) checkDepthNode(next.pred);
+    for (Action a : tool.getInvariants()) checkDepthNode(a.pred);
+    for (Action a : tool.getImpliedActions()) checkDepthNode(a.pred);
+    for (Action a : tool.getImpliedInits()) checkDepthNode(a.pred);
+    for (Action a : tool.getImpliedTemporals()) checkDepthNode(a.pred);
+    for (Action a : tool.getTemporals()) checkDepthNode(a.pred);
+    for (ExprNode e : tool.getModelConstraints()) checkDepthNode(e);
+    for (ExprNode e : tool.getActionConstraints()) checkDepthNode(e);
+    checkDepthNode(tool.getViewSpec());
+  }
+
   String gen(String specName) {
+    return gen(specName, System.getProperty("tlac.max", System.getenv("TLAC_MAX")));
+  }
+
+  String gen(String specName, String maxSpec) {
+    checkCancel();
+    checkDepth();
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
     SemanticNode viewSpec = tool.getViewSpec();
     if (viewSpec != null && (!(viewSpec instanceof ExprNode ve) || ve.getLevel() > 1)) throw new Refuse("VIEW is not a state-level expression");
@@ -135,7 +190,7 @@ public class Tlac extends TlacLive {
     }
     StringBuilder maxB = new StringBuilder();
     List<String> maxNames = new ArrayList<>();
-    String mxe = System.getProperty("tlac.max", System.getenv("TLAC_MAX"));
+    String mxe = maxSpec;
     if (mxe != null) for (String nm : mxe.split(",")) {
       nm = nm.trim();
       if (nm.isEmpty()) continue;
@@ -187,6 +242,7 @@ public class Tlac extends TlacLive {
     if (liveTaut) assumePre.append("  tl_oskip = 1; tl_fail(77, \"%s\", ").append(cq(trimNl(MP.getMessage(EC.TLC_LIVE_FORMULA_TAUTOLOGY)))).append(");\n");
     else assumeCode(assumePre);
 
+    checkCancel();
     String liveDefs = liveB() + (gOss != null ? gLive(gOss) : "");
     boolean anyTyped = hasAnyTyped();
     StringBuilder invbB = new StringBuilder();
@@ -282,15 +338,104 @@ public class Tlac extends TlacLive {
     return out.toString();
   }
 
+  static final class StdResolver extends SimpleFilenameToStream {
+    private final String stdPrefix;
+    StdResolver(String[] paths, String stdDir) {
+      super(paths);
+      this.stdPrefix = stdDir.endsWith(File.separator) ? stdDir : stdDir + File.separator;
+    }
+    @Override
+    public boolean isStandardModule(String moduleName) {
+      File f = resolve(moduleName, true);
+      if (f != null && f.getAbsolutePath().startsWith(stdPrefix)) return true;
+      return super.isStandardModule(moduleName);
+    }
+  }
+
+  static SimpleFilenameToStream resolver(String specDir, String lib, String stdDir) {
+    List<String> paths = new ArrayList<>();
+    paths.add(specDir);
+    if (lib != null && !lib.isEmpty()) {
+      for (String p : lib.split(java.util.regex.Pattern.quote(File.pathSeparator)))
+        if (!p.isEmpty()) paths.add(p);
+    }
+    if (stdDir != null && !stdDir.isEmpty()) {
+      paths.add(stdDir);
+      return new StdResolver(paths.toArray(new String[0]), stdDir);
+    }
+    return new SimpleFilenameToStream(paths.toArray(new String[0]));
+  }
+
   static SimpleFilenameToStream resolver(String specDir) {
     String lib = System.getProperty(SimpleFilenameToStream.TLA_LIBRARY);
     if (lib == null || lib.isEmpty()) lib = System.getenv("TLA_LIBRARY");
-    if (lib == null || lib.isEmpty()) return new SimpleFilenameToStream(specDir);
-    List<String> paths = new ArrayList<>();
-    paths.add(specDir);
-    for (String p : lib.split(java.util.regex.Pattern.quote(File.pathSeparator)))
-      if (!p.isEmpty()) paths.add(p);
-    return new SimpleFilenameToStream(paths.toArray(new String[0]));
+    return resolver(specDir, lib, null);
+  }
+
+  public static int runDaemon(String[] a, PrintStream out, PrintStream err,
+      Consumer<PrintStream> setOut, BooleanSupplier cancel) {
+    String specDir = a[0], mod = a[1], cfg = a[2], outPath = a[3];
+    String stdDir = a[4], tlaLib = a[5], tlacMax = a[6], nofast = a[7];
+    NOFAST = "1".equals(nofast);
+    PrintStream psNull = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
+    setOut.accept(psNull);
+    util.ToolIO.setMode(util.ToolIO.SYSTEM);
+    util.ToolIO.out = psNull;
+    util.ToolIO.err = err;
+    if (cancel.getAsBoolean()) return 130;
+    FastTool tool;
+    try {
+      String cfgAbs = new File(specDir, cfg).getAbsolutePath();
+      tool = new FastTool(specDir, mod, cfgAbs, resolver(specDir, tlaLib, stdDir));
+    } catch (Throwable t) {
+      if (cancel.getAsBoolean()) return 130;
+      setOut.accept(out);
+      err.println("tlac: TLC front end failed: " + t);
+      return 3;
+    }
+    setOut.accept(out);
+    if (cancel.getAsBoolean()) return 130;
+    Path tmp = null;
+    try {
+      instances(tool);
+      Tlac t = new Tlac(tool);
+      t.cancelled = cancel;
+      String c = t.gen(mod, tlacMax);
+      Set<Integer> dm = new HashSet<>();
+      for (int i = 0; i < t.vars.length; i++)
+        if (t.agg(i) && (t.boxCount[i] > 0 || (t.writes[i] == 0 && t.vlay[i].hasBox()))) dm.add(i);
+      if (!dm.isEmpty()) {
+        if (cancel.getAsBoolean()) return 130;
+        t = new Tlac(tool);
+        t.cancelled = cancel;
+        t.demoted.addAll(dm);
+        c = t.gen(mod, tlacMax);
+      }
+      if (cancel.getAsBoolean()) return 130;
+      Path dst = Path.of(outPath);
+      tmp = dst.resolveSibling(dst.getFileName() + ".tmp." + Thread.currentThread().threadId());
+      Files.writeString(tmp, c, StandardCharsets.UTF_8);
+      if (cancel.getAsBoolean()) return 130;
+      try {
+        Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+      } catch (AtomicMoveNotSupportedException e) {
+        Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING);
+      }
+      tmp = null;
+      return 0;
+    } catch (Cancelled c) {
+      return 130;
+    } catch (Refuse r) {
+      err.println("tlac: refused: " + r.getMessage());
+      return 4;
+    } catch (Throwable r) {
+      if (cancel.getAsBoolean()) return 130;
+      err.println("tlac: front end crash: " + r);
+      r.printStackTrace(err);
+      return 6;
+    } finally {
+      if (tmp != null) try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
+    }
   }
 
   public static void main(String[] a) throws Exception {

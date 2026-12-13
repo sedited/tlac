@@ -81,13 +81,16 @@ cc_bin() {
 run_front() {
   classes
   if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && client_bin; then
-    local dk sock lock std idle
+    local dk ddir sock lock std idle
     dk=$( (echo "$JH $JV"; cat "$CLS/cls.key") | sha256sum | cut -c1-16)
-    sock=$CACHE/d-$dk.sock
-    lock=$CACHE/d-$dk.lock
+    ddir=$CACHE/d-$dk
+    sock=$ddir/s
+    lock=$ddir/l
     std=$CACHE/std-$JH
     idle=${TLAC_DAEMON_IDLE:-60}
     if [ ${#sock} -le 100 ]; then
+      mkdir -m 0700 -p "$ddir" 2>/dev/null || true
+      chmod 0700 "$ddir" 2>/dev/null || true
       "$CLIENT" "$sock" "$lock" "$std" "$idle" "$JAR:$CLS" "$SPECS" "$M" "$C" "$O/model.c" "$O/tmp" "$TLA_LIBRARY" "$TLAC_MAX" "${TLAC_NOFAST:+1}" > "$O/front.log" 2>&1 &
       wait $!
       RC=$?

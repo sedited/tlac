@@ -29,6 +29,14 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     Refuse(String m) { super(m); }
   }
 
+  static final class Cancelled extends RuntimeException {}
+
+  BooleanSupplier cancelled;
+
+  void checkCancel() {
+    if (cancelled != null && cancelled.getAsBoolean()) throw new Cancelled();
+  }
+
   static Refuse refuse(String what, SemanticNode n) {
     return new Refuse(what + (n != null && n.getLocation() != null ? " at " + n.getLocation() : ""));
   }
@@ -225,6 +233,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   int curSite = 0;
 
   int site(String name) {
+    checkCancel();
     Integer k = sites.get(name);
     if (k == null) { k = sites.size(); sites.put(name, k); }
     return k;
@@ -412,7 +421,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
   }
 
-  String nm(String p) { return p + (fresh++); }
+  String nm(String p) { checkCancel(); return p + (fresh++); }
 
   String str(UniqueString s) {
     String k = s.toString();
@@ -1701,6 +1710,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String cdef(OpDefNode d) {
+    checkCancel();
     String c = cdefs.get(d);
     if (c != null) return c;
     c = "cd" + cdefs.size() + "_" + safe(d.getName().toString());
