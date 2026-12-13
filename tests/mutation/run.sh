@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 D=$(cd "$(dirname "$0")/../.." && pwd)
 [ -n "$TLA2TOOLS" ] || for J in "$D/tla2tools.jar" "$D/../tla2tools.jar"; do [ -f "$J" ] && export TLA2TOOLS=$J && break; done
+FULL=; [ "$1" = --full ] && { FULL=1; shift; }
+SUB=$D/tests/mutation/subsets.tsv
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 C=0; S=0
@@ -8,6 +10,7 @@ for m in ${*:-$(python3 -I "$D/tests/mutation/muts.py" list)}; do
   rm -rf "$W/t"; mkdir -p "$W/t"
   cp -a "$D/Tlac.java" "$D/tlac.sh" "$D/rt" "$D/tests" "$W/t/"
   python3 -I "$D/tests/mutation/muts.py" "$m" "$W/t" || { echo "$m | mutation does not apply"; continue; }
+  [ -n "$FULL" ] || python3 -I "$D/tests/mutation/subset.py" "$SUB" "$m" "$W/t/tests" || { echo "$m | no subset in $SUB"; continue; }
   case "$m" in
   n*) N=$(NOFAST_NO_MICRO=1 "$W/t/tests/nofast.sh" 2>&1 | grep -c '^DIFF') ;;
   *) N=$(TLA_OUT=$W/out "$W/t/tests/run.sh" 2>&1 | grep -c '^FAIL') ;;
@@ -17,3 +20,4 @@ for m in ${*:-$(python3 -I "$D/tests/mutation/muts.py" list)}; do
   else S=$((S + 1)); echo "$m | survived"; fi
 done
 echo "$C caught, $S survived"
+[ "$S" = 0 ]
