@@ -3253,6 +3253,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
     case OPCODE_domain: {
       BFcnLambda bfl = resolveBind(g[0], x.env, BFcnLambda.class, 0);
       if (bfl != null) return fcnParamsDom(bfl.flv().params, n);
+      LzF lf = lzRes(g[0], x.env, 0);
+      if (lf != null) {
+        ExprNode b = lf.fc().getBdedQuantBounds()[0];
+        if (levelOfNode(b) == 0 && stateFree(b, new HashSet<>()) && pure(b, new HashSet<>())) {
+          tlc2.value.impl.Value dv = constEval(b);
+          if (dv != null && !isFinVal(dv)) return ev(b, x.env(lf.env()));
+        }
+      }
       String rd = recFnDom(g[0], x);
       if (rd != null) return rd;
       Loc l = loc(g[0], x);

@@ -1040,3 +1040,4 @@ vr_wrapba	0	Model checking completed. No error has been found.
 vr_wrapba_w1	0	Model checking completed. No error has been found.
 fz_tostrinit	0	Model checking completed. No error has been found.
 fz_partial	75	Error: Successor state is not completely specified by action Partial of the next-state relation. The following variable is not assigned: y.
+fz_lazydom	11	Error: Deadlock reached.
