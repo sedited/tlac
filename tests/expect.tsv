@@ -1256,3 +1256,4 @@ fz_exnext	sharp/SFz	Error: Invariant InvX is violated.	3	2	same
 qo_E	sharp/SQOrd	Model checking completed. No error has been found.	2	0	same
 qo_A	sharp/SQOrd	Error: Invariant InvA is violated by the initial state:	0	0	same
 qo_G	sharp/SQOrd	Model checking completed. No error has been found.	2	0	same
+ce_mixed	sharp/SConstErr	Error: Attempted to compare string "a" with non-string:	0	0	same

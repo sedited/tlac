@@ -1048,3 +1048,4 @@ fz_enrec	11	Error: Deadlock reached.
 fz_exinit	12	Error: Invariant InvX is violated by the initial state:
 fz_exnext	12	Error: Invariant InvX is violated.
 qo_A	12	Error: Invariant InvA is violated by the initial state:
+ce_mixed	75	Error: Attempted to compare string "a" with non-string:

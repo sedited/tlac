@@ -4,18 +4,12 @@ all	34	nofast	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazyd
 all	34	stats	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 all	34	t1	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 all	34	t4	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
-all	83	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-all	83	t4	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-all	94	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-all	94	t4	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
 all	95	disk	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 all	95	fuzz_rt	fuzz_verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 all	95	nofast	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 all	95	stats	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 all	95	t1	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 all	95	t4	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
-struct	1001	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-struct	1001	t4	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
 struct	1029	disk	errline	F1 unassigned-variable error names the action (fz_partial)
 struct	1029	nofast	errline	F1 unassigned-variable error names the action (fz_partial)
 struct	1029	stats	errline	F1 unassigned-variable error names the action (fz_partial)
@@ -33,8 +27,6 @@ struct	1038	nofast	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_
 struct	1038	stats	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1038	t1	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1038	t4	verdict	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
-struct	1051	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-struct	1051	t4	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
 struct	1053	disk	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1053	nofast	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1053	stats	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
@@ -42,14 +34,8 @@ struct	1053	t1	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom
 struct	1053	t4	exit	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1070	t1	compile	F4 ENABLED inside a recursive action does not compile (fz_enrec)
 struct	1070	t4	compile	F4 ENABLED inside a recursive action does not compile (fz_enrec)
-struct	1093	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-struct	1093	t4	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
 struct	1123	disk	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1123	nofast	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1123	stats	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1123	t1	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1123	t4	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
-struct	1140	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-struct	1140	t4	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-struct	1148	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
-struct	1148	t4	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error

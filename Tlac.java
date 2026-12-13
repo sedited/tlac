@@ -5031,7 +5031,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
     hasSym = st != null;
     Action[] invs = tool.getInvariants();
     if (NOFAST || tool.getImpliedTemporals().length > 0 && st != null) return;
-    for (Action a : invs) if (a.con == Context.Empty) collectTypes(unlabel(a.pred), new HashSet<>());
+    try {
+      for (Action a : invs) if (a.con == Context.Empty) collectTypes(unlabel(a.pred), new HashSet<>());
+    } catch (Refuse r) {
+      throw r;
+    } catch (RuntimeException e) {
+      Arrays.fill(vty, null);
+      Arrays.fill(vlay, null);
+      Arrays.fill(vpack, null);
+      Arrays.fill(vsrc, null);
+      return;
+    }
     if (st != null) {
       Set<String> dom = symDomain();
       for (int i = 0; i < vty.length; i++) {
