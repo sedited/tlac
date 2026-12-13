@@ -13,7 +13,9 @@ MICRO = ['st_ok', 'fn_ok', 'sq_ok', 'tm_ok', 'op_ok']
 def repo_fingerprint(root):
     h = hashlib.sha256()
     paths = [
-        'Tlac.java',
+        fn for fn in sorted(os.listdir(root))
+        if fn.endswith('.java') and os.path.isfile(os.path.join(root, fn))
+    ] + [
         'tests/expect.tsv',
         'tests/errors.tsv',
         'tests/error-tolerated.tsv',
@@ -151,7 +153,8 @@ def find_subset_for_mutant(root, mutant, prev_cfgs, micro, hdr, by_cfg, dist, ba
     try:
         tdir = os.path.join(work, 't')
         os.makedirs(tdir)
-        for item in ('Tlac.java', 'tlac.sh', 'rt', 'tests'):
+        java_files = [fn for fn in sorted(os.listdir(root)) if fn.endswith('.java') and os.path.isfile(os.path.join(root, fn))]
+        for item in (*java_files, 'tlac.sh', 'rt', 'tests'):
             src = os.path.join(root, item)
             dst = os.path.join(tdir, item)
             if os.path.isdir(src):

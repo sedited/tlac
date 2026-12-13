@@ -16,7 +16,7 @@ trap 'rm -rf "$W"' EXIT
 C=0; S=0
 for m in ${*:-$(python3 -I "$D/tests/mutation/muts.py" list)}; do
   rm -rf "$W/t"; mkdir -p "$W/t"
-  cp -a "$D/Tlac.java" "$D/tlac.sh" "$D/rt" "$D/tests" "$W/t/"
+  cp -a "$D"/*.java "$D/tlac.sh" "$D/rt" "$D/tests" "$W/t/"
   python3 -I "$D/tests/mutation/muts.py" "$m" "$W/t" || { echo "$m | mutation does not apply"; continue; }
   [ -n "$FULL" ] || python3 -I "$D/tests/mutation/subset.py" "$SUB" "$m" "$W/t/tests" || { echo "$m | no subset in $SUB"; continue; }
   case "$m" in
