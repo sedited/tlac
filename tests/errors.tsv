@@ -1092,3 +1092,17 @@ fi_let	0	Model checking completed. No error has been found.
 fi_agg	0	Model checking completed. No error has been found.
 fi_post	0	Model checking completed. No error has been found.
 fi_rec	0	Model checking completed. No error has been found.
+ce_defer_ok	0	Model checking completed. No error has been found.
+ce_defer_div0	75	Error: The second argument of \div is 0.
+ce_defer_bad	75	Error: Attempted to check equality of string "a" with non-string:
+ce_defer_tstr	75	Error: Attempted to apply the operator overridden by the Java method
+ce_defer_print	75	Error: Attempted to apply the operator overridden by the Java method
+ce_defer_any	75	Error: Attempted to compare ANY with the value
+ce_defer_case	75	Error: Attempted to evaluate a CASE with no conditions true.
+ce_defer_next	255	Error: The second argument of \div is 0.
+ce_narrow_ok	0	Model checking completed. No error has been found.
+ce_big_ok	0	Model checking completed. No error has been found.
+ce_as_ok	0	Model checking completed. No error has been found.
+ce_as_false	10	Error: Assumption line 4, col 8 to line 4, col 29 of module SAssumeFalse is false.
+ce_as_err	10	Error: Evaluating assumption line 4, col 8 to line 4, col 19 of module SAssumeErr failed.
+ce_as_nb	10	Error: Evaluating assumption 42 failed.

@@ -1301,3 +1301,17 @@ fi_let	sharp/SForallInit	Model checking completed. No error has been found.	1	0	
 fi_agg	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
 fi_post	sharp/SForallInit	Model checking completed. No error has been found.	0	0	same
 fi_rec	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+ce_defer_ok	sharp/SConstEval	Model checking completed. No error has been found.	2	0	same
+ce_defer_div0	sharp/SConstEval	Error: The second argument of \div is 0.	1	0	same
+ce_defer_bad	sharp/SConstEval	Error: Attempted to check equality of string "a" with non-string:	1	0	same
+ce_defer_tstr	sharp/SConstEval	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ce_defer_print	sharp/SConstEval	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+ce_defer_any	sharp/SConstEval	Error: Attempted to compare ANY with the value	1	0	same
+ce_defer_case	sharp/SConstEval	Error: Attempted to evaluate a CASE with no conditions true.	0	0	same
+ce_defer_next	sharp/SConstEval	Error: The second argument of \div is 0.	2	2	same
+ce_narrow_ok	sharp/SConstEval	Model checking completed. No error has been found.	2	0	same
+ce_big_ok	sharp/SConstEval	Model checking completed. No error has been found.	2	0	same
+ce_as_ok	sharp/SAssumeOk	Model checking completed. No error has been found.	2	0	same
+ce_as_false	sharp/SAssumeFalse	Error: Assumption line 4, col 8 to line 4, col 29 of module SAssumeFalse is false.	0	0	same
+ce_as_err	sharp/SAssumeErr	Error: Evaluating assumption line 4, col 8 to line 4, col 19 of module SAssumeErr failed.	0	0	same
+ce_as_nb	sharp/SAssumeNb	Error: Evaluating assumption 42 failed.	0	0	same

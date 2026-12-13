@@ -497,6 +497,505 @@ public class Tlac implements ToolGlobals, ASTConstants {
     throw refuse("constant value of kind " + v.getClass().getSimpleName(), where);
   }
 
+  static boolean safeNormalize(SetEnumValue se) {
+    try { se.normalize(); return true; } catch (RuntimeException e) { return false; }
+  }
+
+  static final Set<String> NON_CONST = Set.of("TLCSet", "TLCGet", "RandomElement", "JavaTime");
+  static final int MAX_CONST_NODES = 64;
+  static final int MAX_CONST_STR = 4096;
+  static final Object PROBE_OK = new Object();
+  final Map<SemanticNode, Boolean> anyMentionMemo = new IdentityHashMap<>();
+  final Map<SemanticNode, Object> constProbeMemo = new IdentityHashMap<>();
+
+  record EvalRes(tlc2.value.impl.Value val, RuntimeException err, String printed) {}
+
+  EvalRes evalConstCap(SemanticNode n) {
+    PrintStream savedOut = util.ToolIO.out;
+    ByteArrayOutputStream cap = new ByteArrayOutputStream();
+    util.ToolIO.out = new PrintStream(cap);
+    tlc2.value.impl.Value val = null;
+    RuntimeException err = null;
+    try {
+      Object o = tool.eval(n, Context.Empty, TLCState.Empty);
+      if (o instanceof tlc2.value.impl.Value v) val = v;
+    } catch (RuntimeException ex) {
+      err = ex;
+    } finally {
+      util.ToolIO.out.flush();
+      util.ToolIO.out = savedOut;
+    }
+    return new EvalRes(val, err, cap.toString());
+  }
+
+  String deferredFail(RuntimeException ex, String printed, boolean isBool) {
+    int code;
+    String msg;
+    if (ex instanceof tlc2.tool.EvalException ee) {
+      if (ee.getErrorCode() == EC.TLC_VALUE_ASSERT_FAILED && ee.hasParameters() && ee.getParameters().length > 0) {
+        code = 14;
+        msg = ee.getParameters()[0];
+      } else {
+        code = 255;
+        msg = ee.getMessage() != null ? ee.getMessage() : ee.toString();
+      }
+    } else {
+      code = 75;
+      msg = ex.getMessage() != null ? ex.getMessage() : ex.toString();
+    }
+    msg = trimNl(msg);
+    StringBuilder b = new StringBuilder("({ ");
+    if (printed != null && !printed.isEmpty()) b.append("fputs(").append(cq(printed)).append(", stdout); ");
+    b.append("tl_fail(").append(code).append(", \"%s\", ").append(cq(msg)).append("); ");
+    b.append(isBool ? "0; })" : "VNONE; })");
+    return b.toString();
+  }
+
+  boolean isClosedConst(SemanticNode n, Ctx x) {
+    if (x.subst != null) return false;
+    if (n instanceof ExprOrOpArgNode e && levelOfNode(e) != 0) return false;
+    if (!stateFree(n, new HashSet<>())) return false;
+    LinkedHashMap<SymbolNode, Bind> caps = new LinkedHashMap<>();
+    return captures(n, x, caps, -1) && caps.isEmpty();
+  }
+
+  static long fastFinSize(tlc2.value.impl.Value v) {
+    if (v instanceof IntervalValue iv) return iv.high < iv.low ? 0L : (long) iv.high - iv.low + 1L;
+    if (v instanceof SetEnumValue se) return se.elems.size();
+    if (v instanceof SubsetValue sv) {
+      long s = fastFinSize(sv.set);
+      return s < 0 || s > 20 ? -1L : 1L << s;
+    }
+    if (v instanceof SetOfFcnsValue sf) {
+      long d = fastFinSize(sf.domain), r = fastFinSize(sf.range);
+      if (d < 0 || r < 0) return -1L;
+      if (d == 0 || r == 1) return 1L;
+      if (r == 0) return 0L;
+      if (d > 20 || r > 1000) return -1L;
+      long p = 1;
+      for (int i = 0; i < d; i++) { p *= r; if (p > 100000L) return -1L; }
+      return p;
+    }
+    if (v instanceof SetOfTuplesValue st) {
+      long p = 1;
+      for (tlc2.value.impl.Value s : st.sets) {
+        long sz = fastFinSize(s);
+        if (sz < 0) return -1L;
+        if (sz == 0) return 0L;
+        if (p > 100000L / sz) return -1L;
+        p *= sz;
+      }
+      return p;
+    }
+    if (v instanceof SetOfRcdsValue sr) {
+      long p = 1;
+      for (tlc2.value.impl.Value s : sr.values) {
+        long sz = fastFinSize(s);
+        if (sz < 0) return -1L;
+        if (sz == 0) return 0L;
+        if (p > 100000L / sz) return -1L;
+        p *= sz;
+      }
+      return p;
+    }
+    if (v instanceof SetPredValue spv) return fastFinSize(spv.inVal);
+    if (v instanceof SetCupValue sc) {
+      long a = fastFinSize(sc.set1), b = fastFinSize(sc.set2);
+      return a < 0 || b < 0 ? -1L : Math.min(1000000L, a + b);
+    }
+    if (v instanceof SetCapValue sc) {
+      long a = fastFinSize(sc.set1), b = fastFinSize(sc.set2);
+      return a >= 0 && b >= 0 ? Math.min(a, b) : a >= 0 ? a : b;
+    }
+    if (v instanceof SetDiffValue sd) return fastFinSize(sd.set1);
+    return -1L;
+  }
+
+  static long fastDomSize(FcnLambdaValue flv) {
+    if (flv.fcnRcd != null) return flv.fcnRcd.values.length;
+    if (flv.params == null) return -1L;
+    long p = 1;
+    for (tlc2.value.impl.Value dv : flv.params.domains) {
+      long sz = fastFinSize(dv);
+      if (sz < 0) return -1L;
+      if (sz == 0) return 0L;
+      if (p > 100000L / sz) return -1L;
+      p *= sz;
+    }
+    return p;
+  }
+
+  static int constNodes(tlc2.value.impl.Value v, int limit) {
+    if (limit <= 0 || v == null) return -1;
+    if (v instanceof BoolValue || v instanceof IntValue || v instanceof ModelValue || v instanceof IntervalValue) return 1;
+    if (v instanceof StringValue sv) return sv.getVal().length() <= MAX_CONST_STR ? 1 : -1;
+    if (v instanceof UserValue uv) {
+      if (uv.userObj instanceof tlc2.module.AnySet || uv.userObj instanceof tlc2.module.Naturals
+          || uv.userObj instanceof tlc2.module.Integers || uv.userObj instanceof tlc2.module.Strings) return 1;
+      if (uv.userObj instanceof tlc2.module.Sequences) {
+        int r = constNodes((tlc2.value.impl.Value) rf(uv.userObj, "range"), limit - 1);
+        return r < 0 ? -1 : 1 + r;
+      }
+      return -1;
+    }
+    if (v instanceof TupleValue tv) {
+      if (tv.elems.length > limit) return -1;
+      int c = 1;
+      for (tlc2.value.impl.Value e : tv.elems) { int r = constNodes(e, limit - c); if (r < 0) return -1; c += r; }
+      return c;
+    }
+    if (v instanceof RecordValue rv) {
+      if (rv.names.length > limit) return -1;
+      int c = 1;
+      for (tlc2.value.impl.Value e : rv.values) { int r = constNodes(e, limit - c); if (r < 0) return -1; c += r; }
+      return c;
+    }
+    if (v instanceof SetEnumValue se) {
+      if (se.elems.size() > limit) return -1;
+      se.normalize();
+      if (se.elems.size() > limit) return -1;
+      int c = 1;
+      for (int i = 0; i < se.elems.size(); i++) { int r = constNodes(se.elems.elementAt(i), limit - c); if (r < 0) return -1; c += r; }
+      return c;
+    }
+    if (v instanceof FcnRcdValue fv) {
+      if (fv.values.length > limit) return -1;
+      fv.normalize();
+      int c = 1;
+      for (int i = 0; i < fv.values.length; i++) {
+        if (fv.intv == null) { int rk = constNodes(fv.domain[i], limit - c); if (rk < 0) return -1; c += rk; }
+        int rv = constNodes(fv.values[i], limit - c); if (rv < 0) return -1; c += rv;
+      }
+      return c;
+    }
+    if (v instanceof FcnLambdaValue flv) {
+      if (flv.fcnRcd != null) return constNodes(flv.fcnRcd, limit);
+      long sz = fastDomSize(flv);
+      if (sz < 0 || sz > limit) return -1;
+      tlc2.value.impl.Value fr = (tlc2.value.impl.Value) flv.toFcnRcd();
+      return fr == null ? -1 : constNodes(fr, limit);
+    }
+    if (!isFinVal(v)) {
+      if (v instanceof SubsetValue sv) { int r = constNodes(sv.set, limit - 1); return r < 0 ? -1 : 1 + r; }
+      if (v instanceof SetCupValue sc) { int r1 = constNodes(sc.set1, limit - 1); if (r1 < 0) return -1; int r2 = constNodes(sc.set2, limit - 1 - r1); return r2 < 0 ? -1 : 1 + r1 + r2; }
+      if (v instanceof SetCapValue sc) { int r1 = constNodes(sc.set1, limit - 1); if (r1 < 0) return -1; int r2 = constNodes(sc.set2, limit - 1 - r1); return r2 < 0 ? -1 : 1 + r1 + r2; }
+      if (v instanceof SetDiffValue sd) { int r1 = constNodes(sd.set1, limit - 1); if (r1 < 0) return -1; int r2 = constNodes(sd.set2, limit - 1 - r1); return r2 < 0 ? -1 : 1 + r1 + r2; }
+      if (v instanceof SetOfFcnsValue sf) { int r1 = constNodes(sf.domain, limit - 1); if (r1 < 0) return -1; int r2 = constNodes(sf.range, limit - 1 - r1); return r2 < 0 ? -1 : 1 + r1 + r2; }
+      if (v instanceof SetOfTuplesValue st) {
+        int c = 1;
+        for (tlc2.value.impl.Value s : st.sets) { int r = constNodes(s, limit - c); if (r < 0) return -1; c += r; }
+        return c;
+      }
+      if (v instanceof SetOfRcdsValue sr) {
+        int c = 1;
+        for (tlc2.value.impl.Value s : sr.values) { int r = constNodes(s, limit - c); if (r < 0) return -1; c += r; }
+        return c;
+      }
+      return -1;
+    }
+    if (v instanceof Enumerable) {
+      long sz = fastFinSize(v);
+      if (sz < 0 || sz > limit) return -1;
+      tlc2.value.impl.Value se = (tlc2.value.impl.Value) v.toSetEnum();
+      return se == null ? -1 : constNodes(se, limit);
+    }
+    return -1;
+  }
+
+  static boolean constToStrOk(tlc2.value.impl.Value v, int limit) {
+    if (limit <= 0 || v == null) return false;
+    if (v instanceof BoolValue || v instanceof IntValue || v instanceof ModelValue || v instanceof IntervalValue) return true;
+    if (v instanceof StringValue sv) return sv.getVal().length() <= MAX_CONST_STR;
+    if (v instanceof UserValue uv) {
+      if (uv.userObj instanceof tlc2.module.Sequences) return constToStrOk((tlc2.value.impl.Value) rf(uv.userObj, "range"), limit - 1);
+      return true;
+    }
+    if (v instanceof TupleValue tv) {
+      if (tv.elems.length > limit) return false;
+      for (tlc2.value.impl.Value e : tv.elems) if (!constToStrOk(e, limit - 1)) return false;
+      return true;
+    }
+    if (v instanceof RecordValue rv) {
+      if (rv.names.length > limit) return false;
+      for (tlc2.value.impl.Value e : rv.values) if (!constToStrOk(e, limit - 1)) return false;
+      return true;
+    }
+    if (v instanceof SetEnumValue se) {
+      if (se.elems.size() > limit) return false;
+      for (int i = 0; i < se.elems.size(); i++) if (!constToStrOk(se.elems.elementAt(i), limit - 1)) return false;
+      return true;
+    }
+    if (v instanceof FcnRcdValue fv) {
+      if (fv.values.length > limit) return false;
+      for (int i = 0; i < fv.values.length; i++) {
+        if (fv.intv == null && !constToStrOk(fv.domain[i], limit - 1)) return false;
+        if (!constToStrOk(fv.values[i], limit - 1)) return false;
+      }
+      return true;
+    }
+    if (v instanceof FcnLambdaValue flv) {
+      if (flv.fcnRcd != null) return constToStrOk(flv.fcnRcd, limit);
+      if (flv.params == null) return false;
+      for (tlc2.value.impl.Value dv : flv.params.domains) if (!isFinVal(dv)) return true;
+      long sz = fastDomSize(flv);
+      return sz >= 0 && sz <= limit;
+    }
+    if (!isFinVal(v)) return true;
+    long sz = fastFinSize(v);
+    return sz >= 0 && sz <= limit;
+  }
+
+  static boolean valHasAny(tlc2.value.impl.Value v) {
+    if (v instanceof UserValue uv) {
+      if (uv.userObj instanceof tlc2.module.AnySet) return true;
+      if (uv.userObj instanceof tlc2.module.Sequences) return valHasAny((tlc2.value.impl.Value) rf(uv.userObj, "range"));
+      return false;
+    }
+    if (v instanceof TupleValue tv) { for (tlc2.value.impl.Value e : tv.elems) if (valHasAny(e)) return true; return false; }
+    if (v instanceof RecordValue rv) { for (tlc2.value.impl.Value e : rv.values) if (valHasAny(e)) return true; return false; }
+    if (v instanceof SetEnumValue se) { for (int i = 0; i < se.elems.size(); i++) if (valHasAny(se.elems.elementAt(i))) return true; return false; }
+    if (v instanceof FcnRcdValue fv) {
+      if (fv.domain != null) for (tlc2.value.impl.Value k : fv.domain) if (valHasAny(k)) return true;
+      for (tlc2.value.impl.Value e : fv.values) if (valHasAny(e)) return true;
+      return false;
+    }
+    if (v instanceof SubsetValue sv) return valHasAny(sv.set);
+    if (v instanceof SetCupValue sc) return valHasAny(sc.set1) || valHasAny(sc.set2);
+    if (v instanceof SetCapValue sc) return valHasAny(sc.set1) || valHasAny(sc.set2);
+    if (v instanceof SetDiffValue sd) return valHasAny(sd.set1) || valHasAny(sd.set2);
+    if (v instanceof SetOfFcnsValue sf) return valHasAny(sf.domain) || valHasAny(sf.range);
+    if (v instanceof SetOfTuplesValue st) { for (tlc2.value.impl.Value s : st.sets) if (valHasAny(s)) return true; return false; }
+    if (v instanceof SetOfRcdsValue sr) { for (tlc2.value.impl.Value s : sr.values) if (valHasAny(s)) return true; return false; }
+    return false;
+  }
+
+  boolean mentionsAny(SemanticNode n) {
+    Boolean r = anyMentionMemo.get(n);
+    if (r != null) return r;
+    boolean v = mentionsAnyWalk(n, new HashSet<>());
+    anyMentionMemo.put(n, v);
+    return v;
+  }
+
+  boolean mentionsAnyWalk(SemanticNode n, Set<OpDefNode> seen) {
+    if (n instanceof LabelNode l) return mentionsAnyWalk(l.getBody(), seen);
+    if (n instanceof SubstInNode s) {
+      for (Subst u : s.getSubsts()) if (mentionsAnyWalk(u.getExpr(), seen)) return true;
+      return mentionsAnyWalk(s.getBody(), seen);
+    }
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (d.getBody() != null && mentionsAnyWalk(d.getBody(), seen)) return true;
+      return mentionsAnyWalk(l.getBody(), seen);
+    }
+    if (n instanceof OpArgNode oa) {
+      if (oa.getOp() instanceof OpDefNode d) {
+        if (isStd(d) && d.getName().toString().equals("Any")) return true;
+        if (BuiltInOPs.getOpCode(d.getName()) == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && d.getBody() != null && seen.add(d))
+          return mentionsAnyWalk(d.getBody(), seen);
+      }
+      return false;
+    }
+    if (!(n instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDefNode d) {
+      if (isStd(d) && d.getName().toString().equals("Any")) return true;
+      if (BuiltInOPs.getOpCode(d.getName()) == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        if (o instanceof tlc2.value.impl.Value cv && valHasAny(cv)) return true;
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (dd.getBody() != null && seen.add(dd) && mentionsAnyWalk(dd.getBody(), seen)) return true;
+      }
+    } else if (op instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+      Object o = tool.lookup(cd, Context.Empty, false);
+      if (o instanceof tlc2.value.impl.Value cv && valHasAny(cv)) return true;
+      if (o instanceof OpDefNode od && od.getBody() != null && seen.add(od) && mentionsAnyWalk(od.getBody(), seen)) return true;
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && mentionsAnyWalk(g, seen)) return true;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (mentionsAnyWalk(b, seen)) return true;
+    return false;
+  }
+
+  boolean argSmallForForce(ExprOrOpArgNode e) {
+    EvalRes r = evalConstCap(e);
+    if (r.err != null || r.val == null) return true;
+    tlc2.value.impl.Value v = r.val;
+    if (v instanceof BoolValue || v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof UserValue) return true;
+    if (v instanceof TupleValue tv) return tv.elems.length <= MAX_CONST_NODES;
+    if (v instanceof RecordValue rv) return rv.names.length <= MAX_CONST_NODES;
+    if (v instanceof FcnRcdValue fv) return fv.values.length <= MAX_CONST_NODES;
+    if (v instanceof FcnLambdaValue flv) {
+      if (flv.fcnRcd != null) return flv.fcnRcd.values.length <= MAX_CONST_NODES;
+      if (flv.params == null) return false;
+      for (tlc2.value.impl.Value dv : flv.params.domains) if (!isFinVal(dv)) return true;
+      long sz = fastDomSize(flv);
+      return sz >= 0 && sz <= MAX_CONST_NODES;
+    }
+    if (!isFinVal(v)) return true;
+    long sz = fastFinSize(v);
+    return sz >= 0 && sz <= MAX_CONST_NODES;
+  }
+
+  boolean probeSafe(SemanticNode n, Set<OpDefNode> seen, int depth) {
+    if (depth > 32) return false;
+    if (n instanceof NumeralNode nn) return nn.bigVal() == null;
+    if (n instanceof StringNode) return true;
+    if (n instanceof LabelNode l) return probeSafe(l.getBody(), seen, depth + 1);
+    if (n instanceof SubstInNode s) return probeSafe(s.getBody(), seen, depth + 1);
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (d.getInRecursive() || d.getBody() == null || !probeSafe(d.getBody(), seen, depth + 1)) return false;
+      return probeSafe(l.getBody(), seen, depth + 1);
+    }
+    if (n instanceof OpArgNode oa) {
+      if (oa.getOp() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        if (d.getInRecursive() || rfsBody(d) != null) return false;
+        if (d.getBody() != null) {
+          if (!seen.add(d)) return false;
+          try { if (!probeSafe(d.getBody(), seen, depth + 1)) return false; } finally { seen.remove(d); }
+        }
+      }
+      return true;
+    }
+    if (!(n instanceof OpApplNode a)) return false;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_rfs) return false;
+    ExprOrOpArgNode[] g = a.getArgs();
+    for (ExprOrOpArgNode y : g) if (y != null && !probeSafe(y, seen, depth + 1)) return false;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (!probeSafe(b, seen, depth + 1)) return false;
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if ((oc == OPCODE_be || oc == OPCODE_bf || oc == OPCODE_bc || oc == OPCODE_soa) && bs != null) {
+        for (ExprNode b : bs) {
+          EvalRes r = evalConstCap(b);
+          if (r.err == null && r.val != null && isFinVal(r.val)) {
+            long sz = fastFinSize(r.val);
+            if (sz < 0 || sz > MAX_CONST_NODES) return false;
+          }
+        }
+      } else if (oc == OPCODE_eq || oc == OPCODE_noteq || oc == OPCODE_subseteq || oc == OPCODE_union) {
+        for (ExprOrOpArgNode y : g) if (y != null && !argSmallForForce(y)) return false;
+      } else if (isStd(d)) {
+        String sn = d.getName().toString();
+        if (sn.equals("Permutations")) {
+          EvalRes r = evalConstCap(g[0]);
+          if (r.err == null && r.val != null && isFinVal(r.val)) {
+            long sz = fastFinSize(r.val);
+            if (sz < 0 || sz > 5) return false;
+          }
+        } else if (sn.equals("TLCEval") || sn.equals("Cardinality") || sn.equals("IsFiniteSet") || sn.equals("SortSeq") || sn.equals("SelectSeq")) {
+          if (!argSmallForForce(g[0])) return false;
+        }
+      } else if (oc == 0 && d.getKind() == UserDefinedOpKind) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        if (dd.getInRecursive() || rfsBody(dd) != null) return false;
+        if (o instanceof tlc2.value.impl.Value) return true;
+        if (dd.getBody() != null) {
+          if (!seen.add(dd)) return false;
+          try { if (!probeSafe(dd.getBody(), seen, depth + 1)) return false; } finally { seen.remove(dd); }
+        }
+      }
+    }
+    return true;
+  }
+
+  String emitConstVal(tlc2.value.impl.Value v, SemanticNode where, boolean isBool) {
+    if (isBool) return v instanceof BoolValue bv ? (bv.val ? "1" : "0") : null;
+    int nodes;
+    try {
+      nodes = constNodes(v, MAX_CONST_NODES);
+    } catch (RuntimeException ex) {
+      return deferredFail(ex, null, false);
+    }
+    if (nodes < 0) return null;
+    if (v instanceof BoolValue || v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue)
+      return value(v, where);
+    if (v instanceof UserValue uv && (uv.userObj instanceof tlc2.module.AnySet || uv.userObj instanceof tlc2.module.Naturals
+        || uv.userObj instanceof tlc2.module.Integers || uv.userObj instanceof tlc2.module.Strings))
+      return value(v, where);
+    try {
+      return klConst(v, where);
+    } catch (Refuse r) {
+      return null;
+    }
+  }
+
+  String narrowStdConst(String s, ExprOrOpArgNode[] g, Ctx x, SemanticNode n, boolean isBool) {
+    switch (s) {
+    case "ToString": {
+      if (isBool || !isClosedConst(g[0], x) || !pure(g[0], new HashSet<>(), SIDE_EFFECTS) || !probeSafe(g[0], new HashSet<>(), 0)) return null;
+      EvalRes r0 = evalConstCap(g[0]);
+      if (r0.err != null) return deferredFail(r0.err, null, false);
+      if (r0.val == null || !constToStrOk(r0.val, MAX_CONST_NODES)) return null;
+      EvalRes rn = evalConstCap(n);
+      if (rn.err != null) return deferredFail(rn.err, null, false);
+      if (rn.val instanceof StringValue sv && sv.getVal().length() <= MAX_CONST_STR) return str(sv.getVal());
+      return null;
+    }
+    case "PrintT": {
+      if (!isClosedConst(g[0], x) || !pure(g[0], new HashSet<>(), NON_CONST) || !probeSafe(g[0], new HashSet<>(), 0)) return null;
+      EvalRes r0 = evalConstCap(g[0]);
+      if (r0.err != null) return deferredFail(r0.err, r0.printed, isBool);
+      if (r0.val == null || !constToStrOk(r0.val, MAX_CONST_NODES)) return null;
+      EvalRes rn = evalConstCap(n);
+      if (rn.err != null) return deferredFail(rn.err, rn.printed, isBool);
+      if (rn.printed.length() > MAX_CONST_STR) return null;
+      return "({ fputs(" + cq(rn.printed) + ", stdout); " + (isBool ? "1" : "VTRUE") + "; })";
+    }
+    case "Print": {
+      if (!isClosedConst(g[0], x) || !isClosedConst(g[1], x)
+          || !pure(g[0], new HashSet<>(), NON_CONST) || !pure(g[1], new HashSet<>(), NON_CONST)
+          || !probeSafe(g[0], new HashSet<>(), 0) || !probeSafe(g[1], new HashSet<>(), 0)) return null;
+      EvalRes r0 = evalConstCap(g[0]);
+      if (r0.err != null) return deferredFail(r0.err, r0.printed, isBool);
+      if (r0.val == null || !constToStrOk(r0.val, MAX_CONST_NODES)) return null;
+      EvalRes r1 = evalConstCap(g[1]);
+      if (r1.err != null) return deferredFail(r1.err, r0.printed + r1.printed, isBool);
+      if (r1.val == null || !constToStrOk(r1.val, MAX_CONST_NODES)) return null;
+      EvalRes rn = evalConstCap(n);
+      if (rn.err != null) return deferredFail(rn.err, rn.printed, isBool);
+      if (rn.val == null || rn.printed.length() > MAX_CONST_STR) return null;
+      if (isBool && rn.val instanceof BoolValue bv) return "({ fputs(" + cq(rn.printed) + ", stdout); " + (bv.val ? "1" : "0") + "; })";
+      String vc = emitConstVal(rn.val, n, false);
+      if (vc == null) return null;
+      if (isBool) return "({ fputs(" + cq(rn.printed) + ", stdout); " + (boolCtx == null ? "truth(" + vc + ")" : "truth_m(" + vc + ", " + cq(boolCtx) + ")") + "; })";
+      return "({ fputs(" + cq(rn.printed) + ", stdout); " + vc + "; })";
+    }
+    default: return null;
+    }
+  }
+
+  String narrowConst(OpApplNode n, Ctx x, boolean isBool) {
+    SymbolNode op = n.getOperator();
+    ExprOrOpArgNode[] g = n.getArgs();
+    if (op instanceof OpDefNode d && x.env.get(d) == null) {
+      if (isStd(d)) {
+        String r = narrowStdConst(d.getName().toString(), g, x, n, isBool);
+        if (r != null) return r;
+      } else if (g.length == 0 && d.getKind() == BuiltInKind) {
+        return null;
+      }
+    } else if (op instanceof OpDeclNode cd && g.length == 0 && cd.getKind() == ConstantDeclKind) {
+      return null;
+    }
+    if (!isClosedConst(n, x) || !pure(n, new HashSet<>(), SIDE_EFFECTS)) return null;
+    if (mentionsAny(n)) {
+      if (!probeSafe(n, new HashSet<>(), 0)) return null;
+      EvalRes r = evalConstCap(n);
+      if (r.err != null) return deferredFail(r.err, null, isBool);
+      return r.val == null ? null : emitConstVal(r.val, n, isBool);
+    }
+    Object m = constProbeMemo.get(n);
+    if (m == PROBE_OK) return null;
+    if (m instanceof RuntimeException ex) return deferredFail(ex, null, isBool);
+    if (!probeSafe(n, new HashSet<>(), 0)) { constProbeMemo.put(n, PROBE_OK); return null; }
+    EvalRes r = evalConstCap(n);
+    if (r.err != null) { constProbeMemo.put(n, r.err); return deferredFail(r.err, null, isBool); }
+    constProbeMemo.put(n, PROBE_OK);
+    return null;
+  }
+
   static boolean isFinVal(tlc2.value.impl.Value v) {
     try { return v.isFinite(); } catch (RuntimeException e) { return false; }
   }
@@ -512,9 +1011,17 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   String klConst(tlc2.value.impl.Value v, SemanticNode where) {
+    String valC;
+    try {
+      valC = value(v, where);
+    } catch (Refuse r) {
+      throw r;
+    } catch (RuntimeException ex) {
+      return deferredFail(ex, null, false);
+    }
     String kc = "KL" + (nkl++);
     protos.append("static V ").append(kc).append(";\n");
-    consts.append("  ").append(kc).append(" = ").append(value(v, where)).append(";\n");
+    consts.append("  ").append(kc).append(" = ").append(valC).append(";\n");
     return kc;
   }
 
@@ -523,11 +1030,19 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (c != null) return c;
     Object o = tool.lookup(s, Context.Empty, false);
     if (o instanceof OpDefNode od && od.getArity() == 0) return cdef(od) + "()";
-    if (!(o instanceof tlc2.value.impl.Value)) throw refuse("constant " + s.getName() + " has no value", where);
+    if (!(o instanceof tlc2.value.impl.Value v)) throw refuse("constant " + s.getName() + " has no value", where);
+    String valC;
+    try {
+      valC = value(v, where);
+    } catch (Refuse r) {
+      throw r;
+    } catch (RuntimeException ex) {
+      return deferredFail(ex, null, false);
+    }
     c = "K" + constVals.size();
     constVals.put(s, c);
     protos.append("static V ").append(c).append(";\n");
-    consts.append("  ").append(c).append(" = ").append(value((tlc2.value.impl.Value) o, where)).append(";\n");
+    consts.append("  ").append(c).append(" = ").append(valC).append(";\n");
     return c;
   }
 
@@ -559,6 +1074,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case StringKind: return str(((StringNode) n).getRep());
     case OpApplKind: {
+      String ce = narrowConst((OpApplNode) n, x, false);
+      if (ce != null) return ce;
       String h = hoist((OpApplNode) n, x);
       return h != null ? h : evAppl((OpApplNode) n, x);
     }
@@ -585,6 +1102,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     if (n.getKind() == OpApplKind) {
       OpApplNode a = (OpApplNode) n;
+      String ce = narrowConst(a, x, true);
+      if (ce != null) return ce;
       SymbolNode op = a.getOperator();
       ExprOrOpArgNode[] g = a.getArgs();
       int oc = op instanceof OpDefNode ? BuiltInOPs.getOpCode(op.getName()) : 0;
@@ -707,7 +1226,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   static final String JAVA_OV = mpFirstLine(EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, "", "");
   static final String NB_SSO = "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was %s.";
 
-  static String cq(String m) { return "\"" + m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""; }
+  static String cq(String m) { return "\"" + m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r") + "\""; }
 
   static String emitMsgs() {
     StringBuilder b = new StringBuilder("const char *const tl_msgs[TL_MSG_COUNT] = {\n");
@@ -960,7 +1479,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     if (v == null) return null;
     Univ u = setUniv(v, 64);
     if (u != null && (u.at != null || u.ints)) {
-      if (v instanceof SetEnumValue se) { se.normalize(); if (se.elems.size() != u.n) return null; }
+      if (v instanceof SetEnumValue se) { if (!safeNormalize(se) || se.elems.size() != u.n) return null; }
       return u;
     }
     Univ du = domUniv(v);
@@ -3056,6 +3575,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
     String nm = d.getName().toString();
     if (isStd(d)) {
       if (TS_SCALAR_OPS.contains(nm)) return true;
+      if (nm.equals("PrintT")) return true;
+      if (nm.equals("Print") && g.length == 2) return tsSafe(g[1], x, ps, depth + 1);
       if ((nm.equals("\\o") || nm.equals("\\circ")) && g.length == 2) return tsSafe(g[0], x, ps, depth + 1) && tsSafe(g[1], x, ps, depth + 1);
       return false;
     }
@@ -3272,8 +3793,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     case "IsFiniteSet": return "tl_isfinite(" + ev(g[0], x) + ")";
     case "Assert": return "({ tl_assert(" + ev(g[0], x) + ", " + ev(g[1], x) + "); VTRUE; })";
-    case "Print": return "({ V _pv = " + ev(g[1], x) + "; tl_print(stdout, " + ev(g[0], x) + "); printf(\"  \"); tl_print(stdout, _pv); printf(\"\\n\"); _pv; })";
-    case "PrintT": return "({ tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); VTRUE; })";
+    case "Print": {
+      String ce = narrowStdConst(s, g, x, n, false);
+      if (ce != null) return ce;
+      return "({ V _po = " + ev(g[0], x) + "; V _pv = " + ev(g[1], x) + "; tl_print(stdout, _po); printf(\"  \"); tl_print(stdout, _pv); printf(\"\\n\"); _pv; })";
+    }
+    case "PrintT": {
+      String ce = narrowStdConst(s, g, x, n, false);
+      if (ce != null) return ce;
+      return "({ tl_print(stdout, " + ev(g[0], x) + "); printf(\"\\n\"); VTRUE; })";
+    }
     case "TLCEval": return ev(g[0], x);
     case "Permutations": return "tl_permutations(" + ev(g[0], x) + ")";
     case ":>": return "({ V _k = " + ev(g[0], x) + ", _v = " + ev(g[1], x) + "; mk_fcn(&_k, &_v, 1); })";
@@ -3286,10 +3815,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return "({ V " + sq + " = " + ev(g[0], x) + "; if (VK(" + sq + ") == K_STR) " + sq + " = tl_str_tup(" + sq + "); int64_t " + i + "_n = seq_len_m(" + sq + ", " + cq(argErr(false, "first", "SortSeq", "natural number")) + "); V " + sq + "_r = VEMPTY_SEQ; if (" + i + "_n > 0) { size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + i + "_n); " + buf + "[0] = VD(" + sq + ")[" + i + "_n]; for (int64_t " + i + " = 1; " + i + " < " + i + "_n; " + i + "++) { int64_t " + j + " = " + i + "; V " + a + " = VD(" + sq + ")[" + i + "_n + " + i + "]; while (" + j + " > 0) { V " + b + " = " + buf + "[" + j + " - 1]; uint64_t " + rm + " = TL_MARK(); int " + rm + "_t = " + cmp + "; " + rel(rm, x.live, sq) + "if (!" + rm + "_t) break; " + buf + "[" + j + "] = " + b + "; " + j + "--; } " + buf + "[" + j + "] = " + a + "; } " + sq + "_r = mk_seq(" + buf + ", (size_t)" + i + "_n); tmp_release(" + mk + "); } " + sq + "_r; })";
     }
     case "ToString": {
-      if (x.subst == null && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>()) && pure(g[0], new HashSet<>())) {
-        tlc2.value.impl.Value cv = constEval(g[0]);
-        if (cv != null) return str(UniqueString.uniqueStringOf(cv.toString()));
-      }
+      String ce = narrowStdConst(s, g, x, n, false);
+      if (ce != null) return ce;
       if (!tsSafe(g[0], x, Map.of(), 0)) throw refuse("ToString of a value whose TLC form tlac cannot determine", n);
       return "tl_tostring(" + ev(g[0], x) + ")";
     }
@@ -5346,8 +5873,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         return null;
       }
     }
-    if (!(v instanceof SetEnumValue se)) return null;
-    se.normalize();
+    if (!(v instanceof SetEnumValue se) || !safeNormalize(se)) return null;
     int n = se.elems.size();
     if (n == 0 || n > max) return null;
     u = setUniv(se, max);
@@ -5366,8 +5892,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if ((long) iv.high - iv.low + 1 > max || iv.high < iv.low) return null;
       return univInts(iv.low, iv.high);
     }
-    if (!(v instanceof SetEnumValue se)) return null;
-    se.normalize();
+    if (!(v instanceof SetEnumValue se) || !safeNormalize(se)) return null;
     int n = se.elems.size();
     if (n == 0 || n > max) return null;
     boolean ints = true, atoms = true;
@@ -5393,8 +5918,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   PackU packUniv(tlc2.value.impl.Value v) {
-    if (NOFAST || hasSym || !(v instanceof SetEnumValue se)) return null;
-    se.normalize();
+    if (NOFAST || hasSym || !(v instanceof SetEnumValue se) || !safeNormalize(se)) return null;
     int n = se.elems.size();
     if (n == 0 || n > 256) return null;
     TreeSet<Long> iset = new TreeSet<>();
@@ -5478,10 +6002,14 @@ public class Tlac implements ToolGlobals, ASTConstants {
       tlc2.value.impl.Value v = constEval(od.getBody());
       if (!(v instanceof Enumerable en)) return null;
       Set<String> d = new HashSet<>();
-      ValueEnumeration it = en.elements();
-      for (tlc2.value.impl.Value f; (f = it.nextElement()) != null;) {
-        if (!(f instanceof FcnRcdValue fr)) return null;
-        for (tlc2.value.impl.Value k : fr.domain) { String a = atomOf(k); if (a == null) return null; d.add(a); }
+      try {
+        ValueEnumeration it = en.elements();
+        for (tlc2.value.impl.Value f; (f = it.nextElement()) != null;) {
+          if (!(f instanceof FcnRcdValue fr)) return null;
+          for (tlc2.value.impl.Value k : fr.domain) { String a = atomOf(k); if (a == null) return null; d.add(a); }
+        }
+      } catch (RuntimeException e) {
+        return null;
       }
       return d;
     }
@@ -5528,7 +6056,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       return;
     }
     if (val instanceof SetEnumValue se) {
-      se.normalize();
+      if (!safeNormalize(se)) return;
       if (se.elems.size() == 2 && se.elems.elementAt(0) instanceof BoolValue && se.elems.elementAt(1) instanceof BoolValue) { vty[i] = T_BOOL; return; }
     }
     Univ u = setUniv(val, 1 << 16);
@@ -5635,7 +6163,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       List<Long> is = new ArrayList<>();
       tlc2.value.impl.Value sv = v instanceof IntervalValue ? (tlc2.value.impl.Value) ((IntervalValue) v).toSetEnum() : v;
       SetEnumValue se = (SetEnumValue) sv;
-      se.normalize();
+      if (!safeNormalize(se)) return null;
       for (int k = 0; k < se.elems.size(); k++) {
         tlc2.value.impl.Value e = se.elems.elementAt(k);
         if (e instanceof IntValue x) is.add((long) x.val); else at.add(atomOf(e));
@@ -6962,8 +7490,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
     }
     if (v instanceof IntervalValue iv) return iv.high >= iv.low && (long) iv.high - iv.low < 64 ? univInts(iv.low, iv.high) : null;
-    if (!(v instanceof SetEnumValue se)) return null;
-    se.normalize();
+    if (!(v instanceof SetEnumValue se) || !safeNormalize(se)) return null;
     int n = se.elems.size();
     if (n == 0 || n > 64) return null;
     if (!(se.elems.elementAt(0) instanceof TupleValue t0)) {
@@ -6995,7 +7522,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     tlc2.value.impl.Value v = constEval(s);
     if (v == null) return null;
     if (v instanceof SetEnumValue se) {
-      se.normalize();
+      if (!safeNormalize(se)) return null;
       if (se.elems.size() == 2 && se.elems.elementAt(0) instanceof BoolValue && se.elems.elementAt(1) instanceof BoolValue) return new Lay(LLEAF, T_BOOL, null, null, null, null, 1, s, true);
     }
     Univ u = setUniv(v, 1 << 16);
@@ -7959,7 +8486,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     String elemExpr = null;
     if (et.k == TB) {
       if (rv instanceof SetEnumValue se) {
-        se.normalize();
+        if (!safeNormalize(se)) return false;
         boolean ok = true;
         for (int i = 0; i < se.elems.size(); i++) if (!(se.elems.elementAt(i) instanceof BoolValue)) { ok = false; break; }
         if (ok) {
@@ -7971,7 +8498,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
     } else if (et.k == TI) {
       if (rv instanceof IntervalValue || rv instanceof SetEnumValue) {
-        if (rv instanceof SetEnumValue se0) se0.normalize();
+        if (rv instanceof SetEnumValue se0 && !safeNormalize(se0)) return false;
         if (rv instanceof SetEnumValue se1 && se1.elems.size() == 0) { rcard = 0; elemExpr = "0u"; }
         else {
           Univ ru = setUniv(rv, 1 << 16);
@@ -7984,7 +8511,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
     } else if (et.k == TE) {
       if (rv instanceof SetEnumValue se0) {
-        se0.normalize();
+        if (!safeNormalize(se0)) return false;
         if (se0.elems.size() == 0) { rcard = 0; elemExpr = "0u"; }
         else {
           Univ ru = setUniv(se0, 1 << 16);
@@ -8239,15 +8766,16 @@ public class Tlac implements ToolGlobals, ASTConstants {
       util.ToolIO.out = new PrintStream(cap);
       String m = null;
       try {
-        if (!tool.isValid(as[i])) m = MP.getMessage(EC.TLC_ASSUMPTION_FALSE, as[i].getLocation().toString());
+        if (!tool.isValid(as[i])) m = MP.getMessage(EC.TLC_ASSUMPTION_FALSE, as[i].toString());
       } catch (Throwable e) {
-        m = MP.getMessage(EC.TLC_ASSUMPTION_EVALUATION_ERROR, new String[]{as[i].getLocation().toString(), e.getMessage()});
+        m = MP.getMessage(EC.TLC_ASSUMPTION_EVALUATION_ERROR, new String[]{as[i].toString(), e.getMessage()});
       } finally {
         util.ToolIO.out.flush();
         util.ToolIO.out = savedOut;
       }
       String printed = cap.toString();
-      if (!printed.isEmpty()) pre.append("  fputs(").append(cq(printed)).append(", stdout);\n");
+      for (int off = 0; off < printed.length(); off += MAX_CONST_STR)
+        pre.append("  fputs(").append(cq(printed.substring(off, Math.min(printed.length(), off + MAX_CONST_STR)))).append(", stdout);\n");
       if (m != null) {
         pre.append("  tl_oskip = 1; tl_fail(10, \"%s\", ").append(cq(m)).append(");\n");
         break;
