@@ -1264,3 +1264,21 @@ mp_initprop	sharp/SMpErr	Error: TLC expected a boolean value, but did not find o
 mp_actprop	sharp/SMpErr	Error: Evaluating action property ActPropNb failed.	2	2	same
 mp_livepred	sharp/SMpErr	Error: A state predicate was evaluated to a non-boolean value.	1	0	same
 mp_liveact	sharp/SMpErr	Error: TLC threw an unexpected exception.	2	0	same
+EmptyOrderOfSolutions	tlcsuite/EmptyOrderOfSolutions	Error: Temporal formula is a tautology (its negation is unsatisfiable).	0	0	same
+Github742	tlcsuite/Github742	Error: Temporal formula is a tautology (its negation is unsatisfiable).	0	0	same
+lt_imp_t	sharp/SLiveTaut	Error: Temporal formula is a tautology (its negation is unsatisfiable).	0	0	same
+lt_false_imp	sharp/SLiveTaut	Error: Temporal formula is a tautology (its negation is unsatisfiable).	0	0	same
+lt_disj_t	sharp/SLiveTaut	Error: Temporal formula is a tautology (its negation is unsatisfiable).	0	0	same
+lt_conj_taut	sharp/SLiveTaut	Error: Temporal formula is a tautology (its negation is unsatisfiable).	0	0	same
+lt_assume	sharp/SLiveTautAssume	Error: Temporal formula is a tautology (its negation is unsatisfiable).	0	0	same
+lt_conj_mix	sharp/SLiveTaut	Error: Temporal properties were violated.	2	2	same
+lt_alw_t	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
+lt_evalw_t	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
+lt_alwev_t	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
+lt_box_or_dia	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
+lt_ev_or_not	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
+lt_wf_false	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
+lt_sf_false	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
+lt_ev_xx	sharp/SLiveTaut	Model checking completed. No error has been found.	2	0	same
+lt_alw_f	sharp/SLiveTaut	Error: Invariant FALSE is violated by the initial state:	0	0	same
+lt_ev_f	sharp/SLiveTaut	Error: Temporal properties were violated.	2	2	same

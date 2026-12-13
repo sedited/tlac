@@ -8417,6 +8417,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       if (symTables) { symInit += "  tl_sym_tables();\n"; protos.append("static void tl_sym_tables(void);\n"); }
     }
     Action[] its = tool.getImpliedTemporals();
+    boolean liveTaut = false;
     if (its.length > 0) {
       if (!symInit.isEmpty()) throw new Refuse("SYMMETRY with temporal properties");
       tlc2.tool.liveness.OrderOfSolution[] tlcOss;
@@ -8425,15 +8426,19 @@ public class Tlac implements ToolGlobals, ASTConstants {
       } catch (RuntimeException e) {
         throw new Refuse("temporal formula TLC cannot check: " + e.getMessage());
       }
-      try {
-        for (Action f : tool.getTemporals()) fairness(unlabel(f.pred), f.con);
-        String[] names = tool.getImpliedTemporalNames();
-        for (int i = 0; i < its.length; i++) prop(unlabel(its[i].pred), its[i].con, List.of(), names[i], true);
-        if (lives.isEmpty()) throw new Refuse("temporal properties that are all TRUE");
-      } catch (Refuse r) {
-        fairs.clear();
-        lives.clear();
-        gOss = tlcOss;
+      if (tlcOss.length == 0) {
+        liveTaut = true;
+      } else {
+        try {
+          for (Action f : tool.getTemporals()) fairness(unlabel(f.pred), f.con);
+          String[] names = tool.getImpliedTemporalNames();
+          for (int i = 0; i < its.length; i++) prop(unlabel(its[i].pred), its[i].con, List.of(), names[i], true);
+          if (lives.isEmpty()) throw new Refuse("temporal properties that are all TRUE");
+        } catch (Refuse r) {
+          fairs.clear();
+          lives.clear();
+          gOss = tlcOss;
+        }
       }
     }
 
@@ -8553,7 +8558,8 @@ public class Tlac implements ToolGlobals, ASTConstants {
       viewB.append("  return ").append(ev((ExprNode)viewSpec, c)).append(";\n");
     }
     StringBuilder assumePre = new StringBuilder();
-    assumeCode(assumePre);
+    if (liveTaut) assumePre.append("  tl_oskip = 1; tl_fail(77, \"%s\", ").append(cq(trimNl(MP.getMessage(EC.TLC_LIVE_FORMULA_TAUTOLOGY)))).append(");\n");
+    else assumeCode(assumePre);
 
     String liveDefs = liveB() + (gOss != null ? gLive(gOss) : "");
     boolean anyTyped = hasAnyTyped();

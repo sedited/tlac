@@ -1055,3 +1055,21 @@ mp_initprop	75	Error: TLC expected a boolean value, but did not find one. 1
 mp_actprop	75	Error: Evaluating action property ActPropNb failed.
 mp_livepred	0	Error: A state predicate was evaluated to a non-boolean value.
 mp_liveact	255	Error: TLC threw an unexpected exception.
+EmptyOrderOfSolutions	77	Error: Temporal formula is a tautology (its negation is unsatisfiable).
+Github742	77	Error: Temporal formula is a tautology (its negation is unsatisfiable).
+lt_imp_t	77	Error: Temporal formula is a tautology (its negation is unsatisfiable).
+lt_false_imp	77	Error: Temporal formula is a tautology (its negation is unsatisfiable).
+lt_disj_t	77	Error: Temporal formula is a tautology (its negation is unsatisfiable).
+lt_conj_taut	77	Error: Temporal formula is a tautology (its negation is unsatisfiable).
+lt_assume	77	Error: Temporal formula is a tautology (its negation is unsatisfiable).
+lt_conj_mix	13	Error: Temporal properties were violated.
+lt_alw_t	0	Model checking completed. No error has been found.
+lt_evalw_t	0	Model checking completed. No error has been found.
+lt_alwev_t	0	Model checking completed. No error has been found.
+lt_box_or_dia	0	Model checking completed. No error has been found.
+lt_ev_or_not	0	Model checking completed. No error has been found.
+lt_wf_false	0	Model checking completed. No error has been found.
+lt_sf_false	0	Model checking completed. No error has been found.
+lt_ev_xx	0	Model checking completed. No error has been found.
+lt_alw_f	12	Error: Invariant FALSE is violated by the initial state:
+lt_ev_f	13	Error: Temporal properties were violated.
