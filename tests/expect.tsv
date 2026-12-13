@@ -268,6 +268,18 @@ lz_ld_enabled	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
 lz_ld_nextok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	same
 lz_ld_initerr	sharp/SLazyDom	Error: The second argument of \div is 0.	0	0	same
 lz_ld_initok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	same
+lz_ld2_9178	sharp/SLazyDom2	Error: The second argument of \div is 0.	1	1	same
+lz_ld2_9250	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_initfa	sharp/SLazyDom2	Error: The second argument of \div is 0.	0	0	same
+lz_ld2_actimp	sharp/SLazyDom2	Error: The second argument of \div is 0.	1	1	same
+lz_ld2_capture	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_opite	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_ho	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_branchapp	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_transseq	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_deep	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_excnest	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_assign	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
 st_ok	sharp/SSet	Model checking completed. No error has been found.	2	0	same
 st_eqint	sharp/SSet	Error: Attempted to check equality of the set {1} with the value:	1	0	same
 st_inint	sharp/SSet	Error: Attempted to check if the value:	1	0	same

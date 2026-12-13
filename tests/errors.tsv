@@ -247,6 +247,18 @@ lz_ld_enabled	75	Error: The second argument of \div is 0.
 lz_ld_nextok	0	Model checking completed. No error has been found.
 lz_ld_initerr	75	Error: The second argument of \div is 0.
 lz_ld_initok	0	Model checking completed. No error has been found.
+lz_ld2_9178	75	Error: The second argument of \div is 0.
+lz_ld2_9250	0	Model checking completed. No error has been found.
+lz_ld2_initfa	75	Error: The second argument of \div is 0.
+lz_ld2_actimp	75	Error: The second argument of \div is 0.
+lz_ld2_capture	0	Model checking completed. No error has been found.
+lz_ld2_opite	0	Model checking completed. No error has been found.
+lz_ld2_ho	0	Model checking completed. No error has been found.
+lz_ld2_branchapp	0	Model checking completed. No error has been found.
+lz_ld2_transseq	0	Model checking completed. No error has been found.
+lz_ld2_deep	0	Model checking completed. No error has been found.
+lz_ld2_excnest	0	Model checking completed. No error has been found.
+lz_ld2_assign	0	Model checking completed. No error has been found.
 st_ok	0	Model checking completed. No error has been found.
 st_eqint	75	Error: Attempted to check equality of the set {1} with the value:
 st_inint	75	Error: Attempted to check if the value:
