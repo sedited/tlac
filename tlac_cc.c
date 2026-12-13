@@ -326,7 +326,7 @@ static void extract_var_names(const char *lhs, char ***out_names, int *out_n) {
 }
 
 static int is_dedicated_fn(const char *name, size_t len) {
-  if (len >= 4096) return 1;
+  if (len >= 8192) return 1;
   static const char *const ded[] = {
     "tl_consts", "tl_init", "tl_next", "tl_inv", "tl_invc", "tl_invb",
     "tl_act", "tl_initprop", "tl_cons", "tl_acons", "tl_max", "tl_view",
@@ -532,14 +532,72 @@ static void update_brace_depth(const char *s, size_t n, int *depth, int *in_s, i
   }
 }
 
-static int file_exists_nonempty(const char *p) {
+static uint16_t rd16le(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t rd32le(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint64_t rd64le(const uint8_t *p) { return (uint64_t)rd32le(p) | ((uint64_t)rd32le(p + 4) << 32); }
+
+static int valid_obj_file(const char *p) {
   struct stat st;
-  return stat(p, &st) == 0 && st.st_size > 0;
+  if (stat(p, &st) != 0) return 0;
+  int fd = open(p, O_RDONLY);
+  if (fd < 0) return 0;
+  int ok = 0;
+  uint64_t fsz = (uint64_t)st.st_size;
+  if (fsz >= 64) {
+    uint8_t eh[64];
+    if (pread(fd, eh, 64, 0) == 64) {
+      if (eh[0] == 0x7f && eh[1] == 'E' && eh[2] == 'L' && eh[3] == 'F' && eh[5] == 1) {
+        if (eh[4] == 2) {
+          uint16_t etype = rd16le(eh + 16);
+          uint64_t shoff = rd64le(eh + 40);
+          uint16_t shent = rd16le(eh + 58);
+          uint16_t shnum = rd16le(eh + 60);
+          if (etype == 1 && shoff >= 64 && shent >= 64 && shnum > 0 &&
+              shoff <= fsz && (uint64_t)shent * shnum <= fsz - shoff) {
+            ok = 1;
+            for (uint16_t i = 0; i < shnum; i++) {
+              uint8_t sh[64];
+              if (pread(fd, sh, 64, (off_t)(shoff + (uint64_t)i * shent)) != 64) { ok = 0; break; }
+              uint32_t sht = rd32le(sh + 4);
+              if (sht == 8) continue;
+              uint64_t so = rd64le(sh + 24);
+              uint64_t ss = rd64le(sh + 32);
+              if (so > fsz || ss > fsz - so) { ok = 0; break; }
+            }
+          }
+        } else if (eh[4] == 1) {
+          uint16_t etype = rd16le(eh + 16);
+          uint32_t shoff = rd32le(eh + 32);
+          uint16_t shent = rd16le(eh + 46);
+          uint16_t shnum = rd16le(eh + 48);
+          if (etype == 1 && shoff >= 52 && shent >= 40 && shnum > 0 &&
+              shoff <= fsz && (uint64_t)shent * shnum <= fsz - shoff) {
+            ok = 1;
+            for (uint16_t i = 0; i < shnum; i++) {
+              uint8_t sh[40];
+              if (pread(fd, sh, 40, (off_t)(shoff + (uint64_t)i * shent)) != 40) { ok = 0; break; }
+              uint32_t sht = rd32le(sh + 4);
+              if (sht == 8) continue;
+              uint32_t so = rd32le(sh + 16);
+              uint32_t ss = rd32le(sh + 20);
+              if (so > fsz || ss > fsz - so) { ok = 0; break; }
+            }
+          }
+        }
+      } else if (eh[0] == 0xcf && eh[1] == 0xfa && eh[2] == 0xed && eh[3] == 0xfe) {
+        ok = 1;
+      }
+    }
+  }
+  close(fd);
+  if (!ok) unlink(p);
+  return ok;
 }
 
 typedef struct {
   char *src;
   size_t src_len;
+  char sub_dir[512];
   char obj_path[512];
   char tmp_c[512];
   char tmp_o[512];
@@ -554,7 +612,12 @@ int main(int argc, char **argv) {
   const char *flag_hash = argv[3];
   const char *model_c = argv[4];
   const char *out_path = argv[5];
-  const char *mode = argv[6];
+  const char *mode_arg = argv[6];
+  int hit_only = 0;
+  int is_ar = 0;
+  if (strcmp(mode_arg, "ar") == 0) { is_ar = 1; }
+  else if (strcmp(mode_arg, "ar-hit") == 0) { is_ar = 1; hit_only = 1; }
+  else if (strcmp(mode_arg, "bin-hit") == 0) { hit_only = 1; }
   const char *cc_bin = argv[7];
   const char *ar_bin = argv[8];
   int sep1 = -1, sep2 = -1;
@@ -796,7 +859,7 @@ int main(int argc, char **argv) {
       sb_put(&chunks[nchunks].body, fns[i].body, fns[i].len);
       nchunks++;
     } else {
-      if (cur_grp.n > 0 && cur_grp.n + fns[i].len > 4096) {
+      if (cur_grp.n > 0 && cur_grp.n + fns[i].len > 16384) {
         if (nchunks >= ccap) { ccap *= 2; chunks = (chunk_t *)realloc(chunks, sizeof(chunk_t) * ccap); }
         chunks[nchunks++].body = cur_grp;
         sb_init(&cur_grp);
@@ -811,11 +874,11 @@ int main(int argc, char **argv) {
   }
   sb_free(&cur_grp);
 
-  mkdir_p(cache_dir);
   job_t *jobs = (job_t *)calloc((size_t)nchunks, sizeof(job_t));
   if (!jobs) _exit(125);
   pid_t mypid = getpid();
   int nmiss = 0;
+  int nhits = 0;
 
   for (int i = 0; i < nchunks; i++) {
     strset_t ids; ss_init(&ids, 256);
@@ -842,14 +905,13 @@ int main(int argc, char **argv) {
     sha256_update(&sh, tu.d, tu.n);
     char hex[65];
     sha256_hex(&sh, hex);
-    char sub[512];
-    snprintf(sub, sizeof(sub), "%s/%.2s", cache_dir, hex);
-    mkdir_p(sub);
-    snprintf(jobs[i].obj_path, sizeof(jobs[i].obj_path), "%s/%.32s.o", sub, hex);
-    snprintf(jobs[i].tmp_c, sizeof(jobs[i].tmp_c), "%s/%.32s.%d.%d.c", sub, hex, (int)mypid, i);
-    snprintf(jobs[i].tmp_o, sizeof(jobs[i].tmp_o), "%s/%.32s.%d.%d.o", sub, hex, (int)mypid, i);
-    if (file_exists_nonempty(jobs[i].obj_path)) {
+    snprintf(jobs[i].sub_dir, sizeof(jobs[i].sub_dir), "%s/%.2s", cache_dir, hex);
+    snprintf(jobs[i].obj_path, sizeof(jobs[i].obj_path), "%s/%.32s.o", jobs[i].sub_dir, hex);
+    snprintf(jobs[i].tmp_c, sizeof(jobs[i].tmp_c), "%s/%.32s.%d.%d.c", jobs[i].sub_dir, hex, (int)mypid, i);
+    snprintf(jobs[i].tmp_o, sizeof(jobs[i].tmp_o), "%s/%.32s.%d.%d.o", jobs[i].sub_dir, hex, (int)mypid, i);
+    if (valid_obj_file(jobs[i].obj_path)) {
       jobs[i].hit = 1;
+      nhits++;
       sb_free(&tu);
     } else {
       jobs[i].hit = 0;
@@ -861,14 +923,21 @@ int main(int argc, char **argv) {
   }
   free(chunks);
 
+  if (hit_only && nhits * 2 < nchunks) {
+    for (int i = 0; i < nchunks; i++) free(jobs[i].src);
+    free(jobs);
+    return 75;
+  }
+
   int failed = 0;
   if (nmiss > 0) {
+    mkdir_p(cache_dir);
     typedef struct { pid_t pid; int idx; } slot_t;
     slot_t *active = (slot_t *)calloc((size_t)max_jobs, sizeof(slot_t));
     int nact = 0;
     for (int i = 0; i < nchunks && !failed; i++) {
       if (jobs[i].hit) continue;
-      if (file_exists_nonempty(jobs[i].obj_path)) { jobs[i].hit = 1; continue; }
+      if (valid_obj_file(jobs[i].obj_path)) { jobs[i].hit = 1; nhits++; continue; }
       while (nact >= max_jobs) {
         int st = 0;
         pid_t wp = waitpid(-1, &st, 0);
@@ -877,7 +946,7 @@ int main(int argc, char **argv) {
           if (active[s].pid == wp) {
             int ji = active[s].idx;
             unlink(jobs[ji].tmp_c);
-            if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+            if (WIFEXITED(st) && WEXITSTATUS(st) == 0 && valid_obj_file(jobs[ji].tmp_o)) {
               if (rename(jobs[ji].tmp_o, jobs[ji].obj_path) != 0) unlink(jobs[ji].tmp_o);
             } else {
               unlink(jobs[ji].tmp_o);
@@ -889,6 +958,7 @@ int main(int argc, char **argv) {
         }
       }
       if (failed) break;
+      mkdir_p(jobs[i].sub_dir);
       int fd = open(jobs[i].tmp_c, O_WRONLY | O_CREAT | O_TRUNC, 0644);
       if (fd < 0) { failed = 1; break; }
       size_t woff = 0;
@@ -926,7 +996,7 @@ int main(int argc, char **argv) {
         if (active[s].pid == wp) {
           int ji = active[s].idx;
           unlink(jobs[ji].tmp_c);
-          if (!failed && WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+          if (!failed && WIFEXITED(st) && WEXITSTATUS(st) == 0 && valid_obj_file(jobs[ji].tmp_o)) {
             if (rename(jobs[ji].tmp_o, jobs[ji].obj_path) != 0) unlink(jobs[ji].tmp_o);
           } else {
             unlink(jobs[ji].tmp_o);
@@ -939,10 +1009,14 @@ int main(int argc, char **argv) {
     }
     free(active);
   }
-  if (failed) return 1;
+  if (failed) {
+    for (int i = 0; i < nchunks; i++) free(jobs[i].src);
+    free(jobs);
+    return 1;
+  }
 
   int link_rc = 0;
-  if (strcmp(mode, "ar") == 0) {
+  if (is_ar) {
     unlink(out_path);
     char **av = (char **)malloc(sizeof(char *) * (nchunks + nextra + 4));
     int k = 0;
@@ -978,6 +1052,13 @@ int main(int argc, char **argv) {
     while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
     link_rc = (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : 1;
     free(av);
+  }
+
+  if (link_rc != 0 && nhits > 0) {
+    for (int i = 0; i < nchunks; i++) {
+      if (jobs[i].hit) unlink(jobs[i].obj_path);
+    }
+    link_rc = 75;
   }
 
   for (int i = 0; i < nchunks; i++) free(jobs[i].src);

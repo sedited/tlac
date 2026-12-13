@@ -140,10 +140,10 @@ run_mode_cmp() {
   if [ -n "$check_dot" ]; then
     dot_c="$W/dot_${name}_chunk.dot"
     dot_s="$W/dot_${name}_single.dot"
-    env TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_THREADS=1 TLAC_DUMP_DOT="$dot_c" "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1 || rc_c=$?
+    env TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 TLAC_THREADS=1 TLAC_DUMP_DOT="$dot_c" "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1 || rc_c=$?
     env TLA_OUT="$os" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_THREADS=1 TLAC_DUMP_DOT="$dot_s" "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$os/sum" 2>&1 || rc_s=$?
   else
-    env TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_THREADS=1 $extra_env "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1 || rc_c=$?
+    env TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 TLAC_THREADS=1 $extra_env "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1 || rc_c=$?
     env TLA_OUT="$os" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_THREADS=1 $extra_env "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$os/sum" 2>&1 || rc_s=$?
   fi
   [ "$rc_c" = 0 ] && [ "$rc_s" = 0 ] || fail "mode $name rc mismatch: chunk=$rc_c single=$rc_s"
@@ -162,7 +162,7 @@ run_mode_cmp() {
 run_fuzz_lib_cmp() {
   local oc=$W/o/mode_fuzz_chunk os=$W/o/mode_fuzz_single
   mkdir -p "$oc" "$os"
-  TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_FUZZ_LIB=1 "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1
+  TLA_OUT="$oc" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 TLAC_FUZZ_LIB=1 "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$oc/sum" 2>&1
   TLA_OUT="$os" TLAC_CACHE="$W/c_modes" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_FUZZ_LIB=1 "$T" "$SP_TP" TwoPhase TwoPhase 30 >"$os/sum" 2>&1
   local dc ds
   dc=$(out_dir "$oc" TwoPhase)
@@ -410,30 +410,47 @@ PT1=$!
 TLA_OUT="$W/o/tp0_s" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp0_s/sum" 2>&1 &
 PT2=$!
 wait "$PT1" "$PT2"
-TP0_BIN=$(out_dir "$W/o/tp0_c" TwoPhase8)/model
-nm "$TP0_BIN" | grep -E ' T tl_nb_' >/dev/null || fail "TwoPhase8 chunked binary missing outlined tl_nb_* symbol"
-diff -u <(norm_out "$(out_dir "$W/o/tp0_s" TwoPhase8)/TwoPhase8.out") <(norm_out "$(out_dir "$W/o/tp0_c" TwoPhase8)/TwoPhase8.out") >/dev/null || fail "TwoPhase8 base chunk vs single output differs"
+[ ! -d "$W/c_mut/fn" ] || fail "fresh new config unexpectedly populated chunk cache instead of falling back to single LTO"
+diff -u <(norm_out "$(out_dir "$W/o/tp0_s" TwoPhase8)/TwoPhase8.out") <(norm_out "$(out_dir "$W/o/tp0_c" TwoPhase8)/TwoPhase8.out") >/dev/null || fail "TwoPhase8 fresh fallback vs single output differs"
 grep -q "1745408 distinct states found" "$(out_dir "$W/o/tp0_c" TwoPhase8)/TwoPhase8.out" || fail "TwoPhase8 unexpected distinct state count"
-snap_fn "$W/snap0"
-N0=$(wc -l < "$W/snap0")
-[ "$N0" -ge 8 ] || fail "TwoPhase8 produced too few chunks ($N0)"
-echo "ok   fncache_twophase8_base ($N0 chunks, tl_nb_* outlined, 1745408 states)"
+echo "ok   fncache_new_config_fallback (single LTO used, no fn/ created, 1745408 states)"
 
 cp "$W/tp/TwoPhase.tla" "$W/tp/TwoPhase.orig"
 sed -i 's|  /\\ msgs \\subseteq Message|  /\\ msgs \\subseteq Message\n  /\\ tmState # "committed"|' "$W/tp/TwoPhase.tla"
-mkdir -p "$W/o/tp1_c" "$W/o/tp1_s"
+mkdir -p "$W/o/tp1_s"
 rc1c=0; rc1s=0
-TLA_OUT="$W/o/tp1_c" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_THREADS=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp1_c/sum" 2>&1 &
+TLA_OUT="$W/o/tp0_c" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_THREADS=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp0_c/sum1" 2>&1 &
 PT1=$!
 TLA_OUT="$W/o/tp1_s" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_NO_FNCACHE=1 TLAC_THREADS=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp1_s/sum" 2>&1 &
 PT2=$!
 wait "$PT1" || rc1c=$?
 wait "$PT2" || rc1s=$?
 [ "$rc1c" = 12 ] && [ "$rc1s" = 12 ] || fail "TwoPhase8 inv-edit rc mismatch: chunk=$rc1c single=$rc1s"
-diff -u <(norm_out "$(out_dir "$W/o/tp1_s" TwoPhase8)/TwoPhase8.out") <(norm_out "$(out_dir "$W/o/tp1_c" TwoPhase8)/TwoPhase8.out") >/dev/null || fail "TwoPhase8 inv-edit chunk vs single differs"
-grep -q "Invariant TPTypeOK is violated" "$(out_dir "$W/o/tp1_c" TwoPhase8)/TwoPhase8.out" || fail "TwoPhase8 inv-edit missing violation"
-snap_fn "$W/snap1"
-check_reuse "$W/snap0" "$W/snap1" "$N0" "inv_edit"
+TP1_BIN=$(out_dir "$W/o/tp0_c" TwoPhase8)/model
+nm "$TP1_BIN" | grep -E ' T tl_nb_' >/dev/null || fail "TwoPhase8 repeat-build binary missing outlined tl_nb_* symbol"
+diff -u <(norm_out "$(out_dir "$W/o/tp1_s" TwoPhase8)/TwoPhase8.out") <(norm_out "$(out_dir "$W/o/tp0_c" TwoPhase8)/TwoPhase8.out") >/dev/null || fail "TwoPhase8 inv-edit chunk vs single differs"
+grep -q "Invariant TPTypeOK is violated" "$(out_dir "$W/o/tp0_c" TwoPhase8)/TwoPhase8.out" || fail "TwoPhase8 inv-edit missing violation"
+snap_fn "$W/snap0"
+N0=$(wc -l < "$W/snap0")
+[ "$N0" -ge 8 ] || fail "TwoPhase8 repeat-build produced too few chunks ($N0)"
+echo "ok   fncache_repeat_populate ($N0 chunks, tl_nb_* outlined)"
+
+O_CORR1=$(awk 'NR==1 {print $NF}' "$W/snap0")
+O_CORR2=$(awk 'NR==2 {print $NF}' "$W/snap0")
+O_CORR3=$(awk 'NR==3 {print $NF}' "$W/snap0")
+truncate -s 100 "$O_CORR1"
+truncate -s 0 "$O_CORR2"
+dd if=/dev/zero of="$O_CORR3" bs=256 count=1 2>/dev/null
+mkdir -p "$W/o/tp_evict"
+rc_ev=0
+TLA_OUT="$W/o/tp_evict" TLAC_CACHE="$W/c_mut" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 "$T" "$W/tp" TwoPhase TwoPhase8 30 >"$W/o/tp_evict/sum" 2>&1 || rc_ev=$?
+[ "$rc_ev" = 12 ] || fail "rebuild after corrupting cached .o files gave unexpected rc=$rc_ev"
+for oc in "$O_CORR1" "$O_CORR2" "$O_CORR3"; do
+  [ -f "$oc" ] && [ "$(stat -c '%s' "$oc")" -gt 256 ] || fail "corrupt .o was not replaced with valid object: $oc"
+  head -c 4 "$oc" | grep -q $'\x7fELF' || fail "rebuilt .o does not start with ELF magic: $oc"
+done
+echo "ok   fncache_corrupt_eviction (0B, 100B, zeroed .o evicted and rebuilt cleanly)"
+snap_fn "$W/snap0"
 
 cp "$W/tp/TwoPhase.orig" "$W/tp/TwoPhase.tla"
 sed -i '/^TMAbort ==/,/^RMPrepare/ s|  /\\ tmState = "init"|  /\\ tmState = "init" /\\ tmPrepared # RM|' "$W/tp/TwoPhase.tla"
@@ -445,8 +462,41 @@ PT2=$!
 wait "$PT1" "$PT2"
 diff -u <(norm_out "$(out_dir "$W/o/tp2_s" TwoPhase8)/TwoPhase8.out") <(norm_out "$(out_dir "$W/o/tp2_c" TwoPhase8)/TwoPhase8.out") >/dev/null || fail "TwoPhase8 act-edit chunk vs single differs"
 ! grep -q "1745408 distinct states found" "$(out_dir "$W/o/tp2_c" TwoPhase8)/TwoPhase8.out" || fail "TwoPhase8 act-edit did not change state count"
-snap_fn "$W/snap2"
-check_reuse "$W/snap1" "$W/snap2" "$N0" "act_edit"
+snap_fn "$W/snap1"
+check_reuse "$W/snap0" "$W/snap1" "$N0" "act_edit"
+
+REAL_CC=$(command -v "$CC")
+REAL_JAVA=$(command -v java)
+mkdir -p "$W/vcc" "$W/vjv" "$W/c_ver" "$W/o/v1" "$W/o/v2" "$W/o/vj1" "$W/o/vj2"
+cat > "$W/vcc/fakecc" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = "--version" ]; then echo "fakecc (Test) \${FAKE_CCV}"; exit 0; fi
+exec "$REAL_CC" "\$@"
+EOF
+cat > "$W/vjv/java" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = "-version" ]; then echo "openjdk version \\"\${FAKE_JV}\\"" >&2; exit 0; fi
+exec "$REAL_JAVA" "\$@"
+EOF
+chmod +x "$W/vcc/fakecc" "$W/vjv/java"
+FAKE_CCV=1.0.0 CC="$W/vcc/fakecc" TLA_OUT="$W/o/v1" TLAC_CACHE="$W/c_ver" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1
+N_FN1=$(find "$W/c_ver/fn" -name '*.o' | wc -l)
+FAKE_CCV=2.0.0 CC="$W/vcc/fakecc" TLA_OUT="$W/o/v2" TLAC_CACHE="$W/c_ver" TLAC_NO_DAEMON=1 TLAC_FNCACHE=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1
+N_FN2=$(find "$W/c_ver/fn" -name '*.o' | wc -l)
+K_CC1=$(cut -d' ' -f1 "$(out_dir "$W/o/v1" TwoPhase)/model.key")
+K_CC2=$(cut -d' ' -f1 "$(out_dir "$W/o/v2" TwoPhase)/model.key")
+[ "$K_CC1" != "$K_CC2" ] || fail "model.key did not change when CC --version changed"
+[ "$(ls -d "$W/c_ver"/rt-* | wc -l)" -eq 2 ] || fail "rt-* cache dir not keyed by CC --version"
+[ "$(ls "$W/c_ver"/cc-* | wc -l)" -eq 2 ] || fail "cc-* helper not keyed by CC --version"
+[ "$N_FN2" -eq $((N_FN1 * 2)) ] || fail "fn/*.o chunk cache not keyed by CC --version ($N_FN1 -> $N_FN2)"
+FAKE_JV=21.0.1-test1 PATH="$W/vjv:$PATH" TLA_OUT="$W/o/vj1" TLAC_CACHE="$W/c_ver" TLAC_DAEMON_IDLE=15 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1
+FAKE_JV=21.0.2-test2 PATH="$W/vjv:$PATH" TLA_OUT="$W/o/vj2" TLAC_CACHE="$W/c_ver" TLAC_DAEMON_IDLE=15 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1
+K_JV1=$(cut -d' ' -f1 "$(out_dir "$W/o/vj1" TwoPhase)/model.key")
+K_JV2=$(cut -d' ' -f1 "$(out_dir "$W/o/vj2" TwoPhase)/model.key")
+[ "$K_JV1" != "$K_JV2" ] || fail "model.key did not change when java -version changed"
+[ "$(ls -d "$W/c_ver"/classes-* | wc -l)" -ge 3 ] || fail "classes-* cache dir not keyed by java -version"
+[ "$(ls "$W/c_ver"/d-*.sock | wc -l)" -eq 2 ] || fail "daemon socket not keyed by java -version"
+echo "ok   cache_version_keys (CC --version and java -version isolated across rt/cc/fn/classes/daemon/model.key)"
 
 wait "$P_NF" "$P_CT" "$P_ST" "$P_DT" "$P_FZ"
 echo "ok   fncache_modes (nofast, count, stats, dump_dot, fuzz_lib)"
