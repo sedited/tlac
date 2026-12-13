@@ -233,6 +233,20 @@ lz_fcnexcdef	75	Error: The second argument of \div is 0.
 lz_fcnlazy	0	Model checking completed. No error has been found.
 lz_fcnlazyexc	0	Model checking completed. No error has been found.
 lz_fcnlazylet	0	Model checking completed. No error has been found.
+lz_fcnletdom	0	Model checking completed. No error has been found.
+lz_ld_ok	0	Model checking completed. No error has been found.
+lz_ld_domfirst	75	Error: The second argument of \div is 0.
+lz_ld_domonly	75	Error: The second argument of \div is 0.
+lz_ld_eq	75	Error: The second argument of \div is 0.
+lz_ld_excerr	75	Error: The second argument of \div is 0.
+lz_ld_branch	76	Error: Evaluating invariant InvBranch failed.
+lz_ld_domerr	75	Error: The second argument of \div is 0.
+lz_ld_opdomfirst	75	Error: The second argument of \div is 0.
+lz_ld_letadfirst	75	Error: The second argument of \div is 0.
+lz_ld_enabled	75	Error: The second argument of \div is 0.
+lz_ld_nextok	0	Model checking completed. No error has been found.
+lz_ld_initerr	75	Error: The second argument of \div is 0.
+lz_ld_initok	0	Model checking completed. No error has been found.
 st_ok	0	Model checking completed. No error has been found.
 st_eqint	75	Error: Attempted to check equality of the set {1} with the value:
 st_inint	75	Error: Attempted to check if the value:

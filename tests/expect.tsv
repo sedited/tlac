@@ -254,6 +254,20 @@ lz_fcnexcdef	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
 lz_fcnlazy	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
 lz_fcnlazyexc	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
 lz_fcnlazylet	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcnletdom	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_ld_ok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	same
+lz_ld_domfirst	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
+lz_ld_domonly	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
+lz_ld_eq	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
+lz_ld_excerr	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
+lz_ld_branch	sharp/SLazyDom	Error: Evaluating invariant InvBranch failed.	2	2	same
+lz_ld_domerr	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
+lz_ld_opdomfirst	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
+lz_ld_letadfirst	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
+lz_ld_enabled	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
+lz_ld_nextok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	same
+lz_ld_initerr	sharp/SLazyDom	Error: The second argument of \div is 0.	0	0	same
+lz_ld_initok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	same
 st_ok	sharp/SSet	Model checking completed. No error has been found.	2	0	same
 st_eqint	sharp/SSet	Error: Attempted to check equality of the set {1} with the value:	1	0	same
 st_inint	sharp/SSet	Error: Attempted to check if the value:	1	0	same
