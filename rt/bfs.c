@@ -1727,7 +1727,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     }
   }
 #ifdef TLAC_STATS
-  act_stats_record(tl_act_id, w, shash(w));
+  if (!tl_spec.view) act_stats_record(tl_act_id, w, shash(w));
 #endif
   int isnew;
   int64_t idx = 0;
@@ -1791,6 +1791,9 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     V vw = tl_persist(v_norm(PHC(PH_ACT, ps, tl_spec.view(ps))));
     TL_REL0(vm);
     idx = insert_view(w, vw, (uint32_t)head_ix, &isnew);
+#ifdef TLAC_STATS
+    act_stats_record(tl_act_id, states + (uint64_t)idx * NW, shash(states + (uint64_t)idx * NW));
+#endif
   } else {
     idx = insert(w, (uint32_t)head_ix, &isnew);
   }

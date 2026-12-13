@@ -49,7 +49,6 @@ struct	1123	nofast	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_
 struct	1123	stats	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1123	t1	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
 struct	1123	t4	errline	F2 DOMAIN of a lazy function over Nat enumerated (fz_lazydom)
-struct	1125	stats	stats_edges	F8 TLAC_STATS counts distinct successors by full state under VIEW
 struct	1140	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
 struct	1140	t4	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
 struct	1148	t1	frontcrash	F9 front end evaluates a constant that raises a TLC error and crashes (exit 6) instead of reporting the error
