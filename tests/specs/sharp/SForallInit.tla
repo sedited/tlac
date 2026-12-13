@@ -34,4 +34,9 @@ RecA(n) == IF n = 0 THEN x = 1 ELSE RecA(n - 1)
 RECURSIVE RecB(_)
 RecB(n) == IF n = 0 THEN \A v \in {1, 2} : RecA(v) ELSE RecB(n - 1)
 InitRec == RecB(2) /\ y = 0
+InitLargeLin == \A v \in 1..50000 : (v = 1 => x = 1) /\ (v = 50000 => y = 2)
+InvLargeLin == x = 1 /\ y = 2
+InitLargeBranch == \A v \in 1..50000 : x \in {0, 1} /\ y = 0
+InvLargeBranch == x \in {0, 1} /\ y = 0
+InitLargeConflict == \A v \in 1..50000 : (v = 1 => x = 1) /\ (v = 2 => x = 2) /\ y = 0
 ====

@@ -1316,6 +1316,9 @@ fi_let	sharp/SForallInit	Model checking completed. No error has been found.	1	0	
 fi_agg	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
 fi_post	sharp/SForallInit	Model checking completed. No error has been found.	0	0	same
 fi_rec	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_large_lin	sharp/SForallInit	Model checking completed. No error has been found.	1	0	same
+fi_large_branch	sharp/SForallInit	Model checking completed. No error has been found.	2	0	same
+fi_large_conflict	sharp/SForallInit	Model checking completed. No error has been found.	0	0	same
 ce_defer_ok	sharp/SConstEval	Model checking completed. No error has been found.	2	0	same
 ce_defer_div0	sharp/SConstEval	Error: The second argument of \div is 0.	1	0	same
 ce_defer_bad	sharp/SConstEval	Error: Attempted to check equality of string "a" with non-string:	1	0	same

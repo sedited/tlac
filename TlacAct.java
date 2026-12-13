@@ -955,22 +955,37 @@ abstract class TlacAct extends TlacExpr {
     int G = bs.length;
     String fn = "bf" + (nk++);
     String st = fn + "_t";
+    String dst = fn + "_d_t";
+    String cst = fn + "_c_t";
+    String fst = fn + "_f_t";
+    String stepFn = fn + "_s";
+    String colFn = fn + "_c";
+    String iterFn = fn + "_it";
+    boolean hasSlots = nslots > 0;
+    int nst = hasSlots ? 2 * nslots : 1;
     List<String> capLive = new ArrayList<>(x.live);
-    protos.append("typedef struct { V bs[").append(G).append("]; uint64_t n; uint64_t i; void (*kf)(V *, V *, void *); void *kc; ");
+    protos.append("typedef struct { V bs[").append(G).append("]; uint64_t n; void (*kf)(V *, V *, void *); void *kc; ");
     for (int i = 0; i < capLive.size(); i++) {
       String v = capLive.get(i);
       protos.append(v.endsWith("->memo") ? "tl_th *f" + i + "; " : "V f" + i + "; ");
     }
     protos.append("} ").append(st).append(";\n");
+    protos.append("typedef struct { const ").append(st).append(" *cs; uint64_t i; uint32_t d; } ").append(dst).append(";\n");
+    if (hasSlots) {
+      protos.append("typedef struct { V first[").append(nst).append("]; V *more; size_t n, cap; } ").append(cst).append(";\n");
+      protos.append("typedef struct { uint64_t i; V s[").append(nst).append("]; } ").append(fst).append(";\n");
+    } else {
+      protos.append("typedef struct { size_t n; } ").append(cst).append(";\n");
+      protos.append("typedef struct { uint64_t i; } ").append(fst).append(";\n");
+    }
+    protos.append("static void ").append(stepFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i, void (*_kf)(V *, V *, void *), void *_kc);\n");
+    protos.append("static void ").append(colFn).append("(V *s0, V *s1, void *_kc0);\n");
+    protos.append("static void ").append(iterFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i);\n");
     protos.append("static void ").append(fn).append("(V *s0, V *s1, void *_kc0);\n");
 
     int outerSite = curSite;
     StringBuilder bb = new StringBuilder();
-    bb.append("  (void)s0; (void)s1;\n");
-    bb.append("  ").append(st).append(" *_cs = (").append(st).append(" *)_kc0;\n");
-    bb.append("  if (_cs->i == _cs->n) { _cs->kf(s0, s1, _cs->kc); return; }\n");
-    bb.append("  ").append(st).append(" _nx = *_cs; _nx.i = _cs->i + 1;\n");
-    bb.append("  void (*_kf)(V *, V *, void *) = ").append(fn).append("; void *_kc = &_nx; (void)_kf; (void)_kc;\n");
+    bb.append("  (void)s0; (void)s1; (void)_kf; (void)_kc;\n");
     for (int i = 0; i < capLive.size(); i++) {
       String v = capLive.get(i);
       if (v.endsWith("->memo")) {
@@ -980,7 +995,7 @@ abstract class TlacAct extends TlacExpr {
         bb.append("  V ").append(v).append(" = _cs->f").append(i).append("; (void)").append(v).append(";\n");
       }
     }
-    bb.append("  uint64_t _q = _cs->i == 0 ? 0 : _cs->n - _cs->i;\n");
+    bb.append("  uint64_t _q = _i == 0 ? 0 : _cs->n - _i;\n");
     int totalFactors = 0;
     for (int gi = 0; gi < G; gi++) totalFactors += tup[gi] ? 1 : ps[gi].length;
     Ctx bc = x.unknownAssign(++fnScope);
@@ -1022,7 +1037,91 @@ abstract class TlacAct extends TlacExpr {
       curSite = outerSite;
     }
     bb.append("  ").append(rel(rm, capLive)).append("}\n");
-    bodies.append("static void ").append(fn).append("(V *s0, V *s1, void *_kc0) {\n").append(bb).append("}\n");
+    bodies.append("static void ").append(stepFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i, void (*_kf)(V *, V *, void *), void *_kc) {\n").append(bb).append("}\n");
+
+    if (hasSlots) {
+      String sz = nst + " * sizeof(V)";
+      bodies.append("static void ").append(colFn).append("(V *s0, V *s1, void *_kc0) {\n")
+        .append("  (void)s1;\n")
+        .append("  ").append(cst).append(" *_c = (").append(cst).append(" *)_kc0;\n")
+        .append("  if (_c->n == 0) { memcpy(_c->first, s0, ").append(sz).append("); }\n")
+        .append("  else {\n")
+        .append("    size_t _idx = _c->n - 1;\n")
+        .append("    if (_idx == _c->cap) {\n")
+        .append("      size_t _nc = _c->cap ? _c->cap * 2 : 8;\n")
+        .append("      V *_nm = (V *)realloc(_c->more, _nc * ").append(sz).append(");\n")
+        .append("      if (!_nm) tl_fail(75, \"Out of memory.\");\n")
+        .append("      _c->more = _nm; _c->cap = _nc;\n")
+        .append("    }\n")
+        .append("    memcpy(_c->more + _idx * ").append(nst).append(", s0, ").append(sz).append(");\n")
+        .append("  }\n")
+        .append("  _c->n++;\n}\n");
+      bodies.append("static void ").append(iterFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i) {\n")
+        .append("  V _cur[").append(nst).append("];\n")
+        .append("  memcpy(_cur, s0, ").append(sz).append(");\n")
+        .append("  ").append(cst).append(" _col; _col.more = NULL; _col.n = 0; _col.cap = 0;\n")
+        .append("  ").append(fst).append(" *_stk = NULL; size_t _sn = 0, _scap = 0;\n")
+        .append("  for (;;) {\n")
+        .append("    if (_i == _cs->n) {\n")
+        .append("      _cs->kf(_cur, s1, _cs->kc);\n")
+        .append("      if (_sn == 0) break;\n")
+        .append("      _sn--; _i = _stk[_sn].i; memcpy(_cur, _stk[_sn].s, ").append(sz).append(");\n")
+        .append("      continue;\n")
+        .append("    }\n")
+        .append("    _col.n = 0;\n")
+        .append("    ").append(stepFn).append("(_cur, s1, _cs, _i, ").append(colFn).append(", &_col);\n")
+        .append("    if (_col.n == 0) {\n")
+        .append("      if (_sn == 0) break;\n")
+        .append("      _sn--; _i = _stk[_sn].i; memcpy(_cur, _stk[_sn].s, ").append(sz).append(");\n")
+        .append("      continue;\n")
+        .append("    }\n")
+        .append("    if (_col.n > 1) {\n")
+        .append("      size_t _add = _col.n - 1;\n")
+        .append("      if (_sn + _add > _scap) {\n")
+        .append("        size_t _nc = _scap ? _scap : 8;\n")
+        .append("        while (_nc < _sn + _add) _nc *= 2;\n")
+        .append("        ").append(fst).append(" *_ns = (").append(fst).append(" *)realloc(_stk, _nc * sizeof(").append(fst).append("));\n")
+        .append("        if (!_ns) { free(_stk); free(_col.more); tl_fail(75, \"Out of memory.\"); }\n")
+        .append("        _stk = _ns; _scap = _nc;\n")
+        .append("      }\n")
+        .append("      for (size_t _k = _add; _k-- > 0; ) {\n")
+        .append("        _stk[_sn].i = _i + 1;\n")
+        .append("        memcpy(_stk[_sn].s, _col.more + _k * ").append(nst).append(", ").append(sz).append(");\n")
+        .append("        _sn++;\n")
+        .append("      }\n")
+        .append("    }\n")
+        .append("    memcpy(_cur, _col.first, ").append(sz).append(");\n")
+        .append("    _i++;\n")
+        .append("  }\n")
+        .append("  free(_stk); free(_col.more);\n}\n");
+    } else {
+      bodies.append("static void ").append(colFn).append("(V *s0, V *s1, void *_kc0) { (void)s0; (void)s1; ((").append(cst).append(" *)_kc0)->n++; }\n");
+      bodies.append("static void ").append(iterFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i) {\n")
+        .append("  ").append(cst).append(" _col; ").append(fst).append(" *_stk = NULL; size_t _sn = 0, _scap = 0;\n")
+        .append("  for (;;) {\n")
+        .append("    if (_i == _cs->n) { _cs->kf(s0, s1, _cs->kc); if (_sn == 0) break; _i = _stk[--_sn].i; continue; }\n")
+        .append("    _col.n = 0; ").append(stepFn).append("(s0, s1, _cs, _i, ").append(colFn).append(", &_col);\n")
+        .append("    if (_col.n == 0) { if (_sn == 0) break; _i = _stk[--_sn].i; continue; }\n")
+        .append("    if (_col.n > 1) {\n")
+        .append("      size_t _add = _col.n - 1;\n")
+        .append("      if (_sn + _add > _scap) {\n")
+        .append("        size_t _nc = _scap ? _scap : 8; while (_nc < _sn + _add) _nc *= 2;\n")
+        .append("        ").append(fst).append(" *_ns = (").append(fst).append(" *)realloc(_stk, _nc * sizeof(").append(fst).append("));\n")
+        .append("        if (!_ns) { free(_stk); tl_fail(75, \"Out of memory.\"); }\n")
+        .append("        _stk = _ns; _scap = _nc;\n")
+        .append("      }\n")
+        .append("      for (size_t _k = 0; _k < _add; _k++) _stk[_sn++].i = _i + 1;\n")
+        .append("    }\n")
+        .append("    _i++;\n")
+        .append("  }\n")
+        .append("  free(_stk);\n}\n");
+    }
+    bodies.append("static void ").append(fn).append("(V *s0, V *s1, void *_kc0) {\n")
+      .append("  ").append(dst).append(" *_ds = (").append(dst).append(" *)_kc0;\n")
+      .append("  if (_ds->i == _ds->cs->n) { _ds->cs->kf(s0, s1, _ds->cs->kc); return; }\n")
+      .append("  if (_ds->d >= 8u) { ").append(iterFn).append("(s0, s1, _ds->cs, _ds->i); return; }\n")
+      .append("  ").append(dst).append(" _nx = { _ds->cs, _ds->i + 1, _ds->d + 1 };\n")
+      .append("  ").append(stepFn).append("(s0, s1, _ds->cs, _ds->i, ").append(fn).append(", &_nx);\n}\n");
 
     o.append("{\n");
     String[] bvs = new String[G];
@@ -1108,13 +1207,14 @@ abstract class TlacAct extends TlacExpr {
         kcExpr = "NULL";
       }
     }
-    String bfVar = nm("_bf");
+    String bfVar = nm("_bf"), bfdVar = nm("_bfd");
     o.append(st).append(" ").append(bfVar).append(" = { { ");
     for (int gi = 0; gi < G; gi++) o.append(gi > 0 ? ", " : "").append(bvs[gi]);
-    o.append(" }, ").append(tot).append(", 0, ").append(kfName).append(", ").append(kcExpr);
+    o.append(" }, ").append(tot).append(", ").append(kfName).append(", ").append(kcExpr);
     for (String v : capLive) o.append(", ").append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
     o.append(" };\n");
-    o.append(fn).append("(s0, s1, &").append(bfVar).append(");\n");
+    o.append(dst).append(" ").append(bfdVar).append(" = { &").append(bfVar).append(", 0, 0 };\n");
+    o.append(fn).append("(s0, s1, &").append(bfdVar).append(");\n");
     if (!(k instanceof TailRecK)) o.append("TL_SITE(").append(outerSite).append(");\n");
     o.append("}\n");
   }
