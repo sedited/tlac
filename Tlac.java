@@ -3879,6 +3879,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
 
   Map<SemanticNode, Integer> actPreds;
   boolean inAct;
+  int curActId = -1;
 
   void act(SemanticNode n, Ctx x, K k, StringBuilder o) {
     boolean enteredAct = false;
@@ -3890,6 +3891,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
           o.append(" TL_ACT(").append(aid).append(");");
           inAct = true;
           enteredAct = true;
+          curActId = aid;
         }
         o.append("\n");
       }
@@ -3897,7 +3899,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     try {
       actBody(n, x, k, o);
     } finally {
-      if (enteredAct) inAct = false;
+      if (enteredAct) { inAct = false; curActId = -1; }
     }
   }
 
@@ -8329,7 +8331,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     }
     inAct = false;
     long fullMask = vars.length < 63 ? (1L << vars.length) - 1L : Long.MAX_VALUE;
-    if (next != null) act(unlabel(next.pred), nx, simpleK((o, y) -> o.append(!NOFAST && vars.length <= 63 && y.mustAssign == fullMask ? "tl_emit_full(s0, s1);\n" : "tl_emit(s0, s1);\n")), nextB);
+    if (next != null) act(unlabel(next.pred), nx, simpleK((o, y) -> o.append(!NOFAST && vars.length <= 63 && y.mustAssign == fullMask ? "tl_emit_full(s0, s1);\n" : tool.getActions().length > 1 && curActId >= 0 ? "tl_emit_a(s0, s1, " + curActId + ");\n" : "tl_emit(s0, s1);\n")), nextB);
     actPreds = null;
 
     StringBuilder invB = new StringBuilder();

@@ -1639,12 +1639,26 @@ static inline int rflt_hit(const uint32_t *w, uint64_t h) {
   return 0;
 }
 
+static __thread int emit_aid = -1;
+
+static _Noreturn void unassigned_fail(V *s1) {
+  char vs[4096];
+  size_t n = 0;
+  int c = 0;
+  vs[0] = 0;
+  for (int i = 0; i < NS; i++) if (s1[i] == VNONE) n += (size_t)snprintf(vs + n, n < sizeof vs ? sizeof vs - n : 0, "%s%s", c++ ? ", " : "", tl_spec.slotnames[i]);
+  tl_phase = PH_INV; tl_phstate = s1;
+  const char *an = emit_aid >= 0 && tl_spec.actopnames && emit_aid < tl_spec.nactops ? tl_spec.actopnames[emit_aid] : NULL;
+  if (an) tl_fail(175, "Successor state is not completely specified by action %s of the next-state relation. The following variable%s not assigned: %s.", an, c > 1 ? "s are" : " is", vs);
+  tl_fail(175, "Successor state is not completely specified by the next-state action. The following variable%s not assigned: %s.", c > 1 ? "s are" : " is", vs);
+}
+
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 3) replay_emit(s0, s1, chk); else if (ocap == 4) ap_emit(s1, chk); else disk_emit(s0, s1, chk); return; }
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
-  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) { no_trunc = 1; tl_phase = PH_INV; tl_phstate = s1; tl_fail(175, "Successor state is not completely specified by the next-state action. The following variable is not assigned: %s.", tl_spec.slotnames[i]); }
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) { no_trunc = 1; unassigned_fail(s1); }
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     no_trunc = 1;
@@ -1805,6 +1819,12 @@ void tl_emit(V *s0, V *s1) {
 
 void tl_emit_full(V *s0, V *s1) {
   tl_emit_impl(s0, s1, 0);
+}
+
+void tl_emit_a(V *s0, V *s1, int a) {
+  emit_aid = a;
+  tl_emit_impl(s0, s1, 1);
+  emit_aid = -1;
 }
 
 static inline void sset(uint64_t v, int b) {
@@ -3561,7 +3581,7 @@ static void disk_emit(V *s0, V *s1, int chk) {
     dk = k;
   }
   demit = 1;
-  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) { tl_phase = PH_INV; tl_phstate = s1; tl_fail(175, "Successor state is not completely specified by the next-state action. The following variable is not assigned: %s.", tl_spec.slotnames[i]); }
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) unassigned_fail(s1);
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     if (!tl_spec.cons(s1) || !tl_spec.acons(s0, s1)) {

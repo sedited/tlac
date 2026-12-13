@@ -328,6 +328,8 @@ void tl_emit(V *s0, V *s1) { fuzz_emit_impl(s0, s1, 1); }
 
 void tl_emit_full(V *s0, V *s1) { fuzz_emit_impl(s0, s1, 0); }
 
+void tl_emit_a(V *s0, V *s1, int a) { (void)a; fuzz_emit_impl(s0, s1, 1); }
+
 void tlac_fuzz_set_abort_on_error(int enable) { abort_on_err = enable ? 1 : 0; }
 
 const tlac_fuzz_err *tlac_fuzz_last_error(void) { return &last_err; }
