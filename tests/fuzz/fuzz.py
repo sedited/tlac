@@ -24,6 +24,21 @@ UNION_EX = r'^(A\d+) == .*\\E v\d+ \\in UNION \('
 DRIVER_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fuzz_rt_driver.c')
 
 
+def find_union_acts(src):
+    ua = set(re.findall(UNION_EX, src, re.M))
+    ras = set(re.findall(r'^(RA\d+b?)\([^)]*\) == .*\\E v\d+ \\in UNION \(', src, re.M))
+    changed = True
+    while changed:
+        changed = False
+        for m in re.finditer(r'^(RA\d+b?|A\d+|Next)(?:\([^)]*\))? == (.*)$', src, re.M):
+            nm, body = m.group(1), m.group(2)
+            if nm not in ras and nm not in ua and any(re.search(r'\b' + re.escape(r) + r'\b', body) for r in ras | ua):
+                if nm.startswith('RA'): ras.add(nm)
+                else: ua.add(nm)
+                changed = True
+    return ua | ras
+
+
 def has_dump_dot():
     for rel in ('tlac.sh', os.path.join('rt', 'bfs.c')):
         p = os.path.join(ROOT, rel)
@@ -651,9 +666,13 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
     if a['cls'] in ('parse', 'timeout', 'none'): return {'cls': 'skip'}, None
     lsan_tag = 'fuzz_lsan' if lsan_only else None
     tla_src = open(os.path.join(d, 'Fz.tla')).read()
-    union_acts = set(re.findall(UNION_EX, tla_src, re.M))
-    live_line = next((i + 1 for i, ln in enumerate(tla_src.splitlines()) if ln.startswith('Live ==')), None)
-    live_err = bool(sp.live and a['cls'] == 'error' and (live_line in a.get('err_lines', ()) or not a.get('err_lines')))
+    union_acts = find_union_acts(tla_src)
+    lines = tla_src.splitlines()
+    live_line = next((i + 1 for i, ln in enumerate(lines) if ln.startswith('Live ==')), None)
+    noval_line = next((i + 1 for i, ln in enumerate(lines) if ln.startswith('NoVal ==')), None)
+    live_lines = {live_line} if live_line else set()
+    if live_line and noval_line and 'NoVal' in lines[live_line - 1]: live_lines.add(noval_line)
+    live_err = bool(sp.live and a['cls'] == 'error' and (bool(live_lines & a.get('err_lines', set())) or not a.get('err_lines')))
     if irc != 0:
         fcls = FUZZ_CLS.get(irc, 'error')
         if live_err:
@@ -822,7 +841,7 @@ def check(sp, work, threads=THREADS, opts=None):
                 st_r, st_o = run_model(st_m, st_env)
                 st_k = compare(a, st_r, False, val)
                 tla_src = open(os.path.join(d, 'Fz.tla')).read()
-                union_acts = set(re.findall(UNION_EX, tla_src, re.M))
+                union_acts = find_union_acts(tla_src)
                 if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None:
                     parsed_st = parse_tlac_stats(st_o)
                     anames = sorted(set(parsed_st['actions'] if parsed_st else ()) | {act for _, act, _ in a['dot']['edges']})
@@ -1084,7 +1103,7 @@ def one(seed, out, threads, opts):
 def save(d, sp, info):
     os.makedirs(d, exist_ok=True)
     gen.write(sp, d)
-    open(os.path.join(d, 'info.json'), 'w').write(json.dumps(info, indent=1) + '\n')
+    open(os.path.join(d, 'info.json'), 'w').write(json.dumps(info, indent=1, default=lambda o: sorted(o) if isinstance(o, set) else str(o)) + '\n')
 
 
 def doshrink(seed, kind, th, cls, sg, out, budget, mode=None, opts=None):

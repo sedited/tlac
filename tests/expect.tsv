@@ -1330,3 +1330,14 @@ ce_as_ok	sharp/SAssumeOk	Model checking completed. No error has been found.	2	0	
 ce_as_false	sharp/SAssumeFalse	Error: Assumption line 4, col 8 to line 4, col 29 of module SAssumeFalse is false.	0	0	same
 ce_as_err	sharp/SAssumeErr	Error: Evaluating assumption line 4, col 8 to line 4, col 19 of module SAssumeErr failed.	0	0	same
 ce_as_nb	sharp/SAssumeNb	Error: Evaluating assumption 42 failed.	0	0	same
+e2_enlive	sharp/SE2Fuzz	Error: Invariant InvEn is violated by the initial state:	0	0	same
+e2_fcnsub	sharp/SE2Fuzz	Model checking completed. No error has been found.	64	0	same
+e2_fcnsub_oot	sharp/SE2Fuzz	Error: Invariant TypeSub is violated.	2	2	same
+e2_incomp_ty	sharp/SE2Fuzz	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: x2.	2	2	same
+e2_incomp_agg	sharp/SE2Fuzz	Error: Successor state is not completely specified by action AggAct1 of the next-state relation. The following variables are not assigned: x1, x3.	1	2	same
+e2_incomp_rec	sharp/SE2Fuzz	Error: Successor state is not completely specified by action RecAct of the next-state relation. The following variables are not assigned: x2, x3.	2	2	same
+e2_batch_inv_w1	sharp/SE2Fuzz	Error: Evaluating invariant InvBatch failed.	6	2	same
+e2_act_sa	sharp/SE2Fuzz	Error: Action property ActPropFalse is violated.	3	2	same
+e2_act_err	sharp/SE2Fuzz	Error: Evaluating action property ActPropMod0 failed.	1	1	same
+e2_fp_any	sharp/SE2Fuzz	Error: Attempted to compare ANY with the value	1	1	same
+e2_fp_div0	sharp/SE2Fuzz	Error: The second argument of \div is 0.	1	1	same

@@ -142,7 +142,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     Ctx at(String a) { return new Ctx(env, primed, init, a, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse, subst, en); }
     Ctx live(String... vs) {
       List<String> l = new ArrayList<>(live);
-      l.addAll(Arrays.asList(vs));
+      for (String v : vs) if (!l.contains(v)) l.add(v);
       return new Ctx(env, primed, init, at, l, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse, subst, en);
     }
     Ctx bindVal(SymbolNode s, String c) { return bindValT(s, c, null); }
@@ -522,6 +522,22 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   record EvalRes(tlc2.value.impl.Value val, RuntimeException err, String printed) {}
 
+  RuntimeException fpCheck(SemanticNode n, RuntimeException ex, boolean forceFp) {
+    if (n == null || ex instanceof tlc2.tool.FingerprintException || !(ex instanceof tlc2.tool.EvalException)) return ex;
+    PrintStream savedOut = util.ToolIO.out;
+    util.ToolIO.out = new PrintStream(OutputStream.nullOutputStream());
+    try {
+      Object o = new tlc2.tool.impl.CallStackTool(tool).eval(n, Context.Empty, TLCState.Empty);
+      if (forceFp && o instanceof tlc2.value.impl.Value v) v.fingerPrint(0L);
+    } catch (tlc2.tool.FingerprintException fe) {
+      return fe;
+    } catch (RuntimeException ignored) {
+    } finally {
+      util.ToolIO.out = savedOut;
+    }
+    return ex;
+  }
+
   EvalRes evalConstCap(SemanticNode n) {
     PrintStream savedOut = util.ToolIO.out;
     ByteArrayOutputStream cap = new ByteArrayOutputStream();
@@ -532,7 +548,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       Object o = tool.eval(n, Context.Empty, TLCState.Empty);
       if (o instanceof tlc2.value.impl.Value v) val = v;
     } catch (RuntimeException ex) {
-      err = ex;
+      err = fpCheck(n, ex, false);
     } finally {
       util.ToolIO.out.flush();
       util.ToolIO.out = savedOut;
@@ -543,7 +559,18 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   String deferredFail(RuntimeException ex, String printed, boolean isBool) {
     int code;
     String msg;
-    if (ex instanceof tlc2.tool.EvalException ee) {
+    if (ex instanceof tlc2.tool.FingerprintException fe) {
+      Throwable rc = fe.getRootCause();
+      if (rc instanceof tlc2.tool.EvalException ee) {
+        code = 176;
+        if (ee.getErrorCode() == EC.TLC_VALUE_ASSERT_FAILED && ee.hasParameters() && ee.getParameters().length > 0)
+          msg = mpFmt(false, EC.TLC_VALUE_ASSERT_FAILED, ee.getParameters()[0]);
+        else msg = ee.getMessage() != null ? ee.getMessage() : ee.toString();
+      } else {
+        code = 75;
+        msg = rc != null && rc.getMessage() != null ? rc.getMessage() : (ex.getMessage() != null ? ex.getMessage() : ex.toString());
+      }
+    } else if (ex instanceof tlc2.tool.EvalException ee) {
       if (ee.getErrorCode() == EC.TLC_VALUE_ASSERT_FAILED && ee.hasParameters() && ee.getParameters().length > 0) {
         code = 14;
         msg = ee.getParameters()[0];
@@ -896,7 +923,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     try {
       nodes = constNodes(v, MAX_CONST_NODES);
     } catch (RuntimeException ex) {
-      return deferredFail(ex, null, false);
+      return deferredFail(fpCheck(where, ex, true), null, false);
     }
     if (nodes < 0) return null;
     if (v instanceof BoolValue || v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue || isScalarUserSet(v))
@@ -999,7 +1026,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     } catch (Refuse r) {
       throw r;
     } catch (RuntimeException ex) {
-      return deferredFail(ex, null, false);
+      return deferredFail(fpCheck(where, ex, true), null, false);
     }
     String name = nameFn.get();
     protos.append("static V ").append(name).append(";\n");

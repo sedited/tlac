@@ -76,7 +76,7 @@ static inline void spin_lock(atomic_int *l) {
 }
 static inline void spin_unlock(atomic_int *l) { atomic_store_explicit(l, 0, memory_order_release); }
 
-__thread int tl_phase, tl_curk;
+__thread int tl_phase, tl_curk, tl_aid = -1;
 __thread uint32_t tl_actseq;
 __thread const V *tl_phstate;
 int tl_oskip;
@@ -99,7 +99,7 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   if (tl_phase == PH_LIVEINIT && tl_liveinit_hook) tl_liveinit_hook(code, pre, m);
   tl_err_lock();
   fflush(stdout);
-  int ex = code == 256 ? 255 : code == 14 || code == 255 || code == 175 ? 75 : code;
+  int ex = code == 256 ? 255 : code == 14 || code == 255 || code == 175 || code == 176 ? 75 : code;
   switch (code == 175 || code == 256 ? PH_NONE : tl_phase) {
   case PH_LIVE:
     tl_oskip = 1;
@@ -122,7 +122,7 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
     break;
   case PH_NEXT:
     if (code == 75) { printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.RuntimeException"); printf(": %s\n", m); }
-    else { printf("Error: %s%s\n", pre, m); ex = code; }
+    else { printf("Error: %s%s\n", pre, m); ex = code == 176 ? 75 : code; }
     break;
   default:
     printf("Error: %s%s\n", pre, m);

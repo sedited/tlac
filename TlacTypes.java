@@ -1677,8 +1677,8 @@ abstract class TlacTypes extends TlacFront {
     StringBuilder bx = new StringBuilder("static void tl_boxall(const V *s, V *b) {\n");
     for (int i = 0; i < vars.length; i++) {
       int sl = vbase[i];
-      if (agg(i)) bx.append("  b[").append(i).append("] = BXG(s, ").append(sl).append(", ").append(lb(vlay[i])).append(");\n");
-      else if (typed(i)) bx.append("  b[").append(i).append("] = BXV(s, ").append(sl).append(", ").append(boxRaw(i, "_v")).append(");\n");
+      if (agg(i)) bx.append("  b[").append(i).append("] = s[").append(sl).append("] == VNONE ? VNONE : BXG(s, ").append(sl).append(", ").append(lb(vlay[i])).append(");\n");
+      else if (typed(i)) bx.append("  b[").append(i).append("] = s[").append(sl).append("] == VNONE ? VNONE : BXV(s, ").append(sl).append(", ").append(boxRaw(i, "_v")).append(");\n");
       else bx.append("  b[").append(i).append("] = s[").append(sl).append("];\n");
     }
     o.append(layBodies);
@@ -1875,8 +1875,12 @@ abstract class TlacTypes extends TlacFront {
         return new Lay(LREC, null, null, null, new ArrayList<>(m.keySet()), new ArrayList<>(m.values()), n, s, true);
       }
       if (oc == OPCODE_subset && levelOfNode(g[0]) == 0 && stateFree(g[0], new HashSet<>())) {
-        Univ u = setUnivTS(constEval(g[0]), MAXVU);
-        if (u != null) return new Lay(LLEAF, new Ty(TS, 0, 0, u, u), null, null, null, null, 1, s, true);
+        tlc2.value.impl.Value sv = constEval(g[0]);
+        Univ u = setUnivTS(sv, MAXVU);
+        if (u != null) {
+          boolean ex = !u.ints || sv instanceof IntervalValue || (sv instanceof SetEnumValue se && safeNormalize(se) && se.elems.size() == u.n);
+          return new Lay(LLEAF, new Ty(TS, 0, 0, u, u), null, null, null, null, 1, s, ex);
+        }
         return leafBoxed(s);
       }
       Lay c = leafOfConst(s);

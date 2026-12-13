@@ -101,6 +101,8 @@ static void ddead(void);
 static void dfinish(void);
 static __thread const uint64_t *rlate;
 static __thread uint32_t rnlate;
+static __thread uint64_t rseen;
+static int act_trunc(int64_t from, const V *to);
 static __thread jmp_buf rjb;
 static __thread uint8_t *dun;
 static __thread uint64_t dunn;
@@ -1304,7 +1306,7 @@ static void replay_emit(V *s0, V *s1, int chk) {
         idx = insert(w, (uint32_t)head_ix, &isnew);
       }
       unseen = isnew;
-      for (uint32_t i = 0; i < rnlate && !unseen; i++) unseen = rlate[i] == (uint64_t)idx;
+      for (uint32_t i = 0; i < rnlate && !unseen; i++) if (rlate[i] == (uint64_t)idx && !(rseen & (1ull << i))) { rseen |= 1ull << i; tstat[tid].nnew++; unseen = 1; }
     }
   }
   if (unseen && tl_spec.ninv && PHC(PH_INV, ps, tl_spec.inv(ps)) >= 0) longjmp(rjb, 1);
@@ -1338,11 +1340,18 @@ static void on_error(void) {
   if (busy) return;
   busy = 1;
   atomic_store(&halt, 1);
+  int act_tr = 0;
+  if (in_search && tl_phase == PH_ACT) act_tr = act_trunc((int64_t)head_ix, tl_phstate);
   if (in_search && tl_phase != PH_LIVE && tl_phase != PH_ACONS) {
     printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
-    print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_ACT) ? tl_phstate : NULL);
+    print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_INCOMP || (tl_phase == PH_ACT && !act_tr)) ? tl_phstate : NULL);
   }
-  if (in_search && tl_phase == PH_INV) inv_replay();
+  if (in_search && tl_phase == PH_INV) {
+    if (rnlate) tstat[tid].nnew -= rnlate;
+    rseen = 0;
+    inv_replay();
+  }
+  if (act_tr) tl_exit_override = act_tr;
   stats_line();
   fflush(stdout);
   if (ofp && !odone && !tl_oskip && (in_search || !bfsdone)) {
@@ -1366,12 +1375,12 @@ static __thread V *ap_want;
 static __thread uint32_t ap_match_act;
 
 static void ap_nested(int code) {
-  (void)code;
-  longjmp(rjb, ap_match_act && ap_match_act < tl_actseq ? 2 : 1);
+  int c = code == 255 ? 255 : code == 14 ? 14 : 75;
+  longjmp(rjb, ap_match_act && ap_match_act < tl_actseq ? 2 : c);
 }
 
 static void ap_emit(V *s1, int chk) {
-  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) longjmp(rjb, ap_match_act && ap_match_act < tl_actseq ? 2 : 1);
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) return;
   if (ap_match_act && ap_match_act < tl_actseq) longjmp(rjb, 2);
   V b[NV];
   if (tl_spec.boxall) tl_spec.boxall(s1, b);
@@ -1412,7 +1421,7 @@ static int act_trunc(int64_t from, const V *to) {
   tl_actseq = sv_aseq;
   ap_want = NULL;
   TL_REL0(m);
-  return r == 1;
+  return r == 2 ? 0 : r;
 }
 
 static _Noreturn void violated_act(int k, int64_t from, const V *to) {
@@ -1674,9 +1683,14 @@ static _Noreturn void unassigned_fail(V *s1) {
   size_t n = 0;
   int c = 0;
   vs[0] = 0;
-  for (int i = 0; i < NS; i++) if (s1[i] == VNONE) n += (size_t)snprintf(vs + n, n < sizeof vs ? sizeof vs - n : 0, "%s%s", c++ ? ", " : "", tl_spec.slotnames[i]);
-  tl_phase = PH_INV; tl_phstate = s1;
-  const char *an = emit_aid >= 0 && tl_spec.actopnames && emit_aid < tl_spec.nactops ? tl_spec.actopnames[emit_aid] : NULL;
+  const char *prev = NULL;
+  for (int i = 0; i < NS; i++) if (s1[i] == VNONE && (!prev || strcmp(prev, tl_spec.slotnames[i]) != 0)) {
+    prev = tl_spec.slotnames[i];
+    n += (size_t)snprintf(vs + n, n < sizeof vs ? sizeof vs - n : 0, "%s%s", c++ ? ", " : "", prev);
+  }
+  tl_phase = PH_INCOMP; tl_phstate = s1;
+  int aid = emit_aid >= 0 ? emit_aid : tl_aid;
+  const char *an = aid >= 0 && tl_spec.actopnames && aid < tl_spec.nactops ? tl_spec.actopnames[aid] : NULL;
   if (an) tl_fail(175, tl_msgs[TL_MSG_INCOMP_ACT], an, c > 1 ? "s are" : " is", vs);
   tl_fail(175, tl_msgs[TL_MSG_INCOMP_NEXT], c > 1 ? "s are" : " is", vs);
 }
@@ -2010,9 +2024,11 @@ static void expand(uint64_t i, const uint32_t *st) {
 #elif defined(TLAC_DUMP_DOT)
   tl_act_id = -1;
 #endif
+  tl_aid = -1;
   tl_phase = PH_NEXT;
   tl_spec.next(cur, s1);
   tl_phase = PH_NONE;
+  tl_aid = -1;
 #ifdef TLAC_STATS
   act_stats_end(tid, cur);
 #endif
@@ -3220,6 +3236,7 @@ static const uint32_t *dreplay_prep(uint64_t p) {
     unpack((const uint32_t *)((const uint8_t *)pb + DWO), cur);
     memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
     cur_succ = 0;
+    tl_aid = -1;
     tl_phase = PH_NEXT;
     tl_spec.next(cur, s1);
   }

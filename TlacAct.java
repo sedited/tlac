@@ -274,12 +274,17 @@ abstract class TlacAct extends TlacExpr {
 
   void act(SemanticNode n, Ctx x, K k, StringBuilder o) {
     boolean enteredAct = false;
+    String savedAid = null;
     if (actPreds != null) {
       Integer aid = actPreds.get(n);
       if (aid != null) {
         o.append("tl_actseq++;");
         if (!inAct) {
           o.append(" TL_ACT(").append(aid).append(");");
+          if (recActDepth > 0 && tool.getActions().length > 1) {
+            savedAid = nm("_sa");
+            o.append(" { int ").append(savedAid).append(" = tl_aid; tl_aid = ").append(aid).append(";");
+          }
           inAct = true;
           enteredAct = true;
           curActId = aid;
@@ -290,7 +295,11 @@ abstract class TlacAct extends TlacExpr {
     try {
       actBody(n, x, k, o);
     } finally {
-      if (enteredAct) { inAct = false; curActId = -1; }
+      if (enteredAct) {
+        if (savedAid != null) o.append("tl_aid = ").append(savedAid).append("; }\n");
+        inAct = false;
+        curActId = -1;
+      }
     }
   }
 
@@ -1574,6 +1583,16 @@ abstract class TlacAct extends TlacExpr {
         }
       }
       if (oc == OPCODE_fc && L.kind == LFCN) {
+        if (isClosedConst(a, x) && pure(a, new HashSet<>(), SIDE_EFFECTS) && probeSafe(a, new HashSet<>(), 0)) {
+          EvalRes er = evalConstCap(a);
+          if (er.err() != null) { o.append("(void)").append(deferredFail(er.err(), null, false)).append(";\n"); return; }
+          if (er.val() != null) {
+            try { er.val().fingerPrint(0L); } catch (RuntimeException ex) {
+              o.append("(void)").append(deferredFail(fpCheck(a, ex, true), null, false)).append(";\n");
+              return;
+            }
+          }
+        }
         FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
         ExprNode[] bs = a.getBdedQuantBounds();
         boolean[] tup = a.isBdedQuantATuple();
@@ -2022,8 +2041,11 @@ abstract class TlacAct extends TlacExpr {
       }
     } else if (et.k == TS) {
       if (g[1] instanceof OpApplNode ra && ra.getOperator() instanceof OpDefNode rd && BuiltInOPs.getOpCode(rd.getName()) == OPCODE_subset) {
-        Univ ru = setUnivTS(constEval(ra.getArgs()[0]), MAXVU);
-        if (ru != null && ru == et.fixed && ru.n <= 12) { rcard = 1 << ru.n; elemExpr = ru.n < 3 ? ixVar + "[" + qVar + "]" : subsetOrder(ru.n) + "[" + ixVar + "[" + qVar + "]]"; }
+        tlc2.value.impl.Value rsv = constEval(ra.getArgs()[0]);
+        Univ ru = setUnivTS(rsv, MAXVU);
+        if (ru != null && ru == et.fixed && ru.n <= 12 && (!ru.ints || rsv instanceof IntervalValue || (rsv instanceof SetEnumValue se && safeNormalize(se) && se.elems.size() == ru.n))) {
+          rcard = 1 << ru.n; elemExpr = ru.n < 3 ? ixVar + "[" + qVar + "]" : subsetOrder(ru.n) + "[" + ixVar + "[" + qVar + "]]";
+        }
       }
     }
     if (rcard < 0 || elemExpr == null) return false;

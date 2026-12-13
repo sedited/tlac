@@ -1121,3 +1121,14 @@ ce_as_ok	0	Model checking completed. No error has been found.
 ce_as_false	10	Error: Assumption line 4, col 8 to line 4, col 29 of module SAssumeFalse is false.
 ce_as_err	10	Error: Evaluating assumption line 4, col 8 to line 4, col 19 of module SAssumeErr failed.
 ce_as_nb	10	Error: Evaluating assumption 42 failed.
+e2_enlive	12	Error: Invariant InvEn is violated by the initial state:
+e2_fcnsub	0	Model checking completed. No error has been found.
+e2_fcnsub_oot	12	Error: Invariant TypeSub is violated.
+e2_incomp_ty	75	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: x2.
+e2_incomp_agg	75	Error: Successor state is not completely specified by action AggAct1 of the next-state relation. The following variables are not assigned: x1, x3.
+e2_incomp_rec	75	Error: Successor state is not completely specified by action RecAct of the next-state relation. The following variables are not assigned: x2, x3.
+e2_batch_inv_w1	75	Error: Evaluating invariant InvBatch failed.
+e2_act_sa	13	Error: Action property ActPropFalse is violated.
+e2_act_err	75	Error: Evaluating action property ActPropMod0 failed.
+e2_fp_any	75	Error: Attempted to compare ANY with the value
+e2_fp_div0	75	Error: The second argument of \div is 0.
