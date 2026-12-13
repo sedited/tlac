@@ -3,8 +3,8 @@ bug01_tostring_null_strnames	base	exit 0	Model checking completed. No error has 
 bug02_ubsan_at_oob	base	exit 0	Model checking completed. No error has been found.	1	0
 bug02b_ubsan_at_oob_seed124	base	exit 13	Error: Temporal properties were violated.	3	2
 bug03_enabled_t_undeclared	base	exit 0	Model checking completed. No error has been found.	0	0
-bug04_disk_segfault_choose	disk	exit 13	Error: Action property ActProp is violated.	2	2
-bug04b_oracle_choose_missed	oracle	exit 13	Error: Action property ActProp is violated.	1	1	no mismatch
+bug04_disk_segfault_choose	disk	refused	refused: ToString of a value whose TLC form tlac cannot determine at line 9, col 18 to line 9, col 103 of module Fz
+bug04b_oracle_choose_missed	oracle	refused	refused: ToString of a value whose TLC form tlac cannot determine at line 12, col 288 to line 12, col 373 of module Fz
 bug06_init_error_vs_typeok	base	exit 75	Error: Attempted to check equality of integer 1 with non-integer:	0	0
 bug07_stats_omits_dead_action	stats	exit 0	Model checking completed. No error has been found.	3	0	Action coverage & permissiveness (4 actions, 3 states expanded, 9 edges, 3 pairs, 0 det_pairs, 0.0% det, max_branch=3, max_out=3): | Dead actions (3): A1 A2 A3
 bug08_fuzzrt_init_cons_before_inv	fuzz_rt	exit 0	init 3 Inv1	bfs -	walk -

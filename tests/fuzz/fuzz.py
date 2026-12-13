@@ -485,6 +485,7 @@ def build_tlac(d, work, extra_env=None):
         msg = out.split('|')[2].strip() if out.count('|') > 2 else out[:200]
         if front_crash(msg): return None, {'cls': 'frontcrash', 'msg': msg or front_log(work, d)}
         return None, {'cls': 'refused', 'msg': msg}
+    if rc == 6: return None, {'cls': 'frontcrash', 'msg': out.split('|', 2)[-1].strip()[:300]}
     if rc != 0: return None, {'cls': 'compile', 'msg': out[:300]}
     return out.split('|')[2].strip(), None
 

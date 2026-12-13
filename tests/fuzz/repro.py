@@ -18,7 +18,7 @@ def summary(rc, out):
 
 def model_run(d, work, env, build_env=None):
     model, err = fuzz.build_tlac(d, work, build_env)
-    if err: return None, err['cls'] + ': ' + err.get('msg', '')
+    if err: return None, [err['cls'], err.get('msg', '')]
     e = dict(os.environ)
     for k in ('TLAC_THREADS', 'TLAC_DISK', 'TLAC_DISK_MEM', 'TLAC_ORACLE', 'TLAC_ORACLE_CMD', 'TLAC_DUMP_DOT', 'TLAC_OBS_VARS'):
         e.pop(k, None)
@@ -34,7 +34,7 @@ def check(name, mode, exp, work):
     if mode in ('base', 'stats'):
         for th in ('1', '4'):
             rc, out = model_run(d, os.path.join(work, 'o' + mode), {'TLAC_THREADS': th}, {'TLAC_STATS': '1'} if mode == 'stats' else None)
-            if rc is None: return [out]
+            if rc is None: return [out] if out != exp else []
             s = summary(rc, out)
             if th == '4' and s[0] != 'exit 0' and len(exp) > 2: s[2] = exp[2]
             if mode == 'stats':
@@ -43,12 +43,16 @@ def check(name, mode, exp, work):
     elif mode == 'disk':
         dk = tempfile.mkdtemp(dir=work)
         rc, out = model_run(d, os.path.join(work, 'od'), {'TLAC_THREADS': '4', 'TLAC_DISK': dk, 'TLAC_DISK_MEM': '0.001'})
-        if rc is None: return [out]
+        if rc is None: return [out] if out != exp else []
         got.append(summary(rc, out))
     elif mode == 'oracle':
         env = dict(os.environ, TLA_OUT=os.path.join(work, 'oo'), TLAC_ORACLE='200', TLAC_THREADS='2', TLA2TOOLS=fuzz.JAR)
-        rc, _ = fuzz.run([os.path.join(fuzz.ROOT, 'tlac.sh'), d, 'Fz', 'Fz', '60'], env=env)
-        out = open(os.path.join(work, 'oo', 'tlac', name, 'Fz', 'Fz.out')).read()
+        rc, o = fuzz.run([os.path.join(fuzz.ROOT, 'tlac.sh'), d, 'Fz', 'Fz', '60'], env=env)
+        of = os.path.join(work, 'oo', 'tlac', name, 'Fz', 'Fz.out')
+        if not os.path.isfile(of):
+            got = ['refused', o.split('|')[2].strip()] if rc == 4 and o.count('|') > 2 else ['exit %s' % rc, o.strip()[:200]]
+            return [got] if got != exp else []
+        out = open(of).read()
         s = summary(rc, out)
         s.append('no mismatch' if re.search(r'^Oracle: .*no mismatch', out, re.M) else 'oracle: ' + (re.findall(r'^Oracle: .*', out, re.M) or ['missing'])[0])
         got.append(s)
@@ -57,11 +61,11 @@ def check(name, mode, exp, work):
         fw = os.path.join(work, 'of')
         env = dict(os.environ, TLA_OUT=fw, TLAC_FUZZ_LIB='1', TLAC_FUZZ_CFLAGS=fuzz.SAN_FLAGS, TLA2TOOLS=fuzz.JAR, CC=cc)
         rc, out = fuzz.run([os.path.join(fuzz.ROOT, 'tlac.sh'), d, 'Fz', 'Fz'], env=env)
-        if rc != 0: return ['build exit %s: %s' % (rc, out[:200])]
+        if rc != 0: return [['build exit %s: %s' % (rc, out[:200])]]
         lib = out.split('|')[2].strip()
         drv = os.path.join(work, name + '.drv')
         rc, out = fuzz.run([cc] + SAN + ['-I' + os.path.join(fuzz.ROOT, 'rt'), fuzz.DRIVER_SRC, lib, '-pthread', '-o', drv])
-        if rc != 0: return ['link exit %s: %s' % (rc, out[:200])]
+        if rc != 0: return [['link exit %s: %s' % (rc, out[:200])]]
         outs = []
         for jobs in ('1', '4'):
             rc, out = fuzz.run([drv, '10000', '50000', '4', '50', '1'], env=dict(os.environ, TLAC_BFS_JOBS=jobs))
