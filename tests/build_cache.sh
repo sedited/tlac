@@ -245,7 +245,7 @@ compare_pair() {
   d1=$(out_dir "$o1" "$cfg")
   d2=$(out_dir "$o2" "$cfg")
   [ -n "$d1" ] && [ -n "$d2" ] || fail "$label $id missing output dir"
-  cmp -s "$d1/front.log" "$d2/front.log" || { diff -u "$d1/front.log" "$d2/front.log" | head -30 >&2; fail "$label $id front.log differs"; }
+  diff -u <(grep -v '^Picked up JAVA_TOOL_OPTIONS:' "$d1/front.log" || true) <(grep -v '^Picked up JAVA_TOOL_OPTIONS:' "$d2/front.log" || true) > "$W/flog.diff" || { head -30 "$W/flog.diff" >&2; fail "$label $id front.log differs"; }
   if [ -f "$d1/model.c" ] || [ -f "$d2/model.c" ]; then
     cmp -s "$d1/model.c" "$d2/model.c" || { diff -u "$d1/model.c" "$d2/model.c" | head -30 >&2; fail "$label $id model.c differs"; }
   fi
