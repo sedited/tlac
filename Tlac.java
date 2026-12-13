@@ -131,7 +131,7 @@ public class Tlac extends TlacLive {
     }
     StringBuilder maxB = new StringBuilder();
     List<String> maxNames = new ArrayList<>();
-    String mxe = System.getenv("TLAC_MAX");
+    String mxe = System.getProperty("tlac.max", System.getenv("TLAC_MAX"));
     if (mxe != null) for (String nm : mxe.split(",")) {
       nm = nm.trim();
       if (nm.isEmpty()) continue;

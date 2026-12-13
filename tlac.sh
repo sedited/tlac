@@ -45,23 +45,52 @@ CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
 mkdir -p "$CACHE" 2> /dev/null && [ -w "$CACHE" ] || CACHE=$OUTD/tlac
 LIB=$CACHE/rt-$LK
 CLS=$CACHE/classes-$((for f in "$HERE"/*.java; do printf '%s\n' "${f##*/}"; cat "$f"; done) | sha256sum | cut -c1-16)
+CLIENT=$CACHE/client-$( (echo "$CC"; cat "$HERE/tlac_client.c") | sha256sum | cut -c1-16)
 kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
 stop() {
   trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
   for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
   wait
-  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB/tlac_any.o.tmp$$"
+  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB/tlac_any.o.tmp$$" "$CLIENT.tmp$$"
   echo "$C | interrupted"
   exit "$1"
 }
 trap 'stop 130' INT
 trap 'stop 143' TERM HUP
 classes() {
-  [ -f "$CLS/Tlac.class" ] && return
+  [ -f "$CLS/Tlac.class" ] && [ -f "$CLS/TlacDaemon.class" ] && [ -f "$CLS/cls.key" ] && return
   mkdir -p "$CLS.tmp$$"
   if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
-  "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$HERE"/*.java > "$O/javac.log" 2>&1 && mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null
+  "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$HERE"/*.java > "$O/javac.log" 2>&1 &&
+    (LC_ALL=C cat "$CLS.tmp$$"/*.class | sha256sum | cut -c1-16 > "$CLS.tmp$$/cls.key") &&
+    mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null
   rm -rf "$CLS.tmp$$"
+}
+client_bin() {
+  [ -x "$CLIENT" ] && return 0
+  $CC -O2 -std=gnu11 "$HERE/tlac_client.c" -o "$CLIENT.tmp$$" > /dev/null 2>&1 && mv -f "$CLIENT.tmp$$" "$CLIENT"
+  rm -f "$CLIENT.tmp$$"
+  [ -x "$CLIENT" ]
+}
+run_front() {
+  classes
+  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && client_bin; then
+    local dk sock lock std idle
+    dk=$( (echo "$JH"; cat "$CLS/cls.key") | sha256sum | cut -c1-16)
+    sock=$CACHE/d-$dk.sock
+    lock=$CACHE/d-$dk.lock
+    std=$CACHE/std-$JH
+    idle=${TLAC_DAEMON_IDLE:-60}
+    if [ ${#sock} -le 100 ]; then
+      "$CLIENT" "$sock" "$lock" "$std" "$idle" "$JAR:$CLS" "$SPECS" "$M" "$C" "$O/model.c" "$O/tmp" "$TLA_LIBRARY" "$TLAC_MAX" "${TLAC_NOFAST:+1}" > "$O/front.log" 2>&1 &
+      wait $!
+      RC=$?
+      [ $RC != 125 ] && return 0
+    fi
+  fi
+  java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
+  wait $!
+  RC=$?
 }
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
@@ -94,7 +123,8 @@ lib_hash() {
 }
 JOPTS=(-Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
-K=$( (echo "$M $CC $LK${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$JAR" "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)
+JH=$(sha256sum "$JAR" | cut -c1-16)
+K=$( (echo "$M $CC $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
   if [ -f "$O/libtlac_model.a" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$O/fuzzlib.key" 2>/dev/null)" = "$K" ]; then
     BT=$(cut -d" " -f2 "$O/fuzzlib.key")
@@ -112,10 +142,7 @@ if [ -n "$FUZZ_LIB" ]; then
       ) &
       RTP=$!
     fi
-    classes
-    java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
-    wait $!
-    RC=$?
+    run_front
     [ -z "$RTP" ] || wait $RTP
     front_rc
     cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
@@ -150,10 +177,7 @@ else
     ) &
     RTP=$!
   fi
-  classes
-  java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
-  wait $!
-  RC=$?
+  run_front
   [ -z "$RTP" ] || wait $RTP
   front_rc
   cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null

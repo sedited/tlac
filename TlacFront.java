@@ -230,7 +230,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   static final Set<String> STD = Set.of("Naturals", "Integers", "Sequences", "FiniteSets", "TLC");
-  static final boolean NOFAST = System.getenv("TLAC_NOFAST") != null;
+  static boolean NOFAST = System.getenv("TLAC_NOFAST") != null;
 
   static OpDeclNode[] stateVars() throws Exception {
     java.lang.reflect.Field f = tlc2.tool.TLCState.class.getDeclaredField("vars");

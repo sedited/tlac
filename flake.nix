@@ -19,7 +19,7 @@
           nativeBuildInputs = [ pkgs.makeWrapper ];
           installPhase = ''
             mkdir -p $out/share/tlac $out/bin
-            cp -r *.java tlac.sh rt $out/share/tlac/
+            cp -r *.java tlac_client.c tlac.sh rt $out/share/tlac/
             makeWrapper $out/share/tlac/tlac.sh $out/bin/tlac \
               --set-default TLA2TOOLS ${jar pkgs} \
               --prefix PATH : ${pkgs.lib.makeBinPath (deps pkgs)}
