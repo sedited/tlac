@@ -1217,3 +1217,19 @@ lf_cforce	75	Error: The second argument of \div is 0.
 lf_ldom	75	Error: The second argument of \div is 0.
 lf_domf	75	Error: The second argument of \div is 0.
 lf_domapp	75	Error: The second argument of \div is 0.
+cp_used	0	Model checking completed. No error has been found.
+cp_unused	0	Model checking completed. No error has been found.
+cp_bad_unused	0	Model checking completed. No error has been found.
+cp_bad_used	75	Error: The second argument of \div is 0.
+cp_order_assume	0	Model checking completed. No error has been found.
+sseq_str_filter	0	Model checking completed. No error has been found.
+sseq_str_empty	0	Model checking completed. No error has been found.
+sseq_str_builtin	75	Error: Attempted to apply the operator overridden by the Java method
+sseq_str_nonbool	75	Error: The second argument of SelectSeq should be a boolean-valued operator, but instead it is:
+sseq_str_method	75	Error: The second argument of SelectSeq should be a operator, but instead it is:
+le_en_init_div0	0	Error: The second argument of \div is 0.
+le_en_srch_div0	255	Error: TLC threw an unexpected exception.
+le_en_init_nb	0	Error: In computing ENABLED, TLC expected a boolean expression,
+le_en_srch_nb	255	Error: TLC threw an unexpected exception.
+le_wf_div0_srch	255	Error: TLC threw an unexpected exception.
+le_wf_lzdom_srch	255	Error: TLC threw an unexpected exception.

@@ -2027,7 +2027,7 @@ static void live_after(uint64_t i, V *s0) {
 
 static void liveinit_fail(int code, const char *pre, const char *m) {
   tl_oskip = 1;
-  if (lreplay) { tl_exit_override = 75; return; }
+  if (lreplay) { if (tl_error_hook) tl_error_hook(); fflush(stdout); _exit(75); }
   printf("Error: %s%s\n", pre, m);
   if (code == 75) { printf("%s", tl_msgs[TL_MSG_WHILE_INIT]); print_state(0, tl_phstate, 1); }
   fflush(stdout);

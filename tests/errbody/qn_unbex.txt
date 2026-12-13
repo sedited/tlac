@@ -1,0 +1,3 @@
+Error: TLC attempted to evaluate an unbounded \E.
+Make sure that the expression is of form \E x \in S: P(x).
+line 29, col 12 to line 29, col 27 of module SQuant

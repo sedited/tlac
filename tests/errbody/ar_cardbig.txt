@@ -1,0 +1,4 @@
+Error: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value),
+but it produced the following error:
+Size of interval value exceeds the maximum representable size (32bits): -2147483648..2147483647.

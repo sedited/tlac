@@ -1,0 +1,2 @@
+"cp_first"  1
+"cp_second"  TRUE

@@ -1,0 +1,3 @@
+Error: Attempted to apply the operator DOMAIN to a non-function
+(an integer)
+line 75, col 13 to line 75, col 26 of module SFcn

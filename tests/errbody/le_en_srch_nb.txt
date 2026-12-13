@@ -1,0 +1,7 @@
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: In computing ENABLED, TLC expected a boolean expression,
+but instead found 2.
+line 10, col 46 to line 10, col 50 of module SLiveEnErr

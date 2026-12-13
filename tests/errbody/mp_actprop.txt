@@ -1,0 +1,3 @@
+Error: Evaluating action property ActPropNb failed.
+Attempted to evaluate an expression of form [A]_e, but A was not a boolean.
+line 10, col 16 to line 10, col 20 of module SMpErr

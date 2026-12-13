@@ -1,0 +1,5 @@
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: util.Assert$TLCRuntimeException: TLC expected a boolean value, but did not find one. line 8, col 14 to line 8, col 38 of module SMpErr

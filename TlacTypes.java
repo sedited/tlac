@@ -420,7 +420,7 @@ abstract class TlacTypes extends TlacFront {
     return t.k == TS ? "uint64_t" : t.k == TI ? "int64_t" : t.k == TB ? "int" : "uint32_t";
   }
 
-  String readTyped(int vi, Ctx x) {
+  String readTyped(int vi, Ctx x, SemanticNode where) {
     Ty t = vty[vi];
     int i = vbase[vi];
     if (!x.primed && x.s0Known) {
@@ -431,11 +431,12 @@ abstract class TlacTypes extends TlacFront {
       }
     }
     String s = x.primed ? "s1" : "s0";
+    String loc = cq(where.toString());
     boolean chk = x.primed || x.init;
     switch (t.k) {
-    case TB: return chk ? "TRB(" + s + ", " + i + ")" : "((int)RV(" + s + ", " + i + "))";
-    case TI: return chk ? "TRI(" + s + ", " + i + ", " + t.lo + "ll)" : "((int64_t)RV(" + s + ", " + i + ") + " + t.lo + "ll)";
-    default: return chk ? "((" + rawType(vi) + ")TRC(" + s + ", " + i + "))" : "((" + rawType(vi) + ")RV(" + s + ", " + i + "))";
+    case TB: return chk ? "TRBL(" + s + ", " + i + ", " + loc + ")" : "((int)RVL(" + s + ", " + i + ", " + loc + "))";
+    case TI: return chk ? "TRIL(" + s + ", " + i + ", " + t.lo + "ll, " + loc + ")" : "((int64_t)RVL(" + s + ", " + i + ", " + loc + ") + " + t.lo + "ll)";
+    default: return chk ? "((" + rawType(vi) + ")TRCL(" + s + ", " + i + ", " + loc + "))" : "((" + rawType(vi) + ")RVL(" + s + ", " + i + ", " + loc + "))";
     }
   }
 
@@ -593,7 +594,7 @@ abstract class TlacTypes extends TlacFront {
         Integer i = varIndex.get(d);
         if (i == null || !typed(i)) return null;
         Ty t = vty[i];
-        String c = readTyped(i, x);
+        String c = readTyped(i, x, n);
         switch (t.k) {
         case TB: return txBool(c);
         case TI: return txInt(c, x.primed || x.init ? Long.MIN_VALUE : t.lo, x.primed || x.init ? Long.MAX_VALUE : t.hi);
@@ -802,7 +803,7 @@ abstract class TlacTypes extends TlacFront {
         String tm = nm("_sm"), om = nm("_om"), iv = nm("_si"), xv = nm("_sx");
         BVal kbv = new BVal(xv, et, null, null, false, null, null, null, false, null, null, -1, u, iv, x.scope);
         Ctx kx = new Ctx(x.env.with(ps[0][0], kbv), x.primed, x.init, x.at, x.live, x.mayAssign, x.mustAssign, x.scope, x.s0Known, x.fcnCse, x.recCse).live(xv);
-        String pr = bc(g[0], kx, NB_SSO);
+        String pr = bc(g[0], kx, nbLoc(NB_SSO, g[0]));
         return "({ uint64_t " + om + " = 0; for (uint64_t " + tm + " = " + bm + "; " + tm + "; " + tm + " &= " + tm + " - 1) { uint32_t " + iv + " = (uint32_t)__builtin_ctzll(" + tm + "); V " + xv + " = U" + u.id + "v[" + iv + "]; if (" + pr + ") " + om + " |= 1ull << " + iv + "; } " + om + "; })";
       });
     }
@@ -1044,10 +1045,11 @@ abstract class TlacTypes extends TlacFront {
     o.append(" };\n#define NMV ").append(mvs.size()).append("u\n");
     o.append("static V AT[NATOMS + 1];\nstatic uint32_t AT_mv0, AT_str0;\n");
     o.append("static inline uint32_t AIX(V v) { return (uint32_t)(((v) >> VKSHIFT) == K_MV ? ((v) & VIDX) - AT_mv0 : NMV + ((v) & VIDX) - AT_str0); }\n");
-    o.append("#define TRB(s, i) ({ V _tv = RV(s, i); _tv == VOOT ? truth((s)[NS + (i)]) : (int)_tv; })\n");
-    o.append("#define TRI(s, i, lo) ({ V _tv = RV(s, i); _tv == VOOT ? int_of((s)[NS + (i)]) : (int64_t)_tv + (lo); })\n");
-    o.append("#define TRC(s, i) ({ V _tv = RV(s, i); if (_tv == VOOT) tl_oot(tl_spec.slotnames[i]); _tv; })\n");
-    o.append("#define BXV(s, i, e) ({ V _v = RV(s, i); _v == VOOT ? (s)[NS + (i)] : (e); })\n");
+    o.append("#define TRBL(s, i, l) ({ V _tv = RVL(s, i, l); _tv == VOOT ? truth((s)[NS + (i)]) : (int)_tv; })\n");
+    o.append("#define TRIL(s, i, lo, l) ({ V _tv = RVL(s, i, l); _tv == VOOT ? int_of((s)[NS + (i)]) : (int64_t)_tv + (lo); })\n");
+    o.append("#define TRCL(s, i, l) ({ V _tv = RVL(s, i, l); if (_tv == VOOT) tl_oot(tl_spec.slotnames[i]); _tv; })\n");
+    o.append("#define BXVL(s, i, e, l) ({ V _v = RVL(s, i, l); _v == VOOT ? (s)[NS + (i)] : (e); })\n");
+    o.append("#define TRB(s, i) TRBL(s, i, \"\")\n#define TRI(s, i, lo) TRIL(s, i, lo, \"\")\n#define TRC(s, i) TRCL(s, i, \"\")\n#define BXV(s, i, e) BXVL(s, i, e, \"\")\n");
     o.append("static inline V tl_ubb(V v, V *sd) { TLC(TLC_UNBOX); if (v == VTRUE || v == VFALSE) return v; *sd = v; return VOOT; }\n");
     o.append("static inline V tl_rawi(int64_t x, int64_t lo, V *sd) { int64_t d = x - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; *sd = v_int(x); return VOOT; }\n");
     o.append("static inline V tl_ubi(V v, int64_t lo, V *sd) { TLC(TLC_UNBOX); if (VK(v) == K_INT) { int64_t d = int_of(v) - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; } *sd = v; return VOOT; }\n");
@@ -1057,7 +1059,7 @@ abstract class TlacTypes extends TlacFront {
     if (!mvs.isEmpty()) tc.append("  AT_mv0 = AT[0] & VIDX;\n");
     if (!sorted.isEmpty()) tc.append("  AT_str0 = AT[NMV] & VIDX;\n");
     tc.append("  for (uint32_t i = 0; i < NATOMS; i++) if (AIX(AT[i]) != i) tl_fail(75, \"string and model value identifiers are not contiguous\");\n");
-    o.append("#define BXG(s, i, f) ({ V _g = RV(s, i); _g == VOOT ? (s)[NS + (i)] : f((s) + (i)); })\n");
+    o.append("#define BXGL(s, i, f, l) ({ V _g = RVL(s, i, l); _g == VOOT ? (s)[NS + (i)] : f((s) + (i)); })\n#define BXG(s, i, f) BXGL(s, i, f, \"\")\n");
     StringBuilder lpre = new StringBuilder(), lbody = new StringBuilder();
     for (int i = 0; i < vars.length; i++) if (agg(i)) layIds(vlay[i]);
     for (int k = 0; k < lays.size(); k++) genLay(lays.get(k), lpre, lbody);

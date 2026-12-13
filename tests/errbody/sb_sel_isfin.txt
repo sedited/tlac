@@ -1,0 +1,2 @@
+Error: The second argument of SelectSeq should be a operator, but instead it is:
+<Java Method: public static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value)>

@@ -1,0 +1,2 @@
+Error: The second argument of % should be a positive number, but instead it is:
+0

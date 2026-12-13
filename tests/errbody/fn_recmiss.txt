@@ -1,0 +1,3 @@
+Error: Attempted to select nonexistent field "b" from the record
+[a |-> 1]
+line 66, col 14 to line 66, col 28 of module SFcn

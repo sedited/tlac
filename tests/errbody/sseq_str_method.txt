@@ -1,0 +1,2 @@
+Error: The second argument of SelectSeq should be a operator, but instead it is:
+<Java Method: public static tlc2.value.impl.IntValue tlc2.module.Sequences.Len(tlc2.value.impl.Value)>

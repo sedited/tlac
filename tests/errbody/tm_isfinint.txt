@@ -1,0 +1,4 @@
+Error: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value),
+but it produced the following error:
+Attempted to check if the integer 1 is a finite set.

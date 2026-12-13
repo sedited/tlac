@@ -832,10 +832,10 @@ NormalizationTLCSet	tlcsuite/NormalizationTLCSet	Model checking completed. No er
 PrintTraceException	tlcsuite/PrintTraceException	Error: The invariant ALIAS specified in the configuration file	0	0	refused
 RandomElement	tlcsuite/RandomElement	Error: Invariant Inv is violated.	782	11	refused
 RandomElementXandY	tlcsuite/RandomElementXandY	Model checking completed. No error has been found.	1	0	refused
-RandomSubset	tlcsuite/RandomSubset	Error: Evaluating assumption line 33, col 8 to line 33, col 54 of module RandomSubset failed.	0	0	same
+RandomSubset	tlcsuite/RandomSubset	Error: Evaluating assumption line 33, col 8 to line 33, col 54 of module RandomSubset failed.	0	0	refused
 RandomSubsetEmpty	tlcsuite/RandomSubsetEmpty	Error: Evaluating assumption line 13, col 8 to line 13, col 35 of module RandomSubsetEmpty failed.	0	0	same
-RandomSubsetNextTuples	tlcsuite/RandomSubsetNextTuples	Error: Attempted to apply the operator overridden by the Java method	0	0	same
-RandomSubsetSetOfFcns	tlcsuite/RandomSubsetSetOfFcns	Error: Evaluating assumption line 22, col 8 to line 22, col 54 of module RandomSubsetSetOfFcns failed.	0	0	same
+RandomSubsetNextTuples	tlcsuite/RandomSubsetNextTuples	Error: Attempted to apply the operator overridden by the Java method	0	0	refused
+RandomSubsetSetOfFcns	tlcsuite/RandomSubsetSetOfFcns	Error: Evaluating assumption line 22, col 8 to line 22, col 54 of module RandomSubsetSetOfFcns failed.	0	0	refused
 SetPredValue	tlcsuite/SetPredValue	Model checking completed. No error has been found.	0	0	same
 StandardModules	tlcsuite/StandardModules	Model checking completed. No error has been found.	0	0	same
 SubseteqNextState	tlcsuite/SubseteqNextState	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
@@ -1441,3 +1441,23 @@ lf_cforce	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
 lf_ldom	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
 lf_domf	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
 lf_domapp	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
+rand_subset	sharp/SRandom	Error: Invariant InvSub is violated by the initial state:	0	0	refused
+rand_setofsubsets	sharp/SRandom	Error: Invariant InvSet is violated by the initial state:	0	0	refused
+rand_test	sharp/SRandom	Model checking completed. No error has been found.	2	0	refused
+rand_subsetset	randset/SRandSet	Error: Invariant Inv is violated by the initial state:	0	0	refused
+cp_used	sharp/SConstPrintUsed	Model checking completed. No error has been found.	2	0	same
+cp_unused	sharp/SConstPrintUnused	Model checking completed. No error has been found.	2	0	same
+cp_bad_unused	sharp/SConstPrintBadU	Model checking completed. No error has been found.	2	0	same
+cp_bad_used	sharp/SConstPrintBadUsed	Error: The second argument of \div is 0.	0	0	same
+cp_order_assume	sharp/SConstPrintAssume	Model checking completed. No error has been found.	2	0	same
+sseq_str_filter	sharp/SSelectStr	Model checking completed. No error has been found.	2	0	same
+sseq_str_empty	sharp/SSelectStr	Model checking completed. No error has been found.	2	0	same
+sseq_str_builtin	sharp/SSelectStr	Error: Attempted to apply the operator overridden by the Java method	1	0	same
+sseq_str_nonbool	sharp/SSelectStr	Error: The second argument of SelectSeq should be a boolean-valued operator, but instead it is:	1	0	same
+sseq_str_method	sharp/SSelectStr	Error: The second argument of SelectSeq should be a operator, but instead it is:	1	0	same
+le_en_init_div0	sharp/SLiveEnErr	Error: The second argument of \div is 0.	1	0	same
+le_en_srch_div0	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same
+le_en_init_nb	sharp/SLiveEnErr	Error: In computing ENABLED, TLC expected a boolean expression,	1	0	same
+le_en_srch_nb	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same
+le_wf_div0_srch	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same
+le_wf_lzdom_srch	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same

@@ -1,0 +1,2 @@
+Error: The second argument of SelectSeq should be a boolean-valued operator, but instead it is:
+<Operator LAMBDA>

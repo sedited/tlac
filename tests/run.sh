@@ -34,7 +34,7 @@ trace_ok() {
     *) [ "${3:-0}" = "$2" ] ;;
   esac
 }
-P=0; F=0; NE=0; NT=0; NK=0
+P=0; F=0; NE=0; NB=0; NT=0; NK=0
 declare -A SEEN
 while IFS=$'\t' read -r C M V N R W; do
   read -r SD MM <<< "$(sp "$M")"
@@ -60,8 +60,16 @@ while IFS=$'\t' read -r C M V N R W; do
     if [ -n "$OK" ] && [ -f "$D/traces/$C.txt" ] && [ -z "${TT[$C]}" ]; then
       if diff <(awk -f "$D/trace.awk" "$D/traces/$C.txt") <(awk -f "$D/trace.awk" "$O") > /dev/null; then NT=$((NT + 1)); else OK=; WHY="trace differs from traces/$C.txt"; fi
     fi
+    if [ -n "$OK" ] && [ -f "$D/errbody/$C.txt" ]; then
+      if diff "$D/errbody/$C.txt" <(awk '
+        !s && /^Error: / { s = 1; a[++n] = $0; next }
+        s && (/^Error: The error occurred when TLC was evaluating/ || /^Error: The behavior up to this point is:/ || /^Error: The following behavior constitutes/ || /^While working on the initial state:/ || /^Finished in / || /^Finished checking / || /^[0-9,]+ states generated/ || /^The depth of the complete/ || /^The average outdegree/ || /^  Estimates of /) { exit }
+        s { a[++n] = $0 }
+        END { while (n > 0 && a[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print a[i] }
+      ' "$O") > /dev/null; then NB=$((NB + 1)); else OK=; WHY="error body differs from errbody/$C.txt"; fi
+    fi
     if [ -n "$OK" ] && [ -f "$D/stdout/$C.txt" ]; then
-      if ! awk 'NR==FNR{a[++n]=$0;next} i<n && $0==a[i+1]{i++} END{exit(i!=n)}' "$D/stdout/$C.txt" "$O"; then OK=; WHY="stdout differs from stdout/$C.txt"; fi
+      if ! awk 'NR==FNR{a[++n]=$0;want[$0]=1;next} ($0 in want){b[++m]=$0} END{if(m!=n)exit 1; for(k=1;k<=n;k++)if(b[k]!=a[k])exit 1}' "$D/stdout/$C.txt" "$O"; then OK=; WHY="stdout differs from stdout/$C.txt"; fi
     fi
   fi
   if [ -n "$OK" ]; then P=$((P + 1)); echo "ok   $C"; else F=$((F + 1)); echo "FAIL $C | expected $V | $N | trace $R | $W${WHY:+ | $WHY}"; echo "     $L"; fi
@@ -81,5 +89,5 @@ while IFS=$'\t' read -r C M TV TN TR LV LN LR _; do
   [ "$G" = "$LV"$'\t'"$LN"$'\t'"$LR" ] || WHY="${WHY:+$WHY; }tlac now gives $G"
   if [ -z "$WHY" ]; then P=$((P + 1)); NK=$((NK + 1)); echo "ok   $C (known mismatch)"; else F=$((F + 1)); echo "FAIL $C | known mismatch: expected $LV | $LN | trace $LR | $WHY"; fi
 done < <(tail -n +2 "$K")
-echo "$P passed, $F failed ($NE exact errors, $NT exact traces, $NK known mismatches)"
+echo "$P passed, $F failed ($NE exact errors, $NB exact errbodies, $NT exact traces, $NK known mismatches)"
 [ $F = 0 ]

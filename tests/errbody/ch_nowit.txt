@@ -1,0 +1,3 @@
+Error: Attempted to compute the value of an expression of form
+CHOOSE x \in S: P, but no element of S satisfied P.
+line 27, col 13 to line 27, col 43 of module SChoose

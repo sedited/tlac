@@ -1,0 +1,4 @@
+Error: Attempted to apply the operator overridden by the Java method
+public static tlc2.value.impl.Value tlc2.module.Sequences.SelectSeq(tlc2.value.impl.Value,tlc2.value.impl.Value),
+but it produced the following error:
+Cannot invoke "tla2sany.semantic.SemanticNode.getKind()" because "expr" is null

@@ -1,0 +1,3 @@
+Error: In computing ENABLED, TLC expected a boolean expression,
+but instead found 1.
+line 9, col 37 to line 9, col 41 of module SLiveEnErr

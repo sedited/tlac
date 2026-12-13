@@ -117,15 +117,11 @@ abstract class TlacLive extends TlacAct {
     Set<OpDefNode> seen = new HashSet<>();
     for (OpDefNode d : tool.getSpecProcessor().getRootModule().getOpDefs()) {
       if (d.getKind() != UserDefinedOpKind || d.getArity() != 0 || d.getBody() == null || d.getInRecursive() || isStd(d)) continue;
-      if (d.getLevel() != 0 || !seen.add(d)) continue;
+      if (d.getLevel() != 0 || !seen.add(d) || !constDef(d)) continue;
+      if (cfgOverrideOp(d) != null || isCfgValued(d) || rfsBody(d) != null) continue;
       if (pure(d.getBody(), new HashSet<>(), PRINT_OPS)) continue;
-      if (!pure(d.getBody(), new HashSet<>(), NON_CONST) || !probeSafe(d.getBody(), new HashSet<>(), 0)) continue;
-      if (!(tool.lookup(d, Context.Empty, false) instanceof tlc2.value.impl.Value)) continue;
-      EvalRes r = evalConstCap(d.getBody());
-      if (r.err() == null && r.printed() != null && !r.printed().isEmpty()) {
-        for (int off = 0; off < r.printed().length(); off += MAX_CONST_STR)
-          pre.append("  fputs(").append(cq(r.printed().substring(off, Math.min(r.printed().length(), off + MAX_CONST_STR)))).append(", stdout);\n");
-      }
+      if (!pure(d.getBody(), new HashSet<>(), NON_CONST)) continue;
+      pre.append("  tl_try_const(").append(cdef(d)).append(");\n");
     }
   }
 
@@ -533,7 +529,7 @@ abstract class TlacLive extends TlacAct {
         try {
           for (int i = 0; i < g.length; i++) {
             if (i > 0) sb.append(" && ");
-            boolCtx = i == 0 ? NB_AND_P : NB_AND_Q;
+            boolCtx = nbLoc(i == 0 ? NB_AND_P : NB_AND_Q, a);
             sb.append(invIncBo(g[i], c, allMask, seen));
           }
         } finally {

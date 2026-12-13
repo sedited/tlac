@@ -276,8 +276,10 @@ public class Tlac extends TlacLive {
     if (specHasLazyFcn) out.append("#define TLAC_LAZY_FCN 1\n");
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
-    out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], tl_spec.slotnames[i]); _rv; })\n");
-    out.append("#define RVB(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], tl_spec.varnames[i]); _rv; })\n");
+    out.append("#define RVL(s, i, l) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], tl_spec.slotnames[i], (l)); _rv; })\n");
+    out.append("#define RVBL(s, i, l) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], tl_spec.varnames[i], (l)); _rv; })\n");
+    out.append("#define RV(s, i) RVL(s, i, \"\")\n");
+    out.append("#define RVB(s, i) RVBL(s, i, \"\")\n");
     out.append(emitMsgs());
     out.append("V tl_merge(V f, V g);\nstatic __thread int tl_en_flag;\n");
     for (String s : strVars.values()) out.append("static V ").append(s).append(";\n");
@@ -285,7 +287,7 @@ public class Tlac extends TlacLive {
     StringBuilder tcon = new StringBuilder();
     out.append(typedPre(sorted, mvs, tcon));
     out.append(protos);
-    out.append("static void tl_consts(void) {\n").append(assumePre).append(strInit).append(tcon).append(consts).append(symInit).append("}\n");
+    out.append("static void tl_consts(void) {\n").append(strInit).append(tcon).append(consts).append(assumePre).append(symInit).append("}\n");
     out.append(bodies);
     if (specHasLazyFcn) {
       out.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u}" : String.join(", ", lzfDescs)).append("};\n");

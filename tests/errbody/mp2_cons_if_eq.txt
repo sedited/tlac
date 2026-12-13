@@ -1,0 +1,2 @@
+Error: A non-boolean expression (an integer) was used as the condition of an IF.
+line 11, col 14 to line 11, col 35 of module SMpErr2

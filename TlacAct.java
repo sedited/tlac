@@ -599,7 +599,10 @@ abstract class TlacAct extends TlacExpr {
     }
     case OPCODE_ite: {
       K kk = lift(k, x);
-      o.append("if (").append(bc(g[0], x, NB_IF + "\n" + n.getLocation())).append(") {\n");
+      String ifMsg = !x.init && x.en == null
+          ? "In computing next states, a non-boolean expression (%s) was used as the condition of an IF." + n.getLocation()
+          : NB_IF + "\n" + n.getLocation();
+      o.append("if (").append(bc(g[0], x, ifMsg)).append(") {\n");
       act(g[1], x, kk, o);
       o.append("} else {\n");
       act(g[2], x, kk, o);
@@ -1252,7 +1255,7 @@ abstract class TlacAct extends TlacExpr {
     Ctx ec = x;
     for (int gi = 0; gi < G; gi++) {
       bvs[gi] = nm("_bs");
-      o.append("V ").append(bvs[gi]).append(" = set_bound(").append(ev(bs[gi], ec)).append(", 0);\n");
+      o.append("V ").append(bvs[gi]).append(" = set_bound_l(").append(ev(bs[gi], ec)).append(", 0, ").append(cq(bs[gi].toString())).append(");\n");
       ec = ec.live(bvs[gi]);
     }
     String tot = nm("_tot");
@@ -1471,7 +1474,7 @@ abstract class TlacAct extends TlacExpr {
     if (i == g.length) { k.emit(o, x); return; }
     if (vars.length > 0 && vars.length < 63 && x.mustAssign == (1L << vars.length) - 1L) {
       StringBuilder c = new StringBuilder();
-      for (int j = i; j < g.length; j++) c.append(j > i ? " && " : "").append("(").append(bo(g[j], x)).append(")");
+      for (int j = i; j < g.length; j++) c.append(j > i ? " && " : "").append("(").append(guardCond(g[j], x)).append(")");
       o.append("if (").append(c).append(") {\n");
       k.emit(o, x);
       o.append("}\n");
@@ -1662,8 +1665,14 @@ abstract class TlacAct extends TlacExpr {
     unchanged(g[i], x, (oo, y) -> unchangedList(g, i + 1, x.merge(y), k, oo), o);
   }
 
+  String guardCond(SemanticNode n, Ctx x) {
+    if (x.en != null) return bcVal(n, x, "In computing ENABLED, TLC expected a boolean expression,\nbut instead found %s.\n" + cFmtEscape(n.toString()));
+    if (!x.init) return bcVal(n, x, "In computing next states, TLC expected a boolean expression,\nbut instead found %s.\n" + cFmtEscape(n.toString()));
+    return bo(n, x);
+  }
+
   void guard(SemanticNode n, Ctx x, K k, StringBuilder o) {
-    String cond = x.en != null ? bc(n, x, "In computing ENABLED, TLC expected a boolean expression,\nbut instead found %s.") : bo(n, x);
+    String cond = guardCond(n, x);
     o.append("if (").append(cond).append(") {\n");
     k.emit(o, x);
     o.append("}\n");

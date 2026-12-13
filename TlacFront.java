@@ -239,7 +239,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return k;
   }
 
-  static final Set<String> STD = Set.of("Naturals", "Integers", "Sequences", "FiniteSets", "TLC");
+  static final Set<String> STD = Set.of("Naturals", "Integers", "Sequences", "FiniteSets", "TLC", "Randomization");
   static boolean NOFAST = System.getenv("TLAC_NOFAST") != null;
 
   static OpDeclNode[] stateVars() throws Exception {
@@ -396,9 +396,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return isEnAbstractVar(d, x) ? "s1[2 * NS + " + x.en.slot(d) + "]" : null;
   }
 
-  String enSlotRead(OpDeclNode d, Ctx x) {
+  String enSlotRead(OpDeclNode d, Ctx x, SemanticNode where) {
     int idx = x.en.slot(d);
-    return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], " + cq(d.getName().toString()) + "); _rv; })";
+    return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], " + cq(d.getName().toString()) + ", " + cq(where.toString()) + "); _rv; })";
   }
 
   static void substConst(FastTool tool, int id, OpDeclNode d, Set<OpDeclNode> done) {
@@ -524,7 +524,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     try { se.normalize(); return true; } catch (RuntimeException e) { return false; }
   }
 
-  static final Set<String> NON_CONST = Set.of("TLCSet", "TLCGet", "RandomElement", "JavaTime");
+  static final Set<String> NON_CONST = Set.of("TLCSet", "TLCGet", "RandomElement", "JavaTime", "RandomSubset", "RandomSetOfSubsets", "RandomSubsetSet");
   static final Set<String> PRINT_OPS = Set.of("Print", "PrintT");
   static final int MAX_CONST_NODES = 64;
   static final int MAX_CONST_STR = 4096;
@@ -1457,6 +1457,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String boolCtx;
+  boolean boolCtxVal;
   boolean specHasLazyFcn;
   final Set<OpApplNode> lazyFcs = new HashSet<>();
   final Map<OpDefNode, Integer> lazyOps = new HashMap<>();
@@ -1470,6 +1471,29 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   static final String NB_IMP_P = "Attempted to evaluate an expression of form P => Q when P was\n%s.", NB_IMP_Q = "Attempted to evaluate an expression of form P => Q when Q was\n%s.";
   static final String NB_IF = "A non-boolean expression (%s) was used as the condition of an IF.", NB_CASE = "A non-boolean expression (%s) was used as a condition of a CASE. ";
   static final String NB_EQUIV = "Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.";
+
+  static String nbLoc(String msg, SemanticNode n) { return n == null ? msg : msg + "\n" + cFmtEscape(n.toString()); }
+
+  String javaOvSig(OpDefNode d) {
+    if (d != null) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      if (o instanceof tlc2.value.impl.MethodValue mv) return ((java.lang.reflect.Method) rf(mv, "md")).toString();
+    }
+    return JAVA_OV;
+  }
+
+  static final String NPE_EXPR_KIND = npeExprKind();
+
+  static String npeExprKind() {
+    try {
+      SemanticNode expr = null;
+      if (System.nanoTime() != 0L) expr.getKind();
+      return "null";
+    } catch (NullPointerException e) {
+      String m = e.getMessage();
+      return m != null ? m.replace("\"<local0>\"", "\"expr\"") : "null";
+    }
+  }
 
   static String cFmtEscape(String s) { return s.replace("%", "%%"); }
 
@@ -1506,8 +1530,18 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   String bc(SemanticNode n, Ctx x, String ctx) {
     String sv = boolCtx;
+    boolean svv = boolCtxVal;
     boolCtx = ctx;
-    try { return bo(n, x); } finally { boolCtx = sv; }
+    boolCtxVal = false;
+    try { return bo(n, x); } finally { boolCtx = sv; boolCtxVal = svv; }
+  }
+
+  String bcVal(SemanticNode n, Ctx x, String ctx) {
+    String sv = boolCtx;
+    boolean svv = boolCtxVal;
+    boolCtx = ctx;
+    boolCtxVal = true;
+    try { return bo(n, x); } finally { boolCtx = sv; boolCtxVal = svv; }
   }
 
   static final String JAVA_OV = mpFirstLine(EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, "", "");
@@ -1519,7 +1553,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     StringBuilder b = new StringBuilder("const char *const tl_msgs[TL_MSG_COUNT] = {\n");
     String checkMem = mpFmt(false, EC.TLC_MODULE_CHECK_MEMBER_OF, "%s", "%s");
     String[][] ms = {
-      {"TL_MSG_UNDEF_ID", trimNl(mpFmt(false, EC.TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR, "%s", ""))},
+      {"TL_MSG_UNDEF_ID", mpFmt(false, EC.TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR, "%s", "%s")},
       {"TL_MSG_ARG_MISMATCH", mpFmt(false, EC.TLC_ARGUMENT_MISMATCH)},
       {"TL_MSG_ASSERT_PRE", MP.getMessage(EC.TLC_VALUE_ASSERT_FAILED, "")},
       {"TL_MSG_UNEXPECTED", mpUnexpected()},
@@ -2007,11 +2041,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
   }
   final Map<OpDefNode, Optional<tlc2.value.impl.Value>> foldMemo = new HashMap<>();
-  static final Set<String> IMPURE = Set.of("Print", "PrintT", "Assert", "TLCSet", "TLCGet", "RandomElement", "JavaTime", "TLCEval");
+  static final Set<String> IMPURE = Set.of("Print", "PrintT", "Assert", "TLCSet", "TLCGet", "RandomElement", "JavaTime", "TLCEval", "RandomSubset", "RandomSetOfSubsets", "RandomSubsetSet");
 
   boolean pure(SemanticNode n, Set<OpDefNode> seen) { return pure(tool, n, seen, IMPURE); }
 
-  static final Set<String> SIDE_EFFECTS = Set.of("Print", "PrintT", "TLCSet", "TLCGet", "RandomElement", "JavaTime");
+  static final Set<String> SIDE_EFFECTS = Set.of("Print", "PrintT", "TLCSet", "TLCGet", "RandomElement", "JavaTime", "RandomSubset", "RandomSetOfSubsets", "RandomSubsetSet");
 
   boolean pure(SemanticNode n, Set<OpDefNode> seen, Set<String> bad) { return pure(tool, n, seen, bad); }
 

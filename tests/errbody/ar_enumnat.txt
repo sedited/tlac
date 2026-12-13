@@ -1,0 +1,3 @@
+Error: TLC encountered a non-enumerable quantifier bound
+Nat.
+line 66, col 23 to line 66, col 25 of module SArith
