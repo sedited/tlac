@@ -1501,6 +1501,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   static String emitMsgs() {
     StringBuilder b = new StringBuilder("const char *const tl_msgs[TL_MSG_COUNT] = {\n");
+    String checkMem = mpFmt(false, EC.TLC_MODULE_CHECK_MEMBER_OF, "%s", "%s");
     String[][] ms = {
       {"TL_MSG_UNDEF_ID", trimNl(mpFmt(false, EC.TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR, "%s", ""))},
       {"TL_MSG_ARG_MISMATCH", mpFmt(false, EC.TLC_ARGUMENT_MISMATCH)},
@@ -1513,7 +1514,8 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       {"TL_MSG_CMP_VAL", mpFmt(false, EC.TLC_MODULE_COMPARE_VALUE, "%s", "%s")},
       {"TL_MSG_JAVA_OV_HEAD", JAVA_OV},
       {"TL_MSG_JAVA_OV", mpFmt(false, EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, "%s", "%s")},
-      {"TL_MSG_CHECK_MEM", mpFmt(false, EC.TLC_MODULE_CHECK_MEMBER_OF, "%s", "%s")},
+      {"TL_MSG_CHECK_MEM", checkMem},
+      {"TL_MSG_CHECK_MEM_VAL", checkMem.endsWith(".") ? checkMem.substring(0, checkMem.length() - 1) : checkMem},
       {"TL_MSG_CARD_VAL", mpFmt(false, EC.TLC_MODULE_COMPUTING_CARDINALITY, "%s")},
       {"TL_MSG_ARG_LEN", trimNl(MP.getMessage(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, new String[]{"Len", "sequence", ""}))},
       {"TL_MSG_ARG_HEAD", trimNl(MP.getMessage(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, new String[]{"Head", "sequence", ""}))},

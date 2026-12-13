@@ -118,8 +118,11 @@ public class Tlac extends TlacLive {
         invcB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
         invcB.append("  tl_curk = ").append(i).append(";\n");
         boolCtx = nbAt(unlabel(invs[i].pred));
-        invcB.append("  if (!(").append(invs[i].con == Context.Empty ? invIncBo(unlabel(invs[i].pred), ci, allMask, new HashSet<>()) : bo(unlabel(invs[i].pred), ci)).append(")) return ").append(i).append(";\n");
-        boolCtx = null;
+        try {
+          invcB.append("  if (!(").append(invs[i].con == Context.Empty ? invIncBo(unlabel(invs[i].pred), ci, allMask, new HashSet<>()) : bo(unlabel(invs[i].pred), ci)).append(")) return ").append(i).append(";\n");
+        } finally {
+          boolCtx = null;
+        }
       }
     } else {
       for (int i = 0; i < invs.length; i++) {

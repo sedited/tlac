@@ -529,9 +529,15 @@ abstract class TlacLive extends TlacAct {
       int oc = BuiltInOPs.getOpCode(d.getName());
       if (oc == OPCODE_cl || oc == OPCODE_land) {
         StringBuilder sb = new StringBuilder("(");
-        for (int i = 0; i < g.length; i++) {
-          if (i > 0) sb.append(" && ");
-          sb.append(invIncBo(g[i], c, allMask, seen));
+        String sv = boolCtx;
+        try {
+          for (int i = 0; i < g.length; i++) {
+            if (i > 0) sb.append(" && ");
+            boolCtx = i == 0 ? NB_AND_P : NB_AND_Q;
+            sb.append(invIncBo(g[i], c, allMask, seen));
+          }
+        } finally {
+          boolCtx = sv;
         }
         return sb.append(")").toString();
       }
@@ -553,8 +559,15 @@ abstract class TlacLive extends TlacAct {
           String r = nm("_q");
           StringBuilder o = new StringBuilder("({ int " + r + " = 1; ");
           Ctx[] cx = {c};
-          tlcLoops(o, ps, bs, tup, cx, null, () ->
-            "if (!(" + invIncBo(g[0], cx[0], allMask, seen) + ")) { " + r + " = 0; goto " + r + "_d; } ");
+          tlcLoops(o, ps, bs, tup, cx, null, () -> {
+            String sv = boolCtx;
+            boolCtx = nbAt(a);
+            try {
+              return "if (!(" + invIncBo(g[0], cx[0], allMask, seen) + ")) { " + r + " = 0; goto " + r + "_d; } ";
+            } finally {
+              boolCtx = sv;
+            }
+          });
           o.append(r).append("_d: ; ").append(r).append("; })");
           if (om == 0L) return "((_d & (1ull << 63)) == 0 || " + o + ")";
           if (om > 0L && (om & allMask) != allMask) return "((_d & " + Long.toUnsignedString(om) + "ull) == 0 || " + o + ")";

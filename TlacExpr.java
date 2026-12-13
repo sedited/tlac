@@ -151,25 +151,35 @@ abstract class TlacExpr extends TlacTypes {
       SubstInNode s = (SubstInNode) n;
       return bo(s.getBody(), pushSubst(s, x));
     }
-    if (n.getKind() == OpApplKind) {
-      OpApplNode a = (OpApplNode) n;
-      String ce = narrowConst(a, x, true);
-      if (ce != null) return ce;
-      SymbolNode op = a.getOperator();
-      ExprOrOpArgNode[] g = a.getArgs();
-      int oc = op instanceof OpDefNode ? BuiltInOPs.getOpCode(op.getName()) : 0;
-      if (oc != 0) {
-        String r = boOp(oc, a, g, x);
-        if (r != null) return r;
+    String ctx = boolCtx;
+    boolCtx = null;
+    try {
+      if (n.getKind() == OpApplKind) {
+        OpApplNode a = (OpApplNode) n;
+        boolCtx = ctx;
+        String ce = narrowConst(a, x, true);
+        boolCtx = null;
+        if (ce != null) return ce;
+        SymbolNode op = a.getOperator();
+        ExprOrOpArgNode[] g = a.getArgs();
+        int oc = op instanceof OpDefNode ? BuiltInOPs.getOpCode(op.getName()) : 0;
+        if (oc != 0) {
+          if (oc == OPCODE_sa) return "(" + bc(g[0], x, ctx) + " || " + unchangedBo(g[1], x, 0) + ")";
+          if (oc == OPCODE_aa) return "(" + bc(g[0], x, ctx) + " && !(" + unchangedBo(g[1], x, 0) + "))";
+          String r = boOp(oc, a, g, x);
+          if (r != null) return r;
+        }
+        if (op instanceof OpDefNode d && oc == 0 && isStd(d)) {
+          String co = cmpOp(d.getName().toString());
+          if (co != null) return cmpIv(g, x, co, co);
+        }
       }
-      if (op instanceof OpDefNode d && oc == 0 && isStd(d)) {
-        String co = cmpOp(d.getName().toString());
-        if (co != null) return cmpIv(g, x, co, co);
-      }
+      TX t = tv(n, x);
+      if (t != null && t.t.k == TB) return t.c;
+      return ctx == null ? "truth(" + ev(n, x) + ")" : "truth_m(" + ev(n, x) + ", " + cq(ctx) + ")";
+    } finally {
+      boolCtx = ctx;
     }
-    TX t = tv(n, x);
-    if (t != null && t.t.k == TB) return t.c;
-    return boolCtx == null ? "truth(" + ev(n, x) + ")" : "truth_m(" + ev(n, x) + ", " + cq(boolCtx) + ")";
   }
 
   String ivm(SemanticNode n, Ctx x, String msg) {
@@ -262,7 +272,7 @@ abstract class TlacExpr extends TlacTypes {
       if (t != null && t.t.k == TI) return t.c;
     }
     if (((OpApplNode) n).getOperator() instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == OPCODE_ite)
-      return "(" + bo(g[0], x) + " ? " + iv(g[1], x) + " : " + iv(g[2], x) + ")";
+      return "(" + bc(g[0], x, NB_IF + "\n" + n.getLocation()) + " ? " + iv(g[1], x) + " : " + iv(g[2], x) + ")";
     tlc2.value.impl.IntValue c = intConst(n);
     if (c != null) return "(" + c.val + ")";
     OpDefNode d = stdOp(n);

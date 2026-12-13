@@ -1844,7 +1844,7 @@ static void mem_kind(V s, V x, V dm) {
 
 static int set_mem_e(V s, V x) {
   TLC(TLC_SETMEM);
-  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), tdesc(s));
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, tl_msgs[TL_MSG_CHECK_MEM_VAL], vstr(x), tdesc(s));
   if (VK(s) == K_SET) {
     uint32_t lo = 0, hi = VN(s);
     uint32_t *d = VD(s);

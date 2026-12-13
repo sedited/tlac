@@ -1432,7 +1432,8 @@ abstract class TlacAct extends TlacExpr {
   }
 
   void guard(SemanticNode n, Ctx x, K k, StringBuilder o) {
-    o.append("if (").append(bo(n, x)).append(") {\n");
+    String cond = x.en != null ? bc(n, x, "In computing ENABLED, TLC expected a boolean expression,\nbut instead found %s.") : bo(n, x);
+    o.append("if (").append(cond).append(") {\n");
     k.emit(o, x);
     o.append("}\n");
   }
