@@ -1429,3 +1429,15 @@ oa_unchanged	sharp/SOpArgAssign	Model checking completed. No error has been foun
 oa_nested	sharp/SOpArgAssign	Model checking completed. No error has been found.	3	0	same
 oa_forall_init	sharp/SOpArgAssign	Model checking completed. No error has been found.	1	0	same
 oa_user_lam_let	sharp/SOpArgAssign	Model checking completed. No error has been found.	2	0	same
+lf_inv1	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_inv2	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_inv3	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_inv4	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_inv5	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_inv6	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_inv7	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_klfail	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
+lf_cforce	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
+lf_ldom	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
+lf_domf	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
+lf_domapp	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same

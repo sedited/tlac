@@ -301,10 +301,10 @@ abstract class TlacLive extends TlacAct {
   void addLive(Live l) {
     for (Leaf x : l.init()) {
       if (levelOfNode(x.e()) == 0) throw refuse("constant predicate in temporal property " + l.name(), x.e());
-      if (hasDomLetIn(x.e(), new HashSet<>(), 0)) throw refuse("lazy-function LET domain in fast-path liveness", x.e());
+      if (specHasLazyFcn && hasLazyLet(x.e(), new HashSet<>(), 0)) throw refuse("lazy-function LET domain in fast-path liveness", x.e());
     }
     if (levelOfNode(l.p().e()) == 0 || (l.q() != null && levelOfNode(l.q().e()) == 0)) throw refuse("constant predicate in temporal property " + l.name(), l.p().e());
-    if (hasDomLetIn(l.p().e(), new HashSet<>(), 0) || (l.q() != null && hasDomLetIn(l.q().e(), new HashSet<>(), 0)))
+    if (specHasLazyFcn && (hasLazyLet(l.p().e(), new HashSet<>(), 0) || (l.q() != null && hasLazyLet(l.q().e(), new HashSet<>(), 0))))
       throw refuse("lazy-function LET domain in fast-path liveness", l.p().e());
     lives.add(l);
   }

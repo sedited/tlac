@@ -23,6 +23,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   abstract String ev(SemanticNode n, Ctx x);
   abstract String bo(SemanticNode n, Ctx x);
   abstract boolean captures(SemanticNode n, Ctx x, Map<SymbolNode, Bind> caps, int pr);
+  abstract boolean exprHasLazyFcn(SemanticNode n);
 
   static final class Refuse extends RuntimeException {
     Refuse(String m) { super(m); }
@@ -42,7 +43,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
   }
   static BVal bv(String c) { return new BVal(c, null); }
-  record BLet(OpDefNode def, Env env, Env subst, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps, String dom) implements Bind {
+  record BLet(OpDefNode def, Env env, Env subst, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps, String lzt) implements Bind {
     BLet(OpDefNode def, Env env, String memo) { this(def, env, null, memo, null, false, false, false, List.of(), null); }
     BLet(OpDefNode def, Env env, Env subst, String memo) { this(def, env, subst, memo, null, false, false, false, List.of(), null); }
     BLet(OpDefNode def, Env env, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps) {
@@ -58,9 +59,8 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   record BOpArg(ExprOrOpArgNode arg, Env env, Env subst) implements Bind {
     BOpArg(ExprOrOpArgNode arg, Env env) { this(arg, env, null); }
   }
-  record BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo, String dom) implements Bind {
-    BExpr(ExprOrOpArgNode e, Env env, String memo) { this(e, env, null, memo, null); }
-    BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo) { this(e, env, subst, memo, null); }
+  record BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo) implements Bind {
+    BExpr(ExprOrOpArgNode e, Env env, String memo) { this(e, env, null, memo); }
   }
   record BSubst(ExprOrOpArgNode e, Env env, Env subst) implements Bind {}
   record BSubstOp(ExprOrOpArgNode arg, Env env, Env subst) implements Bind {}
@@ -68,6 +68,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   record BLetRec(OpDefNode def, String fn, List<String> live) implements Bind {}
   record BRecFn(OpDefNode def, String fn, List<String> live, int np) implements Bind {}
   record BThunk(String p) implements Bind {}
+  record BLzt(String v) implements Bind {}
   record BSetPred(SetPredValue spv, Env env, Env subst) implements Bind {}
   record BFcnLambda(FcnLambdaValue flv, Env env, Env subst) implements Bind {}
   record BRecAct(OpDefNode def, String fn, int[] valIdx, int[] staticIdx, FormalParamNode[] params, List<String> capLive) implements Bind {}
@@ -1376,7 +1377,6 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String narrowConst(OpApplNode n, Ctx x, boolean isBool) {
-    if (keepLazy) return null;
     SymbolNode op = n.getOperator();
     ExprOrOpArgNode[] g = n.getArgs();
     if (op instanceof OpDefNode d && x.env.get(d) == null) {
@@ -1391,6 +1391,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     } else if (op instanceof OpDeclNode cd && g.length == 0 && cd.getKind() == ConstantDeclKind) {
       return null;
     }
+    if (specHasLazyFcn && exprHasLazyFcn(n)) return null;
     if (!isClosedConst(n, x) || !pure(n, new HashSet<>(), SIDE_EFFECTS)) return null;
     if (mentionsAny(n)) {
       if (!probeSafe(n, new HashSet<>(), 0)) return null;
@@ -1447,7 +1448,13 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String boolCtx;
-  boolean keepLazy;
+  boolean specHasLazyFcn;
+  final Set<OpApplNode> lazyFcs = new HashSet<>();
+  final Map<OpDefNode, Integer> lazyOps = new HashMap<>();
+  final Map<FormalParamNode, Integer> lazyFormalParams = new HashMap<>();
+  final Map<OpDefNode, Integer> lazyLetDefs = new HashMap<>();
+  final Map<SymbolNode, Integer> lazySubstOps = new HashMap<>();
+  final Set<SymbolNode> lazyThunkSyms = new HashSet<>();
   static final String NB_NOT = "Attempted to apply the operator ~ to a non-boolean\n(%s)";
   static final String NB_AND_P = "Attempted to evaluate an expression of form P /\\ Q when P was\n%s.", NB_AND_Q = "Attempted to evaluate an expression of form P /\\ Q when Q was\n%s.";
   static final String NB_OR_P = "Attempted to evaluate an expression of form P \\/ Q when P was\n%s.", NB_OR_Q = "Attempted to evaluate an expression of form P \\/ Q when Q was\n%s.";
@@ -1702,7 +1709,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     protos.append("static V ").append(c).append("(void);\n");
     Ctx x = new Ctx(new Env(null), false, false, null, new ArrayList<>());
     String body = ev(d.getBody(), x);
-    bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(").append(site("constant " + d.getName())).append("); m = tl_persist(").append(body).append("); TL_LEAVE(); __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
+    if (specHasLazyFcn && (lazyOps.containsKey(d) || exprHasLazyFcn(d.getBody()))) {
+      bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = tl_keep_lazy ? VNONE : __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(").append(site("constant " + d.getName())).append("); V _r = ").append(body).append("; TL_LEAVE(); if (tl_keep_lazy || tl_v_has_lazy(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
+    } else {
+      bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(").append(site("constant " + d.getName())).append("); m = tl_persist(").append(body).append("); TL_LEAVE(); __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
+    }
     return c;
   }
 

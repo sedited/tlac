@@ -14,6 +14,11 @@ enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY, K_MV };
 enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING, L_DIFF, L_CAP, L_ENUM, L_ANY };
 #define F_SEQ 0x100u
 #define F_REC 0x200u
+#ifdef TLAC_LAZY_FCN
+#define F_LAZY 0x400u
+#define LZF_HDR 6u
+enum { L_THUNK = L_ANY + 1 };
+#endif
 
 extern uint32_t *tl_heap;
 extern uint64_t *tl_off;
@@ -84,6 +89,35 @@ static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }
 static inline uint32_t VN(V v) { return VRS(v) ? rchunk(v)->n : vp(v)[1]; }
 static inline uint32_t *VD(V v) { return vp(v) + 4; }
 static inline int VSEQ(V v) { return !VRS(v) && (vp(v)[0] & F_SEQ) != 0; }
+#ifdef TLAC_LAZY_FCN
+extern __thread int tl_keep_lazy;
+extern __thread int tl_in_init;
+typedef struct { V (*apply)(V f, V arg, int sel); V (*force)(V f); uint32_t ncaps; } tl_lzf_desc;
+extern const tl_lzf_desc tl_lzfs[];
+typedef V (*tl_lzt_fn)(V t);
+extern const tl_lzt_fn tl_lzts[];
+static inline int VLAZYF(V v) { return (v & VT) != 0 && ((v >> VKSHIFT) & 7u) == K_FCN && (vp(v)[0] & F_LAZY) != 0; }
+static inline V *lzf_s0(V v) { uint32_t *e = vp(v); return (V *)(uintptr_t)((uint64_t)e[6] | ((uint64_t)e[7] << 32)); }
+static inline V *lzf_s1(V v) { uint32_t *e = vp(v); return (V *)(uintptr_t)((uint64_t)e[8] | ((uint64_t)e[9] << 32)); }
+static inline V lzf_dom(V v) { return vp(v)[4 + LZF_HDR + 1]; }
+static inline V *lzf_caps(V v) { return vp(v) + 4 + LZF_HDR + 2; }
+static inline V *lzt_caps(V v) { return vp(v) + 4 + LZF_HDR + 1; }
+V mk_lzf(uint32_t desc_id, int init_kl, V *s0, V *s1, V dom, const V *caps, uint32_t ncaps);
+V fcn_force(V f);
+V mk_lzt(uint32_t fn_id, uint32_t flags, V *s0, V *s1, const V *caps, uint32_t ncaps);
+V tl_lzt_force(V t, int cache);
+int tl_v_has_lazy(V v);
+#define TL_FORCE_LAZY(v) do { if (VLAZYF(v)) (v) = fcn_force(v); } while (0)
+#ifdef TLAC_ASSERT_LAZY
+#include <stdlib.h>
+#define TL_ASSERT_NOT_LAZY(v) do { if (VLAZYF(v)) { fprintf(stderr, "TLAC_ASSERT_LAZY: %s:%d\n", __FILE__, __LINE__); abort(); } } while (0)
+#else
+#define TL_ASSERT_NOT_LAZY(v) ((void)0)
+#endif
+#else
+#define TL_FORCE_LAZY(v) ((void)0)
+#define TL_ASSERT_NOT_LAZY(v) ((void)0)
+#endif
 
 void tl_rt_init(void);
 void tl_thread_init(void);
@@ -230,7 +264,11 @@ int veq_fr(V a, V b);
 static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : veq_slow(a, b); }
 #else
 static inline int veq(V a, V b) {
+#ifdef TLAC_LAZY_FCN
+  if (a == b) return (a & VT) && tl_v_has_lazy(a) ? veq_slow(a, b) : 1;
+#else
   if (a == b) return 1;
+#endif
   uint32_t ka = VK(a);
   if (ka == VK(b)) {
     if (ka == K_STR || ka == K_MV || ka == K_BOOL || (ka == K_INT && !((a | b) & VINT_HEAP))) return 0;
@@ -365,11 +403,23 @@ static inline V tl_memo_get(tl_mc *c, int n, const V *k, V **slot) {
   return e[n] - 1;
 }
 static inline V tl_memo_getp(tl_mc *c, int n, int np, V *k, V **slot) {
+#ifdef TLAC_LAZY_FCN
+  if (tl_keep_lazy) { *slot = NULL; return VNONE; }
+  if (!c->off && !c->keep) for (int i = 0; i < np; i++) if ((k[i] & VT) && k[i] != VNONE && !tl_v_has_lazy(k[i])) k[i] = tl_persist(k[i]);
+#else
   if (!c->off && !c->keep) for (int i = 0; i < np; i++) if ((k[i] & VT) && k[i] != VNONE) k[i] = tl_persist(k[i]);
+#endif
   return tl_memo_get(c, n, k, slot);
 }
+#ifdef TLAC_LAZY_FCN
+void tl_memo_defer(tl_mc *c, int n, const V *k, V r);
+#endif
 static inline V tl_memo_put(tl_mc *c, V *e, int n, const V *k, V r) {
   if (!e) return r;
+#ifdef TLAC_LAZY_FCN
+  if (tl_keep_lazy) return r;
+  if (tl_v_has_lazy(r)) { tl_memo_defer(c, n, k, r); return r; }
+#endif
   TLC(TLC_MMISS);
   r = tl_persist(r);
   e = c->t + (size_t)(tl_mhash(n, k) & (c->cap - 1)) * (size_t)(n + 1);
@@ -516,11 +566,13 @@ V tl_munbox(V v, const V *u, uint32_t n);
 void tl_sort_univ(V *u, uint32_t n);
 _Noreturn void tl_oot(const char *var);
 static inline uint32_t *tl_fkeys(V f) {
+  TL_ASSERT_NOT_LAZY(f);
   if (VRS(f)) return VD(rchunk(f)->shape);
   uint32_t *e = vp(f);
   return (e[0] & F_REC) ? VD(e[4]) : e + 4;
 }
 static inline uint32_t *tl_fvals(V f) {
+  TL_ASSERT_NOT_LAZY(f);
   if (VRS(f)) return rs_vals(f);
   uint32_t *e = vp(f);
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
