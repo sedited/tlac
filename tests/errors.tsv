@@ -1056,7 +1056,7 @@ vr_wrapba_w1	0	Model checking completed. No error has been found.
 fz_tostrinit	0	Model checking completed. No error has been found.
 fz_partial	75	Error: Successor state is not completely specified by action Partial of the next-state relation. The following variable is not assigned: y.
 fz_lazydom	11	Error: Deadlock reached.
-acx_AcDiv	75	Error: TLC threw an unexpected exception.
+acx_AcDiv	255	Error: TLC threw an unexpected exception.
 acx_AcEq	75	Error: TLC threw an unexpected exception.
 fz_acerr	75	Error: TLC threw an unexpected exception.
 fz_enrec	11	Error: Deadlock reached.
@@ -1144,10 +1144,21 @@ e4_tupfcn_lazy	0	Model checking completed. No error has been found.
 e4_live_lzdom	0	Error: The second argument of \div is 0.
 e4_cons_next_err	75	Error: TLC threw an unexpected exception.
 e4_incomp_typed	75	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: x.
-e4_inv_replay_cnt	75	Error: Evaluating invariant InvErrBig failed.
+e4_inv_replay_cnt_w1	75	Error: Evaluating invariant InvErrBig failed.
 e4_inv_live_trunc	12	Error: Invariant InvZero is violated.
 ce_imp_print_ok	0	Model checking completed. No error has been found.
 ce_bigseq_live	0	Model checking completed. No error has been found.
 ce_bigseq_dead	0	Model checking completed. No error has been found.
 tstr_inst_rec	0	Model checking completed. No error has been found.
 tstr_inst_op	0	Model checking completed. No error has been found.
+e4_fcn_sub_div0	255	Error: The second argument of \div is 0.
+e4_fcn_sub_assert	14	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+e4_fcn_ifapp_div0	255	Error: The second argument of \div is 0.
+e4_fcn_opapp_assert	14	Error: The first argument of Assert evaluated to FALSE; the second argument was:
+e4_tup_nontup_1arg	75	Error: TLC threw an unexpected exception.
+e4_tup_multi_1arg	75	Error: TLC threw an unexpected exception.
+e4_tup_prod_1arg	75	Error: TLC threw an unexpected exception.
+e4_cons_next_assert	14	Error: TLC threw an unexpected exception.
+e4_cons_next_div0	255	Error: TLC threw an unexpected exception.
+e4_acons_assert	14	Error: TLC threw an unexpected exception.
+e4_acons_div0	255	Error: TLC threw an unexpected exception.

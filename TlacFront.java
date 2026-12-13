@@ -482,7 +482,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       if (uv.userObj instanceof tlc2.module.Sequences) return "set_seqs(" + value((tlc2.value.impl.Value) rf(uv.userObj, "range"), where) + ")";
     }
     if (v instanceof FcnLambdaValue flv) {
-      tlc2.value.impl.Value fr = forceFcnLambda(flv);
+      tlc2.value.impl.Value fr = flv.fcnRcd != null ? flv.fcnRcd : (tlc2.value.impl.Value) flv.toFcnRcd();
       if (fr != null) return value(fr, where);
     }
     if (!isFinVal(v)) {
@@ -672,15 +672,6 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return r2 < 0 ? -1 : 1 + r1 + r2;
   }
 
-  static tlc2.value.impl.Value forceFcnLambda(FcnLambdaValue flv) {
-    if (flv.fcnRcd != null) return flv.fcnRcd;
-    try {
-      return (tlc2.value.impl.Value) flv.toFcnRcd();
-    } catch (RuntimeException ex) {
-      throw tlc2.tool.FingerprintException.getNewHead(flv, ex);
-    }
-  }
-
   static int constNodes(tlc2.value.impl.Value v, int limit) {
     if (limit <= 0 || v == null) return -1;
     if (v instanceof BoolValue || v instanceof IntValue || v instanceof ModelValue || v instanceof IntervalValue) return 1;
@@ -717,7 +708,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       if (flv.fcnRcd != null) return constNodes(flv.fcnRcd, limit);
       long sz = fastDomSize(flv);
       if (sz < 0 || sz > limit) return -1;
-      tlc2.value.impl.Value fr = forceFcnLambda(flv);
+      tlc2.value.impl.Value fr = (tlc2.value.impl.Value) flv.toFcnRcd();
       return fr == null ? -1 : constNodes(fr, limit);
     }
     if (!isFinVal(v)) {
@@ -1323,7 +1314,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     try {
       nodes = constNodes(v, MAX_CONST_NODES);
     } catch (RuntimeException ex) {
-      return deferredFail(fpCheck(where, ex, true), null, false, v instanceof FcnLambdaValue);
+      return deferredFail(fpCheck(where, ex, true), null, false);
     }
     if (nodes < 0) return null;
     if (v instanceof BoolValue || v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue || isScalarUserSet(v))
@@ -1385,6 +1376,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String narrowConst(OpApplNode n, Ctx x, boolean isBool) {
+    if (keepLazy) return null;
     SymbolNode op = n.getOperator();
     ExprOrOpArgNode[] g = n.getArgs();
     if (op instanceof OpDefNode d && x.env.get(d) == null) {
@@ -1455,6 +1447,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String boolCtx;
+  boolean keepLazy;
   static final String NB_NOT = "Attempted to apply the operator ~ to a non-boolean\n(%s)";
   static final String NB_AND_P = "Attempted to evaluate an expression of form P /\\ Q when P was\n%s.", NB_AND_Q = "Attempted to evaluate an expression of form P /\\ Q when Q was\n%s.";
   static final String NB_OR_P = "Attempted to evaluate an expression of form P \\/ Q when P was\n%s.", NB_OR_Q = "Attempted to evaluate an expression of form P \\/ Q when Q was\n%s.";

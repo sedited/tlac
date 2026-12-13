@@ -60,6 +60,9 @@ while IFS=$'\t' read -r C M V N R W; do
     if [ -n "$OK" ] && [ -f "$D/traces/$C.txt" ] && [ -z "${TT[$C]}" ]; then
       if diff <(awk -f "$D/trace.awk" "$D/traces/$C.txt") <(awk -f "$D/trace.awk" "$O") > /dev/null; then NT=$((NT + 1)); else OK=; WHY="trace differs from traces/$C.txt"; fi
     fi
+    if [ -n "$OK" ] && [ -f "$D/stdout/$C.txt" ]; then
+      if ! awk 'NR==FNR{a[++n]=$0;next} i<n && $0==a[i+1]{i++} END{exit(i!=n)}' "$D/stdout/$C.txt" "$O"; then OK=; WHY="stdout differs from stdout/$C.txt"; fi
+    fi
   fi
   if [ -n "$OK" ]; then P=$((P + 1)); echo "ok   $C"; else F=$((F + 1)); echo "FAIL $C | expected $V | $N | trace $R | $W${WHY:+ | $WHY}"; echo "     $L"; fi
 done < <(tail -n +2 "$E")

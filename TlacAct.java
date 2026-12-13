@@ -1653,15 +1653,18 @@ abstract class TlacAct extends TlacExpr {
         FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
         ExprNode[] bs = a.getBdedQuantBounds();
         boolean[] tup = a.isBdedQuantATuple();
-        if (ps.length == 1 && !tup[0] && ps[0].length == 1 && levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>()) && domUniv(constEval(bs[0])) == L.dom) {
+        tlc2.value.impl.Value dv = levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>()) ? constEval(bs[0]) : null;
+        if (ps.length == 1 && !tup[0] && ps[0].length == 1 && dv != null && domUniv(dv) == L.dom) {
           String k = nm("_k"), xv = nm("_x");
           Ty et = L.dom.comps != null ? null : L.dom.ints ? tInt(L.dom.lo, L.dom.lo + L.dom.n - 1) : new Ty(TE, 0, 0, L.dom, null);
           o.append("for (uint32_t ").append(k).append(" = 0; ").append(k).append(" < ").append(L.dom.n).append("u; ").append(k).append("++) { V ").append(xv).append(" = U").append(L.dom.id).append("v[").append(k).append("];\n");
           BVal kbv = new BVal(xv, et, null, null, false, null, null, null, false, null, null, -1, L.dom, k, x.scope);
           Ctx kx = new Ctx(x.env.with(ps[0][0], kbv), x.primed, x.init, x.at, x.live, x.mayAssign, x.mustAssign, x.scope, x.s0Known, x.fcnCse, x.recCse).live(xv);
-          o.append("tl_in_fcn++;\n");
+          boolean red = dv instanceof tlc2.value.impl.Reducible;
+          if (red) o.append("tl_in_fcn++;\n");
           assignInto(L.el, "(" + p + " + " + k + " * " + L.el.n + ")", g[0], kx, o, f);
-          o.append("tl_in_fcn--;\n}\n");
+          if (red) o.append("tl_in_fcn--;\n");
+          o.append("}\n");
           return;
         }
       }

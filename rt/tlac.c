@@ -113,7 +113,7 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   case PH_ACONS:
     printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.RuntimeException");
     printf(": %s: %s%s\n", code == 75 ? "util.Assert$TLCRuntimeException" : "tlc2.tool.EvalException", pre, m);
-    ex = 75;
+    ex = (in_fcn || code == 176) ? 75 : code == 14 ? 14 : code == 255 ? 255 : 75;
     break;
   case PH_INV:
     printf(tl_msgs[TL_MSG_INV_EVAL_FAIL], tl_spec.invnames[tl_curk], pre, m);
@@ -121,7 +121,7 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
     break;
   case PH_ACT:
     printf(tl_msgs[TL_MSG_ACT_EVAL_FAIL], tl_spec.actnames[tl_curk], pre, m);
-    ex = in_fcn ? 75 : code == 14 ? 14 : code == 255 ? 255 : 75;
+    ex = (in_fcn || code == 176) ? 75 : code == 14 ? 14 : code == 255 ? 255 : 75;
     break;
   case PH_NEXT:
     if (code == 75) { printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.RuntimeException"); printf(": %s\n", m); }
@@ -893,7 +893,7 @@ int truth_m_slow(V v, const char *msg) {
 }
 
 static _Noreturn void mem_fail(const char *head, V x, const char *tail) {
-  tl_fail(255, "%s\n%s\n%s", head, vstr(x), tail);
+  tl_fail(75, "%s\n%s\n%s", head, vstr(x), tail);
 }
 
 static _Noreturn void cmp_fail(V a, V b) {
@@ -3394,6 +3394,10 @@ _Noreturn void tl_oot(const char *var) {
 
 _Noreturn void tl_lzfail(V d, V k) {
   tl_fail(75, "In applying the function\n[x \\in %s |-> <expression>],\nthe first argument is:\n%s\nwhich is not in its domain.\n", vstr(d), vstr(k));
+}
+
+_Noreturn void tl_lzfail_pat(V d, V k) {
+  tl_fail(75, "In applying the function\n[x \\in %s |-> <expression>],\nthe first argument is:\n%s\nwhich does not match its formal parameter.\n", vstr(d), vstr(k));
 }
 
 _Noreturn void tl_dfail(V f, V k) {

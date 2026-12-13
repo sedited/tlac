@@ -1,0 +1,8 @@
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ x = {}
+/\ y = 0
+
+State 2:
+/\ x = null
+/\ y = 0
