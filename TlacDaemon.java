@@ -4,9 +4,11 @@ import tla2sany.parser.TLAplusParserTokenManager;
 import tla2sany.semantic.SemanticNode;
 import tlc2.TLCGlobals;
 import tlc2.output.MP;
+import tlc2.tool.BuiltInOPs;
 import tlc2.tool.TLCState;
 import tlc2.tool.TLCStateMut;
 import tlc2.tool.impl.FastTool;
+import tlc2.tool.impl.ModelConfig;
 import tlc2.util.FP64;
 import tlc2.util.IdThread;
 import tlc2.value.RandomEnumerableValues;
@@ -18,6 +20,7 @@ import util.UniqueString;
 
 import java.io.*;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
@@ -37,12 +40,15 @@ public final class TlacDaemon {
   };
 
   private static Field fCount, fLength, fThresh, fTable, fTokenCnt;
-  private static Field fLoc, fVarCount, fSemUid, fBracketCount;
+  private static Method mInternPut;
+  private static Field fTok, fLoc, fVarCount, fSemUid, fBracketCount, fOpCodeTable;
   private static Field fStateVars, fMutTool, fMutView, fMutPerms;
   private static Field fRandSeed, fRandTl, fIdState;
 
-  private static UniqueString[] snapTable;
-  private static int snapCount, snapLength, snapThresh, snapTokenCnt;
+  private static UniqueString[] snapOrder;
+  private static Map<String, UniqueString> pinnedMap;
+  private static UniqueString[] opUs;
+  private static int[] opCodes;
   private static String defaultTmpDir;
   private static String stdDir;
   private static String stdPrefix;
@@ -82,8 +88,11 @@ public final class TlacDaemon {
     fThresh = InternTable.class.getDeclaredField("thresh"); fThresh.setAccessible(true);
     fTable = InternTable.class.getDeclaredField("table"); fTable.setAccessible(true);
     fTokenCnt = InternTable.class.getDeclaredField("tokenCnt"); fTokenCnt.setAccessible(true);
+    mInternPut = InternTable.class.getDeclaredMethod("put", UniqueString.class); mInternPut.setAccessible(true);
+    fTok = UniqueString.class.getDeclaredField("tok"); fTok.setAccessible(true);
     fLoc = UniqueString.class.getDeclaredField("loc"); fLoc.setAccessible(true);
     fVarCount = UniqueString.class.getDeclaredField("varCount"); fVarCount.setAccessible(true);
+    fOpCodeTable = BuiltInOPs.class.getDeclaredField("OpCodeTable"); fOpCodeTable.setAccessible(true);
     fSemUid = SemanticNode.class.getDeclaredField("uid"); fSemUid.setAccessible(true);
     fBracketCount = TLAplusParserTokenManager.class.getDeclaredField("bracketCount"); fBracketCount.setAccessible(true);
     fStateVars = TLCState.class.getDeclaredField("vars"); fStateVars.setAccessible(true);
@@ -107,24 +116,112 @@ public final class TlacDaemon {
     Class.forName("tlc2.tool.BuiltInOPs");
     Class.forName("tlc2.tool.Action");
     InternTable it = UniqueString.internTbl;
-    snapCount = fCount.getInt(it);
-    snapLength = fLength.getInt(it);
-    snapThresh = fThresh.getInt(it);
-    snapTokenCnt = fTokenCnt.getInt(it);
-    snapTable = ((UniqueString[]) fTable.get(it)).clone();
+    UniqueString[] tbl = (UniqueString[]) fTable.get(it);
+    List<UniqueString> list = new ArrayList<>();
+    Map<Integer, UniqueString> byTok = new HashMap<>();
+    pinnedMap = new HashMap<>();
+    for (UniqueString u : tbl) {
+      if (u != null) {
+        list.add(u);
+        byTok.put(u.getTok(), u);
+        pinnedMap.put(u.toString(), u);
+      }
+    }
+    list.sort(Comparator.comparingInt(UniqueString::getTok));
+    snapOrder = list.toArray(new UniqueString[0]);
+    int[] opTbl = (int[]) fOpCodeTable.get(null);
+    List<UniqueString> ou = new ArrayList<>();
+    List<Integer> oc = new ArrayList<>();
+    for (int i = 0; i < opTbl.length; i++) {
+      if (opTbl[i] != 0) {
+        UniqueString u = byTok.get(i);
+        if (u != null) {
+          ou.add(u);
+          oc.add(opTbl[i]);
+        }
+      }
+    }
+    opUs = ou.toArray(new UniqueString[0]);
+    opCodes = new int[oc.size()];
+    for (int i = 0; i < oc.size(); i++) opCodes[i] = oc.get(i);
   }
 
-  private static void resetState() throws Exception {
+  private static void clearInternTable() throws Exception {
     InternTable it = UniqueString.internTbl;
-    fCount.setInt(it, snapCount);
-    fLength.setInt(it, snapLength);
-    fThresh.setInt(it, snapThresh);
-    fTokenCnt.setInt(it, snapTokenCnt);
-    fTable.set(it, snapTable.clone());
-    for (UniqueString u : snapTable) {
-      if (u != null) fLoc.setInt(u, -1);
-    }
+    fCount.setInt(it, 0);
+    fLength.setInt(it, 1024);
+    fThresh.setInt(it, 512);
+    fTokenCnt.setInt(it, 0);
+    fTable.set(it, new UniqueString[1024]);
     fVarCount.setInt(null, 0);
+  }
+
+  private static void rebuildInternTable(List<String> cfgStrings) throws Exception {
+    clearInternTable();
+    InternTable it = UniqueString.internTbl;
+    Set<String> seen = new HashSet<>(512);
+    int tok = 0;
+    if (cfgStrings != null) {
+      for (String s : cfgStrings) {
+        if (!seen.add(s)) continue;
+        UniqueString u = pinnedMap.get(s);
+        if (u != null) {
+          fTok.setInt(u, ++tok);
+          fLoc.setInt(u, -1);
+          mInternPut.invoke(it, u);
+          fTokenCnt.setInt(it, tok);
+        } else {
+          fTokenCnt.setInt(it, tok);
+          it.put(s);
+          tok = fTokenCnt.getInt(it);
+        }
+      }
+    }
+    for (UniqueString u : snapOrder) {
+      if (!seen.add(u.toString())) continue;
+      fTok.setInt(u, ++tok);
+      fLoc.setInt(u, -1);
+      mInternPut.invoke(it, u);
+    }
+    fTokenCnt.setInt(it, tok);
+    int maxTok = tok + 20;
+    for (UniqueString u : opUs) {
+      int t = u.getTok();
+      if (t >= maxTok) maxTok = t + 20;
+    }
+    int[] opTbl = new int[maxTok];
+    for (int i = 0; i < opUs.length; i++) opTbl[opUs[i].getTok()] = opCodes[i];
+    fOpCodeTable.set(null, opTbl);
+  }
+
+  private static List<String> collectCfgStrings(String cfgAbs, SimpleFilenameToStream resolver, PrintStream sink) throws Exception {
+    clearInternTable();
+    ModelValue.init();
+    ToolIO.reset();
+    ToolIO.setMode(ToolIO.SYSTEM);
+    ToolIO.setUserDir(null);
+    ToolIO.setDefaultResolver(null);
+    fBracketCount.setInt(null, 0);
+    System.setOut(sink);
+    System.setErr(sink);
+    ToolIO.out = sink;
+    ToolIO.err = sink;
+    try {
+      ModelConfig mc = new ModelConfig(cfgAbs + ".cfg", resolver);
+      mc.parse();
+    } catch (Throwable ignored) {}
+    InternTable it = UniqueString.internTbl;
+    UniqueString[] tbl = (UniqueString[]) fTable.get(it);
+    List<UniqueString> found = new ArrayList<>();
+    for (UniqueString u : tbl) if (u != null) found.add(u);
+    found.sort(Comparator.comparingInt(UniqueString::getTok));
+    List<String> out = new ArrayList<>(found.size());
+    for (UniqueString u : found) out.add(u.toString());
+    return out;
+  }
+
+  private static void resetState(List<String> cfgStrings) throws Exception {
+    rebuildInternTable(cfgStrings);
     ModelValue.init();
     ToolIO.reset();
     ToolIO.setMode(ToolIO.SYSTEM);
@@ -174,7 +271,7 @@ public final class TlacDaemon {
     PrintStream prevOut = System.out;
     PrintStream prevErr = System.err;
     try {
-      resetState();
+      resetState(null);
       PrintStream sink = new PrintStream(OutputStream.nullOutputStream());
       System.setOut(sink);
       System.setErr(sink);
@@ -196,7 +293,7 @@ public final class TlacDaemon {
       SANY.frontEndMain(so, "_TlacWarmup", sink);
     } catch (Throwable ignored) {
     } finally {
-      try { resetState(); } catch (Throwable ignored) {}
+      try { resetState(null); } catch (Throwable ignored) {}
       System.setOut(prevOut);
       System.setErr(prevErr);
       ToolIO.out = prevOut;
@@ -227,7 +324,9 @@ public final class TlacDaemon {
     PrintStream psErr = new PrintStream(reqErr, true, StandardCharsets.UTF_8);
     PrintStream psNull = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
     try {
-      resetState();
+      String cfgAbs = new File(specDir, cfg).getAbsolutePath();
+      List<String> cfgStrings = collectCfgStrings(cfgAbs, makeResolver(specDir, tlaLib), psNull);
+      resetState(cfgStrings);
       if (!tmpDir.isEmpty()) System.setProperty("java.io.tmpdir", tmpDir);
       if (!tlaLib.isEmpty()) System.setProperty(SimpleFilenameToStream.TLA_LIBRARY, tlaLib);
       if (!tlacMax.isEmpty()) System.setProperty("tlac.max", tlacMax);
@@ -238,7 +337,7 @@ public final class TlacDaemon {
       ToolIO.err = psErr;
       FastTool tool;
       try {
-        tool = new FastTool(specDir, mod, new File(specDir, cfg).getAbsolutePath(), makeResolver(specDir, tlaLib));
+        tool = new FastTool(specDir, mod, cfgAbs, makeResolver(specDir, tlaLib));
       } catch (Throwable t) {
         System.setOut(psOut);
         psErr.println("tlac: TLC front end failed: " + t);
@@ -275,7 +374,7 @@ public final class TlacDaemon {
     } finally {
       psOut.flush();
       psErr.flush();
-      try { resetState(); } catch (Throwable ignored) {}
+      try { resetState(null); } catch (Throwable ignored) {}
       System.setOut(prevOut);
       System.setErr(prevErr);
       ToolIO.out = prevOut;

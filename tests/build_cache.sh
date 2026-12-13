@@ -216,6 +216,8 @@ synerr	$W/syn	SynErr	SynErr	-	-	-
 live	$R/tests/specs	j_live	j_live	-	-	-
 any_ok	$R/tests/specs/sharp	SAny	any_ok	-	-	-
 anyc_ok	$R/tests/specs/sharp	SAnyCmp	anyc_ok	-	-	-
+cfgrank_ok	$R/tests/specs/sharp	SCfgRank	cfgrank_ok	-	-	-
+cfgrank_builtin	$R/tests/specs/sharp	SCfgRank	cfgrank_builtin	-	-	-
 nofast	$R/tests/specs/examples/transaction_commit	TwoPhase	TwoPhase	1	-	-
 EOF
 
@@ -290,6 +292,21 @@ compare_pair "warm-seq" cold wseq mut1 MutSpec
 compare_pair "warm-seq" cold wseq mut2 MutSpec
 NSEQ=$((NSEQ + 2))
 ! cmp -s "$(out_dir "$W/o/wseq/mut1" MutSpec)/model.c" "$(out_dir "$W/o/wseq/mut2" MutSpec)/model.c" || fail "mut1 and mut2 generated identical model.c"
+for cr in cfgrank_ok cfgrank_builtin; do
+  mkdir -p "$W/o/cr_run/$cr"
+  TLA_OUT="$W/o/cr_run/$cr" TLAC_CACHE="$W/c" TLAC_DAEMON_IDLE=10 "$T" "$R/tests/specs/sharp" SCfgRank "$cr" 30 >"$W/o/cr_run/$cr/sum" 2>&1 || fail "$cr warm run failed"
+  grep -q "Model checking completed. No error has been found." "$(out_dir "$W/o/cr_run/$cr" "$cr")/$cr.out" || fail "$cr warm verdict wrong"
+done
+FM_DIR=${FM:-}
+[ -n "$FM_DIR" ] || [ ! -d "$R/../bitcoin-core-formal-methods/models" ] || FM_DIR="$R/../bitcoin-core-formal-methods/models"
+if [ -n "$FM_DIR" ] && [ "$FM_DIR" != none ] && [ -f "$FM_DIR/connectpipe/specs/CP_basic_f2c0.cfg" ] && [ -f "$FM_DIR/txdownload/specs/TxDownloadLink_cpfp_WParentIn.cfg" ]; then
+  run_one cold fm_cp "$FM_DIR/connectpipe/specs" ConnectPipe CP_basic_f2c0 - - -
+  run_one wseq fm_cp "$FM_DIR/connectpipe/specs" ConnectPipe CP_basic_f2c0 - - -
+  compare_pair "fm-warm" cold wseq fm_cp CP_basic_f2c0
+  run_one cold fm_tx "$FM_DIR/txdownload/specs" TxDownloadLink TxDownloadLink_cpfp_WParentIn - - -
+  run_one wseq fm_tx "$FM_DIR/txdownload/specs" TxDownloadLink TxDownloadLink_cpfp_WParentIn - - -
+  compare_pair "fm-warm" cold wseq fm_tx TxDownloadLink_cpfp_WParentIn
+fi
 echo "ok   daemon_seq ($NSEQ configs byte-identical, pid=$DPID)"
 
 xargs -P 16 -L 1 bash -c 'run_one wpar "$@"' _ < "$W/cases.tsv"

@@ -1356,3 +1356,5 @@ e4_cons_next_err	sharp/SEdge4	Error: TLC threw an unexpected exception.	1	0	same
 e4_incomp_typed	sharp/SEdge4	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: x.	2	2	same
 e4_inv_replay_cnt	sharp/SEdge4	Error: Evaluating invariant InvErrBig failed.	47	2	same
 e4_inv_live_trunc	sharp/SEdge4	Error: Invariant InvZero is violated.	2	1	same
+cfgrank_ok	sharp/SCfgRank	Model checking completed. No error has been found.	1	0	same
+cfgrank_builtin	sharp/SCfgRank	Model checking completed. No error has been found.	1	0	same
