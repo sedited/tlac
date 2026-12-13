@@ -96,16 +96,16 @@ public final class TlacDaemon {
   }
 
   private static void preloadAndSnapshot() throws Exception {
-    Class.forName("tla2sany.st.SyntaxTreeConstants");
-    Class.forName("tla2sany.semantic.ASTConstants");
-    Class.forName("tlc2.tool.ToolGlobals");
-    Class.forName("tlc2.tool.BuiltInOPs");
-    Class.forName("tla2sany.st.Location");
-    Class.forName("tla2sany.parser.SyntaxTreeNode");
-    Class.forName("tla2sany.semantic.Generator");
-    Class.forName("tlc2.tool.Action");
     SpecObj so = new SpecObj("dummy", new SimpleFilenameToStream());
     SANY.frontEndInitialize(so, new PrintStream(OutputStream.nullOutputStream()));
+    Class.forName("tla2sany.st.SyntaxTreeConstants");
+    Class.forName("tla2sany.parser.SyntaxTreeNode");
+    Class.forName("tla2sany.st.Location");
+    Class.forName("tla2sany.semantic.ASTConstants");
+    Class.forName("tla2sany.semantic.Generator");
+    Class.forName("tlc2.tool.ToolGlobals");
+    Class.forName("tlc2.tool.BuiltInOPs");
+    Class.forName("tlc2.tool.Action");
     InternTable it = UniqueString.internTbl;
     snapCount = fCount.getInt(it);
     snapLength = fLength.getInt(it);
