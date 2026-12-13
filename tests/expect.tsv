@@ -1251,3 +1251,8 @@ acx_AcDiv	sharp/SAcErr	Error: TLC threw an unexpected exception.	1	0	same
 acx_AcEq	sharp/SAcErr	Error: TLC threw an unexpected exception.	1	0	same
 fz_acerr	sharp/SFz	Error: TLC threw an unexpected exception.	1	0	same
 fz_enrec	sharp/SFz	Error: Deadlock reached.	1	1	same
+fz_exinit	sharp/SFz	Error: Invariant InvX is violated by the initial state:	0	0	same
+fz_exnext	sharp/SFz	Error: Invariant InvX is violated.	3	2	same
+qo_E	sharp/SQOrd	Model checking completed. No error has been found.	2	0	same
+qo_A	sharp/SQOrd	Error: Invariant InvA is violated by the initial state:	0	0	same
+qo_G	sharp/SQOrd	Model checking completed. No error has been found.	2	0	same

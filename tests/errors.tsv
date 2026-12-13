@@ -1045,3 +1045,6 @@ acx_AcDiv	75	Error: TLC threw an unexpected exception.
 acx_AcEq	75	Error: TLC threw an unexpected exception.
 fz_acerr	75	Error: TLC threw an unexpected exception.
 fz_enrec	11	Error: Deadlock reached.
+fz_exinit	12	Error: Invariant InvX is violated by the initial state:
+fz_exnext	12	Error: Invariant InvX is violated.
+qo_A	12	Error: Invariant InvA is violated by the initial state:

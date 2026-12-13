@@ -795,7 +795,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
     String r = nm("_q");
     StringBuilder o = new StringBuilder("({ int " + r + " = " + (exists ? "0" : "1") + "; ");
     Ctx[] cx = {x};
-    loops(o, ps, bs, tup, 0, 0, cx, null, () -> {
+    tlcLoops(o, ps, bs, tup, cx, null, () -> {
       String test = bc(a.getArgs()[0], cx[0], nbAt(a));
       return exists ? "if (" + test + ") { " + r + " = 1; goto " + r + "_d; } " : "if (!(" + test + ")) { " + r + " = 0; goto " + r + "_d; } ";
     });
@@ -1365,6 +1365,23 @@ public class Tlac implements ToolGlobals, ASTConstants {
   }
 
   int boundCtx;
+
+  void tlcLoops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, Ctx[] cx, String[] slots, Body body) {
+    int n = 0;
+    for (int i = 0; i < ps.length; i++) n += tup[i] ? 1 : ps[i].length;
+    if (n <= 1) { loops(o, ps, bs, tup, 0, 0, cx, slots, body); return; }
+    FormalParamNode[][] rp = new FormalParamNode[ps.length][];
+    ExprNode[] rb = new ExprNode[ps.length];
+    boolean[] rt = new boolean[ps.length];
+    for (int i = 0; i < ps.length; i++) {
+      int j = ps.length - 1 - i;
+      rb[i] = bs[j];
+      rt[i] = tup[j];
+      rp[i] = ps[j].clone();
+      if (!tup[j]) java.util.Collections.reverse(Arrays.asList(rp[i]));
+    }
+    loops(o, rp, rb, rt, 0, 0, cx, slots, body);
+  }
 
   void loops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, int gi, int pi, Ctx[] cx, String[] slots, Body body) {
     int bctx = boundCtx;
@@ -3334,7 +3351,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       }
       o.append("V *").append(buf).append(" = tmp_alloc(").append(cap).append(" + 1); size_t ").append(w).append(" = 0; ");
       Ctx[] cx = {x};
-      loops(o, ps, bs, tup, 0, 0, cx, new String[] {buf + "[" + w + " - 1]"}, () -> buf + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
+      tlcLoops(o, ps, bs, tup, cx, new String[] {buf + "[" + w + " - 1]"}, () -> buf + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
       o.append("V ").append(buf).append("_r = mk_set(").append(buf).append(", ").append(w).append("); tmp_release(").append(mk).append("); ").append(buf).append("_r; })");
       return o.toString();
     }
@@ -3468,7 +3485,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
         int ncomp = 0;
         for (int i = 0; i < ps.length; i++) ncomp += tup[i] ? 1 : ps[i].length;
         int fncomp = ncomp;
-        loops(o, ps, bs, tup, 0, 0, cx, new String[] {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"}, () -> {
+        Body fb = () -> {
           StringBuilder t = new StringBuilder("{ V _kt[" + fncomp + "]; ");
           int ci = 0;
           for (int i = 0; i < ps.length; i++) {
@@ -3483,7 +3500,10 @@ public class Tlac implements ToolGlobals, ASTConstants {
           }
           t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(fncomp).append("); ").append(vb).append("[").append(w).append("++] = ").append(ev(g[0], cx[0])).append("; } ");
           return t.toString();
-        });
+        };
+        String[] fsl = {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"};
+        if (pure(g[0], new HashSet<>())) loops(o, ps, bs, tup, 0, 0, cx, fsl, fb);
+        else tlcLoops(o, ps, bs, tup, cx, fsl, fb);
       }
       o.append("V ").append(kb).append("_r = mk_fcn(").append(kb).append(", ").append(vb).append(", ").append(w).append("); tmp_release(").append(mk).append("); ").append(kb).append("_r; })");
       return o.toString();
@@ -4095,7 +4115,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
       boolean[] tup = a.isBdedQuantATuple();
       Ctx[] cx = {x};
       StringBuilder inner = new StringBuilder();
-      loops(inner, ps, bs, tup, 0, 0, cx, null, () -> {
+      tlcLoops(inner, ps, bs, tup, cx, null, () -> {
         StringBuilder t = new StringBuilder("\n");
         act(g[0], cx[0], k, t);
         return t.toString();
@@ -8230,7 +8250,7 @@ public class Tlac implements ToolGlobals, ASTConstants {
           String r = nm("_q");
           StringBuilder o = new StringBuilder("({ int " + r + " = 1; ");
           Ctx[] cx = {c};
-          loops(o, ps, bs, tup, 0, 0, cx, null, () ->
+          tlcLoops(o, ps, bs, tup, cx, null, () ->
             "if (!(" + invIncBo(g[0], cx[0], allMask, seen) + ")) { " + r + " = 0; goto " + r + "_d; } ");
           o.append(r).append("_d: ; ").append(r).append("; })");
           if (om == 0L) return "((_d & (1ull << 63)) == 0 || " + o + ")";
