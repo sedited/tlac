@@ -761,6 +761,39 @@ TLA_OUT="$W/o/snap" TLAC_CACHE="$W/c_snap" TLAC_DAEMON_IDLE=10 "$T" "$W/snap_spe
 [ "$RC" = 0 ] || fail "evicted snapshot did not rebuild cleanly (rc=$RC)"
 echo "ok   replay_snapshot_and_error_forms (post-edit snapshot replay, unavailable, timed out, evicted rebuild)"
 
+mkdir -p "$W/snaplib_spec" "$W/o/snaplib" "$W/o/snaplib_nc" "$W/c_snaplib" "$W/c_snaplib_nc"
+seed_cache "$W/c_snaplib"
+seed_cache "$W/c_snaplib_nc"
+cp "$W/libspec/LibM.tla" "$W/libspec/LibM.cfg" "$W/snaplib_spec/"
+TLA_OUT="$W/o/snaplib" TLAC_CACHE="$W/c_snaplib" TLA_LIBRARY="$W/lib1:$W/lib2" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/snaplib_spec" LibM LibM >/dev/null 2>&1 || fail "snaplib build 1 failed"
+SL_DS=$(out_dir "$W/o/snaplib" LibM)
+SL_L1=$(sed -n '10p' "$SL_DS/model.replay")
+[ "$(ls -d "$W/c_snaplib"/snaplib-* 2>/dev/null | wc -l)" -eq 2 ] || fail "expected 2 snaplib-* entries"
+SL_FIRST=${SL_L1%%:*}
+[ -d "$SL_FIRST" ] && [ -f "$SL_FIRST/LibA.tla" ] || fail "snaplib dir missing LibA.tla ($SL_L1)"
+sed -i 's/x <= 6/x <= 7/' "$W/snaplib_spec/LibM.tla"
+TLA_OUT="$W/o/snaplib" TLAC_CACHE="$W/c_snaplib" TLA_LIBRARY="$W/lib1:$W/lib2" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/snaplib_spec" LibM LibM >/dev/null 2>&1 || fail "snaplib build 2 failed"
+SL_L2=$(sed -n '10p' "$SL_DS/model.replay")
+[ "$SL_L1" = "$SL_L2" ] || fail "snaplib paths changed on spec edit ($SL_L1 vs $SL_L2)"
+[ "$(ls -d "$W/c_snaplib"/snaplib-* 2>/dev/null | wc -l)" -eq 2 ] || fail "expected snaplib-* reuse on spec edit"
+rm -rf "$SL_FIRST"
+TLA_OUT="$W/o/snaplib" TLAC_CACHE="$W/c_snaplib" TLA_LIBRARY="$W/lib1:$W/lib2" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/snaplib_spec" LibM LibM >/dev/null 2>&1 || fail "snaplib evicted rebuild failed"
+[ -d "$SL_FIRST" ] && [ -f "$SL_FIRST/LibA.tla" ] || fail "evicted snaplib dir was not recreated ($SL_FIRST)"
+for k in 1 2 3 4 5; do
+  mkdir -p "$W/c_snaplib/snaplib-0000000000000000000000000000000$k"
+  touch -d "$((10 + k)) minutes ago" "$W/c_snaplib/snaplib-0000000000000000000000000000000$k"
+done
+sed -i 's/x <= 7/x <= 8/' "$W/snaplib_spec/LibM.tla"
+TLA_OUT="$W/o/snaplib" TLAC_CACHE="$W/c_snaplib" TLAC_CACHE_MAX_BIN=3 TLAC_CACHE_GRACE_SEC=300 TLA_LIBRARY="$W/lib1:$W/lib2" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/snaplib_spec" LibM LibM >/dev/null 2>&1 || fail "snaplib gc build failed"
+[ "$(ls -d "$W/c_snaplib"/snaplib-* 2>/dev/null | wc -l)" -le 3 ] || fail "old snaplib-* entries not pruned"
+[ -d "$SL_FIRST" ] || fail "active snaplib-* entry was evicted"
+TLA_OUT="$W/o/snaplib_nc" TLAC_CACHE="$W/c_snaplib_nc" TLA_LIBRARY="$W/lib1:$W/lib2" TLAC_NO_CACHE=1 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/snaplib_spec" LibM LibM >/dev/null 2>&1 || fail "snaplib TLAC_NO_CACHE build failed"
+SL_NC_DS=$(out_dir "$W/o/snaplib_nc" LibM)
+SL_NC_L=$(sed -n '10p' "$SL_NC_DS/model.replay")
+[ "$(ls -d "$W/c_snaplib_nc"/snaplib-* 2>/dev/null | wc -l)" -eq 0 ] || fail "TLAC_NO_CACHE created snaplib-* in cache"
+[ "$SL_NC_L" = "$SL_NC_DS/snap/lib-0:$SL_NC_DS/snap/lib-1" ] && [ -f "$SL_NC_DS/snap/lib-0/LibA.tla" ] && [ -f "$SL_NC_DS/snap/lib-1/LibB.tla" ] || fail "TLAC_NO_CACHE snap lib layout wrong ($SL_NC_L)"
+echo "ok   snaplib_cache_reuse_eviction_nocache (reuse, eviction rebuild, gc_cache, TLAC_NO_CACHE verified)"
+
 wait "$P_FZ"
 echo "ok   fuzz_lib"
 

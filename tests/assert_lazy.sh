@@ -64,7 +64,16 @@ export W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 export CAP
 mkdir -p "$W/res" "$W/out"
-tail -n +2 "$E" | awk -F'\t' '$6 != "refused" {print $2, $1}' | while read -r M C; do echo $(sp "$M") "$C"; done | xargs -P "$J" -n 3 env TLA_OUT="$TLA_OUT" TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_BUILD_ONLY=1 "$T" > /dev/null
+: > "$W/missing"
+while IFS=$'\t' read -r C M V N R WF REST; do
+  [ -n "$C" ] && [ "$WF" != refused ] || continue
+  read -r SD MM <<< "$(sp "$M")"
+  MC=$(mcpath "$SD" "$TLA_OUT" "$C")
+  [ -f "$MC" ] || printf '%s\n%s\n%s\n' "$SD" "$MM" "$C" >> "$W/missing"
+done < <(tail -n +2 "$E")
+if [ -s "$W/missing" ]; then
+  xargs -P "$J" -n 3 env TLA_OUT="$TLA_OUT" TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_BUILD_ONLY=1 "$T" < "$W/missing" > /dev/null
+fi
 : > "$W/rows"
 while IFS=$'\t' read -r C M V N R WF REST; do
   [ -n "$C" ] && [ "$WF" != refused ] || continue

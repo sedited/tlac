@@ -50,12 +50,14 @@ ORACLE_CLS=
 BIN_CACHE=
 SNAP=
 SNAP_LIB=
+SNAP_LIBS=()
+SNAP_LIB_TMP=
 kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
 stop() {
   trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
   for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
   wait
-  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$CLIENT.tmp$$" ${ORACLE_CLS:+"$ORACLE_CLS.tmp$$"} ${TARGET:+"$TARGET.tmp.$$"} ${BIN_CACHE:+"$BIN_CACHE.tmp.$$"} ${SNAP:+"$SNAP.tmp$$"}
+  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$LIB"/lto.tmp$$ "$CLIENT.tmp$$" ${ORACLE_CLS:+"$ORACLE_CLS.tmp$$"} ${TARGET:+"$TARGET.tmp.$$"} ${BIN_CACHE:+"$BIN_CACHE.tmp.$$"} ${SNAP:+"$SNAP.tmp$$"} ${SNAP_LIB_TMP:+"$SNAP_LIB_TMP"}
   echo "$C | interrupted"
   exit "$1"
 }
@@ -66,11 +68,11 @@ gc_cache() {
   local max_bin=${TLAC_CACHE_MAX_BIN:-128}
   (
     flock -n 9 || exit 0
-    local now p k f mt lim
+    local now p k f mt lim keep _sl
     now=$(date +%s)
-    for p in classes rt client oracle bin snap; do
+    for p in classes rt client oracle bin snap snaplib; do
       lim=6
-      [ "$p" = bin ] || [ "$p" = snap ] && lim=$max_bin
+      [ "$p" = bin ] || [ "$p" = snap ] || [ "$p" = snaplib ] && lim=$max_bin
       k=0
       while IFS= read -r f; do
         [ -n "$f" ] || continue
@@ -78,6 +80,11 @@ gc_cache() {
         k=$((k + 1))
         [ "$k" -le "$lim" ] && continue
         [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$ORACLE_CLS" ] || [ "$f" = "$BIN_CACHE" ] || [ "$f" = "$SNAP" ] && continue
+        keep=0
+        for _sl in "${SNAP_LIBS[@]}"; do
+          [ "$f" = "$_sl" ] && { keep=1; break; }
+        done
+        [ "$keep" = 1 ] && continue
         mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
         if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
           rm -rf "$f"
@@ -141,41 +148,60 @@ run_front() {
   RC=$?
 }
 snapshot_spec() {
+  SNAP_LIBS=()
+  local f i slib=""
+  local -a sfs=() lfs=()
+  for f in "$SPECS"/*.tla; do [ -f "$f" ] && sfs+=("$f"); done
   if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
+    local new_cache=0
+    for i in "${!LIB_DIRS[@]}"; do
+      local sl="$CACHE/snaplib-${LIB_HASHES[$i]}"
+      if [ ! -d "$sl" ]; then
+        local ltmp="$sl.tmp$$"
+        SNAP_LIB_TMP="$ltmp"
+        rm -rf "$ltmp" && mkdir -p "$ltmp"
+        lfs=()
+        for f in "${LIB_DIRS[$i]}"/*.tla; do [ -f "$f" ] && lfs+=("$f"); done
+        [ ${#lfs[@]} -gt 0 ] && cp -L "${lfs[@]}" "$ltmp/"
+        mv -T "$ltmp" "$sl" 2>/dev/null && new_cache=1
+        rm -rf "$ltmp"
+        SNAP_LIB_TMP=
+      else
+        touch -c "$sl" 2>/dev/null || true
+      fi
+      SNAP_LIBS+=("$sl")
+      slib="${slib:+$slib:}$sl"
+    done
     local sk
-    sk=$( (printf 'cfg=%s\n' "$C"; for f in "$SPECS"/*.tla "$SPECS/$C.cfg"; do [ -f "$f" ] && { printf '%s\n' "${f##*/}"; cat "$f"; }; done; lib_hash) | sha256sum | cut -c1-32)
+    sk=$( (printf 'cfg=%s\nlib=%s\n' "$C" "$LH"; for f in "${sfs[@]}" "$SPECS/$C.cfg"; do [ -f "$f" ] && { printf '%s\n' "${f##*/}"; cat "$f"; }; done) | sha256sum | cut -c1-32)
     SNAP="$CACHE/snap-$sk"
+    if [ ! -d "$SNAP" ] || [ ! -f "$SNAP/$C.cfg" ]; then
+      local tmp="$SNAP.tmp$$"
+      rm -rf "$tmp" && mkdir -p "$tmp"
+      [ ${#sfs[@]} -gt 0 ] && cp -L "${sfs[@]}" "$tmp/"
+      cp -L "$SPECS/$C.cfg" "$tmp/$C.cfg"
+      printf '%s\n' "$slib" > "$tmp/.lib"
+      mv -T "$tmp" "$SNAP" 2>/dev/null && new_cache=1
+      rm -rf "$tmp"
+    else
+      touch -c "$SNAP" 2>/dev/null || true
+    fi
+    [ "$new_cache" = 1 ] && gc_cache
   else
     SNAP="$O/snap"
-  fi
-  if [ ! -d "$SNAP" ] || [ ! -f "$SNAP/$C.cfg" ]; then
     local tmp="$SNAP.tmp$$"
     rm -rf "$tmp" && mkdir -p "$tmp"
-    local f
-    for f in "$SPECS"/*.tla; do [ -f "$f" ] && cp -L "$f" "$tmp/"; done
+    [ ${#sfs[@]} -gt 0 ] && cp -L "${sfs[@]}" "$tmp/"
     cp -L "$SPECS/$C.cfg" "$tmp/$C.cfg"
-    local slib=""
-    if [ -n "$TLA_LIBRARY" ]; then
-      local -a ds
-      local i=0 d
-      IFS=: read -ra ds <<< "$TLA_LIBRARY"
-      for d in "${ds[@]}"; do
-        [ -d "$d" ] || continue
-        mkdir -p "$tmp/lib-$i"
-        for f in "$d"/*.tla; do [ -f "$f" ] && cp -L "$f" "$tmp/lib-$i/"; done
-        slib="${slib:+$slib:}$SNAP/lib-$i"
-        i=$((i + 1))
-      done
-    fi
+    for i in "${!LIB_DIRS[@]}"; do
+      mkdir -p "$tmp/lib-$i"
+      lfs=()
+      for f in "${LIB_DIRS[$i]}"/*.tla; do [ -f "$f" ] && lfs+=("$f"); done
+      [ ${#lfs[@]} -gt 0 ] && cp -L "${lfs[@]}" "$tmp/lib-$i/"
+      slib="${slib:+$slib:}$SNAP/lib-$i"
+    done
     printf '%s\n' "$slib" > "$tmp/.lib"
-    if [ "$SNAP" = "$O/snap" ]; then
-      rm -rf "$SNAP" && mv "$tmp" "$SNAP"
-    else
-      mv -T "$tmp" "$SNAP" 2>/dev/null && gc_cache
-      rm -rf "$tmp"
-    fi
-  else
-    touch -c "$SNAP" 2>/dev/null || true
+    rm -rf "$SNAP" && mv "$tmp" "$SNAP"
   fi
   SNAP_LIB=$(cat "$SNAP/.lib" 2>/dev/null || true)
 }
@@ -220,27 +246,60 @@ rt_obj() {
     fi
   fi
 }
-lib_hash() {
+init_lib_hashes() {
+  LIB_DIRS=()
+  LIB_HASHES=()
+  LH=
   [ -n "$TLA_LIBRARY" ] || return 0
   local -a ds
-  local d f
+  local d dh
   IFS=: read -ra ds <<< "$TLA_LIBRARY"
   for d in "${ds[@]}"; do
     [ -d "$d" ] || continue
-    for f in "$d"/*.tla; do [ -f "$f" ] && { printf '%s\n' "$f"; cat "$f"; }; done
+    dh=$( (
+      LC_ALL=C
+      cd "$d" || exit 0
+      shopt -s nullglob
+      fs=()
+      for f in *.tla; do [ -f "$f" ] && fs+=("$f"); done
+      [ ${#fs[@]} -gt 0 ] && sha256sum -- "${fs[@]}"
+    ) | sha256sum | cut -c1-32)
+    LIB_DIRS+=("$d")
+    LIB_HASHES+=("$dh")
   done
+  if [ ${#LIB_HASHES[@]} -gt 0 ]; then
+    LH=$(printf '%s\n' "${LIB_HASHES[@]}" | sha256sum | cut -c1-32)
+  fi
+}
+probe_lto() {
+  if [ ! -f "$LIB/lto" ]; then
+    local v=0
+    if ! $CC -dM -E -x c /dev/null 2> /dev/null | grep -q __clang__ &&
+      $CC -flto=2 -flto-partition=balanced -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
+      v=1
+    fi
+    if [ -d "$LIB" ] && [ -w "$LIB" ]; then
+      printf '%s\n' "$v" > "$LIB/lto.tmp$$" 2>/dev/null && mv -f "$LIB/lto.tmp$$" "$LIB/lto" 2>/dev/null || rm -f "$LIB/lto.tmp$$"
+    fi
+    LTO_OK=$v
+  else
+    read -r LTO_OK < "$LIB/lto" 2>/dev/null || LTO_OK=0
+  fi
 }
 single_mf() {
   SMF=$MF
-  if [ -z "$TLAC_LTO" ] && [ -z "$FUZZ_LIB" ] && [ "$CJ" -gt 1 ] && ! $CC -dM -E -x c /dev/null 2> /dev/null | grep -q __clang__ &&
-    $CC -flto=2 -flto-partition=balanced -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
-    SMF="$MF -flto=$CJ -flto-partition=balanced"
+  local sz
+  sz=$(stat -c '%s' "$O/model.c" 2>/dev/null || wc -c < "$O/model.c")
+  if [ -z "$TLAC_LTO" ] && [ -z "$FUZZ_LIB" ] && [ "$CJ" -gt 1 ] && [ "${sz:-0}" -ge 102400 ]; then
+    probe_lto
+    [ "$LTO_OK" = 1 ] && SMF="$MF -flto=$CJ -flto-partition=balanced"
   fi
 }
 JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
 JH=$(sha256sum "$JAR" | cut -c1-16)
-K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)
+init_lib_hashes
+K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
   TARGET="$O/libtlac_model.a"; KEYF="$O/fuzzlib.key"; RT_B=fuzz_rt.o; RT_C=fuzz_rt.c
 else
@@ -256,7 +315,16 @@ else
     RCP=$(sed -n '6p' "$TARGET.replay")
     RCLS=${RCP##*:}
     RSNAP=$(sed -n '7p' "$TARGET.replay")
-    [ -n "$RCLS" ] && [ -d "$RCLS" ] && [ -f "$RCLS/TlacReplay.class" ] && [ -n "$RSNAP" ] && [ -d "$RSNAP" ] && [ -f "$RSNAP/$C.cfg" ] && NEED_BUILD=0
+    RLIB=$(sed -n '10p' "$TARGET.replay")
+    if [ -n "$RCLS" ] && [ -d "$RCLS" ] && [ -f "$RCLS/TlacReplay.class" ] && [ -n "$RSNAP" ] && [ -d "$RSNAP" ] && [ -f "$RSNAP/$C.cfg" ]; then
+      NEED_BUILD=0
+      if [ -n "$RLIB" ]; then
+        IFS=: read -ra _rls <<< "$RLIB"
+        for _rd in "${_rls[@]}"; do
+          [ -d "$_rd" ] || { NEED_BUILD=1; break; }
+        done
+      fi
+    fi
   fi
 fi
 if [ "$NEED_BUILD" = 0 ]; then
@@ -270,8 +338,17 @@ else
     (
       mkdir -p "$LIB.tmp$$"
       $CC $CF -c "$RT/tlac.c" -o "$LIB.tmp$$/tlac.o" > "$O/rt1.log" 2>&1 &
-      $CC $CF -c "$RT/$RT_C" -o "$LIB.tmp$$/$RT_B" > "$O/rt2.log" 2>&1
-      B=$?; wait $! && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null && gc_cache
+      P1=$!
+      $CC $CF -c "$RT/$RT_C" -o "$LIB.tmp$$/$RT_B" > "$O/rt2.log" 2>&1 &
+      P2=$!
+      v=0
+      if ! $CC -dM -E -x c /dev/null 2> /dev/null | grep -q __clang__ &&
+        $CC -flto=2 -flto-partition=balanced -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
+        v=1
+      fi
+      printf '%s\n' "$v" > "$LIB.tmp$$/lto"
+      wait $P1; A=$?; wait $P2; B=$?
+      [ $A = 0 ] && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null && gc_cache
       rm -rf "$LIB.tmp$$"
     ) &
     RTP=$!
@@ -290,12 +367,13 @@ else
       echo "$C | archive error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
     cp "$RT/fuzz_rt.h" "$O/fuzz_rt.h"
   else
+    single_mf
     BK=
     BIN_CACHE=
     if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ]; then
       BK=$( (
-        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nlk=%s\nto=%s\nbo=%s\ncj=%s\nlto=%s\ncflags=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\ncls=%s\nck=%s\njh=%s\n' \
-          "$CC" "$CCV" "$CF" "$MF" "$LK" "$TO" "$BO" "$CJ" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
+        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\ncls=%s\nck=%s\njh=%s\n' \
+          "$CC" "$CCV" "$CF" "$MF" "$SMF" "$LK" "$TO" "$BO" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
           "${TLAC_DISK:+1}" "${TLAC_DISK_MEM:+1}" "${TLAC_NOFAST:+1}" "${TLAC_STATS:+1}" \
           "${TLAC_DUMP_DOT:+1}" "${TLAC_COUNT:+1}" "${TLAC_ASSERT_LAZY:+1}" "${TLAC_ORACLE:+1}" \
           "$(basename "$CLS")" "$(cat "$CLS/cls.key" 2>/dev/null)" "$JH"
@@ -313,7 +391,6 @@ else
       fi
     fi
     if [ "$BIN_HIT" = 0 ]; then
-      single_mf
       $CC $SMF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET.tmp.$$" >> "$O/cc.log" 2>&1 &
       wait $! || {
         rm -f "$TARGET.tmp.$$"
