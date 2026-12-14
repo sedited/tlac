@@ -3,16 +3,12 @@ import tlc2.output.EC;
 import tlc2.output.MP;
 import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
-import tlc2.tool.EvalControl;
-import tlc2.tool.IContextEnumerator;
-import tlc2.tool.StateVec;
 import tlc2.tool.TLCState;
 import tlc2.tool.ToolGlobals;
 import tlc2.tool.impl.FastTool;
 import tlc2.util.Context;
 import tlc2.util.Vect;
 import tlc2.value.impl.*;
-import util.SimpleFilenameToStream;
 import util.UniqueString;
 
 import java.io.*;
@@ -289,15 +285,13 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return a == b || a instanceof OpApplNode x && b instanceof OpApplNode y && x.getArgs().length == 0 && y.getArgs().length == 0 && x.getOperator() == y.getOperator();
   }
 
-  static boolean canStripSubst(SubstInNode s, int id, Set<OpDeclNode> rootVars) {
+  static boolean isSimpleSubst(SubstInNode s, int id, Predicate<OpDeclNode> varOk) {
     for (Subst u : s.getSubsts()) {
       OpDeclNode op = u.getOp();
       if (badSubsts.contains(op) || aliasedVars.contains(op)) return false;
-      if (op.getKind() == VariableDeclKind) {
-        if (resolveSubstVar(op, rootVars) == null) return false;
-      } else if (op.getKind() == ConstantDeclKind) {
-        if (op.getToolObject(id) == null) return false;
-      } else return false;
+      if (op.getKind() == VariableDeclKind) { if (!varOk.test(op)) return false; }
+      else if (op.getKind() == ConstantDeclKind) { if (op.getToolObject(id) == null) return false; }
+      else return false;
     }
     return true;
   }
@@ -342,22 +336,13 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     for (OpDeclNode d : substs.keySet()) substConst(tool, id, d, done);
     for (OpDefNode d : defs) {
       boolean ok = true;
-      for (ExprNode e = d.getBody(); e instanceof SubstInNode s; e = s.getBody()) ok &= canStripSubst(s, id, rootVars);
+      for (ExprNode e = d.getBody(); e instanceof SubstInNode s; e = s.getBody()) ok &= isSimpleSubst(s, id, op -> resolveSubstVar(op, rootVars) != null);
       if (ok) d.setBody(unsub(d.getBody()));
     }
   }
 
   boolean isSimpleSubst(SubstInNode s, Ctx x) {
-    if (x != null && (x.subst != null || x.en != null)) return false;
-    int id = tool.getId();
-    for (Subst u : s.getSubsts()) {
-      OpDeclNode op = u.getOp();
-      if (badSubsts.contains(op) || aliasedVars.contains(op)) return false;
-      if (op.getKind() == VariableDeclKind) { if (!varIndex.containsKey(op)) return false; }
-      else if (op.getKind() == ConstantDeclKind) { if (op.getToolObject(id) == null) return false; }
-      else return false;
-    }
-    return true;
+    return (x == null || (x.subst == null && x.en == null)) && isSimpleSubst(s, tool.getId(), varIndex::containsKey);
   }
 
   Ctx pushSubst(SubstInNode s, Ctx x) {
@@ -993,7 +978,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       SymbolNode sop = oa.getOp();
       if (sop instanceof OpDefNode d) {
         String ovn = cfgOverrideName(tool, d);
-        OpDefNode dd = ovn != null ? lookupRootOp(tool, ovn) : d;
+        OpDefNode dd = ovn != null ? rootOp(tool, ovn) : d;
         if (dd == null) dd = d;
         if (dd.getInRecursive() || rfsBody(dd) != null) return -1L;
       }
@@ -1012,7 +997,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (op instanceof OpDeclNode cd) {
       if (cd.getKind() != ConstantDeclKind || !pureSym(tool, cd, new HashSet<>(), NON_CONST)) return -1L;
       String ovn = cfgOverrideName(tool, cd);
-      if (ovn != null) defOp = lookupRootOp(tool, ovn);
+      if (ovn != null) defOp = rootOp(tool, ovn);
       Object o = tool.lookup(cd, Context.Empty, false);
       if (defOp == null && o instanceof OpDefNode od) defOp = od;
       if (defOp == null) {
@@ -1027,7 +1012,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     String ovn = cfgOverrideName(tool, defOp);
     if (ovn != null) {
       if (NON_CONST.contains(ovn)) return -1L;
-      OpDefNode ov = lookupRootOp(tool, ovn);
+      OpDefNode ov = rootOp(tool, ovn);
       if (ov != null && ov != defOp) defOp = ov;
     }
     int oc = BuiltInOPs.getOpCode(defOp.getName());
@@ -1658,17 +1643,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         || cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName()) ? Boolean.TRUE : null) != null;
   }
 
-  Map<String, OpDefNode> rootOpByName;
-
-  OpDefNode rootOp(String name) {
-    if (rootOpByName == null) {
-      rootOpByName = new HashMap<>();
-      for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs()) rootOpByName.put(od.getName().toString(), od);
-    }
-    return rootOpByName.get(name);
-  }
-
-  static OpDefNode lookupRootOp(FastTool tool, String name) {
+  static OpDefNode rootOp(FastTool tool, String name) {
     for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs()) if (od.getName().toString().equals(name)) return od;
     return null;
   }
@@ -1695,7 +1670,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   OpDefNode cfgOverrideOp(SymbolNode sym) {
     String tgt = cfgOverrideName(tool, sym);
-    return tgt == null ? null : rootOp(tgt);
+    return tgt == null ? null : rootOp(tool, tgt);
   }
 
   boolean isStd(OpDefNode d) {
@@ -2055,7 +2030,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     String tgt = cfgOverrideName(tool, op);
     if (tgt != null) {
       if (bad.contains(tgt)) return false;
-      OpDefNode ov = lookupRootOp(tool, tgt);
+      OpDefNode ov = rootOp(tool, tgt);
       if (ov != null && ov != op && !pureSym(tool, ov, seen, bad)) return false;
     }
     if (op instanceof OpDefNode || (op instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind)) {

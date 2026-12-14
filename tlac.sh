@@ -45,13 +45,13 @@ mkdir -p "$CACHE" 2> /dev/null && [ -w "$CACHE" ] || CACHE=$OUTD/tlac
 LIB=$CACHE/rt-$LK
 CLS=$CACHE/classes-$( (echo "$JV"; for f in "$HERE"/*.java; do printf '%s\n' "${f##*/}"; cat "$f"; done) | sha256sum | cut -c1-16)
 CLIENT=$CACHE/client-$( (echo "$CC $CCV"; cat "$HERE/tlac_client.c") | sha256sum | cut -c1-16)
-CCBIN=$CACHE/cc-$( (echo "$CC $CCV"; cat "$HERE/tlac_cc.c") | sha256sum | cut -c1-16)
+ORACLE_CLS=
 kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
 stop() {
   trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
   for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
   wait
-  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$CLIENT.tmp$$" "$CCBIN.tmp$$"
+  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$CLIENT.tmp$$" ${ORACLE_CLS:+"$ORACLE_CLS.tmp$$"}
   echo "$C | interrupted"
   exit "$1"
 }
@@ -63,14 +63,14 @@ gc_cache() {
     flock -n 9 || exit 0
     local now p k f mt
     now=$(date +%s)
-    for p in classes rt cc client; do
+    for p in classes rt client oracle; do
       k=0
       while IFS= read -r f; do
         [ -n "$f" ] || continue
         case "$f" in *.tmp*) continue ;; esac
         k=$((k + 1))
         [ "$k" -le 6 ] && continue
-        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$CCBIN" ] && continue
+        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$ORACLE_CLS" ] && continue
         mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
         if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
           rm -rf "$f"
@@ -79,26 +79,33 @@ gc_cache() {
     done
   ) 9>"$CACHE/.gc.lock" 2>/dev/null || true
 }
+javac_cmd() {
+  if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+}
 classes() {
   [ -f "$CLS/Tlac.class" ] && [ -f "$CLS/TlacDaemon.class" ] && [ -f "$CLS/cls.key" ] && return
   mkdir -p "$CLS.tmp$$"
-  if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+  javac_cmd
   "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$HERE"/*.java > "$O/javac.log" 2>&1 &&
     (LC_ALL=C cat "$CLS.tmp$$"/*.class | sha256sum | cut -c1-16 > "$CLS.tmp$$/cls.key") &&
     mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null && gc_cache
   rm -rf "$CLS.tmp$$"
+}
+oracle_classes() {
+  local src="$HERE/tests/Oracle.java"
+  ORACLE_CLS=$CACHE/oracle-$( (echo "$JV"; cat "$src") | sha256sum | cut -c1-16)
+  [ -f "$ORACLE_CLS/Oracle.class" ] && return
+  mkdir -p "$ORACLE_CLS.tmp$$"
+  javac_cmd
+  "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$ORACLE_CLS.tmp$$" "$src" > "$O/javac.log" 2>&1 &&
+    mv -T "$ORACLE_CLS.tmp$$" "$ORACLE_CLS" 2>/dev/null && gc_cache
+  rm -rf "$ORACLE_CLS.tmp$$"
 }
 client_bin() {
   [ -x "$CLIENT" ] && return 0
   $CC -O2 -std=gnu11 "$HERE/tlac_client.c" -o "$CLIENT.tmp$$" > /dev/null 2>&1 && mv -f "$CLIENT.tmp$$" "$CLIENT" && gc_cache
   rm -f "$CLIENT.tmp$$"
   [ -x "$CLIENT" ]
-}
-cc_bin() {
-  [ -x "$CCBIN" ] && return 0
-  $CC -O2 -std=gnu11 "$HERE/tlac_cc.c" -o "$CCBIN.tmp$$" > /dev/null 2>&1 && mv -f "$CCBIN.tmp$$" "$CCBIN" && gc_cache
-  rm -f "$CCBIN.tmp$$"
-  [ -x "$CCBIN" ]
 }
 run_front() {
   classes
@@ -177,67 +184,30 @@ single_mf() {
 JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
 JH=$(sha256sum "$JAR" | cut -c1-16)
-K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_ASSERT_LAZY:+ assertlazy}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$HERE"/*.java "$HERE/tlac_cc.c" "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)
+K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_ASSERT_LAZY:+ assertlazy}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
-  if [ -f "$O/libtlac_model.a" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$O/fuzzlib.key" 2>/dev/null)" = "$K" ]; then
-    BT=$(cut -d" " -f2 "$O/fuzzlib.key")
-  else
-    rm -f "$O/fuzzlib.key" "$O/libtlac_model.a"
-    T0=$(date +%s.%N)
-    RTP=
-    if [ ! -f "$LIB/fuzz_rt.o" ]; then
-      (
-        mkdir -p "$LIB.tmp$$"
-        $CC $CF -c "$RT/tlac.c" -o "$LIB.tmp$$/tlac.o" > "$O/rt1.log" 2>&1 &
-        $CC $CF -c "$RT/fuzz_rt.c" -o "$LIB.tmp$$/fuzz_rt.o" > "$O/rt2.log" 2>&1
-        B=$?; wait $! && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null && gc_cache
-        rm -rf "$LIB.tmp$$"
-      ) &
-      RTP=$!
-    fi
-    run_front
-    [ -z "$RTP" ] || wait $RTP
-    front_rc
-    cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
-    rm -f "$O"/rt?.log
-    rt_obj
-    CC_RC=75
-    if [ -z "$TLAC_LTO" ] && [ -z "$TLAC_NO_FNCACHE" ] && { [ -n "$TLAC_FNCACHE" ] || [ -d "$CACHE/fn" ]; } && cc_bin; then
-      FK=$(echo "$CC $CCV $MF $LK" | sha256sum | cut -c1-16)
-      CM=ar-hit
-      if [ -n "$TLAC_FNCACHE" ]; then CM=ar; fi
-      "$CCBIN" "$CACHE/fn" "$CJ" "$FK" "$O/model.c" "$O/libtlac_model.a" "$CM" "$CC" "${AR:-ar}" -- $MF -I "$RT" -- "$LIB/$TO" "$LIB/$FO" >> "$O/cc.log" 2>&1 &
-      wait $!
-      CC_RC=$?
-    fi
-    if [ "$CC_RC" = 75 ]; then
-      $CC $MF -I "$RT" -c "$O/model.c" -o "$O/model.o" >> "$O/cc.log" 2>&1 &
-      wait $! || {
-        echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
-      ${AR:-ar} rcs "$O/libtlac_model.a" "$O/model.o" "$LIB/$TO" "$LIB/$FO" >> "$O/cc.log" 2>&1 || {
-        echo "$C | archive error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
-    elif [ "$CC_RC" != 0 ]; then
-      echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5
-    fi
-    cp "$RT/fuzz_rt.h" "$O/fuzz_rt.h"
-    T1=$(date +%s.%N)
-    BT=$(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")
-    echo "$K $BT" > "$O/fuzzlib.key"
-  fi
-  echo "$C | fuzz-lib | $O/libtlac_model.a | build ${BT}s"
-  exit 0
-fi
-if [ -x "$O/model" ] && [ "$(cut -d" " -f1 "$O/model.key" 2>/dev/null)" = "$K" ]; then
-  BT=$(cut -d" " -f2 "$O/model.key")
+  TARGET="$O/libtlac_model.a"; KEYF="$O/fuzzlib.key"; RT_B=fuzz_rt.o; RT_C=fuzz_rt.c
 else
-  rm -f "$O/model.key"
+  TARGET="$O/model"; KEYF="$O/model.key"; RT_B=bfs.o; RT_C=bfs.c
+fi
+NEED_BUILD=1
+if [ -n "$FUZZ_LIB" ]; then
+  [ -f "$TARGET" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
+else
+  [ -x "$TARGET" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
+fi
+if [ "$NEED_BUILD" = 0 ]; then
+  BT=$(cut -d" " -f2 "$KEYF")
+else
+  rm -f "$KEYF"
+  [ -n "$FUZZ_LIB" ] && rm -f "$TARGET"
   T0=$(date +%s.%N)
   RTP=
-  if [ ! -f "$LIB/bfs.o" ]; then
+  if [ ! -f "$LIB/$RT_B" ]; then
     (
       mkdir -p "$LIB.tmp$$"
       $CC $CF -c "$RT/tlac.c" -o "$LIB.tmp$$/tlac.o" > "$O/rt1.log" 2>&1 &
-      $CC $CF -c "$RT/bfs.c" -o "$LIB.tmp$$/bfs.o" > "$O/rt2.log" 2>&1
+      $CC $CF -c "$RT/$RT_C" -o "$LIB.tmp$$/$RT_B" > "$O/rt2.log" 2>&1
       B=$?; wait $! && [ $B = 0 ] && mv -T "$LIB.tmp$$" "$LIB" 2> /dev/null && gc_cache
       rm -rf "$LIB.tmp$$"
     ) &
@@ -249,29 +219,26 @@ else
   cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
   rm -f "$O"/rt?.log
   rt_obj
-  CC_RC=75
-  if [ -z "$TLAC_LTO" ] && [ -z "$TLAC_NO_FNCACHE" ] && { [ -n "$TLAC_FNCACHE" ] || [ -d "$CACHE/fn" ]; } && cc_bin; then
-    FK=$(echo "$CC $CCV $MF $LK" | sha256sum | cut -c1-16)
-    CM=bin-hit
-    if [ -n "$TLAC_FNCACHE" ]; then CM=bin; fi
-    "$CCBIN" "$CACHE/fn" "$CJ" "$FK" "$O/model.c" "$O/model" "$CM" "$CC" "${AR:-ar}" -- $MF -I "$RT" -- "$LIB/$TO" "$LIB/$BO" >> "$O/cc.log" 2>&1 &
-    wait $!
-    CC_RC=$?
-  fi
-  if [ "$CC_RC" = 75 ]; then
-    single_mf
-    $CC $SMF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$O/model" >> "$O/cc.log" 2>&1 &
+  if [ -n "$FUZZ_LIB" ]; then
+    $CC $MF -I "$RT" -c "$O/model.c" -o "$O/model.o" >> "$O/cc.log" 2>&1 &
     wait $! || {
       echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
-  elif [ "$CC_RC" != 0 ]; then
-    echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5
+    ${AR:-ar} rcs "$TARGET" "$O/model.o" "$LIB/$TO" "$LIB/$FO" >> "$O/cc.log" 2>&1 || {
+      echo "$C | archive error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+    cp "$RT/fuzz_rt.h" "$O/fuzz_rt.h"
+  else
+    single_mf
+    $CC $SMF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET" >> "$O/cc.log" 2>&1 &
+    wait $! || {
+      echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
   fi
   T1=$(date +%s.%N)
   BT=$(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")
-  echo "$K $BT" > "$O/model.key"
+  echo "$K $BT" > "$KEYF"
 fi
+[ -n "$FUZZ_LIB" ] && { echo "$C | fuzz-lib | $TARGET | build ${BT}s"; exit 0; }
 [ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
-[ -n "$TLAC_ORACLE" ] && { classes; export TLAC_ORACLE_CMD="$(printf '%q ' java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac --oracle "$SPECS" "$M" "$C")"; }
+[ -n "$TLAC_ORACLE" ] && { oracle_classes; export TLAC_ORACLE_CMD="$(printf '%q ' java "${JOPTS[@]}" -cp "$JAR:$ORACLE_CLS" Oracle "$SPECS" "$M" "$C")"; }
 [ -n "$TLAC_DISK_MEM" ] && [ -z "$TLAC_DISK" ] && export TLAC_DISK="$O/tmp"
 [ -n "$TLAC_DUMP_DOT" ] && mkdir -p "$(dirname "$TLAC_DUMP_DOT")"
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1 &

@@ -1,23 +1,11 @@
 import tla2sany.semantic.*;
-import tlc2.output.EC;
-import tlc2.output.MP;
-import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
-import tlc2.tool.EvalControl;
-import tlc2.tool.IContextEnumerator;
-import tlc2.tool.StateVec;
-import tlc2.tool.TLCState;
-import tlc2.tool.ToolGlobals;
 import tlc2.tool.impl.FastTool;
 import tlc2.util.Context;
-import tlc2.util.Vect;
 import tlc2.value.impl.*;
-import util.SimpleFilenameToStream;
 import util.UniqueString;
 
-import java.io.*;
 import java.util.*;
-import java.util.function.*;
 
 abstract class TlacAct extends TlacExpr {
   TlacAct(FastTool tool) throws Exception { super(tool); }
@@ -312,7 +300,7 @@ abstract class TlacAct extends TlacExpr {
     String aaVar = null;
     if (specHasLazyFcn && !allAsgn && mayAllAsgn) {
       for (OpDefNode d : lets) {
-        if (!d.getInRecursive() && rfsBody(d) == null && d.getArity() == 0 && d.getBody() != null && !(x.init ? initActRef(l.getBody(), d) : actRef(l.getBody(), d)) && !letPrimed(l, d)) {
+        if (!d.getInRecursive() && rfsBody(d) == null && d.getArity() == 0 && d.getBody() != null && !actRef(l.getBody(), d) && !letPrimed(l, d)) {
           String sv = x.init ? "s0" : "s1";
           aaVar = nm("_aa");
           String aj = nm("_aj");
@@ -323,7 +311,7 @@ abstract class TlacAct extends TlacExpr {
     }
     for (int li = 0; li < lets.length; li++) {
       OpDefNode d = lets[li];
-      boolean ar = x.init ? initActRef(l.getBody(), d) : actRef(l.getBody(), d);
+      boolean ar = actRef(l.getBody(), d);
       if (d.getInRecursive()) {
         if (levelOf(d) >= (x.init ? 1 : 2) || ar) {
           Env e = c.env.with(d, null);
@@ -485,55 +473,27 @@ abstract class TlacAct extends TlacExpr {
   }
 
   void actOpArg(BOpArg oa, OpApplNode a, ExprOrOpArgNode[] g, Ctx x, K k, StringBuilder o) {
-    oa = unwrapOpArg(oa, a);
-    SymbolNode rop = ((OpArgNode) oa.arg()).getOp();
-    if (rop instanceof OpDeclNode cd) {
-      if (oa.subst() != null && oa.subst().get(cd) instanceof BSubstOpDef bsd && bsd.def().getArity() == g.length) {
-        if (bsd.def().getInRecursive()) {
-          if (Math.max(levelOf(bsd.def()), a.getLevel()) >= (x.init ? 1 : 2)) callRecAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, a);
-          else guard(a, x, k, o);
-          return;
-        }
-        inlineAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, a);
-        return;
-      }
-      if (cd.getKind() == ConstantDeclKind) {
-        Object lo = tool.lookup(cd, Context.Empty, false);
-        OpDefNode od = lo instanceof OpDefNode ood && ood.getArity() == g.length ? ood : cfgOverrideOp(cd);
-        if (od != null && od.getArity() == g.length) rop = od;
-      }
-    }
-    if (!(rop instanceof OpDefNode d)) { guard(a, x, k, o); return; }
-    int oc = BuiltInOPs.getOpCode(d.getName());
-    if (oc != 0) { actBuiltin(oc, a, g, x, k, o); return; }
-    OpDefNode ov = cfgOverrideOp(d);
-    if (ov != null && ov != d && ov.getArity() == g.length) {
-      int ooc = BuiltInOPs.getOpCode(ov.getName());
-      if (ooc != 0) { actBuiltin(ooc, a, g, x, k, o); return; }
-      d = ov;
-    }
-    Bind lfb = oa.env().get(d);
-    if (lfb instanceof BLetFn lf && lf.def().getArity() == g.length) {
-      if (lf.def().getInRecursive()) {
-        if (Math.max(levelOf(lf.def()), a.getLevel()) >= (x.init ? 1 : 2)) callRecAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, a);
-        else guard(a, x, k, o);
-        return;
-      }
-      inlineAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, a);
-      return;
-    }
-    if (d.getName().toString().equals("LAMBDA") && d.getArity() == g.length) {
-      inlineAct(d, oa.env(), oa.subst(), g, x, k, o, a);
-      return;
-    }
-    if (!isStd(d)) {
+    ResolvedOpArg r = resolveOpArg(oa, g.length, a, true);
+    if (r.oc() != 0) { actBuiltin(r.oc(), a, g, x, k, o); return; }
+    if (r.def() == null) { guard(a, x, k, o); return; }
+    OpDefNode d = r.def(), tgt = null;
+    Env te = null, ts = null;
+    if (r.isSubstDef()) { tgt = d; te = r.env(); ts = r.subst(); }
+    else if (r.env().get(d) instanceof BLetFn lf && lf.def().getArity() == g.length) { tgt = lf.def(); te = lf.env(); ts = lf.subst(); }
+    else if (d.getName().toString().equals("LAMBDA") && d.getArity() == g.length) { inlineAct(d, r.env(), r.subst(), g, x, k, o, a); return; }
+    else if (!isStd(d)) {
       Object lo = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = lo instanceof OpDefNode ood ? ood : d;
       if (dd.getKind() == UserDefinedOpKind && dd.getArity() == g.length && Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2)) {
-        if (dd.getInRecursive()) { callRecAct(dd, new Env(null), oa.subst(), g, x, k, o, a); return; }
-        inlineAct(dd, new Env(null), oa.subst(), g, x, k, o, a);
-        return;
+        tgt = dd; te = new Env(null); ts = r.subst();
       }
+    }
+    if (tgt != null) {
+      if (tgt.getInRecursive()) {
+        if (Math.max(levelOf(tgt), a.getLevel()) >= (x.init ? 1 : 2)) callRecAct(tgt, te, ts, g, x, k, o, a);
+        else guard(a, x, k, o);
+      } else inlineAct(tgt, te, ts, g, x, k, o, a);
+      return;
     }
     guard(a, x, k, o);
   }
@@ -866,37 +826,6 @@ abstract class TlacAct extends TlacExpr {
     }
   }
 
-  boolean initActRef(SemanticNode n, SymbolNode d) {
-    if (n instanceof LabelNode l) return initActRef(l.getBody(), d);
-    if (n instanceof SubstInNode s) return initActRef(s.getBody(), d);
-    if (n instanceof LetInNode l) {
-      if (initActRef(l.getBody(), d)) return true;
-      for (OpDefNode ld : l.getLets())
-        if (ld.getArity() == 0 && ld.getBody() != null && initActRef(l.getBody(), ld) && initActRef(ld.getBody(), d)) return true;
-      return false;
-    }
-    if (!(n instanceof OpApplNode a)) return false;
-    if (a.getOperator() == d) return a.getArgs().length == 0;
-    ExprOrOpArgNode[] g = a.getArgs();
-    if (a.getOperator() instanceof FormalParamNode) {
-      for (ExprOrOpArgNode b : g) if (initActRef(b, d)) return true;
-      return false;
-    }
-    if (!(a.getOperator() instanceof OpDefNode od)) return false;
-    switch (BuiltInOPs.getOpCode(od.getName())) {
-    case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor:
-      for (ExprOrOpArgNode b : g) if (initActRef(b, d)) return true;
-      return false;
-    case OPCODE_be: case OPCODE_bf: case OPCODE_nop: case OPCODE_sa: case OPCODE_aa: return initActRef(g[0], d);
-    case OPCODE_implies: return initActRef(g[1], d);
-    case OPCODE_ite: return initActRef(g[1], d) || initActRef(g[2], d);
-    case OPCODE_case:
-      for (ExprOrOpArgNode b : g) if (b instanceof OpApplNode p && p.getArgs().length == 2 && initActRef(p.getArgs()[1], d)) return true;
-      return false;
-    default: return false;
-    }
-  }
-
   boolean canInitAssign(SemanticNode n, Ctx x, Set<OpDefNode> seen, int depth) {
     if (n == null) return false;
     if (depth > 64) return true;
@@ -910,7 +839,7 @@ abstract class TlacAct extends TlacExpr {
       Ctx c = x;
       for (OpDefNode d : l.getLets()) {
         Env e = c.env.with(d, null);
-        if (d.getInRecursive() || d.getArity() > 0 || initActRef(l.getBody(), d)) e.m.put(d, new BLetFn(d, e, c.subst));
+        if (d.getInRecursive() || d.getArity() > 0 || actRef(l.getBody(), d)) e.m.put(d, new BLetFn(d, e, c.subst));
         else e.m.put(d, new BLet(d, e, c.subst, null));
         c = c.env(e);
       }
@@ -975,52 +904,21 @@ abstract class TlacAct extends TlacExpr {
 
   boolean canInitAssignOpArg(BOpArg oa, OpApplNode a, ExprOrOpArgNode[] g, Ctx x, Set<OpDefNode> seen, int depth) {
     if (depth > 64) return true;
-    for (int k = 0; k < 64; k++) {
-      if (!(oa.arg() instanceof OpArgNode on)) return false;
-      SymbolNode rop = on.getOp();
-      if (rop instanceof FormalParamNode fp) {
-        Bind b = oa.env().get(fp);
-        if (b instanceof BOpArg inner) { oa = inner; continue; }
-        return false;
-      }
-      if (rop instanceof OpDeclNode cd && oa.subst() != null) {
-        Bind sb = oa.subst().get(cd);
-        if (sb instanceof BSubstOp bso) { oa = new BOpArg(bso.arg(), bso.env(), bso.subst()); continue; }
-        if (sb instanceof BSubstOpDef bsd && bsd.def().getArity() == g.length) {
-          if (bsd.def().getInRecursive()) return true;
-          return canInitAssignOp(bsd.def(), bsd.env(), bsd.subst(), g, x, seen, depth + 1);
-        }
-      }
-      if (rop instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
-        Object lo = tool.lookup(cd, Context.Empty, false);
-        OpDefNode od = lo instanceof OpDefNode ood && ood.getArity() == g.length ? ood : cfgOverrideOp(cd);
-        if (od != null && od.getArity() == g.length) rop = od;
-      }
-      if (!(rop instanceof OpDefNode d)) return false;
-      int oc = BuiltInOPs.getOpCode(d.getName());
-      if (oc != 0) return canInitAssignBuiltin(oc, a, g, x, seen, depth);
-      OpDefNode ov = cfgOverrideOp(d);
-      if (ov != null && ov != d && ov.getArity() == g.length) {
-        int ooc = BuiltInOPs.getOpCode(ov.getName());
-        if (ooc != 0) return canInitAssignBuiltin(ooc, a, g, x, seen, depth);
-        d = ov;
-      }
-      Bind lfb = oa.env().get(d);
-      if (lfb instanceof BLetFn lf && lf.def().getArity() == g.length) {
-        if (lf.def().getInRecursive()) return true;
-        return canInitAssignOp(lf.def(), lf.env(), lf.subst(), g, x, seen, depth + 1);
-      }
-      if (d.getName().toString().equals("LAMBDA") && d.getArity() == g.length)
-        return canInitAssignOp(d, oa.env(), oa.subst(), g, x, seen, depth + 1);
-      if (!isStd(d)) {
-        Object lo = tool.lookup(d, Context.Empty, false);
-        OpDefNode dd = lo instanceof OpDefNode ood ? ood : d;
-        if (dd.getKind() == UserDefinedOpKind && dd.getArity() == g.length) {
-          if (dd.getInRecursive()) return true;
-          return canInitAssignOp(dd, new Env(null), oa.subst(), g, x, seen, depth + 1);
-        }
-      }
-      return false;
+    ResolvedOpArg r = resolveOpArg(oa, g.length, a, false);
+    if (r == null) return false;
+    if (r.oc() != 0) return canInitAssignBuiltin(r.oc(), a, g, x, seen, depth);
+    if (r.def() == null) return false;
+    OpDefNode d = r.def();
+    if (r.isSubstDef()) return d.getInRecursive() || canInitAssignOp(d, r.env(), r.subst(), g, x, seen, depth + 1);
+    if (r.env().get(d) instanceof BLetFn lf && lf.def().getArity() == g.length)
+      return lf.def().getInRecursive() || canInitAssignOp(lf.def(), lf.env(), lf.subst(), g, x, seen, depth + 1);
+    if (d.getName().toString().equals("LAMBDA") && d.getArity() == g.length)
+      return canInitAssignOp(d, r.env(), r.subst(), g, x, seen, depth + 1);
+    if (!isStd(d)) {
+      Object lo = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = lo instanceof OpDefNode ood ? ood : d;
+      if (dd.getKind() == UserDefinedOpKind && dd.getArity() == g.length)
+        return dd.getInRecursive() || canInitAssignOp(dd, new Env(null), r.subst(), g, x, seen, depth + 1);
     }
     return false;
   }
@@ -1542,7 +1440,7 @@ abstract class TlacAct extends TlacExpr {
         e.m.put(ps[i], bv);
         continue;
       }
-      if (specHasLazyFcn && (isLazyParam(ps[i]) || (lazyThunkSyms.contains(ps[i]) && mayReturnLazy(g[i]))) && mayBeLazyInCtx(g[i], x, new HashSet<>(), 0) && !actRef(d.getBody(), ps[i]) && !initActRef(d.getBody(), ps[i]) && levelOfNode(g[i]) < (x.init ? 1 : 2) && assignTarget(g[i], x) == null) {
+      if (specHasLazyFcn && (isLazyParam(ps[i]) || (lazyThunkSyms.contains(ps[i]) && mayReturnLazy(g[i]))) && mayBeLazyInCtx(g[i], x, new HashSet<>(), 0) && !actRef(d.getBody(), ps[i]) && levelOfNode(g[i]) < (x.init ? 1 : 2) && assignTarget(g[i], x) == null) {
         String memo = nm("_A");
         o.append("V ").append(memo).append(" = ").append(lztArg(g[i], x)).append(";\n");
         e.m.put(ps[i], new BLzt(memo));

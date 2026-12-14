@@ -842,8 +842,6 @@ static inline int st_eq_nw(const uint32_t *a, const uint32_t *b, int nw) {
   return memcmp(a, b, (size_t)nw * 4) == 0;
 }
 
-static inline int st_eq(const uint32_t *a, const uint32_t *b) { return st_eq_nw(a, b, NW); }
-
 static void shard_grow(uint32_t si) {
   vtab_t *o = atomic_load_explicit(&vtabs[si], memory_order_relaxed);
   uint64_t ocap = o ? o->cap : 0;
@@ -1088,13 +1086,44 @@ static void opacked(const uint32_t *w) {
   oslots(s);
 }
 
-static void oemit(V *s1) {
-  V ps[NS], tmp[NS], u[NS];
-  uint32_t w[NW ? NW : 1];
-  const unsigned char *ty = tl_spec.typed;
-  for (int i = 0; i < NS; i++) ps[i] = ALL_TYPED || (ty && (ty[i] || s1[i] == VOOT)) ? s1[i] : tl_persist(s1[i]);
-  int ok = tl_spec.canon_pack ? tl_spec.canon_pack(ps, w) : pack(ps, w);
-  if (ok && tl_spec.nsym && !tl_spec.canon_pack) {
+static inline int rflt_hit(const uint32_t *w, uint64_t h);
+
+static inline V *persist_slots(V *s1, V *psb, int sites) {
+  if (ALL_TYPED) return s1;
+  if (tl_spec.typed) {
+    memcpy(psb, s1, (size_t)NS * sizeof(V));
+    for (int k = 0; k < n_untyped; k++) {
+      int i = untyped_ix[k];
+      if (sites) TL_SITE(tl_spec.nsites + i);
+      if (psb[i] != VOOT) psb[i] = tl_persist(psb[i]);
+    }
+  } else {
+    for (int i = 0; i < NS; i++) {
+      if (sites) TL_SITE(tl_spec.nsites + i);
+      psb[i] = tl_persist(s1[i]);
+    }
+  }
+  if (sites) TL_SITE(0);
+  return psb;
+}
+
+static inline int pack_canon(const V *ps, uint32_t *w, int use_rflt) {
+  if (tl_spec.canon_pack) {
+    if (use_rflt) {
+      if (!pack(ps, w)) return 0;
+      if (rflt_hit(w, shash(w))) return -1;
+    }
+    return tl_spec.canon_pack(ps, w) ? 1 : 0;
+  }
+  if (!tl_spec.nsym || tl_spec.pack) {
+    if (!pack(ps, w)) return 0;
+  }
+  if (tl_spec.nsym) {
+    if (use_rflt) {
+      const uint32_t *rw = tl_spec.pack ? w : ps;
+      if (rflt_hit(rw, shash(rw))) return -1;
+    }
+    V tmp[NS];
     int sv = tl_transient;
     tl_transient = 0;
     memcpy(tmp, ps, (size_t)NS * sizeof(V));
@@ -1102,6 +1131,19 @@ static void oemit(V *s1) {
     tl_transient = sv;
     pack(tmp, w);
   }
+  return 1;
+}
+
+static inline int persist_and_pack(V *s1, V *psb, V **ps_out, uint32_t *w, int sites, int use_rflt) {
+  V *ps = persist_slots(s1, psb, sites);
+  if (ps_out) *ps_out = ps;
+  return pack_canon(ps, w, use_rflt);
+}
+
+static void oemit(V *s1) {
+  V psb[NS], u[NS];
+  uint32_t w[NW ? NW : 1];
+  int ok = persist_and_pack(s1, psb, NULL, w, 0, 0);
   fputc('N', ofp);
   if (ok) { unpack(w, u); oslots(u); } else oslots(s1);
   fputc('\n', ofp);
@@ -1283,24 +1325,11 @@ static void replay_emit(V *s0, V *s1, int chk) {
   uint64_t rk = cur_succ++;
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) longjmp(rjb, 75);
   int unseen = 1;
-  V psb[NS], tmp[NS];
-  V *ps = s1;
-  if (!ALL_TYPED) {
-    ps = psb;
-    if (tl_spec.typed) {
-      memcpy(psb, s1, (size_t)NS * sizeof(V));
-      for (int k = 0; k < n_untyped; k++) { int i = untyped_ix[k]; if (psb[i] != VOOT) psb[i] = tl_persist(psb[i]); }
-    } else {
-      for (int i = 0; i < NS; i++) psb[i] = tl_persist(s1[i]);
-    }
-  }
+  V psb[NS];
+  V *ps = persist_slots(s1, psb, 0);
   if (!tl_spec.cons || (cons_ph(s1) && acons_ph(s0, s1))) {
     uint32_t w[NW];
-    if (tl_spec.canon_pack) { if (!tl_spec.canon_pack(ps, w)) longjmp(rjb, 1); }
-    else {
-      if ((!tl_spec.nsym || tl_spec.pack) && !pack(ps, w)) longjmp(rjb, 1);
-      if (tl_spec.nsym) { memcpy(tmp, ps, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
-    }
+    if (!pack_canon(ps, w, 0)) longjmp(rjb, 1);
     if (DISK) { unseen = rk >= dunn || dun[rk]; if (unseen && rk > dk) dshow++; }
     else {
       int isnew;
@@ -1591,14 +1620,8 @@ void tl_emit_init(V *s0) {
   for (int i = 0; i < NS; i++) if ((!tl_spec.typed || !tl_spec.typed[i]) && (s0[i] & VT) && s0[i] != VOOT) s0[i] = tl_persist(s0[i]);
 #endif
   int out = tl_spec.cons && !tl_spec.cons(s0);
-  V tmp[NS];
   uint32_t w[NW];
-  if (tl_spec.canon_pack) {
-    if (!tl_spec.canon_pack(s0, w)) outside(s0, 1);
-  } else {
-    if (!pack(s0, w)) outside(s0, 1);
-    if (tl_spec.nsym) { memcpy(tmp, s0, (size_t)NS * sizeof(V)); tl_spec.canon(tmp); pack(tmp, w); }
-  }
+  if (!pack_canon(s0, w, 0)) outside(s0, 1);
   int isnew = 1;
   int64_t ix = 0;
   if (!out) {
@@ -1750,47 +1773,16 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     no_trunc = 0;
     TL_REL0(m);
   }
-  V psb[NS], tmp[NS];
-  V *ps = s1;
+  V psb[NS], *ps;
   uint32_t w[NW];
-  if (!ALL_TYPED) {
-    ps = psb;
-    if (tl_spec.typed) {
-      memcpy(psb, s1, (size_t)NS * sizeof(V));
-      for (int k = 0; k < n_untyped; k++) { int i = untyped_ix[k]; TL_SITE(tl_spec.nsites + i); if (psb[i] != VOOT) psb[i] = tl_persist(psb[i]); }
-    } else {
-      for (int i = 0; i < NS; i++) { TL_SITE(tl_spec.nsites + i); psb[i] = tl_persist(s1[i]); }
-    }
-    TL_SITE(0);
-  }
 #if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
   int use_rflt = 0;
 #else
   int use_rflt = rflt_on;
 #endif
-  if (tl_spec.canon_pack) {
-    if (use_rflt) {
-      if (!pack(ps, w)) outside(s1, 0);
-      if (rflt_hit(w, shash(w))) goto dup;
-    }
-    if (!tl_spec.canon_pack(ps, w)) outside(s1, 0);
-  } else {
-    if (!tl_spec.nsym || tl_spec.pack) {
-      if (!pack(ps, w)) outside(s1, 0);
-    }
-    if (tl_spec.nsym) {
-      if (use_rflt) {
-        const uint32_t *rw = tl_spec.pack ? w : ps;
-        if (rflt_hit(rw, shash(rw))) goto dup;
-      }
-      int sv = tl_transient;
-      tl_transient = 0;
-      memcpy(tmp, ps, (size_t)NS * sizeof(V));
-      tl_spec.canon(tmp);
-      tl_transient = sv;
-      pack(tmp, w);
-    }
-  }
+  int pr = persist_and_pack(s1, psb, &ps, w, 1, use_rflt);
+  if (!pr) outside(s1, 0);
+  if (pr < 0) goto dup;
 #ifdef TLAC_STATS
   if (!tl_spec.view) act_stats_record(tl_act_id, w, shash(w));
 #endif
@@ -3699,32 +3691,10 @@ static void disk_emit(V *s0, V *s1, int chk) {
     }
     TL_REL0(m);
   }
-  V psb[NS], tmp[NS];
-  V *ps = s1;
+  V psb[NS], *ps;
   uint32_t w[NW ? NW : 1];
   w[0] = 0;
-  if (!ALL_TYPED) {
-    ps = psb;
-    if (tl_spec.typed) {
-      memcpy(psb, s1, (size_t)NS * sizeof(V));
-      for (int k = 0; k < n_untyped; k++) { int i = untyped_ix[k]; if (psb[i] != VOOT) psb[i] = tl_persist(psb[i]); }
-    } else {
-      for (int i = 0; i < NS; i++) psb[i] = tl_persist(s1[i]);
-    }
-  }
-  int ok = 1;
-  if (tl_spec.canon_pack) ok = tl_spec.canon_pack(ps, w);
-  else {
-    if (!tl_spec.nsym || tl_spec.pack) ok = pack(ps, w);
-    if (ok && tl_spec.nsym) {
-      int sv = tl_transient;
-      tl_transient = 0;
-      memcpy(tmp, ps, (size_t)NS * sizeof(V));
-      tl_spec.canon(tmp);
-      tl_transient = sv;
-      pack(tmp, w);
-    }
-  }
+  int ok = persist_and_pack(s1, psb, &ps, w, 0, 0);
   if (!ok) {
     if (dcollect) { demit = 0; return; }
     if (dimm) outside(s1, 0);

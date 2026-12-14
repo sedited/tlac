@@ -3062,6 +3062,22 @@ int64_t seq_len_m(V s, const char *m) {
   return VN(s);
 }
 
+static inline V seq_ta_build(uint32_t m, const uint32_t *sv, uint32_t nc, int has_x, V x, int can_m, uint64_t mk, uint32_t tag) {
+  TLC(TLC_FCNMK);
+  TLC(TLC_TRANS);
+  uint64_t words = (4 + 2 * (uint64_t)m + 3) & ~3ull;
+  if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+  uint32_t *e = tl_ta + tl_ta_top;
+  e[0] = K_FCN | F_SEQ; e[1] = m; e[2] = 0; e[3] = 0;
+  for (uint32_t i = 0; i < m; i++) e[4 + i] = v_int((int64_t)i + 1);
+  for (uint32_t i = 0; i < nc; i++) e[4 + m + i] = sv[i];
+  if (has_x) e[4 + m + nc] = x;
+  V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
+  tl_ta_top += words;
+  if (can_m) pmemo_tag(e, id, mk, tag);
+  return id;
+}
+
 V seq_tail(V s) {
   TLC(TLC_SEQ);
   TL_FORCE_LAZY(s);
@@ -3084,22 +3100,7 @@ V seq_tail(V s) {
 #ifdef TLAC_LAZY_FCN
       || (s & VT)
 #endif
-  ) {
-    TLC(TLC_FCNMK);
-    TLC(TLC_TRANS);
-    uint32_t m = n - 1;
-    uint64_t words = (4 + 2 * (uint64_t)m + 3) & ~3ull;
-    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
-    uint32_t *e = tl_ta + tl_ta_top;
-    e[0] = K_FCN | F_SEQ; e[1] = m; e[2] = 0; e[3] = 0;
-    uint32_t *sv = VD(s) + n + 1;
-    for (uint32_t i = 0; i < m; i++) e[4 + i] = v_int((int64_t)i + 1);
-    for (uint32_t i = 0; i < m; i++) e[4 + m + i] = sv[i];
-    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
-    tl_ta_top += words;
-    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_TAIL << 28);
-    return id;
-  }
+  ) return seq_ta_build(n - 1, VD(s) + n + 1, n - 1, 0, 0, can_m, mk, (uint32_t)UM_TAIL << 28);
   return mk_seq(VD(s) + n + 1, n - 1);
 }
 
@@ -3121,22 +3122,7 @@ V seq_tail_append(V s, V x) {
 #ifdef TLAC_LAZY_FCN
       || ((s | x) & VT)
 #endif
-  ) {
-    TLC(TLC_FCNMK);
-    TLC(TLC_TRANS);
-    uint64_t words = (4 + 2 * (uint64_t)n + 3) & ~3ull;
-    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
-    uint32_t *e = tl_ta + tl_ta_top;
-    e[0] = K_FCN | F_SEQ; e[1] = n; e[2] = 0; e[3] = 0;
-    uint32_t *sv = VD(s) + n + 1;
-    for (uint32_t i = 0; i < n; i++) e[4 + i] = v_int((int64_t)i + 1);
-    for (uint32_t i = 0; i + 1 < n; i++) e[4 + n + i] = sv[i];
-    e[4 + 2 * n - 1] = x;
-    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
-    tl_ta_top += words;
-    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_STA << 28);
-    return id;
-  }
+  ) return seq_ta_build(n, VD(s) + n + 1, n - 1, 1, x, can_m, mk, (uint32_t)UM_STA << 28);
   size_t m = tmp_mark();
   V *v = tmp_alloc(n);
   if (n > 1) memcpy(v, VD(s) + n + 1, (size_t)(n - 1) * 4);
@@ -3163,23 +3149,7 @@ V seq_append(V s, V x) {
 #ifdef TLAC_LAZY_FCN
       || ((s | x) & VT)
 #endif
-  ) {
-    TLC(TLC_FCNMK);
-    TLC(TLC_TRANS);
-    uint32_t m = n + 1;
-    uint64_t words = (4 + 2 * (uint64_t)m + 3) & ~3ull;
-    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
-    uint32_t *e = tl_ta + tl_ta_top;
-    e[0] = K_FCN | F_SEQ; e[1] = m; e[2] = 0; e[3] = 0;
-    uint32_t *sv = VD(s) + n;
-    for (uint32_t i = 0; i < m; i++) e[4 + i] = v_int((int64_t)i + 1);
-    for (uint32_t i = 0; i < n; i++) e[4 + m + i] = sv[i];
-    e[4 + m + n] = x;
-    V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
-    tl_ta_top += words;
-    if (can_m) pmemo_tag(e, id, mk, (uint32_t)UM_APP << 28);
-    return id;
-  }
+  ) return seq_ta_build(n + 1, VD(s) + n, n, 1, x, can_m, mk, (uint32_t)UM_APP << 28);
   size_t m = tmp_mark();
   V *v = tmp_alloc(n + 1);
   memcpy(v, VD(s) + n, (size_t)n * 4);
@@ -3282,80 +3252,6 @@ static int is_ident(const char *s) {
   return 1;
 }
 
-static int is_fin(V s);
-static void pr(FILE *f, V v, int q) {
-  if (v == VNONE) { fputs("null", f); return; }
-  switch (VK(v)) {
-  case K_BOOL: fputs(v == VTRUE ? "TRUE" : "FALSE", f); return;
-  case K_INT: fprintf(f, "%lld", (long long)ival(v)); return;
-  case K_STR: { uint32_t r = v & VIDX; pstr(f, r < nstrnames && strnames[r] ? strnames[r] : "?"); return; }
-  case K_SET:
-    fputc('{', f);
-    for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); pr(f, VD(v)[i], q); }
-    fputc('}', f);
-    return;
-  case K_FCN: {
-#ifdef TLAC_LAZY_FCN
-    if (VLAZYF(v)) {
-      V forced = vp(v)[4 + LZF_HDR];
-      if (forced != VNONE) { pr(f, forced, q); return; }
-      V dm = lzf_dom(v);
-      if (can_enum(dm)) { pr(f, fcn_force(v), q); return; }
-      fputs("[x \\in ", f); pr(f, dm, q); fputs(" |-> <expression>]", f);
-      return;
-    }
-#endif
-    uint32_t n = VN(v), *k = fkeys(v), *x = fvals(v);
-    if (VSEQ(v) || n == 0) {
-      fputs("<<", f);
-      for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); pr(f, x[i], q); }
-      fputs(">>", f);
-    } else if (is_rec(v)) {
-      fputc('[', f);
-      for (uint32_t i = 0; i < n; i++) {
-        if (i) fputs(", ", f);
-        uint32_t r = k[i] & VIDX;
-        const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
-        if (q && !is_ident(nm)) pstr(f, nm); else fputs(nm, f);
-        fputs(" |-> ", f);
-        pr(f, x[i], q);
-      }
-      fputc(']', f);
-    } else {
-      fputc('(', f);
-      for (uint32_t i = 0; i < n; i++) {
-        if (i) fputs(" @@ ", f);
-        pr(f, k[i], q); fputs(" :> ", f); pr(f, x[i], q);
-      }
-      fputc(')', f);
-    }
-    return;
-  }
-  case K_LAZY: {
-    if (is_fin(v)) { pr(f, set_force(v), q); return; }
-    uint32_t *a = VD(v);
-    switch (VSUB(v)) {
-    case L_NAT: fputs("Nat", f); return;
-    case L_INT: fputs("Int", f); return;
-    case L_STRING: fputs("STRING", f); return;
-    case L_ANY: fputs("ANY", f); return;
-    case L_SEQ: fputs("Seq(", f); pr(f, a[0], q); fputc(')', f); return;
-    case L_SUBSET: fputs("SUBSET ", f); pr(f, a[0], q); return;
-    case L_FCNS: fputc('[', f); pr(f, a[0], q); fputs(" -> ", f); pr(f, a[1], q); fputc(']', f); return;
-    case L_CUP: pr(f, a[0], q); fputs(" \\cup ", f); pr(f, a[1], q); return;
-    case L_DIFF: pr(f, a[0], q); fputs(" \\ ", f); pr(f, a[1], q); return;
-    case L_CAP: pr(f, a[0], q); fputs(" \\cap ", f); pr(f, a[1], q); return;
-    default: fputs("<infinite set>", f); return;
-    }
-  }
-  case K_MV: { uint32_t r = v & VIDX; fputs(r < nmvnames && mvnames[r] ? mvnames[r] : "?", f); return; }
-  }
-}
-
-void tl_print(FILE *f, V v) { pr(f, v, 0); }
-
-void tl_oprint(FILE *f, V v) { pr(f, v, 1); }
-
 static int is_tla_name(const char *s) {
   size_t n = 0;
   int has_alpha = 0;
@@ -3395,39 +3291,48 @@ static void praw_dot(FILE *f, const char *s) {
   }
 }
 
-static void pr_dot(FILE *f, V v) {
+static int is_fin(V s);
+static void pr(FILE *f, V v, int q) {
   if (v == VNONE) { fputs("null", f); return; }
   switch (VK(v)) {
   case K_BOOL: fputs(v == VTRUE ? "TRUE" : "FALSE", f); return;
   case K_INT: fprintf(f, "%lld", (long long)ival(v)); return;
-  case K_STR: { uint32_t r = v & VIDX; pstr_dot(f, r < nstrnames && strnames[r] ? strnames[r] : "?"); return; }
+  case K_STR: {
+    uint32_t r = v & VIDX;
+    const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
+    if (q == 2) pstr_dot(f, nm); else pstr(f, nm);
+    return;
+  }
   case K_SET:
     fputc('{', f);
-    for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); pr_dot(f, VD(v)[i]); }
+    for (uint32_t i = 0; i < VN(v); i++) { if (i) fputs(", ", f); pr(f, VD(v)[i], q); }
     fputc('}', f);
     return;
   case K_FCN: {
 #ifdef TLAC_LAZY_FCN
     if (VLAZYF(v)) {
       V forced = vp(v)[4 + LZF_HDR];
-      if (forced != VNONE) { pr_dot(f, forced); return; }
+      if (forced != VNONE) { pr(f, forced, q); return; }
       V dm = lzf_dom(v);
-      if (can_enum(dm)) { pr_dot(f, fcn_force(v)); return; }
-      fputs("[x \\\\in ", f); pr_dot(f, dm); fputs(" |-> <expression>]", f);
+      if (can_enum(dm)) { pr(f, fcn_force(v), q); return; }
+      fputs(q == 2 ? "[x \\\\in " : "[x \\in ", f); pr(f, dm, q); fputs(" |-> <expression>]", f);
       return;
     }
 #endif
     uint32_t n = VN(v), *k = fkeys(v), *x = fvals(v);
     if (VSEQ(v) || n == 0) {
       fputs("<<", f);
-      for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); pr_dot(f, x[i]); }
+      for (uint32_t i = 0; i < n; i++) { if (i) fputs(", ", f); pr(f, x[i], q); }
       fputs(">>", f);
-    } else if (is_rec(v)) {
+      return;
+    }
+    if (is_rec(v)) {
       int ok = 1;
-      for (uint32_t i = 0; i < n; i++) {
-        uint32_t r = k[i] & VIDX;
-        const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
-        if (!is_tla_name(nm)) { ok = 0; break; }
+      if (q == 2) {
+        for (uint32_t i = 0; i < n; i++) {
+          uint32_t r = k[i] & VIDX;
+          if (!is_tla_name(r < nstrnames && strnames[r] ? strnames[r] : "?")) { ok = 0; break; }
+        }
       }
       if (ok) {
         fputc('[', f);
@@ -3435,51 +3340,53 @@ static void pr_dot(FILE *f, V v) {
           if (i) fputs(", ", f);
           uint32_t r = k[i] & VIDX;
           const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
-          fputs(nm, f);
+          if (q == 1 && !is_ident(nm)) pstr(f, nm); else fputs(nm, f);
           fputs(" |-> ", f);
-          pr_dot(f, x[i]);
+          pr(f, x[i], q);
         }
         fputc(']', f);
-      } else {
-        fputc('(', f);
-        for (uint32_t i = 0; i < n; i++) {
-          if (i) fputs(" @@ ", f);
-          pr_dot(f, k[i]); fputs(" :> ", f); pr_dot(f, x[i]);
-        }
-        fputc(')', f);
+        return;
       }
-    } else {
-      fputc('(', f);
-      for (uint32_t i = 0; i < n; i++) {
-        if (i) fputs(" @@ ", f);
-        pr_dot(f, k[i]); fputs(" :> ", f); pr_dot(f, x[i]);
-      }
-      fputc(')', f);
     }
+    fputc('(', f);
+    for (uint32_t i = 0; i < n; i++) {
+      if (i) fputs(" @@ ", f);
+      pr(f, k[i], q); fputs(" :> ", f); pr(f, x[i], q);
+    }
+    fputc(')', f);
     return;
   }
   case K_LAZY: {
-    if (is_fin(v)) { pr_dot(f, set_force(v)); return; }
+    if (is_fin(v)) { pr(f, set_force(v), q); return; }
     uint32_t *a = VD(v);
     switch (VSUB(v)) {
     case L_NAT: fputs("Nat", f); return;
     case L_INT: fputs("Int", f); return;
     case L_STRING: fputs("STRING", f); return;
     case L_ANY: fputs("ANY", f); return;
-    case L_SEQ: fputs("Seq(", f); pr_dot(f, a[0]); fputc(')', f); return;
-    case L_SUBSET: fputs("SUBSET ", f); pr_dot(f, a[0]); return;
-    case L_FCNS: fputc('[', f); pr_dot(f, a[0]); fputs(" -> ", f); pr_dot(f, a[1]); fputc(']', f); return;
-    case L_CUP: pr_dot(f, a[0]); fputs(" \\\\cup ", f); pr_dot(f, a[1]); return;
-    case L_DIFF: pr_dot(f, a[0]); fputs(" \\\\ ", f); pr_dot(f, a[1]); return;
-    case L_CAP: pr_dot(f, a[0]); fputs(" \\\\cap ", f); pr_dot(f, a[1]); return;
+    case L_SEQ: fputs("Seq(", f); pr(f, a[0], q); fputc(')', f); return;
+    case L_SUBSET: fputs("SUBSET ", f); pr(f, a[0], q); return;
+    case L_FCNS: fputc('[', f); pr(f, a[0], q); fputs(" -> ", f); pr(f, a[1], q); fputc(']', f); return;
+    case L_CUP: pr(f, a[0], q); fputs(q == 2 ? " \\\\cup " : " \\cup ", f); pr(f, a[1], q); return;
+    case L_DIFF: pr(f, a[0], q); fputs(q == 2 ? " \\\\ " : " \\ ", f); pr(f, a[1], q); return;
+    case L_CAP: pr(f, a[0], q); fputs(q == 2 ? " \\\\cap " : " \\cap ", f); pr(f, a[1], q); return;
     default: fputs("<infinite set>", f); return;
     }
   }
-  case K_MV: { uint32_t r = v & VIDX; praw_dot(f, r < nmvnames && mvnames[r] ? mvnames[r] : "?"); return; }
+  case K_MV: {
+    uint32_t r = v & VIDX;
+    const char *nm = r < nmvnames && mvnames[r] ? mvnames[r] : "?";
+    if (q == 2) praw_dot(f, nm); else fputs(nm, f);
+    return;
+  }
   }
 }
 
-void tl_print_dot(FILE *f, V v) { pr_dot(f, v); }
+void tl_print(FILE *f, V v) { pr(f, v, 0); }
+
+void tl_oprint(FILE *f, V v) { pr(f, v, 1); }
+
+void tl_print_dot(FILE *f, V v) { pr(f, v, 2); }
 
 void tl_unassigned(V *s, int nvars) {
   memset(s, 0xFF, (size_t)(2 * nvars) * sizeof(V));
