@@ -96,7 +96,8 @@ def parse(out):
             raw_states.append(rcur)
     r['trace'] = ['\n'.join(s) for s in states]
     r['ctrace'] = [canon_state_tuple(parse_state_label('\n'.join(s))) for s in raw_states]
-    r['err_lines'] = {int(m) for m in re.findall(r'(?:line|Line) (\d+), col', out)}
+    ep = out.find('Error:')
+    r['err_lines'] = {int(m) for m in re.findall(r'(?:line|Line) (\d+), col', out[ep:] if ep >= 0 else '')}
     r['prints'] = sorted(set(re.findall(r'^<<"P", .*$', out, re.M)))
     return r
 
