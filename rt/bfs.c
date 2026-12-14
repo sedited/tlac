@@ -1607,6 +1607,12 @@ static _Noreturn void outside(const V *s, int init) {
 
 static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const uint32_t *nact, uint32_t nn, int nw) {
   uint64_t hx = head_ix;
+#ifdef TLAC_LAZY_FCN
+  int sv_al = tl_any_lazy;
+  uint64_t sv_lm = tl_lazy_min;
+  tl_any_lazy = 0;
+  tl_lazy_min = UINT64_MAX;
+#endif
   for (uint32_t i = 0; i < nn; i++) {
     V st[2 * NS], pst[2 * NS];
     uint64_t ix = nw_ix[i];
@@ -1626,6 +1632,10 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const u
     if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
+#ifdef TLAC_LAZY_FCN
+  tl_any_lazy = sv_al;
+  tl_lazy_min = sv_lm;
+#endif
   head_ix = hx;
 }
 

@@ -239,10 +239,14 @@ public class Tlac extends TlacLive {
     for (int r = 0; r < mvs.size(); r++)
       strInit.append("  ").append(mvVars.get(mvs.get(r))).append(" = v_mv(").append(r).append(", ").append(cq(mvs.get(r))).append(");\n");
 
+    boolean emitLazy = specHasLazyFcn && (!lzfDescs.isEmpty() || !lztFns.isEmpty());
     StringBuilder out = new StringBuilder();
     if (anyUsed) out.append("#define TLAC_ANY 1\n");
-    if (specHasLazyFcn) out.append("#define TLAC_LAZY_FCN 1\n");
+    if (emitLazy) out.append("#define TLAC_LAZY_FCN 1\n");
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
+    if (specHasLazyFcn && !emitLazy) {
+      out.append("static __thread int tl_keep_lazy;\n#define tl_lzt_force(t, c) (t)\n#define VLAZYF(v) 0\n#define VHASLAZY(v) 0\n#define fcn_force(v) (v)\n");
+    }
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })\n");
     out.append("static __thread int tl_en_flag;\n");
@@ -253,11 +257,11 @@ public class Tlac extends TlacLive {
     out.append(protos);
     out.append("static void tl_consts(void) {\n").append(strInit).append(tcon).append(consts).append(assumePre).append(symInit).append("}\n");
     out.append(bodies);
-    if (specHasLazyFcn) {
+    if (emitLazy) {
       out.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u}" : String.join(", ", lzfDescs)).append("};\n");
       out.append("const tl_lzt_fn tl_lzts[] = {").append(lztFns.isEmpty() ? "NULL" : String.join(", ", lztFns)).append("};\n");
     }
-    out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(specHasLazyFcn ? "  tl_in_init = 1;\n" : "").append(initB).append(specHasLazyFcn ? "  tl_in_init = 0;\n" : "").append("}\n");
+    out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(emitLazy ? "  tl_in_init = 1;\n" : "").append(initB).append(emitLazy ? "  tl_in_init = 0;\n" : "").append("}\n");
     out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n  const V *_eps = tl_ep_s0; tl_ep_s0 = s0;\n").append(nextB).append("  tl_ep_s0 = _eps;\n}\n");
     if (hasInvc) {
       out.append("static int tl_invc(V *s0, const V *p0) {\n  V *s1 = NULL; (void)s1;\n  uint64_t _d = ~0ull;\n");

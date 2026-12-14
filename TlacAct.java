@@ -332,7 +332,7 @@ abstract class TlacAct extends TlacExpr {
           c = c.env(e);
           continue;
         }
-        if (d.getBody() != null && isLazyLet(d)) {
+        if (d.getBody() != null && isLazyLet(d) && klSensitiveInCtx(d.getBody(), c, new HashSet<>(), 0)) {
           String m = nm("_L");
           String fl = allAsgn ? lztFlagsExpr(d.getBody(), c, null) : aaVar != null ? lztFlagsExpr(d.getBody(), c, aaVar) : "1u";
           o.append("V ").append(m).append(" = ").append(lztExpr(d.getBody(), c, fl)).append(";\n");
@@ -341,7 +341,7 @@ abstract class TlacAct extends TlacExpr {
           c = c.env(e).live(m);
           continue;
         }
-        boolean lzTouch = d.getBody() != null && mayReturnLazy(d.getBody());
+        boolean lzTouch = d.getBody() != null && mayBeLazyInCtx(d.getBody(), c, new HashSet<>(), 0);
         Lay sk = noBr && stLets.contains(d) && d.getBody() != null && levelOfNode(d.getBody()) < 2 ? shapeOf(d.getBody(), c, 0) : null;
         if (sk != null && sk.kind != LLEAF) {
           String m = nm("_Lg"), f = m + "f";
@@ -1128,7 +1128,7 @@ abstract class TlacAct extends TlacExpr {
         continue;
       }
       if (resolveInfFcn(g[i], x.env, x.subst, 0) != null) { e.m.put(ps[i], new BExpr(g[i], x.env, x.subst, null)); continue; }
-      if (specHasLazyFcn && (isLazyParam(ps[i]) || (lazyThunkSyms.contains(ps[i]) && mayReturnLazy(g[i]))) && mayBeLazyInCtx(g[i], x, new HashSet<>(), 0) && !actRef(d.getBody(), ps[i]) && levelOfNode(g[i]) < (x.init ? 1 : 2) && assignTarget(g[i], x) == null) {
+      if (specHasLazyFcn && (isLazyParam(ps[i]) || (lazyThunkSyms.contains(ps[i]) && mayReturnLazy(g[i]))) && klSensitiveInCtx(g[i], x, new HashSet<>(), 0) && !actRef(d.getBody(), ps[i]) && levelOfNode(g[i]) < (x.init ? 1 : 2) && assignTarget(g[i], x) == null) {
         String memo = nm("_A");
         o.append("V ").append(memo).append(" = ").append(lztArg(g[i], x)).append(";\n");
         e.m.put(ps[i], new BLzt(memo));
@@ -1386,7 +1386,7 @@ abstract class TlacAct extends TlacExpr {
             c = c.env(en);
             continue;
           }
-          if (d.getBody() != null && isLazyLet(d) && mayBeLazyInCtx(d.getBody(), c, new HashSet<>(), 0)) {
+          if (d.getBody() != null && isLazyLet(d) && klSensitiveInCtx(d.getBody(), c, new HashSet<>(), 0)) {
             String m = nm("_L");
             o.append("V ").append(m).append(" = ").append(lztExpr(d.getBody(), c, lztFlagsExpr(d.getBody(), c, null))).append(";\n");
             Env en = c.env.with(d, null);
@@ -1394,7 +1394,7 @@ abstract class TlacAct extends TlacExpr {
             c = c.env(en).live(m);
             continue;
           }
-          boolean lzTouch = d.getBody() != null && mayReturnLazy(d.getBody());
+          boolean lzTouch = d.getBody() != null && mayBeLazyInCtx(d.getBody(), c, new HashSet<>(), 0);
           Lay sk = d.getBody() != null ? shapeOf(d.getBody(), c, 0) : null;
           if (sk != null && sk.kind != LLEAF && stLets.contains(d)) {
             String m = nm("_Lg"), lf = m + "f";
