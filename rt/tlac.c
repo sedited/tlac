@@ -1,7 +1,6 @@
 #define _GNU_SOURCE
 #include "tlac.h"
 #include <stdarg.h>
-#include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -84,26 +83,7 @@ __thread const V *tl_phstate;
 int tl_oskip;
 
 static __thread const char *tl_wrap;
-static __thread jmp_buf *tl_try_jb;
 static int is_fin(V s);
-
-void tl_try_const(V (*fn)(void)) {
-  jmp_buf jb;
-  jmp_buf *sv = tl_try_jb;
-  void (*sv_nh)(int) = tl_nested_hook;
-  size_t tm = tmp_mark();
-  uint64_t am = tl_ta_top;
-  tl_try_jb = &jb;
-  if (!setjmp(jb)) (void)fn();
-  else {
-    tmp_release(tm);
-    tl_ta_top = am;
-  }
-  tl_try_jb = sv;
-  tl_in_fcn = 0;
-  tl_wrap = NULL;
-  tl_nested_hook = sv_nh;
-}
 
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
   va_list ap;
@@ -112,7 +92,6 @@ _Noreturn void tl_fail(int code, const char *fmt, ...) {
   tl_in_fcn = 0;
   const char *wr = tl_wrap;
   tl_wrap = NULL;
-  if (tl_try_jb) { tl_nested_hook = NULL; longjmp(*tl_try_jb, 1); }
   if (tl_nested_hook) tl_nested_hook(in_fcn && code != 75 ? 75 : code);
   pre_fail();
   va_start(ap, fmt);

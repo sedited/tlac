@@ -7,7 +7,6 @@ import tlc2.tool.liveness.*;
 import tlc2.util.Context;
 import tlc2.value.impl.*;
 
-import java.io.*;
 import java.util.*;
 
 abstract class TlacLive extends TlacAct {
@@ -92,41 +91,24 @@ abstract class TlacLive extends TlacAct {
     return r;
   }
 
-  void constDefPrints(StringBuilder pre) {
-    Set<OpDefNode> seen = new HashSet<>();
-    for (OpDefNode d : tool.getSpecProcessor().getRootModule().getOpDefs()) {
-      if (d.getKind() != UserDefinedOpKind || d.getArity() != 0 || d.getBody() == null || d.getInRecursive() || isStd(d)) continue;
-      if (d.getLevel() != 0 || !seen.add(d) || !constDef(d)) continue;
-      if (cfgOverrideOp(d) != null || isCfgValued(d) || rfsBody(d) != null) continue;
-      if (pure(d.getBody(), new HashSet<>(), PRINT_OPS)) continue;
-      if (!pure(d.getBody(), new HashSet<>(), NON_CONST)) continue;
-      pre.append("  tl_try_const(").append(cdef(d)).append(");\n");
-    }
-  }
-
   void assumeCode(StringBuilder pre) {
     ExprNode[] as = tool.getAssumptions();
     boolean[] ax = tool.getAssumptionIsAxiom();
     for (int i = 0; i < as.length; i++) {
       if (ax[i]) continue;
       if (!pure(as[i], new HashSet<>(), NON_CONST)) throw refuse("assumption with non-constant operator", as[i]);
-      PrintStream savedOut = util.ToolIO.out;
-      ByteArrayOutputStream cap = new ByteArrayOutputStream();
-      util.ToolIO.out = new PrintStream(cap);
-      String m = null;
-      try {
-        if (!tool.isValid(as[i])) m = MP.getMessage(EC.TLC_ASSUMPTION_FALSE, as[i].toString());
-      } catch (Throwable e) {
-        m = MP.getMessage(EC.TLC_ASSUMPTION_EVALUATION_ERROR, new String[]{as[i].toString(), e.getMessage()});
-      } finally {
-        util.ToolIO.out.flush();
-        util.ToolIO.out = savedOut;
-      }
-      String printed = cap.toString();
-      for (int off = 0; off < printed.length(); off += MAX_CONST_STR)
-        pre.append("  fputs(").append(cq(printed.substring(off, Math.min(printed.length(), off + MAX_CONST_STR)))).append(", stdout);\n");
-      if (m != null) {
-        pre.append("  tl_oskip = 1; tl_fail(10, \"%s\", ").append(cq(m)).append(");\n");
+      ExprNode a = as[i];
+      String[] m = { null };
+      String printed = captureTlcOut(() -> {
+        try {
+          if (!tool.isValid(a)) m[0] = MP.getMessage(EC.TLC_ASSUMPTION_FALSE, a.toString());
+        } catch (Throwable e) {
+          m[0] = MP.getMessage(EC.TLC_ASSUMPTION_EVALUATION_ERROR, new String[]{a.toString(), e.getMessage()});
+        }
+      });
+      emitPrintC(pre, printed);
+      if (m[0] != null) {
+        pre.append("  tl_oskip = 1; tl_fail(10, \"%s\", ").append(cq(m[0])).append(");\n");
         break;
       }
     }

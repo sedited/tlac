@@ -544,5 +544,4 @@ extern void (*tl_liveinit_hook)(int code, const char *pre, const char *m);
 extern int tl_exit_override;
 extern __thread int tl_in_fcn;
 extern void (*tl_nested_hook)(int code);
-void tl_try_const(V (*fn)(void));
 #endif

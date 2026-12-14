@@ -1,5 +1,6 @@
 import tla2sany.semantic.*;
 import tlc2.tool.BuiltInOPs;
+import tlc2.tool.TLCState;
 import tlc2.tool.impl.FastTool;
 import tlc2.util.Context;
 import tlc2.value.impl.*;
@@ -765,7 +766,7 @@ abstract class TlacAct extends TlacExpr {
     }
     case OPCODE_nop: act(g[0], x, k, o); return;
     case OPCODE_bf: {
-      if (x.init && canInitAssign(g[0], x, new HashSet<>(), 0)) { initForall(a, x, k, o, true); return; }
+      if (x.init && hasUnassignedVar(g[0], x, new HashSet<>(), 0)) throw new InitForallRefuse("\\A in Init");
       if (!x.init && levelOfNode(g[0]) >= 2) throw refuse("\\A over an action", n);
       guard(n, x, k, o);
       return;
@@ -783,421 +784,90 @@ abstract class TlacAct extends TlacExpr {
     }
   }
 
-  boolean canInitAssign(SemanticNode n, Ctx x, Set<OpDefNode> seen, int depth) {
-    if (n == null) return false;
-    if (depth > 64) return true;
-    if (n.getKind() == LabelKind) return canInitAssign(((LabelNode) n).getBody(), x, seen, depth + 1);
-    if (n.getKind() == SubstInKind) {
-      SubstInNode s = (SubstInNode) n;
-      return canInitAssign(s.getBody(), pushSubst(s, x), seen, depth + 1);
+  boolean hasUnassignedVar(SemanticNode n, Ctx x, Set<OpDefNode> seen, int depth) {
+    if (n == null || depth > 32) return n != null;
+    if (n instanceof LabelNode l) return hasUnassignedVar(l.getBody(), x, seen, depth + 1);
+    if (n instanceof SubstInNode s) return hasUnassignedVar(s.getBody(), pushSubst(s, x), seen, depth + 1);
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (hasUnassignedVar(d.getBody(), x, seen, depth + 1)) return true;
+      return hasUnassignedVar(l.getBody(), x, seen, depth + 1);
     }
-    if (n.getKind() == LetInKind) {
-      LetInNode l = (LetInNode) n;
-      Ctx c = x;
-      for (OpDefNode d : l.getLets()) {
-        Env e = c.env.with(d, null);
-        if (d.getInRecursive() || d.getArity() > 0 || actRef(l.getBody(), d)) e.m.put(d, new BLetFn(d, e, c.subst));
-        else e.m.put(d, new BLet(d, e, c.subst, null));
-        c = c.env(e);
-      }
-      return canInitAssign(l.getBody(), c, seen, depth + 1);
-    }
-    if (n.getKind() != OpApplKind) return false;
-    OpApplNode a = (OpApplNode) n;
+    if (n instanceof OpArgNode oa) return oa.getOp() instanceof OpDefNode d && seen.add(d) && hasUnassignedVar(d.getBody(), x, seen, depth + 1);
+    if (!(n instanceof OpApplNode a)) return false;
     SymbolNode op = a.getOperator();
-    ExprOrOpArgNode[] g = a.getArgs();
-    if (op instanceof FormalParamNode fp) {
-      Bind b = x.env.get(fp);
-      if (g.length == 0 && b instanceof BExpr e) return canInitAssign(e.e(), x.withSubst(e.env(), e.subst()), seen, depth + 1);
-      if (b instanceof BOpArg oa) return canInitAssignOpArg(oa, a, g, x, seen, depth + 1);
-      return false;
+    if (op instanceof OpDeclNode d && d.getKind() == VariableDeclKind) {
+      if (lookupSubst(d, x) instanceof BSubst bs) return hasUnassignedVar(bs.e(), x.withSubst(bs.env(), bs.subst()), seen, depth + 1);
+      Integer vi = varIndex.get(d);
+      return vi == null || vars.length > 63 || (x.mustAssign & (1L << vi)) == 0;
     }
-    if (op instanceof OpDeclNode cd) {
-      Bind sb = lookupSubst(cd, x);
-      if (sb != null) {
-        if (g.length == 0 && sb instanceof BSubst bs) return canInitAssign(bs.e(), x.withSubst(bs.env(), bs.subst()), seen, depth + 1);
-        if (sb instanceof BSubstOpDef bsd && !bsd.def().getInRecursive() && bsd.def().getArity() == g.length)
-          return canInitAssignOp(bsd.def(), bsd.env(), bsd.subst(), g, x, seen, depth + 1);
-        if (sb instanceof BSubstOp bso && bso.arg() instanceof OpArgNode)
-          return canInitAssignOpArg(new BOpArg(bso.arg(), bso.env(), bso.subst()), a, g, x, seen, depth + 1);
-        if (sb instanceof BSubstOp) return true;
-        return false;
-      }
-      if (cd.getKind() == ConstantDeclKind && g.length > 0 && tool.lookup(cd, Context.Empty, false) instanceof OpDefNode od
-          && od.getArity() == g.length && od.getKind() == UserDefinedOpKind && !od.getInRecursive() && Math.max(levelOf(od), a.getLevel()) >= 1)
-        return canInitAssignOp(od, new Env(null), x.subst, g, x, seen, depth + 1);
-      return false;
+    if (op instanceof FormalParamNode fp && x.env.get(fp) instanceof BExpr be && hasUnassignedVar(be.e(), x.withSubst(be.env(), be.subst()), seen, depth + 1)) return true;
+    if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == 0 && !isStd(d)) {
+      OpDefNode dd = tool.lookup(d, Context.Empty, false) instanceof OpDefNode od ? od : d;
+      if (seen.add(dd) && hasUnassignedVar(dd.getBody(), x, seen, depth + 1)) return true;
     }
-    if (op instanceof ThmOrAssumpDefNode td && g.length == 0) {
-      ExprNode tb = thmBody(td);
-      return tb != null && canInitAssign(tb, x.withSubst(new Env(null), x.subst), seen, depth + 1);
-    }
-    if (!(op instanceof OpDefNode d)) return false;
-    int oc = BuiltInOPs.getOpCode(d.getName());
-    if (oc == 0) {
-      Bind lb = x.env.get(d);
-      if (lb instanceof BRecAct) return true;
-      if (lb instanceof BLetFn lf) {
-        if (lf.def().getInRecursive()) return true;
-        return canInitAssignOp(lf.def(), lf.env(), lf.subst(), g, x, seen, depth + 1);
-      }
-      if (lb instanceof BSubstOpDef bsd && bsd.def().getArity() == g.length) {
-        if (bsd.def().getInRecursive()) return true;
-        return canInitAssignOp(bsd.def(), bsd.env(), bsd.subst(), g, x, seen, depth + 1);
-      }
-      if (lb instanceof BLet bl && g.length == 0)
-        return bl.def().getBody() != null && canInitAssign(bl.def().getBody(), x.withSubst(bl.env(), bl.subst()), seen, depth + 1);
-      if (lb != null || isStd(d)) return false;
-      Object look = tool.lookup(d, Context.Empty, false);
-      OpDefNode dd = look instanceof OpDefNode od ? od : d;
-      if ((Math.max(levelOf(dd), a.getLevel()) >= 1 || look instanceof OpDefNode && !dd.getInRecursive()) && dd.getKind() == UserDefinedOpKind) {
-        if (dd.getInRecursive()) return true;
-        return canInitAssignOp(dd, new Env(null), x.subst, g, x, seen, depth + 1);
-      }
-      return false;
-    }
-    return canInitAssignBuiltin(oc, a, g, x, seen, depth);
-  }
-
-  boolean canInitAssignOpArg(BOpArg oa, OpApplNode a, ExprOrOpArgNode[] g, Ctx x, Set<OpDefNode> seen, int depth) {
-    if (depth > 64) return true;
-    ResolvedOpArg r = resolveOpArg(oa, g.length, a, false);
-    if (r == null) return false;
-    if (r.oc() != 0) return canInitAssignBuiltin(r.oc(), a, g, x, seen, depth);
-    if (r.def() == null) return false;
-    OpDefNode d = r.def();
-    if (r.isSubstDef()) return d.getInRecursive() || canInitAssignOp(d, r.env(), r.subst(), g, x, seen, depth + 1);
-    if (r.env().get(d) instanceof BLetFn lf && lf.def().getArity() == g.length)
-      return lf.def().getInRecursive() || canInitAssignOp(lf.def(), lf.env(), lf.subst(), g, x, seen, depth + 1);
-    if (d.getName().toString().equals("LAMBDA") && d.getArity() == g.length)
-      return canInitAssignOp(d, r.env(), r.subst(), g, x, seen, depth + 1);
-    if (!isStd(d)) {
-      Object lo = tool.lookup(d, Context.Empty, false);
-      OpDefNode dd = lo instanceof OpDefNode ood ? ood : d;
-      if (dd.getKind() == UserDefinedOpKind && dd.getArity() == g.length)
-        return dd.getInRecursive() || canInitAssignOp(dd, new Env(null), r.subst(), g, x, seen, depth + 1);
-    }
+    for (ExprOrOpArgNode g : a.getArgs()) if (hasUnassignedVar(g, x, seen, depth + 1)) return true;
+    if (a.getBdedQuantBounds() != null) for (ExprNode b : a.getBdedQuantBounds()) if (hasUnassignedVar(b, x, seen, depth + 1)) return true;
     return false;
   }
 
-  boolean canInitAssignBuiltin(int oc, OpApplNode a, ExprOrOpArgNode[] g, Ctx x, Set<OpDefNode> seen, int depth) {
-    switch (oc) {
-    case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor:
-      for (ExprOrOpArgNode y : g) if (canInitAssign(y, x, seen, depth + 1)) return true;
-      return false;
-    case OPCODE_be: case OPCODE_bf: {
-      Env e = x.env;
-      for (FormalParamNode[] grp : a.getBdedQuantSymbolLists())
-        for (FormalParamNode p : grp) e = e.with(p, bv("0"));
-      return canInitAssign(g[0], x.env(e), seen, depth + 1);
-    }
-    case OPCODE_ite:
-      return canInitAssign(g[1], x, seen, depth + 1) || canInitAssign(g[2], x, seen, depth + 1);
-    case OPCODE_case:
-      for (ExprOrOpArgNode p : g) if (canInitAssign(((OpApplNode) p).getArgs()[1], x, seen, depth + 1)) return true;
-      return false;
-    case OPCODE_implies:
-      return canInitAssign(g[1], x, seen, depth + 1);
-    case OPCODE_nop:
-      return canInitAssign(g[0], x, seen, depth + 1);
-    case OPCODE_eq: case OPCODE_in: {
-      OpDeclNode v = assignTarget(g[0], x, 0);
-      if (v == null) return false;
-      Integer vi = varIndex.get(v);
-      if (vi == null) return true;
-      return !(vars.length <= 63 && vi >= 0 && vi < 63 && (x.mustAssign & (1L << vi)) != 0);
-    }
-    default:
-      return false;
-    }
-  }
-
-  boolean canInitAssignOp(OpDefNode d, Env base, Env baseSubst, ExprOrOpArgNode[] g, Ctx x, Set<OpDefNode> seen, int depth) {
-    if (d.getBody() == null) return false;
-    if (!seen.add(d)) return true;
+  void emitInit(ExprOrOpArgNode[] ig, Ctx ix, StringBuilder initB) {
+    int pLen = protos.length(), bLen = bodies.length(), cLen = consts.length();
+    int[] svW = writes.clone(), svB = boxCount.clone();
+    List<Map<?, ?>> maps = List.of(opFns, cdefs, constVals, recShapes, substOpFns, topRecActs, topRecActSubst);
+    List<HashSet<Object>> svKeys = maps.stream().map(m -> new HashSet<Object>(m.keySet())).toList();
     try {
-      FormalParamNode[] ps = d.getParams();
-      Env e = new Env(base);
-      for (int i = 0; i < ps.length && i < g.length; i++) {
-        if (ps[i].getArity() > 0) e.m.put(ps[i], new BOpArg(g[i], x.env, x.subst));
-        else e.m.put(ps[i], new BExpr(g[i], x.env, x.subst, null));
-      }
-      return canInitAssign(d.getBody(), x.withSubst(e, baseSubst), seen, depth + 1);
-    } finally {
-      seen.remove(d);
-    }
-  }
-
-  void initForall(OpApplNode a, Ctx x, K k, StringBuilder o, boolean canAssign) {
-    FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
-    ExprNode[] bs = a.getBdedQuantBounds();
-    boolean[] tup = a.isBdedQuantATuple();
-    int G = bs.length;
-    String fn = "bf" + (nk++);
-    String st = fn + "_t";
-    String dst = fn + "_d_t";
-    String cst = fn + "_c_t";
-    String fst = fn + "_f_t";
-    String stepFn = fn + "_s";
-    String colFn = fn + "_c";
-    String iterFn = fn + "_it";
-    boolean hasSlots = nslots > 0;
-    int nst = hasSlots ? 2 * nslots : 1;
-    List<String> capLive = new ArrayList<>(x.live);
-    protos.append("typedef struct { V bs[").append(G).append("]; uint64_t n; void (*kf)(V *, V *, void *); void *kc; ");
-    for (int i = 0; i < capLive.size(); i++) {
-      String v = capLive.get(i);
-      protos.append(v.endsWith("->memo") ? "tl_th *f" + i + "; " : "V f" + i + "; ");
-    }
-    protos.append("} ").append(st).append(";\n");
-    protos.append("typedef struct { const ").append(st).append(" *cs; uint64_t i; uint32_t d; } ").append(dst).append(";\n");
-    if (hasSlots) {
-      protos.append("typedef struct { V first[").append(nst).append("]; V *more; size_t n, cap; } ").append(cst).append(";\n");
-      protos.append("typedef struct { uint64_t i; V s[").append(nst).append("]; } ").append(fst).append(";\n");
-    } else {
-      protos.append("typedef struct { size_t n; } ").append(cst).append(";\n");
-      protos.append("typedef struct { uint64_t i; } ").append(fst).append(";\n");
-    }
-    protos.append("static void ").append(stepFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i, void (*_kf)(V *, V *, void *), void *_kc);\n");
-    protos.append("static void ").append(colFn).append("(V *s0, V *s1, void *_kc0);\n");
-    protos.append("static void ").append(iterFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i);\n");
-    protos.append("static void ").append(fn).append("(V *s0, V *s1, void *_kc0);\n");
-
-    int outerSite = curSite;
-    StringBuilder bb = new StringBuilder();
-    bb.append("  (void)s0; (void)s1; (void)_kf; (void)_kc;\n");
-    for (int i = 0; i < capLive.size(); i++) {
-      String v = capLive.get(i);
-      if (v.endsWith("->memo")) {
-        String tn = v.substring(0, v.length() - 6);
-        bb.append("  tl_th *").append(tn).append(" = _cs->f").append(i).append("; (void)").append(tn).append(";\n");
-      } else {
-        bb.append("  V ").append(v).append(" = _cs->f").append(i).append("; (void)").append(v).append(";\n");
-      }
-    }
-    bb.append("  uint64_t _q = _i == 0 ? 0 : _cs->n - _i;\n");
-    int totalFactors = 0;
-    for (int gi = 0; gi < G; gi++) totalFactors += tup[gi] ? 1 : ps[gi].length;
-    Ctx bc = canAssign ? x.unknownAssign(++fnScope) : new Ctx(x.env, x.primed, x.init, x.at, x.live, x.mayAssign, x.mustAssign, ++fnScope, x.s0Known, Map.of(), Map.of(), x.subst, x.en);
-    int fi = 0;
-    for (int gi = 0; gi < G; gi++) {
-      int nf = tup[gi] ? 1 : ps[gi].length;
-      for (int pi = 0; pi < nf; pi++) {
-        boolean last = (++fi == totalFactors);
-        String idxExpr;
-        if (last) {
-          idxExpr = "(uint32_t)_q";
-        } else {
-          String idx = nm("_bi");
-          bb.append("  uint32_t ").append(idx).append(" = (uint32_t)(_q % VN(_cs->bs[").append(gi).append("])); _q /= VN(_cs->bs[").append(gi).append("]);\n");
-          idxExpr = idx;
+      conj(ig, 0, ix, simpleK((o, y) -> o.append("tl_emit_init(s0);\n")), initB);
+      return;
+    } catch (InitForallRefuse r) {
+      initB.setLength(0);
+      protos.setLength(pLen); bodies.setLength(bLen); consts.setLength(cLen);
+      System.arraycopy(svW, 0, writes, 0, writes.length);
+      System.arraycopy(svB, 0, boxCount, 0, boxCount.length);
+      for (int i = 0; i < maps.size(); i++) maps.get(i).keySet().retainAll(svKeys.get(i));
+      for (ExprOrOpArgNode e : ig) if (!pure(e, new HashSet<>(), NON_CONST)) throw r;
+      List<TLCState> states = new ArrayList<>();
+      RuntimeException capEx = new RuntimeException();
+      RuntimeException[] initErr = { null };
+      boolean[] capped = { false };
+      long t0 = System.nanoTime();
+      String printed = captureTlcOut(() -> {
+        try {
+          tool.getInitStates(st -> {
+            if (states.size() >= 2000 || System.nanoTime() - t0 > 500_000_000L) throw capEx;
+            states.add(st.copy());
+            return null;
+          });
+        } catch (RuntimeException ex) {
+          if (ex == capEx) capped[0] = true;
+          else initErr[0] = ex;
         }
-        String e = nm("_x");
-        bb.append("  V ").append(e).append(" = VD(_cs->bs[").append(gi).append("])[").append(idxExpr).append("]; (void)").append(e).append(";\n");
-        if (tup[gi]) {
-          FormalParamNode[] t = ps[gi];
-          bb.append("  if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, tl_msgs[TL_MSG_ARG_MISMATCH]);\n");
-          bc = bc.live(e);
-          for (int ti = 0; ti < t.length; ti++) {
-            String tv = nm("_t");
-            bb.append("  V ").append(tv).append(" = VD(").append(e).append(")[").append(t.length + ti).append("]; (void)").append(tv).append(";\n");
-            bc = bc.bindVal(t[ti], tv);
+      });
+      if (capped[0] || (initErr[0] == null && states.isEmpty() && System.nanoTime() - t0 > 500_000_000L)) throw r;
+      emitPrintC(initB, printed);
+      for (TLCState st : states) {
+        initB.append("  {\n");
+        for (int i = 0; i < vars.length; i++) {
+          int b = vbase[i];
+          tlc2.value.IValue iv = st.lookup(vars[i].getName());
+          if (iv == null) {
+            if (agg(i)) initB.append("    for (int _j = 0; _j < ").append(vlay[i].n).append("; _j++) s0[").append(b).append(" + _j] = VNONE;\n");
+            else initB.append("    s0[").append(b).append("] = VNONE;\n");
+            continue;
           }
-        } else {
-          bc = bc.bindValT(ps[gi][pi], e, elemTy(bs[gi], x));
+          if (!(iv instanceof tlc2.value.impl.Value v)) throw r;
+          String vc = valExpr(v, ig[0]);
+          if (typed(i)) {
+            initB.append("    { V _iv = ").append(vc).append("; V _rs = VNONE; s0[").append(b).append("] = ").append(unboxTo(i, "_iv", "_rs")).append("; s0[NS + ").append(b).append("] = _rs; }\n");
+          } else if (agg(i)) {
+            writes[i]++;
+            layIds(vlay[i]);
+            initB.append("    { V _iv = ").append(vc).append("; s0[NS + ").append(b).append("] = VNONE; if (!LU").append(vlay[i].id).append("(_iv, s0 + ").append(b).append(")) { s0[NS + ").append(b).append("] = _iv; for (int _j = 0; _j < ").append(vlay[i].n).append("; _j++) s0[").append(b).append(" + _j] = VOOT; } }\n");
+          } else initB.append("    s0[").append(b).append("] = ").append(vc).append(";\n");
         }
+        initB.append("    tl_emit_init(s0);\n  }\n");
       }
+      if (initErr[0] != null) initB.append("  (void)").append(deferredFail(initErr[0], null, false)).append(";\n");
     }
-    String rm = nm("_rm");
-    bb.append("  { uint64_t ").append(rm).append(" = TL_MARK();\n");
-    recActDepth++;
-    try {
-      act(a.getArgs()[0], bc, TAIL_REC_K, bb);
-    } finally {
-      recActDepth--;
-      curSite = outerSite;
-    }
-    bb.append("  ").append(rel(rm, capLive)).append("}\n");
-    bodies.append("static void ").append(stepFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i, void (*_kf)(V *, V *, void *), void *_kc) {\n").append(bb).append("}\n");
-
-    if (hasSlots) {
-      String sz = nst + " * sizeof(V)";
-      bodies.append("static void ").append(colFn).append("(V *s0, V *s1, void *_kc0) {\n")
-        .append("  (void)s1;\n")
-        .append("  ").append(cst).append(" *_c = (").append(cst).append(" *)_kc0;\n")
-        .append("  if (_c->n == 0) { memcpy(_c->first, s0, ").append(sz).append("); }\n")
-        .append("  else {\n")
-        .append("    size_t _idx = _c->n - 1;\n")
-        .append("    if (_idx == _c->cap) {\n")
-        .append("      size_t _nc = _c->cap ? _c->cap * 2 : 8;\n")
-        .append("      V *_nm = (V *)realloc(_c->more, _nc * ").append(sz).append(");\n")
-        .append("      if (!_nm) tl_fail(75, \"Out of memory.\");\n")
-        .append("      _c->more = _nm; _c->cap = _nc;\n")
-        .append("    }\n")
-        .append("    memcpy(_c->more + _idx * ").append(nst).append(", s0, ").append(sz).append(");\n")
-        .append("  }\n")
-        .append("  _c->n++;\n}\n");
-      bodies.append("static void ").append(iterFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i) {\n")
-        .append("  V _cur[").append(nst).append("];\n")
-        .append("  memcpy(_cur, s0, ").append(sz).append(");\n")
-        .append("  ").append(cst).append(" _col; _col.more = NULL; _col.n = 0; _col.cap = 0;\n")
-        .append("  ").append(fst).append(" *_stk = NULL; size_t _sn = 0, _scap = 0;\n")
-        .append("  for (;;) {\n")
-        .append("    if (_i == _cs->n) {\n")
-        .append("      _cs->kf(_cur, s1, _cs->kc);\n")
-        .append("      if (_sn == 0) break;\n")
-        .append("      _sn--; _i = _stk[_sn].i; memcpy(_cur, _stk[_sn].s, ").append(sz).append(");\n")
-        .append("      continue;\n")
-        .append("    }\n")
-        .append("    _col.n = 0;\n")
-        .append("    ").append(stepFn).append("(_cur, s1, _cs, _i, ").append(colFn).append(", &_col);\n")
-        .append("    if (_col.n == 0) {\n")
-        .append("      if (_sn == 0) break;\n")
-        .append("      _sn--; _i = _stk[_sn].i; memcpy(_cur, _stk[_sn].s, ").append(sz).append(");\n")
-        .append("      continue;\n")
-        .append("    }\n")
-        .append("    if (_col.n > 1) {\n")
-        .append("      size_t _add = _col.n - 1;\n")
-        .append("      if (_sn + _add > _scap) {\n")
-        .append("        size_t _nc = _scap ? _scap : 8;\n")
-        .append("        while (_nc < _sn + _add) _nc *= 2;\n")
-        .append("        ").append(fst).append(" *_ns = (").append(fst).append(" *)realloc(_stk, _nc * sizeof(").append(fst).append("));\n")
-        .append("        if (!_ns) { free(_stk); free(_col.more); tl_fail(75, \"Out of memory.\"); }\n")
-        .append("        _stk = _ns; _scap = _nc;\n")
-        .append("      }\n")
-        .append("      for (size_t _k = _add; _k-- > 0; ) {\n")
-        .append("        _stk[_sn].i = _i + 1;\n")
-        .append("        memcpy(_stk[_sn].s, _col.more + _k * ").append(nst).append(", ").append(sz).append(");\n")
-        .append("        _sn++;\n")
-        .append("      }\n")
-        .append("    }\n")
-        .append("    memcpy(_cur, _col.first, ").append(sz).append(");\n")
-        .append("    _i++;\n")
-        .append("  }\n")
-        .append("  free(_stk); free(_col.more);\n}\n");
-    } else {
-      bodies.append("static void ").append(colFn).append("(V *s0, V *s1, void *_kc0) { (void)s0; (void)s1; ((").append(cst).append(" *)_kc0)->n++; }\n");
-      bodies.append("static void ").append(iterFn).append("(V *s0, V *s1, const ").append(st).append(" *_cs, uint64_t _i) {\n")
-        .append("  ").append(cst).append(" _col; ").append(fst).append(" *_stk = NULL; size_t _sn = 0, _scap = 0;\n")
-        .append("  for (;;) {\n")
-        .append("    if (_i == _cs->n) { _cs->kf(s0, s1, _cs->kc); if (_sn == 0) break; _i = _stk[--_sn].i; continue; }\n")
-        .append("    _col.n = 0; ").append(stepFn).append("(s0, s1, _cs, _i, ").append(colFn).append(", &_col);\n")
-        .append("    if (_col.n == 0) { if (_sn == 0) break; _i = _stk[--_sn].i; continue; }\n")
-        .append("    if (_col.n > 1) {\n")
-        .append("      size_t _add = _col.n - 1;\n")
-        .append("      if (_sn + _add > _scap) {\n")
-        .append("        size_t _nc = _scap ? _scap : 8; while (_nc < _sn + _add) _nc *= 2;\n")
-        .append("        ").append(fst).append(" *_ns = (").append(fst).append(" *)realloc(_stk, _nc * sizeof(").append(fst).append("));\n")
-        .append("        if (!_ns) { free(_stk); tl_fail(75, \"Out of memory.\"); }\n")
-        .append("        _stk = _ns; _scap = _nc;\n")
-        .append("      }\n")
-        .append("      for (size_t _k = 0; _k < _add; _k++) _stk[_sn++].i = _i + 1;\n")
-        .append("    }\n")
-        .append("    _i++;\n")
-        .append("  }\n")
-        .append("  free(_stk);\n}\n");
-    }
-    bodies.append("static void ").append(fn).append("(V *s0, V *s1, void *_kc0) {\n")
-      .append("  ").append(dst).append(" *_ds = (").append(dst).append(" *)_kc0;\n")
-      .append("  if (_ds->i == _ds->cs->n) { _ds->cs->kf(s0, s1, _ds->cs->kc); return; }\n")
-      .append("  if (_ds->d >= 8u) { ").append(iterFn).append("(s0, s1, _ds->cs, _ds->i); return; }\n")
-      .append("  ").append(dst).append(" _nx = { _ds->cs, _ds->i + 1, _ds->d + 1 };\n")
-      .append("  ").append(stepFn).append("(s0, s1, _ds->cs, _ds->i, ").append(fn).append(", &_nx);\n}\n");
-
-    o.append("{\n");
-    String[] bvs = new String[G];
-    Ctx ec = x;
-    for (int gi = 0; gi < G; gi++) {
-      bvs[gi] = nm("_bs");
-      o.append("V ").append(bvs[gi]).append(" = set_bound_l(").append(ev(bs[gi], ec)).append(", 0, ").append(cq(bs[gi].toString())).append(");\n");
-      ec = ec.live(bvs[gi]);
-    }
-    String tot = nm("_tot");
-    o.append("uint64_t ").append(tot).append(" = 1;\n");
-    o.append("if (");
-    for (int gi = 0; gi < G; gi++) {
-      if (gi > 0) o.append(" || ");
-      o.append("VN(").append(bvs[gi]).append(") == 0");
-    }
-    o.append(") ").append(tot).append(" = 0;\nelse {\n");
-    for (int gi = 0; gi < G; gi++) {
-      int nf = tup[gi] ? 1 : ps[gi].length;
-      for (int pi = 0; pi < nf; pi++) {
-        o.append("  if (").append(tot).append(" > UINT64_MAX / VN(").append(bvs[gi]).append(")) tl_fail(75, \"Bounded quantifier domain too large.\");\n");
-        o.append("  ").append(tot).append(" *= VN(").append(bvs[gi]).append(");\n");
-      }
-      if (tup[gi]) {
-        String tj = nm("_tj"), te = nm("_te");
-        o.append("  for (uint32_t ").append(tj).append(" = 0; ").append(tj).append(" < VN(").append(bvs[gi]).append("); ").append(tj).append("++) { V ").append(te).append(" = VD(").append(bvs[gi]).append(")[").append(tj).append("]; if (VK(").append(te).append(") != K_FCN || !VSEQ(").append(te).append(") || VN(").append(te).append(") != ").append(ps[gi].length).append("u) tl_fail(75, tl_msgs[TL_MSG_ARG_MISMATCH]); }\n");
-      }
-    }
-    o.append("}\n");
-    String kfName, kcExpr;
-    if (k instanceof TailRecK) {
-      kfName = "_kf";
-      kcExpr = "_kc";
-    } else {
-      kfName = "rk" + (nk++);
-      boolean inRa = recActDepth > 0;
-      List<String> lv = new ArrayList<>(x.live);
-      boolean needStruct = inRa || !lv.isEmpty();
-      String kst = kfName + "_t";
-      if (needStruct) {
-        protos.append("typedef struct { ");
-        if (inRa) protos.append("void (*_kf)(V *, V *, void *); void *_kc; ");
-        for (int i = 0; i < lv.size(); i++) {
-          String v = lv.get(i);
-          protos.append(v.endsWith("->memo") ? "tl_th *f" + i + "; " : "V f" + i + "; ");
-        }
-        protos.append("} ").append(kst).append(";\n");
-      }
-      protos.append("static void ").append(kfName).append("(V *s0, V *s1, void *_kc0);\n");
-      int savedSite = curSite;
-      StringBuilder kb = new StringBuilder();
-      kb.append("  (void)s0; (void)s1; (void)_kc0;\n");
-      if (needStruct) {
-        kb.append("  ").append(kst).append(" *_cs = (").append(kst).append(" *)_kc0;\n");
-        if (inRa) kb.append("  void (*_kf)(V *, V *, void *) = _cs->_kf; void *_kc = _cs->_kc; (void)_kf; (void)_kc;\n");
-        for (int i = 0; i < lv.size(); i++) {
-          String v = lv.get(i);
-          if (v.endsWith("->memo")) {
-            String tn = v.substring(0, v.length() - 6);
-            kb.append("  tl_th *").append(tn).append(" = _cs->f").append(i).append("; (void)").append(tn).append(";\n");
-          } else {
-            kb.append("  V ").append(v).append(" = _cs->f").append(i).append("; (void)").append(v).append(";\n");
-          }
-        }
-      }
-      kb.append("  TL_SITE(").append(outerSite).append(");\n");
-      k.emit(kb, x.unknownAssign(++fnScope));
-      curSite = savedSite;
-      bodies.append("static void ").append(kfName).append("(V *s0, V *s1, void *_kc0) {\n").append(kb).append("}\n");
-      if (needStruct) {
-        String ks = nm("_ks");
-        o.append(kst).append(" ").append(ks).append(" = {");
-        boolean first = true;
-        if (inRa) { o.append("_kf, _kc"); first = false; }
-        for (String v : lv) {
-          if (!first) o.append(", ");
-          first = false;
-          o.append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
-        }
-        o.append("};\n");
-        kcExpr = "&" + ks;
-      } else {
-        kcExpr = "NULL";
-      }
-    }
-    String bfVar = nm("_bf"), bfdVar = nm("_bfd");
-    o.append(st).append(" ").append(bfVar).append(" = { { ");
-    for (int gi = 0; gi < G; gi++) o.append(gi > 0 ? ", " : "").append(bvs[gi]);
-    o.append(" }, ").append(tot).append(", ").append(kfName).append(", ").append(kcExpr);
-    for (String v : capLive) o.append(", ").append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);
-    o.append(" };\n");
-    o.append(dst).append(" ").append(bfdVar).append(" = { &").append(bfVar).append(", 0, 0 };\n");
-    o.append(fn).append("(s0, s1, &").append(bfdVar).append(");\n");
-    if (!(k instanceof TailRecK)) o.append("TL_SITE(").append(outerSite).append(");\n");
-    o.append("}\n");
   }
 
 
@@ -1729,10 +1399,10 @@ abstract class TlacAct extends TlacExpr {
         }
       }
       if (oc == OPCODE_fc && L.kind == LFCN) {
-        if (isClosedConst(a, x) && pure(a, new HashSet<>(), SIDE_EFFECTS) && probeSafe(a, new HashSet<>(), 0)) {
+        if (isClosedConst(a, x) && pure(a, new HashSet<>(), SIDE_EFFECTS) && probeSafe(a)) {
           EvalRes er = evalConstCap(a);
           if (er.err() != null) { o.append("(void)").append(deferredFail(er.err(), null, false)).append(";\n"); return; }
-          if (er.val() != null && valSmallForForce(er.val(), new int[]{MAX_CONST_NODES})) {
+          if (er.val() != null && smallVal(er.val(), new int[]{MAX_CONST_NODES}, false)) {
             try { er.val().fingerPrint(0L); } catch (RuntimeException ex) {
               o.append("(void)").append(deferredFail(fpCheck(a, ex, true), null, false)).append(";\n");
               return;

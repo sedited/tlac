@@ -1165,7 +1165,7 @@ abstract class TlacExpr extends TlacTypes {
     if (o instanceof OpDefNode od && od != d) return evStdOrDef(od, g, x, n);
     OpDefNode ov = cfgOverrideOp(d);
     if (ov != null && ov != d && ov.getArity() == g.length) return evStdOrDef(ov, g, x, n);
-    if (g.length == 0 && o instanceof tlc2.value.impl.Value && isCfgValued(d)) return constOf(d, n);
+    if (g.length == 0 && o instanceof tlc2.value.impl.Value && (isCfgValued(d) || (d.getBody() != null && !pure(d.getBody(), new HashSet<>(), PRINT_OPS)))) return constOf(d, n);
     return evApplDef(d, g, x, n);
   }
 

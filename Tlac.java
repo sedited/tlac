@@ -106,7 +106,7 @@ public class Tlac extends TlacLive {
     }
     Ctx ix = new Ctx(new Env(null), false, true, null, new ArrayList<>(), 0L, 0L);
     curSite = site("Init");
-    if (ig.length > 0) conj(ig, 0, ix, simpleK((o, y) -> o.append("tl_emit_init(s0);\n")), initB);
+    if (ig.length > 0) emitInit(ig, ix, initB);
 
     Action next = tool.getNextStateSpec();
     StringBuilder nextB = new StringBuilder();
@@ -212,7 +212,7 @@ public class Tlac extends TlacLive {
       viewB.append("  return ").append(ev((ExprNode)viewSpec, c)).append(";\n");
     }
     StringBuilder assumePre = new StringBuilder();
-    constDefPrints(assumePre);
+    emitPrintC(assumePre, startupPrint);
     if (liveTaut) assumePre.append("  tl_oskip = 1; tl_fail(77, \"%s\", ").append(cq(trimNl(MP.getMessage(EC.TLC_LIVE_FORMULA_TAUTOLOGY)))).append(");\n");
     else assumeCode(assumePre);
 
@@ -347,22 +347,33 @@ public class Tlac extends TlacLive {
     util.ToolIO.out = psNull;
     util.ToolIO.err = err;
     if (cancel.getAsBoolean()) return 130;
-    FastTool tool;
+    FastTool[] toolBox = { null };
+    String startupPrint;
     try {
       String cfgAbs = new File(specDir, cfg).getAbsolutePath();
-      tool = new FastTool(specDir, mod, cfgAbs, resolver(specDir, tlaLib, stdDir));
+      startupPrint = captureTlcOut(() -> {
+        try {
+          toolBox[0] = new FastTool(specDir, mod, cfgAbs, resolver(specDir, tlaLib, stdDir));
+        } catch (RuntimeException ex) {
+          throw ex;
+        } catch (Throwable ex) {
+          throw new RuntimeException(ex);
+        }
+      });
     } catch (Throwable t) {
       if (cancel.getAsBoolean()) return 130;
       setOut.accept(out);
       err.println("tlac: TLC front end failed: " + t);
       return 3;
     }
+    FastTool tool = toolBox[0];
     setOut.accept(out);
     if (cancel.getAsBoolean()) return 130;
     Path tmp = null;
     try {
       instances(tool);
       Tlac t = new Tlac(tool);
+      t.startupPrint = startupPrint;
       t.cancelled = cancel;
       String c = t.gen(mod, tlacMax);
       Set<Integer> dm = new HashSet<>();
@@ -371,6 +382,7 @@ public class Tlac extends TlacLive {
       if (!dm.isEmpty()) {
         if (cancel.getAsBoolean()) return 130;
         t = new Tlac(tool);
+        t.startupPrint = startupPrint;
         t.cancelled = cancel;
         t.demoted.addAll(dm);
         c = t.gen(mod, tlacMax);
