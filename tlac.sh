@@ -203,7 +203,11 @@ NEED_BUILD=1
 if [ -n "$FUZZ_LIB" ]; then
   [ -f "$TARGET" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
 else
-  [ -x "$TARGET" ] && [ -f "$TARGET.replay" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
+  if [ -x "$TARGET" ] && [ -f "$TARGET.replay" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ]; then
+    RCP=$(sed -n '6p' "$TARGET.replay")
+    RCLS=${RCP##*:}
+    [ -n "$RCLS" ] && [ -d "$RCLS" ] && [ -f "$RCLS/TlacReplay.class" ] && NEED_BUILD=0
+  fi
 fi
 if [ "$NEED_BUILD" = 0 ]; then
   BT=$(cut -d" " -f2 "$KEYF")

@@ -446,7 +446,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (v instanceof ModelValue mv) return mvVars.computeIfAbsent(mv.val.toString(), kk -> "M" + mvVars.size());
     if (v instanceof IntervalValue in) return "v_interval(" + in.low + ", " + in.high + ")";
     if (v instanceof TupleValue tv) return tv.elems.length == 0 ? "VEMPTY_SEQ" : valArr(tv.elems.length, i -> value(tv.elems[i], where), "mk_seq");
-    if (v instanceof RecordValue rv) return valMap(rv.names.length, i -> str(rv.names[i]), i -> value(rv.values[i], where), "mk_fcn");
+    if (v instanceof RecordValue rv) return valMap(rv.names.length, i -> str(rv.names[i]), i -> value(rv.values[i], where), "mk_rec_kv");
     if (v instanceof SetEnumValue se) {
       se.normalize();
       return se.elems.size() == 0 ? "VEMPTY_SET" : valArr(se.elems.size(), i -> value(se.elems.elementAt(i), where), "mk_set");

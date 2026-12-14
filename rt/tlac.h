@@ -14,6 +14,7 @@ enum { K_BOOL, K_INT, K_STR, K_SET, K_FCN, K_LAZY, K_MV };
 enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_STRING, L_DIFF, L_CAP, L_ENUM, L_ANY };
 #define F_SEQ 0x100u
 #define F_REC 0x200u
+#define F_FCN 0x1000u
 #ifdef TLAC_LAZY_FCN
 #define F_LAZY 0x400u
 #define F_HAS_LAZY 0x800u
@@ -233,6 +234,7 @@ V mk_set_sorted(V *e, size_t n);
 V mk_fcn(V *k, V *v, size_t n);
 V mk_rec_shape(const V *k, size_t n);
 V mk_rec_v(V shape, V *v, size_t n);
+V mk_rec_kv(V *k, V *v, size_t n);
 V mk_seq(V *v, size_t n);
 V mk_lazy(uint32_t sub, V *a, size_t n);
 V v_interval(int64_t lo, int64_t hi);

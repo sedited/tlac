@@ -159,12 +159,13 @@ static inline uint64_t hstep(uint64_t h, uint64_t w) {
 }
 
 static inline uint64_t ihash(uint32_t w0, uint32_t n, const uint32_t *pay, uint32_t pl) {
-  uint64_t h = hstep(0x123456789abcdef0ull, ((uint64_t)w0 << 32) | n);
-  if (w0 == (K_FCN | F_REC)) {
+  uint32_t cw0 = w0 & ~F_FCN;
+  uint64_t h = hstep(0x123456789abcdef0ull, ((uint64_t)cw0 << 32) | n);
+  if (cw0 == (K_FCN | F_REC)) {
     h = hstep(h, pay[0]);
     pay++;
     pl--;
-  } else if (w0 == (K_FCN | F_SEQ)) {
+  } else if (cw0 == (K_FCN | F_SEQ)) {
     pay += n;
     pl = n;
   }
@@ -207,16 +208,17 @@ static void stripe_grow(stripe_t *s) {
 }
 
 static inline int ient_eq(uint32_t id, uint32_t w0, uint32_t n, uint64_t h, const uint32_t *pay, uint32_t pl) {
+  uint32_t cw0 = w0 & ~F_FCN;
   if (VRS(id - 1)) {
     const tl_rchunk *c = rchunk(id - 1);
-    if (w0 != (K_FCN | F_REC) || c->n != n || c->shape != pay[0]) return 0;
+    if (cw0 != (K_FCN | F_REC) || c->n != n || c->shape != pay[0]) return 0;
     const uint32_t *rv = rs_vals(id - 1), *pv = pay + 1;
     for (uint32_t i = 0; i < n; i++) if (rv[i] != pv[i]) return 0;
     return 1;
   }
   uint32_t *e = tl_heap + tl_off[id - 1];
-  if (e[0] != w0 || e[1] != n || e[2] != (uint32_t)h || e[3] != (uint32_t)(h >> 32)) return 0;
-  if (w0 == (K_FCN | F_SEQ)) { e += 4 + n; pay += n; pl = n; }
+  if ((e[0] & ~F_FCN) != cw0 || e[1] != n || e[2] != (uint32_t)h || e[3] != (uint32_t)(h >> 32)) return 0;
+  if (cw0 == (K_FCN | F_SEQ)) { e += 4 + n; pay += n; pl = n; }
   else e += 4;
   if (pl <= 8) {
     for (uint32_t i = 0; i < pl; i++) if (e[i] != pay[i]) return 0;
@@ -388,7 +390,7 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
 #ifdef TLAC_NOFAST
   rc_ent *ce = NULL;
 #else
-  rc_ent *ce = w0 == (K_FCN | F_REC) ? &rcache[h & 255u] : NULL;
+  rc_ent *ce = (w0 & ~F_FCN) == (K_FCN | F_REC) ? &rcache[h & 255u] : NULL;
 #endif
   if (ce && ce->id && ce->h == h && ient_eq(ce->id + 1, w0, n, h, pay, pl)) {
     TLC(TLC_IHIT);
@@ -1020,6 +1022,7 @@ static inline int64_t ival(V v) {
   return (int64_t)(((uint64_t)d[1] << 32) | d[0]);
 }
 static inline int is_rec(V f) { TL_ASSERT_NOT_LAZY(f); return VRS(f) || (vp(f)[0] & F_REC); }
+static inline int is_reclit(V f) { TL_ASSERT_NOT_LAZY(f); return VRS(f) || ((vp(f)[0] & (F_REC | F_FCN)) == F_REC); }
 static inline V rec_shape(V f) { TL_ASSERT_NOT_LAZY(f); return VRS(f) ? rchunk(f)->shape : vp(f)[4]; }
 static inline uint32_t *fkeys(V f) { TL_ASSERT_NOT_LAZY(f); return is_rec(f) ? VD(rec_shape(f)) : vp(f) + 4; }
 static inline uint32_t *fvals(V f) {
@@ -1619,14 +1622,14 @@ V mk_set(V *e, size_t n) {
 static __thread V *qs_keys;
 static int cmp_idx(const void *x, const void *y) { return vcmp(qs_keys[*(const uint32_t *)x], qs_keys[*(const uint32_t *)y]); }
 
-static V mk_rec(V shape, const V *v, size_t n) {
+static V mk_rec_f(V shape, const V *v, size_t n, uint32_t fflag) {
   int use_ta = tl_transient;
 #ifdef TLAC_LAZY_FCN
   if (!use_ta && __builtin_expect(tl_any_lazy, 0)) for (size_t i = 0; i < n; i++) if (v[i] & VT) { use_ta = 1; break; }
 #endif
   if (use_ta) {
 #ifndef TLAC_NOFAST
-    if (!(shape & VT) && n <= 16) {
+    if (!fflag && !(shape & VT) && n <= 16) {
       int any_t = 0;
       for (size_t i = 0; i < n; i++) if (v[i] & VT) { any_t = 1; break; }
       if (!any_t) {
@@ -1656,7 +1659,7 @@ static V mk_rec(V shape, const V *v, size_t n) {
 #ifdef TLAC_LAZY_FCN
     if (__builtin_expect(tl_any_lazy, 0)) for (size_t i = 0; i < n; i++) if (VHASLAZY(v[i])) { hl = F_HAS_LAZY; break; }
 #endif
-    e[0] = K_FCN | F_REC | hl; e[1] = (uint32_t)n; e[2] = 0; e[3] = 0;
+    e[0] = K_FCN | F_REC | fflag | hl; e[1] = (uint32_t)n; e[2] = 0; e[3] = 0;
     e[4] = shape;
     memcpy(e + 5, v, n * sizeof(V));
     V id = VT | (K_FCN << VKSHIFT) | (V)(tl_ta_top >> 2);
@@ -1668,10 +1671,12 @@ static V mk_rec(V shape, const V *v, size_t n) {
   V *p = tmp_alloc(n + 1);
   p[0] = shape;
   memcpy(p + 1, v, n * sizeof(V));
-  V r = intern(K_FCN | F_REC, (uint32_t)n, p);
+  V r = intern(K_FCN | F_REC | fflag, (uint32_t)n, p);
   tmp_release(m);
   return r;
 }
+
+static V mk_rec(V shape, const V *v, size_t n) { return mk_rec_f(shape, v, n, 0u); }
 
 V mk_rec_shape(const V *k, size_t n) { return intern(K_SET, (uint32_t)n, k); }
 
@@ -1686,7 +1691,7 @@ static V mk_fcn_sorted(V *k, V *v, size_t n) {
   if (n == 0) return VEMPTY_SEQ;
   int rec = n > 0;
   for (size_t i = 0; i < n && rec; i++) rec = VK(k[i]) == K_STR;
-  if (rec) return mk_rec(intern(K_SET, (uint32_t)n, k), v, n);
+  if (rec) return mk_rec_f(intern(K_SET, (uint32_t)n, k), v, n, F_FCN);
   size_t m = tmp_mark();
   V *p = tmp_alloc(2 * n);
   int seq = 1;
@@ -1695,6 +1700,41 @@ static V mk_fcn_sorted(V *k, V *v, size_t n) {
     if (seq && !(VK(k[i]) == K_INT && ival(k[i]) == (int64_t)i + 1)) seq = 0;
   }
   V r = mkv(K_FCN | (seq ? F_SEQ : 0), (uint32_t)n, p);
+  tmp_release(m);
+  return r;
+}
+
+static V mk_rec_sorted(V *k, V *v, size_t n) {
+  TLC(TLC_FCNMK);
+  if (n == 0) return VEMPTY_SEQ;
+  int rec = 1;
+  for (size_t i = 0; i < n && rec; i++) rec = VK(k[i]) == K_STR;
+  if (rec) return mk_rec(intern(K_SET, (uint32_t)n, k), v, n);
+  return mk_fcn_sorted(k, v, n);
+}
+
+V mk_rec_kv(V *k, V *v, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    if (VK(k[i]) == K_LAZY) k[i] = EL_NORM(k[i]);
+    if (VK(v[i]) == K_LAZY) v[i] = EL_NORM(v[i]);
+  }
+  int sorted = 1;
+  for (size_t i = 1; i < n; i++) if (vcmp(k[i - 1], k[i]) >= 0) { sorted = 0; break; }
+  if (sorted) return mk_rec_sorted(k, v, n);
+  size_t m = tmp_mark();
+  uint32_t *idx = (uint32_t *)tmp_alloc(n);
+  V *k2 = tmp_alloc(n), *v2 = tmp_alloc(n);
+  for (size_t i = 0; i < n; i++) idx[i] = (uint32_t)i;
+  V *save = qs_keys;
+  qs_keys = k;
+  qsort(idx, n, sizeof(uint32_t), cmp_idx);
+  qs_keys = save;
+  size_t w = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (w && vcmp(k2[w - 1], k[idx[i]]) == 0) { v2[w - 1] = v[idx[i]]; continue; }
+    k2[w] = k[idx[i]]; v2[w] = v[idx[i]]; w++;
+  }
+  V r = mk_rec_sorted(k2, v2, w);
   tmp_release(m);
   return r;
 }
@@ -1792,9 +1832,11 @@ static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int per
   uint32_t *ix = (uint32_t *)tmp_alloc(nk + 1);
   V *vals = tmp_alloc(nk + 1);
   for (size_t i = 0; i < nk; i++) ix[i] = 0;
+  int is_rcd = perkey && nk > 0 && VK(keys[0]) == K_STR;
+  V rshape = is_rcd ? intern(K_SET, (uint32_t)nk, keys) : VNONE;
   for (uint64_t t = 0; t < total; t++) {
     for (size_t i = 0; i < nk; i++) vals[i] = VD(perkey ? ranges[i] : r)[ix[i]];
-    out[t] = mk_fcn_sorted((V *)keys, vals, nk);
+    out[t] = is_rcd ? mk_rec(rshape, vals, nk) : mk_fcn_sorted((V *)keys, vals, nk);
     for (size_t i = nk; i-- > 0;) {
       if (++ix[i] < VN(perkey ? ranges[i] : r)) break;
       ix[i] = 0;
@@ -2786,6 +2828,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
   }
   TLC(TLC_EXCEPT);
   if (is_rec(f)) {
+    uint32_t ff = VRS(f) ? 0u : (vp(f)[0] & F_FCN);
     if (tl_transient
 #ifdef TLAC_LAZY_FCN
         || ((f | sub) & VT)
@@ -2802,7 +2845,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
         for (uint32_t i = 0; i < n; i++) if (i != pos && VHASLAZY(fv[i])) { hl = F_HAS_LAZY; break; }
       }
 #endif
-      e[0] = K_FCN | F_REC | hl; e[1] = n; e[2] = 0; e[3] = 0;
+      e[0] = K_FCN | F_REC | ff | hl; e[1] = n; e[2] = 0; e[3] = 0;
       e[4] = rec_shape(f);
       memcpy(e + 5, fv, (size_t)n * 4);
       e[5 + pos] = sub;
@@ -2816,12 +2859,12 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
     V *w = tmp_alloc(n);
     memcpy(w, fv, (size_t)n * 4);
     w[pos] = sub;
-    V r = mk_rec(rec_shape(f), w, n);
+    V r = mk_rec_f(rec_shape(f), w, n, ff);
     tmp_release(m);
     return r;
   }
   uint32_t w0 = vp(f)[0], pl = plen_of(w0, n);
-  uint32_t bw0 = w0 & (0xffu | F_SEQ | F_REC);
+  uint32_t bw0 = w0 & (0xffu | F_SEQ | F_REC | F_FCN);
   if (tl_transient
 #ifdef TLAC_LAZY_FCN
       || ((f | sub) & VT)
@@ -3263,7 +3306,7 @@ static void pr(FILE *f, V v, int q) {
       fputs(">>", f);
       return;
     }
-    if (is_rec(v)) {
+    if (q == 1 ? is_reclit(v) : is_rec(v)) {
       int ok = 1;
       if (q != 1) {
         for (uint32_t i = 0; i < n; i++) {
@@ -3462,7 +3505,7 @@ static V perm_compute(int p, V v) {
       k[i] = perm_apply(p, vk[i]); w[i] = perm_apply(p, vv[i]);
       if (k[i] != vk[i] || w[i] != vv[i]) same = 0;
     }
-    V r = same ? v : is_rec(v) ? mk_rec(rec_shape(v), w, n) : mk_fcn(k, w, n);
+    V r = same ? v : is_rec(v) ? mk_rec_f(rec_shape(v), w, n, is_reclit(v) ? 0u : F_FCN) : mk_fcn(k, w, n);
     tmp_release(m);
     return r;
   }

@@ -4409,7 +4409,7 @@ abstract class TlacExpr extends TlacTypes {
         o.append(k).append("[").append(i).append("] = ").append(ev(pa[0], x)).append("; ");
         o.append(v).append("[").append(i).append("] = ").append(ev(pa[1], x)).append("; ");
       }
-      return o.append("mk_fcn(").append(k).append(", ").append(v).append(", ").append(g.length).append("); })").toString();
+      return o.append("mk_rec_kv(").append(k).append(", ").append(v).append(", ").append(g.length).append("); })").toString();
     }
     case OPCODE_sor: {
       String k = nm("_k"), v = nm("_v");

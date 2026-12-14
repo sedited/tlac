@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 #include <setjmp.h>
 #include <fcntl.h>
+#include <poll.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
@@ -95,12 +96,18 @@ static void dmax_print(void);
 static void disk_emit(V *s0, V *s1, int chk);
 static void ddead(void);
 static void dfinish(void);
+static __thread const uint64_t *rlate;
 static __thread uint32_t rnlate;
+static __thread unsigned char rseen[BK];
+static __thread int init_replaying;
 static int act_trunc(int64_t from, const V *to);
 static __thread jmp_buf rjb;
-static __thread uint64_t dk;
+static __thread uint8_t *dun;
+static __thread uint64_t dunn, dk;
+static const uint32_t *dreplay_prep(uint64_t p);
 static const uint32_t *dread_state(uint64_t p);
 static void dseg_event(void);
+static void replay_emit(V *s0, V *s1, int chk);
 static void ap_emit(V *s1, int chk);
 static inline int cons_ph(V *s1);
 static inline int acons_ph(V *s0, V *s1);
@@ -1340,6 +1347,12 @@ static int read_replay_sidecar(char *buf, size_t cap, char *fld[10]) {
   return 1;
 }
 
+static int64_t mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 static int invoke_replay(char *fld[10], const char *body, size_t blen, char **out_resp) {
   int pin[2], pout[2];
   if (pipe(pin) < 0) return 125;
@@ -1357,31 +1370,165 @@ static int invoke_replay(char *fld[10], const char *body, size_t blen, char **ou
     _exit(127);
   }
   close(pin[0]); close(pout[1]);
-  for (size_t off = 0; off < blen; ) {
-    ssize_t w = write(pin[1], body + off, blen - off);
-    if (w < 0) { if (errno == EINTR) continue; break; }
-    off += (size_t)w;
-  }
-  close(pin[1]);
-  size_t cap = 4096, len = 0;
+  fcntl(pin[1], F_SETFL, O_NONBLOCK);
+  fcntl(pout[0], F_SETFL, O_NONBLOCK);
+  const char *te = getenv("TLAC_REPLAY_TIMEOUT");
+  int64_t tms = (te && atoi(te) > 0) ? (int64_t)atoi(te) * 1000 : 30000;
+  int64_t deadline = mono_ms() + tms;
+  int in_fd = pin[1], out_fd = pout[0];
+  size_t off = 0, cap = 4096, len = 0;
   char *resp = malloc(cap);
-  while (resp) {
-    if (len + 4096 > cap) {
-      char *nb = realloc(resp, cap *= 2);
-      if (!nb) { free(resp); resp = NULL; break; }
-      resp = nb;
+  int timed_out = 0;
+  if (blen == 0) { close(in_fd); in_fd = -1; }
+  while (in_fd >= 0 || out_fd >= 0) {
+    int64_t rem = deadline - mono_ms();
+    if (rem <= 0) { timed_out = 1; break; }
+    struct pollfd pf[2];
+    int nf = 0, ii = -1, oi = -1;
+    if (in_fd >= 0) { ii = nf; pf[nf++] = (struct pollfd){in_fd, POLLOUT, 0}; }
+    if (out_fd >= 0) { oi = nf; pf[nf++] = (struct pollfd){out_fd, POLLIN, 0}; }
+    int pr = poll(pf, (nfds_t)nf, rem > 1000 ? 1000 : (int)rem);
+    if (pr < 0) { if (errno == EINTR) continue; break; }
+    if (pr == 0) continue;
+    if (ii >= 0 && pf[ii].revents) {
+      if (pf[ii].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        close(in_fd); in_fd = -1;
+      } else if (pf[ii].revents & POLLOUT) {
+        ssize_t w = write(in_fd, body + off, blen - off);
+        if (w > 0) {
+          off += (size_t)w;
+          if (off >= blen) { close(in_fd); in_fd = -1; }
+        } else if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+          close(in_fd); in_fd = -1;
+        }
+      }
     }
-    ssize_t r = read(pout[0], resp + len, cap - len - 1);
-    if (r < 0) { if (errno == EINTR) continue; break; }
-    if (r == 0) break;
-    len += (size_t)r;
+    if (oi >= 0 && pf[oi].revents) {
+      if (pf[oi].revents & (POLLIN | POLLHUP | POLLERR)) {
+        if (resp && len + 4096 > cap) {
+          char *nb = realloc(resp, cap *= 2);
+          if (!nb) { free(resp); resp = NULL; }
+          else resp = nb;
+        }
+        char sink[4096];
+        ssize_t r = resp ? read(out_fd, resp + len, cap - len - 1) : read(out_fd, sink, sizeof sink);
+        if (r > 0) {
+          if (resp) len += (size_t)r;
+        } else if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+          close(out_fd); out_fd = -1;
+        }
+      } else if (pf[oi].revents & POLLNVAL) {
+        close(out_fd); out_fd = -1;
+      }
+    }
+  }
+  if (in_fd >= 0) close(in_fd);
+  if (out_fd >= 0) close(out_fd);
+  int st = 0;
+  if (timed_out) {
+    kill(pid, SIGKILL);
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    free(resp);
+    *out_resp = NULL;
+    return 124;
+  }
+  for (;;) {
+    pid_t wp = waitpid(pid, &st, WNOHANG);
+    if (wp == pid) break;
+    if (wp < 0) { if (errno == EINTR) continue; break; }
+    int64_t rem = deadline - mono_ms();
+    if (rem <= 0) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+      free(resp);
+      *out_resp = NULL;
+      return 124;
+    }
+    poll(NULL, 0, rem > 10 ? 10 : (int)rem);
   }
   if (resp) resp[len] = 0;
-  close(pout[0]);
-  int st = 0;
-  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
   *out_resp = resp;
   return WIFEXITED(st) ? WEXITSTATUS(st) : 125;
+}
+
+static void replay_nested(int code) { if (ocap == 3) longjmp(rjb, code == 255 ? 255 : code == 14 ? 14 : 75); }
+
+static void replay_emit(V *s0, V *s1, int chk) {
+  tstat[tid].gen++;
+  uint64_t rk = cur_succ++;
+  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) longjmp(rjb, 75);
+  int unseen = 1;
+  V psb[NS];
+  V *ps = persist_slots(s1, psb, 0);
+  if (!tl_spec.cons || (cons_ph(s1) && acons_ph(s0, s1))) {
+    uint32_t w[NW ? NW : 1];
+    w[0] = 0;
+    if (!pack_canon(ps, w, 0)) longjmp(rjb, 1);
+    if (DISK) { unseen = rk >= dunn || dun[rk]; if (unseen && rk > dk) dshow++; }
+    else {
+      int isnew;
+      int64_t idx;
+      if (tl_spec.view) {
+        uint64_t vm = TL_MARK();
+        V vw = tl_persist(v_norm(PHC(PH_VIEW, ps, tl_spec.view(ps))));
+        TL_REL0(vm);
+        idx = insert_view(w, vw, (uint32_t)head_ix, &isnew);
+      } else {
+        idx = insert(w, (uint32_t)head_ix, &isnew);
+      }
+      unseen = isnew;
+      for (uint32_t i = 0; i < rnlate && !unseen; i++)
+        if (rlate[i] == (uint64_t)idx && !rseen[i]) { rseen[i] = 1; tstat[tid].nnew++; unseen = 1; }
+    }
+  }
+  if (unseen && tl_spec.ninv && PHC(PH_INV, ps, tl_spec.inv(ps)) >= 0) longjmp(rjb, 1);
+  if (tl_spec.nact && PHC(PH_ACT, s1, tl_spec.act(s0, s1)) >= 0) longjmp(rjb, 1);
+}
+
+static void inv_replay(void) {
+  V cur[2 * NS], s1[2 * NS];
+  uint64_t p = head_ix;
+  const uint32_t *pw = DISK ? dreplay_prep(p) : states + p * NW;
+  if (!DISK && rnlate) { tstat[tid].nnew -= rnlate; memset(rseen, 0, rnlate); }
+  int sv = ocap;
+  ocap = 3;
+  tl_nested_hook = replay_nested;
+  int r = setjmp(rjb);
+#ifdef TLAC_LAZY_FCN
+  if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
+#endif
+  if (r == 0) {
+    tl_transient_begin();
+    unpack(pw, cur);
+    cur_succ = 0;
+    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+    tl_phase = PH_NEXT;
+    tl_spec.next(cur, s1);
+  }
+  tl_nested_hook = NULL;
+  ocap = sv;
+  tl_phase = PH_INV;
+}
+
+static void init_live_replay(void) {
+  V s0[2 * NS];
+  int sv = ocap;
+  ocap = 3;
+  init_replaying = 1;
+  tl_nested_hook = replay_nested;
+  int r = setjmp(rjb);
+#ifdef TLAC_LAZY_FCN
+  if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; tl_in_init = 0; }
+#endif
+  if (r == 0) {
+    tl_unassigned(s0, NS);
+    tl_phase = PH_INIT;
+    tl_spec.init(s0);
+  }
+  tl_nested_hook = NULL;
+  init_replaying = 0;
+  ocap = sv;
+  tl_phase = PH_LIVEINIT;
 }
 
 static _Noreturn void finish_error(int rc, int is_so) {
@@ -1406,6 +1553,15 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
   tl_flush_hook = NULL;
   volatile int vcode = code;
   atomic_store(&halt, 1);
+  int act_tr = 0;
+  if (in_search && !is_so && tl_phase == PH_ACT && tl_phstate)
+    act_tr = act_trunc((int64_t)head_ix, tl_phstate);
+  int inv_tr = 0;
+  if (in_search && !is_so && tl_phase == PH_INV && tl_phstate)
+    inv_tr = ((uint64_t)head_ix == trunc_ix && vact == trunc_act) || (!BATCH && !DISK && act_trunc((int64_t)head_ix, tl_phstate));
+  int c_show_tr = in_search && !is_so && tl_phase != PH_LIVE && tl_phase != PH_ACONS && tl_phase != PH_CONS && tl_phase != PH_VIEW && tl_phase != PH_MAX;
+  int c_show_s1 = c_show_tr && tl_phstate && (tl_phase == PH_INCOMP || (tl_phase == PH_INV && !inv_tr) || (tl_phase == PH_ACT && !act_tr));
+  int timed_out = 0;
   const char *nr = getenv("TLAC_NO_REPLAY");
   char sc_buf[8192], *fld[10];
   if (!local && tl_phase != PH_MAX && !(nr && *nr) && read_replay_sidecar(sc_buf, sizeof sc_buf, fld)) {
@@ -1448,41 +1604,54 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
       free(body);
       if (rrc == 126) {
         free(resp);
-        printf("refused: runtime evaluation diverged from TLC\n");
+        printf("Error: internal error: C errored where TLC did not\n");
         fflush(stdout);
         oracle_abort();
-        _exit(4);
+        _exit(6);
       }
-      if (rrc != 125 && rrc != 127 && resp && strncmp(resp, "META ", 5) == 0) {
-        int show_tr = 0, show_s1 = 0, osk = 0; long long extra = 0;
-        sscanf(resp, "META %d %d %lld %d", &show_tr, &show_s1, &extra, &osk);
+      if (rrc == 124) timed_out = 1;
+      if (rrc != 124 && rrc != 125 && rrc != 127 && resp && strncmp(resp, "META ", 5) == 0) {
+        int osk = 0;
+        sscanf(resp, "META %d", &osk);
         char *nl = strchr(resp, '\n'), *p1 = nl ? nl + 1 : "";
         char *sep = strstr(p1, "\x1e\n"), *p3 = sep ? sep + 2 : "";
         size_t p1len = sep ? (size_t)(sep - p1) : strlen(p1);
-        if (p1len) fwrite(p1, 1, p1len, stdout);
-        if (show_tr && in_search) {
-          printf("Error: The behavior up to this point is:\n");
-          print_trace((int64_t)head_ix, show_s1 && !is_so ? tl_phstate : NULL);
+        if (p1len) {
+          fwrite(p1, 1, p1len, stdout);
+          if (c_show_tr) {
+            printf("Error: The behavior up to this point is:\n");
+            print_trace((int64_t)head_ix, c_show_s1 ? tl_phstate : NULL);
+          }
+          if (*p3) fputs(p3, stdout);
+          if (in_search && tl_phase == PH_INV) {
+            if (!is_so) inv_replay();
+            else if (!DISK && rnlate) tstat[tid].nnew -= rnlate;
+          } else if (!in_search && tl_phase == PH_LIVEINIT && !is_so) {
+            init_live_replay();
+          }
+          if (osk) tl_oskip = 1;
+          free(resp);
+          finish_error(rrc, is_so);
         }
-        if (*p3) fputs(p3, stdout);
-        if (in_search && tl_phase == PH_INV) {
-          if (DISK) dshow += (uint64_t)extra;
-          else tstat[tid].nnew = tstat[tid].nnew - rnlate + (uint64_t)extra;
-        } else if (!in_search && extra >= 0) tstat[tid].nnew = (uint64_t)extra;
-        if (osk) tl_oskip = 1;
-        free(resp);
-        finish_error(rrc, is_so);
       }
       free(resp);
     }
   }
-  printf("Error: %s\n", msg);
-  if (in_search && !is_so && tl_phase != PH_LIVE && tl_phase != PH_ACONS && tl_phase != PH_CONS && tl_phase != PH_VIEW && tl_phase != PH_MAX) {
+  if (local || tl_phase == PH_MAX) printf("Error: %s\n", msg);
+  else if (timed_out) printf("Error: %s (replay timed out)\n", msg);
+  else printf("Error: %s (replay unavailable)\n", msg);
+  if (c_show_tr) {
     printf("Error: The behavior up to this point is:\n");
-    print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_INCOMP || tl_phase == PH_ACT) ? tl_phstate : NULL);
+    print_trace((int64_t)head_ix, c_show_s1 ? tl_phstate : NULL);
+  }
+  if (in_search && tl_phase == PH_INV) {
+    if (!is_so) inv_replay();
+    else if (!DISK && rnlate) tstat[tid].nnew -= rnlate;
+  } else if (!in_search && tl_phase == PH_LIVEINIT && !is_so) {
+    init_live_replay();
   }
   int c = vcode;
-  finish_error(local ? (c > 0 && c != 175 && c != 256 ? c : 75) : 75, is_so);
+  finish_error(local ? (c > 0 && c != 175 && c != 256 ? c : 75) : (c == 14 ? 14 : 75), is_so);
 }
 
 static void on_error(int code, const char *msg, int local) {
@@ -1581,15 +1750,23 @@ static inline uint64_t calc_chunk(uint64_t n) {
 
 static void eflush(int trunc);
 
-static _Noreturn void outside(const V *s, int init) {
+static _Noreturn void outside(const V *s, int init, int out) {
   if (!init) eflush(0);
   V b[NV];
   tl_spec.boxall(s, b);
-  int k = tl_spec.invb(b);
+  if (!out) {
+    if (tl_spec.view) {
+      uint64_t vm = TL_MARK();
+      (void)tl_persist(v_norm(PHC(PH_VIEW, s, tl_spec.view((V *)s))));
+      TL_REL0(vm);
+    }
+    tstat[tid].nnew++;
+    dshow += DISK;
+  }
+  rnlate = 0;
+  int k = PHC(PH_INV, s, tl_spec.invb(b));
   if (k < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
   tl_err_lock();
-  tstat[tid].nnew++;
-  dshow += DISK;
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); ovals(b); fputc('\n', ofp); }
   if (init) {
     printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
@@ -1619,7 +1796,9 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const u
     uint32_t par = parent[ix];
     unpack(states + ix * (uint64_t)nw, st);
     head_ix = par;
+    rlate = nw_ix + i + 1;
     rnlate = nn - 1 - i;
+    vact = nact[i];
     uint64_t m = TL_MARK();
     int k;
     if (par != 0xFFFFFFFFu && (!tl_spec.nsym || parent[par] != 0xFFFFFFFFu)) {
@@ -1628,7 +1807,7 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const u
     } else {
       k = PHC(PH_INV, st, tl_spec.inv(st));
     }
-    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; vact = nact[i]; violated_inv(k, (int64_t)par, st); }
+    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)par, st); }
     if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
@@ -1681,10 +1860,12 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     uint64_t ix = nw_ix[i];
     unpack(states + ix * (uint64_t)nw, st);
     head_ix = parent[ix];
+    rlate = nw_ix + i + 1;
     rnlate = nn - 1 - i;
+    vact = nact[i];
     uint64_t m = TL_MARK();
     int k = PHC(PH_INV, st, tl_spec.inv(st));
-    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; vact = nact[i]; violated_inv(k, (int64_t)parent[ix], st); }
+    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)parent[ix], st); }
     if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
@@ -1725,7 +1906,10 @@ void tl_emit_init(V *s0) {
 #endif
   int out = tl_spec.cons && !PHC(PH_CONS, s0, tl_spec.cons(s0));
   uint32_t w[NW];
-  if (!pack_canon(s0, w, 0)) outside(s0, 1);
+  if (!pack_canon(s0, w, 0)) {
+    if (init_replaying) longjmp(rjb, 1);
+    outside(s0, 1, out);
+  }
   int isnew = 1;
   int64_t ix = 0;
   if (!out) {
@@ -1739,6 +1923,10 @@ void tl_emit_init(V *s0) {
     }
   }
   if (!isnew) {
+    if (init_replaying) {
+      if (PHC(PH_INV, s0, tl_spec.inv(s0)) >= 0) longjmp(rjb, 1);
+      if (PHC(PH_INITPROP, s0, tl_spec.initprop(s0)) >= 0) longjmp(rjb, 1);
+    }
 #ifdef TLAC_LAZY_FCN
     tl_in_init = sv_ii;
 #endif
@@ -1747,6 +1935,7 @@ void tl_emit_init(V *s0) {
   if (LIVE && !out) PHC(PH_LIVEINIT, s0, (live_init((uint64_t)ix, s0), 0));
   int k = PHC(PH_INV, s0, tl_spec.inv(s0));
   if (k >= 0) {
+    if (init_replaying) longjmp(rjb, 1);
     tl_err_lock();
     printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
     print_state(0, s0, 1);
@@ -1755,11 +1944,18 @@ void tl_emit_init(V *s0) {
   }
   k = PHC(PH_INITPROP, s0, tl_spec.initprop(s0));
   if (k >= 0) {
+    if (init_replaying) longjmp(rjb, 1);
     tl_err_lock();
     printf("Error: Property %s is violated by the initial state:\n", tl_spec.initnames[k]);
     print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "P\t%d", k); oslots(s0); fputc('\n', ofp); }
     finish(13);
+  }
+  if (init_replaying) {
+#ifdef TLAC_LAZY_FCN
+    tl_in_init = sv_ii;
+#endif
+    return;
   }
   if (NMAX && !out) max_eval(s0, ix);
 #ifdef TLAC_DUMP_DOT
@@ -1848,7 +2044,7 @@ static _Noreturn void unassigned_fail(V *s1) {
 }
 
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
-  if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 4) ap_emit(s1, chk); else disk_emit(s0, s1, chk); return; }
+  if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 3) replay_emit(s0, s1, chk); else if (ocap == 4) ap_emit(s1, chk); else disk_emit(s0, s1, chk); return; }
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
@@ -1857,7 +2053,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     uint64_t m = TL_MARK();
     no_trunc = 1;
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
-      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) outside(s1, 0);
+      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) outside(s1, 0, 1);
       int k = PHC(PH_INV, s1, tl_spec.inv(s1));
       if (k >= 0) { eflush(0); violated_inv(k, (int64_t)head_ix, s1); }
       k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
@@ -1878,7 +2074,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   int use_rflt = rflt_on;
 #endif
   int pr = persist_and_pack(s1, psb, &ps, w, 1, use_rflt);
-  if (!pr) outside(s1, 0);
+  if (!pr) outside(s1, 0, 0);
   if (pr < 0) goto dup;
 #ifdef TLAC_STATS
   if (!tl_spec.view) act_stats_record(tl_act_id, w, shash(w));
@@ -2825,6 +3021,9 @@ static dmx_t *dmx;
 static atomic_int dmxlk;
 static __thread int djon, demit, dmerging, dperr;
 static __thread uint32_t dpact, dvact;
+static __thread int dcollect;
+static __thread uint64_t dcn, dccap;
+static __thread uint8_t *dcw;
 static __thread uint64_t dvk;
 static __thread uint64_t dcur_key, dbn, dbcap, dnloc;
 static __thread const uint8_t *dcur_w;
@@ -3217,11 +3416,100 @@ static __attribute__((noinline)) void dprobe_one(uint64_t p, const uint32_t *w) 
   djon = 0;
 }
 
+static __thread jmp_buf dcjb;
+static int dcmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static void dcoll_nested(int code) { (void)code; longjmp(dcjb, 1); }
+
+static int dvis_has(const uint8_t *w, uint64_t h) {
+  unsigned b = (unsigned)(h >> (64 - DKB));
+  uint64_t lo = 0, hi = vn[b], rb[(RS + 7) / 8];
+  while (lo < hi) {
+    uint64_t m = lo + (hi - lo) / 2;
+    dread(vfd[b], rb, VS, m * VS);
+    int c = dcmp(dhash((const uint8_t *)rb), (const uint8_t *)rb, h, w);
+    if (!c) return 1;
+    if (c < 0) lo = m + 1; else hi = m;
+  }
+  return 0;
+}
+
 static const uint32_t *dread_state(uint64_t p) {
   static __thread uint64_t *pb;
   free(pb);
   pb = dalloc(RS + 8);
   dread(flfd[dtl], pb, RS, p * RS);
+  return (const uint32_t *)((const uint8_t *)pb + DWO);
+}
+
+static const uint32_t *dreplay_prep(uint64_t p) {
+  static __thread uint64_t *pb;
+  free(pb);
+  pb = dalloc(RS + 8);
+  dread(flfd[dtl], pb, RS, p * RS);
+  uint64_t vk = dk, g0 = tstat[tid].gen;
+  V cur[2 * NS], s1[2 * NS];
+  dcn = 0;
+  dcollect = 1;
+  int sv = ocap;
+  ocap = 2;
+  tl_nested_hook = dcoll_nested;
+  if (!setjmp(dcjb)) {
+    tl_transient_begin();
+    unpack((const uint32_t *)((const uint8_t *)pb + DWO), cur);
+    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+    cur_succ = 0;
+    tl_aid = -1;
+    tl_phase = PH_NEXT;
+    tl_spec.next(cur, s1);
+  }
+#ifdef TLAC_LAZY_FCN
+  else { tl_keep_lazy = 0; tl_no_cache = 0; }
+#endif
+  tl_nested_hook = NULL;
+  dcollect = 0;
+  ocap = sv;
+  tstat[tid].gen = g0;
+  uint64_t n = 0;
+  for (uint64_t i = 0; i < dcn; i++) { uint64_t k; memcpy(&k, dcw + i * RS + DGO, 8); if (k + 1 > n) n = k + 1; }
+  free(dun);
+  dun = dalloc(n + 1);
+  memset(dun, 1, n + 1);
+  dunn = n;
+  uint64_t *ch = dalloc((dcn + 1) * 16), nc = 0;
+  for (uint64_t i = 0; i < dcn; i++) {
+    const uint8_t *r = dcw + i * RS;
+    uint64_t k, h = dhash(r);
+    memcpy(&k, r + DGO, 8);
+    if (k == vk) { dun[k] = 0; continue; }
+    if (!dvis_has(r, h)) continue;
+    dun[k] = 0;
+    ch[2 * nc] = h; ch[2 * nc + 1] = i; nc++;
+  }
+  if (nc) {
+    qsort(ch, nc, 16, dcmp_u64);
+    size_t cap = ((1u << 20) / RS + 1) * RS;
+    uint8_t *b = dalloc(cap);
+    for (int r = 0; r < dP; r++) {
+      uint64_t len = atomic_load(&drlen[r]);
+      for (uint64_t off = 0; off < len; off += cap) {
+        size_t m = len - off < cap ? (size_t)(len - off) : cap;
+        dread(drfd[r], b, m, off);
+        for (size_t j = 0; j < m; j += RS) {
+          uint64_t h = dhash(b + j), lo = 0, hi = nc;
+          while (lo < hi) { uint64_t mid = (lo + hi) / 2; if (ch[2 * mid] < h) lo = mid + 1; else hi = mid; }
+          for (uint64_t c = lo; c < nc && ch[2 * c] == h; c++) {
+            const uint8_t *cw = dcw + ch[2 * c + 1] * RS;
+            if (memcmp(cw, b + j, VS)) continue;
+            uint64_t k;
+            memcpy(&k, cw + DGO, 8);
+            dun[k] = dgen(b + j) >= (p << 24 | k);
+          }
+        }
+      }
+    }
+    free(b);
+  }
+  free(ch);
   return (const uint32_t *)((const uint8_t *)pb + DWO);
 }
 
@@ -3570,14 +3858,19 @@ static void disk_emit(V *s0, V *s1, int chk) {
   if (dprobe) { if (k == dvk) dvact = tl_actseq; return; }
   if (k >= DKMAX) tl_fail(75 | TL_LOCAL, "TLAC_DISK: a state has more than %llu successors", (unsigned long long)(DKMAX - 1));
   uint64_t g = (uint64_t)head_ix << 24 | k, key = g << 1;
-  if (!dimm && key >= atomic_load_explicit(&ev_key, memory_order_relaxed)) return;
-  dk = k;
+  if (dcollect) {
+    if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) return;
+  } else {
+    if (!dimm && key >= atomic_load_explicit(&ev_key, memory_order_relaxed)) return;
+    dk = k;
+  }
   demit = 1;
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) unassigned_fail(s1);
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
-      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { if (dimm) outside(s1, 0); dev_record(key, 0, NULL); goto rel; }
+      if (dcollect) goto rel;
+      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { if (dimm) outside(s1, 0, 1); dev_record(key, 0, NULL); goto rel; }
       int kk = PHC(PH_INV, s1, tl_spec.inv(s1));
       if (kk >= 0) { if (dimm) violated_inv(kk, (int64_t)head_ix, s1); dev_record(key, 0, NULL); goto rel; }
       kk = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
@@ -3594,7 +3887,8 @@ static void disk_emit(V *s0, V *s1, int chk) {
   w[0] = 0;
   int ok = persist_and_pack(s1, psb, &ps, w, 0, 0);
   if (!ok) {
-    if (dimm) outside(s1, 0);
+    if (dcollect) { demit = 0; return; }
+    if (dimm) outside(s1, 0, 0);
     dev_record(key, 0, NULL);
     demit = 0;
     return;
@@ -3604,6 +3898,15 @@ static void disk_emit(V *s0, V *s1, int chk) {
     uint64_t vm = TL_MARK();
     vw = tl_persist(v_norm(PHC(PH_VIEW, ps, tl_spec.view(ps))));
     TL_REL0(vm);
+  }
+  if (dcollect) {
+    if (dcn == dccap) { dccap = dccap ? dccap * 2 : 64; dcw = realloc(dcw, dccap * RS); if (!dcw) dio_fail("realloc"); }
+    if (DWO) memcpy(dcw + dcn * RS, &vw, 4);
+    memcpy(dcw + dcn * RS + DWO, w, DWS);
+    memcpy(dcw + dcn * RS + DGO, &k, 8);
+    dcn++;
+    demit = 0;
+    return;
   }
   if (!dimm && !(rflt_on && rflt_hit(w, shash(w)))) {
     if (dbn >= dblim) dspill();

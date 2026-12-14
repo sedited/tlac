@@ -519,7 +519,9 @@ def run_model(model, extra_env=None):
     rc, o = run([model], env=e)
     if rc == 'timeout': return {'cls': 'timeout'}, ''
     r = parse(o)
-    if r['cls'] == 'none':
+    if rc == 6:
+        r['cls'], r['msg'] = 'crash', 'exit 6: %s' % o[-300:]
+    elif r['cls'] == 'none':
         if 'TLAC_DISK refused' in o: r['cls'], r['msg'] = 'disk_refused', o.strip()[:200]
         else: r['cls'], r['msg'] = 'crash', 'exit %s: %s' % (rc, o[-300:])
     r['rc'] = rc

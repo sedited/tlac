@@ -1879,7 +1879,7 @@ abstract class TlacTypes extends TlacFront {
             cb.append("_rk[").append(i).append("] = ").append(str(UniqueString.uniqueStringOf(fnames[i]))).append("; ");
             cb.append("_rv[").append(i).append("] = ").append(i == dyn ? "U" + dynU.id + "v[_k]" : value(cvals[i], null)).append("; ");
           }
-          cb.append(tn).append("[_k] = tl_lpos(mk_fcn(_rk, _rv, ").append(nf).append("), U").append(u.id).append("v, ").append(u.n).append("); }\n");
+          cb.append(tn).append("[_k] = tl_lpos(mk_rec_kv(_rk, _rv, ").append(nf).append("), U").append(u.id).append("v, ").append(u.n).append("); }\n");
           consts.append(cb);
         }
         Set<Object> matched = new HashSet<>();
@@ -2124,7 +2124,7 @@ abstract class TlacTypes extends TlacFront {
         if (f.checks()) m.append("  if (!(").append(elCheck(f, fp)).append(")) return 0;\n");
       }
     }
-    b.append("  return mk_fcn(k, v, ").append(n).append(");\n}\n");
+    b.append("  return ").append(l.kind == LFCN ? "mk_fcn" : "mk_rec_kv").append("(k, v, ").append(n).append(");\n}\n");
     u.append("  return 1;\n}\n");
     m.append("  return 1;\n}\n");
     body.append(b).append(u).append(m);

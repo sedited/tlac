@@ -50,7 +50,8 @@ while IFS=$'\t' read -r C M V N R W; do
     case "$(echo $GV)" in "refused: front end error: java."*) OK=; WHY="front end crashed" ;; refused:*|failed:*) ;; *) OK=; WHY="front end crashed" ;; esac
   else
     EC=$(class "$V")
-    OK=$([ "$(class "$GV")" = "$EC" ] && { { [ "$EC" != pass ] && [ "$C" = "${C%_w1}" ]; } || [ "$GN" = "$N" ]; } && trace_ok "$EC" "$R" "$GR" && echo y)
+    OK=$([ "$RC" != 6 ] && [ "$(class "$GV")" = "$EC" ] && { { [ "$EC" != pass ] && [ "$C" = "${C%_w1}" ]; } || [ "$GN" = "$N" ]; } && trace_ok "$EC" "$R" "$GR" && echo y)
+    [ "$RC" = 6 ] && WHY="internal error (exit 6)"
     O=$(outf "$SD" "$C")
     if [ -n "$OK" ] && [ -n "${XC[$C]}" ]; then
       case "${TE[$C]}" in exit|both) ;; *) [ "$RC" = "${XC[$C]}" ] || { OK=; WHY="exit $RC, TLC ${XC[$C]}"; } ;; esac
