@@ -270,6 +270,104 @@ abstract class TlacLive extends TlacAct {
     return actKey(in, "pred").equals(actKey(d1, "body")) ? in : null;
   }
 
+  record Pem(List<Integer> aes, List<Integer> eas, List<Integer> aea, List<Integer> eaa, List<Long> sf) {}
+
+  static List<Integer> sortedUnique(Set<Integer> s) {
+    List<Integer> r = new ArrayList<>(s);
+    Collections.sort(r);
+    return r;
+  }
+
+  static List<Integer> withoutIdx(List<Integer> a, int idx) {
+    List<Integer> r = new ArrayList<>(a.size() - 1);
+    for (int i = 0; i < a.size(); i++) if (i != idx) r.add(a.get(i));
+    return r;
+  }
+
+  static List<Integer> withVal(List<Integer> a, int v) {
+    int p = Collections.binarySearch(a, v);
+    if (p >= 0) return a;
+    int ins = -p - 1;
+    List<Integer> r = new ArrayList<>(a.size() + 1);
+    for (int i = 0; i < ins; i++) r.add(a.get(i));
+    r.add(v);
+    for (int i = ins; i < a.size(); i++) r.add(a.get(i));
+    return r;
+  }
+
+  static List<Long> withLong(List<Long> a, long v) {
+    int p = Collections.binarySearch(a, v);
+    if (p >= 0) return a;
+    int ins = -p - 1;
+    List<Long> r = new ArrayList<>(a.size() + 1);
+    for (int i = 0; i < ins; i++) r.add(a.get(i));
+    r.add(v);
+    for (int i = ins; i < a.size(); i++) r.add(a.get(i));
+    return r;
+  }
+
+  static int extraOne(List<Integer> sm, List<Integer> bg) {
+    int n = sm.size();
+    if (bg.size() != n + 1) return -1;
+    int i = 0, j = 0, ex = -1;
+    while (i < n && j <= n) {
+      int a = sm.get(i), b = bg.get(j);
+      if (a == b) { i++; j++; }
+      else if (a < b || ex >= 0) return -1;
+      else { ex = b; j++; }
+    }
+    if (i < n) return -1;
+    return ex < 0 ? bg.get(n) : ex;
+  }
+
+  static List<Pem> collapsePems(List<Pem> in) {
+    Set<Pem> cur = new LinkedHashSet<>(in);
+    for (;;) {
+      Map<List<Object>, List<Pem>> groups = new LinkedHashMap<>();
+      for (Pem p : cur) groups.computeIfAbsent(List.of(p.aes(), p.eaa(), p.sf()), k -> new ArrayList<>()).add(p);
+      boolean changed = false;
+      Set<Pem> next = new LinkedHashSet<>();
+      for (List<Pem> grp : groups.values()) {
+        if (grp.size() < 2) { next.addAll(grp); continue; }
+        Map<List<Integer>, List<Pem>> byEas = new HashMap<>();
+        for (Pem p : grp) byEas.computeIfAbsent(p.eas(), k -> new ArrayList<>()).add(p);
+        int bestE = -1, bestA = -1;
+        outer:
+        for (Pem p : grp) {
+          List<Integer> pe = p.eas();
+          for (int i = 0; i < pe.size(); i++) {
+            int e = pe.get(i);
+            List<Pem> cands = byEas.get(withoutIdx(pe, i));
+            if (cands == null) continue;
+            for (Pem q : cands) {
+              int a = extraOne(p.aea(), q.aea());
+              if (a >= 0) { bestE = e; bestA = a; break outer; }
+            }
+          }
+        }
+        if (bestE < 0) { next.addAll(grp); continue; }
+        changed = true;
+        Set<Pem> rem = new LinkedHashSet<>(grp);
+        for (Pem p : grp) {
+          if (!rem.contains(p)) continue;
+          int ei = Collections.binarySearch(p.eas(), bestE);
+          if (ei < 0 || Collections.binarySearch(p.aea(), bestA) >= 0) continue;
+          List<Integer> eas0 = withoutIdx(p.eas(), ei);
+          Pem q = new Pem(p.aes(), eas0, withVal(p.aea(), bestA), p.eaa(), p.sf());
+          if (rem.remove(q)) {
+            rem.remove(p);
+            long sfk = ((long) bestE << 32) | (bestA & 0xFFFFFFFFL);
+            next.add(new Pem(p.aes(), eas0, p.aea(), p.eaa(), withLong(p.sf(), sfk)));
+          }
+        }
+        next.addAll(rem);
+      }
+      cur = next;
+      if (!changed) break;
+    }
+    return new ArrayList<>(cur);
+  }
+
   String gLive(OrderOfSolution[] oss) {
     List<String> sp = new ArrayList<>(), ap = new ArrayList<>();
     List<Integer> apEn = new ArrayList<>(), apKind = new ArrayList<>(), apStut = new ArrayList<>(), en = new ArrayList<>();
@@ -352,13 +450,20 @@ abstract class TlacLive extends TlacAct {
         for (List<Integer> sc : accSccs) { en.add(sc.size()); en.addAll(sc); }
       }
       PossibleErrorModel[] pems = os.getPems();
-      en.add(pems.length);
+      List<Pem> plist = new ArrayList<>(pems.length);
       for (PossibleErrorModel pm : pems) {
-        Set<Integer> aes = new LinkedHashSet<>(), eas = new LinkedHashSet<>(), aea = new LinkedHashSet<>(), eaa = new LinkedHashSet<>();
+        Set<Integer> aes = new HashSet<>(), eas = new HashSet<>(), aea = new HashSet<>(), eaa = new HashSet<>();
         for (int v : (int[]) rf(pm, "AEState")) aes.add(csiAll[oi][v]);
         for (int v : (int[]) rf(pm, "AEAction")) (caIsSp[oi][v] ? aes : aea).add(caiAll[oi][v]);
         for (int v : (int[]) rf(pm, "EAAction")) (caIsSp[oi][v] ? eas : eaa).add(caiAll[oi][v]);
-        for (Set<Integer> s : List.of(aes, eas, aea, eaa)) { en.add(s.size()); en.addAll(s); }
+        plist.add(new Pem(sortedUnique(aes), sortedUnique(eas), sortedUnique(aea), sortedUnique(eaa), List.of()));
+      }
+      plist = collapsePems(plist);
+      en.add(plist.size());
+      for (Pem pm : plist) {
+        for (List<Integer> s : List.of(pm.aes(), pm.eas(), pm.aea(), pm.eaa())) { en.add(s.size()); en.addAll(s); }
+        en.add(pm.sf().size());
+        for (long v : pm.sf()) { en.add((int) (v >>> 32)); en.add((int) v); }
       }
     }
     StringBuilder o = new StringBuilder();

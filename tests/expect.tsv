@@ -1478,3 +1478,7 @@ lz_print_fin	sharp/SLazyPrint	Model checking completed. No error has been found.
 lz_print_infexc	sharp/SLazyPrint	Model checking completed. No error has been found.	1	0	same
 rf_eq	sharp/SRecFcnEq	Model checking completed. No error has been found.	1	0	same
 rf_err	sharp/SRecFcnEq	Error: Attempted to apply function:	1	0	same
+sf_prune_pass	sharp/SSfPrune	Model checking completed. No error has been found.	6	0	same
+sf_prune_viol	sharp/SSfPrune	Error: Temporal properties were violated.	6	4	same
+sf_prune_tab_pass	sharp/SSfPrune	Model checking completed. No error has been found.	6	0	same
+sf_prune_tab_viol	sharp/SSfPrune	Error: Temporal properties were violated.	6	4	same
