@@ -1,8 +1,10 @@
+import tla2sany.semantic.OpDefNode;
 import tlc2.tool.Action;
 import tlc2.tool.INextStateFunctor;
 import tlc2.tool.StateVec;
 import tlc2.tool.TLCState;
 import tlc2.tool.impl.FastTool;
+import tlc2.util.Context;
 import tlc2.util.FP64;
 import tlc2.value.impl.*;
 import util.SimpleFilenameToStream;
@@ -16,6 +18,11 @@ public final class Oracle {
   final FastTool tool;
   final PrintStream out;
   UniqueString[] names;
+  String[] maxNames;
+  OpDefNode[] maxOps;
+  long[] maxBest;
+  boolean[] maxHas;
+  int maxChecked;
   final Map<Long, TLCState> inits = new HashMap<>();
   long states, succs;
   String line;
@@ -181,6 +188,12 @@ public final class Oracle {
     }
   }
 
+  OpDefNode rootOp(String name) {
+    for (OpDefNode d : tool.getSpecProcessor().getRootModule().getOpDefs())
+      if (d.getName().toString().equals(name)) return d;
+    return null;
+  }
+
   String err(Throwable t) { return t.getMessage() != null ? t.getMessage().trim() : t.toString(); }
 
   int fail(String what, TLCState s, String detail) {
@@ -249,6 +262,16 @@ public final class Oracle {
     return 0;
   }
 
+  boolean maxErrors(TLCState s) {
+    if (maxOps == null) return false;
+    for (OpDefNode md : maxOps) {
+      if (md == null || md.getBody() == null) continue;
+      Object v = tool.eval(md.getBody(), Context.Empty, s);
+      if (!(v instanceof IntValue)) return true;
+    }
+    return false;
+  }
+
   boolean errors(TLCState s) {
     try {
       if (s == null) {
@@ -261,9 +284,11 @@ public final class Oracle {
           tool.isInModel(t);
           firstFalse(tool.getInvariants(), t, null);
           firstFalse(tool.getImpliedInits(), t, null);
+          if (maxErrors(t)) return true;
         }
         return false;
       }
+      if (maxErrors(s)) return true;
       Map<Long, TLCState> n = next(s);
       firstFalse(tool.getInvariants(), s, null);
       for (TLCState t : n.values()) {
@@ -271,6 +296,7 @@ public final class Oracle {
         tool.isInActions(s, t);
         firstFalse(tool.getInvariants(), t, null);
         firstFalse(tool.getImpliedActions(), s, t);
+        if (maxErrors(t)) return true;
       }
       return false;
     } catch (Throwable t) {
@@ -289,6 +315,52 @@ public final class Oracle {
         case "H" -> {
           names = new UniqueString[f.length - 1];
           for (int i = 1; i < f.length; i++) names[i - 1] = UniqueString.uniqueStringOf(f[i]);
+        }
+        case "MH" -> {
+          int k = f.length - 1;
+          maxNames = new String[k];
+          maxOps = new OpDefNode[k];
+          maxBest = new long[k];
+          maxHas = new boolean[k];
+          for (int i = 0; i < k; i++) {
+            maxNames[i] = f[i + 1];
+            maxOps[i] = rootOp(maxNames[i]);
+          }
+        }
+        case "MS" -> {
+          TLCState s = state(f, 1);
+          for (int k = 0; maxOps != null && k < maxOps.length; k++) {
+            try {
+              Object v = tool.eval(maxOps[k].getBody(), Context.Empty, s);
+              if (!(v instanceof IntValue iv)) { rc = fail("TLAC_MAX " + maxNames[k] + " did not evaluate to integer in TLC", s, null); break; }
+              if (!maxHas[k] || iv.val > maxBest[k]) { maxHas[k] = true; maxBest[k] = iv.val; }
+            } catch (Throwable t) {
+              rc = fail("TLC raises an error evaluating TLAC_MAX " + maxNames[k] + ", tlac does not", s, err(t));
+              break;
+            }
+          }
+        }
+        case "MX" -> {
+          int k = Integer.parseInt(f[1]);
+          boolean chas = Integer.parseInt(f[2]) != 0;
+          long cval = Long.parseLong(f[3]);
+          if (chas != maxHas[k]) {
+            rc = fail("TLAC_MAX " + maxNames[k] + " presence differs (TLC " + maxHas[k] + ", tlac " + chas + ")", null, null);
+          } else if (chas) {
+            TLCState ws = state(f, 4);
+            if (cval != maxBest[k]) {
+              rc = fail("maximum of " + maxNames[k] + " differs (TLC " + maxBest[k] + ", tlac " + cval + ")", ws, null);
+            } else {
+              try {
+                Object v = tool.eval(maxOps[k].getBody(), Context.Empty, ws);
+                if (!(v instanceof IntValue iv) || iv.val != cval)
+                  rc = fail("TLAC_MAX " + maxNames[k] + " witness evaluates to " + v + " in TLC, tlac claims " + cval, ws, null);
+              } catch (Throwable t) {
+                rc = fail("TLC raises an error evaluating TLAC_MAX " + maxNames[k] + " on witness", ws, err(t));
+              }
+            }
+          }
+          if (rc == 0) maxChecked++;
         }
         case "I" -> { TLCState s = state(f, 1); inits.put(s.fingerPrint(), s); }
         case "IE" -> {
@@ -339,7 +411,7 @@ public final class Oracle {
       }
     }
     line = null;
-    if (rc == 0) out.println("Oracle: " + states + " states and " + succs + " successors checked against TLC" + (inits.isEmpty() ? "" : ", " + inits.size() + " initial states") + ", no mismatch.");
+    if (rc == 0) out.println("Oracle: " + states + " states and " + succs + " successors checked against TLC" + (inits.isEmpty() ? "" : ", " + inits.size() + " initial states") + (maxChecked > 0 ? ", " + maxChecked + " maxima" : "") + ", no mismatch.");
     return rc;
   }
 }

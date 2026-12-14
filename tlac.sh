@@ -37,6 +37,7 @@ case $CJ in ''|*[!0-9]*) echo "invalid TLAC_CC_JOBS: $CJ" >&2; exit 2 ;; esac
 [ -n "$TLAC_DUMP_DOT" ] && { CF="$CF -DTLAC_DUMP_DOT"; MF="$MF -DTLAC_DUMP_DOT"; }
 [ -n "$TLAC_NOFAST" ] && { CF="$CF -DTLAC_NOFAST"; MF="$MF -DTLAC_NOFAST"; }
 [ -n "$TLAC_ASSERT_LAZY" ] && { CF="$CF -DTLAC_ASSERT_LAZY"; MF="$MF -DTLAC_ASSERT_LAZY"; }
+[ -n "$TLAC_ORACLE" ] && { CF="$CF -DTLAC_ORACLE"; MF="$MF -DTLAC_ORACLE"; }
 [ -n "$FUZZ_LIB" ] && { CF="$CF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; MF="$MF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; }
 mkdir -p "$O/tmp"
 LK=$( (echo "$CC $CCV $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
@@ -239,7 +240,7 @@ single_mf() {
 JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
 JH=$(sha256sum "$JAR" | cut -c1-16)
-K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_ASSERT_LAZY:+ assertlazy}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)
+K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg"; lib_hash) | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
   TARGET="$O/libtlac_model.a"; KEYF="$O/fuzzlib.key"; RT_B=fuzz_rt.o; RT_C=fuzz_rt.c
 else

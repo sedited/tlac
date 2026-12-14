@@ -114,6 +114,10 @@ static inline int acons_ph(V *s0, V *s1);
 static __thread sigjmp_buf so_jb;
 static __thread int so_armed;
 static void oracle_abort(void);
+#ifdef TLAC_ORACLE
+static void oracle_check_pack(const V *s, const uint32_t *w);
+static void oracle_check_canon_pack(const V *ps, const uint32_t *w);
+#endif
 
 #if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
 __thread int tl_act_id = -1;
@@ -1058,10 +1062,80 @@ static int pack(const V *s, uint32_t *w) {
     }
   }
 #endif
-  if (tl_spec.pack) return tl_spec.pack(s, w);
+  if (tl_spec.pack) {
+    int ok = tl_spec.pack(s, w);
+#ifdef TLAC_ORACLE
+    if (ok && __builtin_expect(ofp != NULL, 0)) oracle_check_pack(s, w);
+#endif
+    return ok;
+  }
   memcpy(w, s, (size_t)NW * 4);
+#ifdef TLAC_ORACLE
+  if (__builtin_expect(ofp != NULL, 0)) oracle_check_pack(s, w);
+#endif
   return 1;
 }
+
+#ifdef TLAC_ORACLE
+static __attribute__((noinline)) void oracle_check_pack(const V *s, const uint32_t *w) {
+  if (!NV) return;
+  int svt = tl_transient;
+  tl_transient = 1;
+  uint64_t m = TL_MARK();
+  V u[NS ? NS : 1];
+  unpack(w, u);
+  if (tl_spec.boxall) {
+    V b0[NV], b1[NV];
+    tl_spec.boxall(s, b0);
+    tl_spec.boxall(u, b1);
+    for (int i = 0; i < NV; i++) {
+      if (!veq(b0[i], b1[i])) {
+        tl_err_lock();
+        printf("Error: oracle mismatch: pack/unpack round trip failed on variable %s\n", tl_spec.varnames[i]);
+        fflush(stdout);
+        oracle_abort();
+        _exit(7);
+      }
+    }
+  } else {
+    for (int i = 0; i < NS; i++) {
+      if (!veq(s[i], u[i])) {
+        tl_err_lock();
+        printf("Error: oracle mismatch: pack/unpack round trip failed on slot %d\n", i);
+        fflush(stdout);
+        oracle_abort();
+        _exit(7);
+      }
+    }
+  }
+  TL_REL0(m);
+  tl_transient = svt;
+}
+
+static __attribute__((noinline)) void oracle_check_canon_pack(const V *ps, const uint32_t *w) {
+  if (!NV) return;
+  uint32_t w0[NW ? NW : 1], w2[NW ? NW : 1];
+  w0[0] = 0; w2[0] = 0;
+  if (tl_spec.pack) {
+    if (tl_spec.pack(ps, w0)) oracle_check_pack(ps, w0);
+  }
+  int svt = tl_transient;
+  tl_transient = 1;
+  uint64_t m = TL_MARK();
+  V u[NS ? NS : 1];
+  unpack(w, u);
+  int ok2 = tl_spec.pack ? tl_spec.pack(u, w2) : (memcpy(w2, u, (size_t)NW * 4), 1);
+  if (!ok2 || (NW && memcmp(w, w2, (size_t)NW * 4) != 0)) {
+    tl_err_lock();
+    printf("Error: oracle mismatch: canon_pack/unpack round trip failed\n");
+    fflush(stdout);
+    oracle_abort();
+    _exit(7);
+  }
+  TL_REL0(m);
+  tl_transient = svt;
+}
+#endif
 
 static void print_packed(int k, const uint32_t *w, int init) {
   V s[NS];
@@ -1118,7 +1192,11 @@ static inline int pack_canon(const V *ps, uint32_t *w, int use_rflt) {
       if (!pack(ps, w)) return 0;
       if (rflt_hit(w, shash(w))) return -1;
     }
-    return tl_spec.canon_pack(ps, w) ? 1 : 0;
+    int ok = tl_spec.canon_pack(ps, w) ? 1 : 0;
+#ifdef TLAC_ORACLE
+    if (ok && __builtin_expect(ofp != NULL, 0)) oracle_check_canon_pack(ps, w);
+#endif
+    return ok;
   }
   if (!tl_spec.nsym || tl_spec.pack) {
     if (!pack(ps, w)) return 0;
@@ -1190,7 +1268,14 @@ static void oracle_start(void) {
   fputc('H', ofp);
   for (int i = 0; i < NV; i++) fprintf(ofp, "\t%s", tl_spec.varnames[i]);
   fputc('\n', ofp);
+  if (tl_spec.nmax > 0) {
+    fputs("MH", ofp);
+    for (int i = 0; i < tl_spec.nmax; i++) fprintf(ofp, "\t%s", tl_spec.maxnames[i]);
+    fputc('\n', ofp);
+  }
 }
+
+static void oracle_disk_sample(void);
 
 static void oracle_end(void) {
   if (!ofp || odone) return;
@@ -1199,25 +1284,47 @@ static void oracle_end(void) {
     for (uint64_t i = 0; i < ninit; i++) if (parent[i] != HOLE) { fputc('I', ofp); opacked(states + i * NW); fputc('\n', ofp); }
     fputs("IE\n", ofp);
   }
-  uint64_t lo = lvl_lo, cnt = 0;
-  for (uint64_t i = 0; i < lo; i++) cnt += parent[i] != HOLE;
-  double p = cnt ? orate / (double)cnt : 0;
-  uint64_t r = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32) ^ 0x9e3779b97f4a7c15ull;
-  for (uint64_t i = 0; i < lo; i++) {
-    if (parent[i] == HOLE) continue;
-    r = mix64(r + 0x9e3779b97f4a7c15ull);
-    if ((double)(r >> 11) * 0x1.0p-53 >= p) continue;
-    V cur[2 * NS], s1[2 * NS];
-    unpack(states + i * NW, cur);
-    fputc('S', ofp);
-    oslots(cur);
-    fputc('\n', ofp);
-    tl_transient_begin();
-    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
-    ocap = 1;
-    tl_spec.next(cur, s1);
-    ocap = 0;
-    fputs(".\n", ofp);
+  if (DISK) {
+    oracle_disk_sample();
+  } else {
+    if (NMAX && bfsdone) {
+      for (uint64_t i = 0; i < lvl_lo; i++) {
+        if (parent[i] == HOLE) continue;
+        fputs("MS", ofp);
+        opacked(states + i * NW);
+        fputc('\n', ofp);
+      }
+      for (int k = 0; k < NMAX; k++) {
+        uint64_t b = atomic_load(&mx[k].best);
+        if (!b) fprintf(ofp, "MX\t%d\t0\t0\n", k);
+        else {
+          int32_t mv = (int32_t)((uint32_t)(b >> 32) ^ 0x80000000u);
+          fprintf(ofp, "MX\t%d\t1\t%d", k, mv);
+          opacked(states + (uint64_t)mx[k].ref * NW);
+          fputc('\n', ofp);
+        }
+      }
+    }
+    uint64_t lo = lvl_lo, cnt = 0;
+    for (uint64_t i = 0; i < lo; i++) cnt += parent[i] != HOLE;
+    double p = cnt ? orate / (double)cnt : 0;
+    uint64_t r = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32) ^ 0x9e3779b97f4a7c15ull;
+    for (uint64_t i = 0; i < lo; i++) {
+      if (parent[i] == HOLE) continue;
+      r = mix64(r + 0x9e3779b97f4a7c15ull);
+      if ((double)(r >> 11) * 0x1.0p-53 >= p) continue;
+      V cur[2 * NS], s1[2 * NS];
+      unpack(states + i * NW, cur);
+      fputc('S', ofp);
+      oslots(cur);
+      fputc('\n', ofp);
+      tl_transient_begin();
+      memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+      ocap = 1;
+      tl_spec.next(cur, s1);
+      ocap = 0;
+      fputs(".\n", ofp);
+    }
   }
   fflush(stdout);
   fclose(ofp);
@@ -1540,7 +1647,8 @@ static _Noreturn void finish_error(int rc, int is_so) {
   else {
     if (ofp && !odone && !tl_oskip && (in_search || !bfsdone)) {
       fputc('E', ofp);
-      if (in_search) opacked(states + head_ix * NW);
+      if (tl_phase == PH_MAX && tl_phstate) oslots(tl_phstate);
+      else if (in_search) opacked(DISK ? dread_state(head_ix) : states + head_ix * NW);
       fputc('\n', ofp);
     }
     oracle_end();
@@ -1751,7 +1859,7 @@ static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   printf("Error: Action property %s is violated.\n", tl_spec.actnames[k]);
   printf("Error: The behavior up to this point is:\n");
   print_trace(from, tr ? NULL : to);
-  if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
+  if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
   finish(13);
 }
 
@@ -4188,6 +4296,71 @@ static void disk_emit(V *s0, V *s1, int chk) {
   demit = 0;
 }
 
+static void oracle_disk_sample(void) {
+  int nl = bfsdone ? nlev : dL;
+  uint8_t *rb = dalloc((size_t)DCH * RS);
+  if (NMAX && bfsdone) {
+    for (int l = 0; l < nlev; l++) {
+      for (uint64_t off = 0; off < fln[l]; off += DCH) {
+        uint64_t m = fln[l] - off < DCH ? fln[l] - off : DCH;
+        dread(flfd[l], rb, (size_t)m * RS, off * RS);
+        for (uint64_t j = 0; j < m; j++) {
+          const uint8_t *rec = rb + j * RS;
+          if (dgen(rec) == DHOLE) continue;
+          fputs("MS", ofp);
+          opacked((const uint32_t *)(rec + DWO));
+          fputc('\n', ofp);
+        }
+      }
+    }
+    for (int k = 0; k < NMAX; k++) {
+      dmx_t *m = &dmx[k];
+      if (!m->set) fprintf(ofp, "MX\t%d\t0\t0\n", k);
+      else {
+        fprintf(ofp, "MX\t%d\t1\t%lld", k, (long long)atomic_load(&m->v));
+        opacked(m->w);
+        fputc('\n', ofp);
+      }
+    }
+  }
+  uint64_t cnt = 0;
+  for (int l = 0; l < nl; l++) {
+    if (l > 0) { cnt += fln[l]; continue; }
+    for (uint64_t off = 0; off < fln[0]; off += DCH) {
+      uint64_t m = fln[0] - off < DCH ? fln[0] - off : DCH;
+      dread(flfd[0], rb, (size_t)m * RS, off * RS);
+      for (uint64_t j = 0; j < m; j++) if (dgen(rb + j * RS) != DHOLE) cnt++;
+    }
+  }
+  double p = cnt ? orate / (double)cnt : 0;
+  uint64_t r = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32) ^ 0x9e3779b97f4a7c15ull;
+  tl_flush_hook = NULL;
+  for (int l = 0; l < nl; l++) {
+    for (uint64_t off = 0; off < fln[l]; off += DCH) {
+      uint64_t m = fln[l] - off < DCH ? fln[l] - off : DCH;
+      dread(flfd[l], rb, (size_t)m * RS, off * RS);
+      for (uint64_t j = 0; j < m; j++) {
+        const uint8_t *rec = rb + j * RS;
+        if (dgen(rec) == DHOLE) continue;
+        r = mix64(r + 0x9e3779b97f4a7c15ull);
+        if ((double)(r >> 11) * 0x1.0p-53 >= p) continue;
+        V cur[2 * NS], s1[2 * NS];
+        unpack((const uint32_t *)(rec + DWO), cur);
+        fputc('S', ofp);
+        oslots(cur);
+        fputc('\n', ofp);
+        tl_transient_begin();
+        memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+        ocap = 1;
+        tl_spec.next(cur, s1);
+        ocap = 0;
+        fputs(".\n", ofp);
+      }
+    }
+  }
+  free(rb);
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -4242,7 +4415,7 @@ int main(void) {
 #ifdef TLAC_DUMP_DOT
     if (dot_fp) { printf("TLAC_DISK refused: TLAC_DUMP_DOT needs the in-memory state table\n"); fflush(stdout); _exit(4); }
 #endif
-    const char *why = LIVE ? "temporal properties" : getenv("TLAC_ORACLE") && *getenv("TLAC_ORACLE") ? "TLAC_ORACLE" : NULL;
+    const char *why = LIVE ? "temporal properties" : NULL;
     if (why) { printf("TLAC_DISK refused: %s need the in-memory state table\n", why); fflush(stdout); _exit(4); }
     const char *dm = getenv("TLAC_DISK_MEM");
     DMEM = (uint64_t)((dm && *dm ? atof(dm) : 4.0) * 1e9);
