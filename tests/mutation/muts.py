@@ -10,7 +10,7 @@ M={
 'm06_skip_last_inv':[('Tlac.java','      for (int i = 0; i < invs.length; i++) {\n        Ctx ci = ctxOf(','      for (int i = 0; i < invs.length - 1; i++) {\n        Ctx ci = ctxOf('),('Tlac.java','      for (int i = 0; i < invs.length; i++) {\n        Ctx c = ctxOf(invs[i].con, invs[i].pred, true);\n        invB','      for (int i = 0; i < invs.length - 1; i++) {\n        Ctx c = ctxOf(invs[i].con, invs[i].pred, true);\n        invB')],
 'm08_intern_rec_lastfield':(R+'tlac.c','    for (uint32_t i = 0; i < n; i++) if (rv[i] != pv[i]) return 0;','    for (uint32_t i = 0; i + 1 < n; i++) if (rv[i] != pv[i]) return 0;'),
 'm09_sym_skip_perm':(R+'tlac.c','  int nc = nperms;\n  int oi = 0;','  int nc = nperms - 1;\n  int oi = 0;'),
-'m10_live_drop_fair':(R+'bfs.c','for (int f = 0; f < nf; f++) if (LEV(tl_spec.fen[f](s0))) sset(i, f);','for (int f = 0; f < nf - 1; f++) if (LEV(tl_spec.fen[f](s0))) sset(i, f);'),
+'m10_live_drop_fair':(R+'bfs.c','for (int c = G->nc; c < GSP; c++) if (LEV(G->sp[c](s0))) loc[c >> 6] |= 1ull << (c & 63);','for (int c = G->nc; c < GSP - 1; c++) if (LEV(G->sp[c](s0))) loc[c >> 6] |= 1ull << (c & 63);'),
 'm11_seq_head_last':(R+'tlac.h','VSEQ(s) && VN(s) > 0, 1)) return VD(s)[VN(s)];','VSEQ(s) && VN(s) > 0, 1)) return VD(s)[2 * VN(s) - 1];'),
 }
 JT='TlacTypes.java'

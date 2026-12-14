@@ -1,33 +1,18 @@
 import tla2sany.semantic.*;
 import tlc2.output.EC;
 import tlc2.output.MP;
-import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
-import tlc2.tool.EvalControl;
-import tlc2.tool.IContextEnumerator;
-import tlc2.tool.StateVec;
-import tlc2.tool.TLCState;
-import tlc2.tool.ToolGlobals;
 import tlc2.tool.impl.FastTool;
+import tlc2.tool.liveness.*;
 import tlc2.util.Context;
-import tlc2.util.Vect;
 import tlc2.value.impl.*;
-import util.SimpleFilenameToStream;
-import util.UniqueString;
 
 import java.io.*;
 import java.util.*;
-import java.util.function.*;
 
 abstract class TlacLive extends TlacAct {
   TlacLive(FastTool tool) throws Exception { super(tool); }
   record Leaf(ExprNode e, Context c) {}
-  record Fair(boolean strong, Leaf act, Leaf sub) {}
-  record Live(int kind, Leaf p, Leaf q, List<Leaf> init, String name) {}
-  static final int EV = 0, LEADSTO = 1, EVALW = 2, ALW = 3, INFOFTEN = 4;
-  final List<Fair> fairs = new ArrayList<>();
-  final List<Live> lives = new ArrayList<>();
-
   record EnvPair(Env env, Env subst) {}
 
   Bind bindOfCtxVal(SymbolNode s, Object v, SemanticNode where) {
@@ -107,12 +92,6 @@ abstract class TlacLive extends TlacAct {
     return r;
   }
 
-  boolean constBool(ExprNode e, Context c) {
-    Object v = tool.eval(e, c, TLCState.Empty);
-    if (!(v instanceof BoolValue b)) throw refuse("constant condition in a temporal formula is not a Boolean", e);
-    return b.val;
-  }
-
   void constDefPrints(StringBuilder pre) {
     Set<OpDefNode> seen = new HashSet<>();
     for (OpDefNode d : tool.getSpecProcessor().getRootModule().getOpDefs()) {
@@ -153,158 +132,6 @@ abstract class TlacLive extends TlacAct {
     }
   }
 
-  int opcode(ExprNode n) {
-    return n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d ? BuiltInOPs.getOpCode(d.getName()) : -1;
-  }
-
-  Leaf unfold(ExprNode n, Context c) {
-    for (;;) {
-      if (n instanceof LabelNode l) { n = unlabel(l); continue; }
-      if (n instanceof SubstInNode s) {
-        Context c1 = c;
-        for (Subst u : s.getSubsts()) c1 = c1.cons(u.getOp(), tool.getVal(u.getExpr(), c, false));
-        n = s.getBody();
-        c = c1;
-        continue;
-      }
-      if (!(n instanceof OpApplNode a)) {
-        if (n.getLevel() == 3) throw refuse("temporal expression kind " + n.getKind(), n);
-        return new Leaf(n, c);
-      }
-      int oc = opcode(n);
-      if (oc == OPCODE_nop) { n = (ExprNode) a.getArgs()[0]; continue; }
-      if (oc != 0 || n.getLevel() < 3) return new Leaf(n, c);
-      if (!(tool.lookup(a.getOperator(), c, false) instanceof OpDefNode d) || BuiltInOPs.getOpCode(d.getName()) != 0 || d.getKind() != UserDefinedOpKind)
-        throw refuse("temporal operator " + a.getOperator().getName(), n);
-      FormalParamNode[] fs = d.getParams();
-      ExprOrOpArgNode[] g = a.getArgs();
-      Context c1 = c;
-      for (int i = 0; i < fs.length; i++) {
-        if (fs[i].getArity() > 0 || levelOfNode(g[i]) > 0) throw refuse("temporal operator " + d.getName() + " applied to a non-constant argument", n);
-        c1 = c1.cons(fs[i], tool.eval(g[i], c, TLCState.Empty));
-      }
-      n = d.getBody();
-      c = c1;
-    }
-  }
-
-  void each(OpApplNode a, Context c, java.util.function.Consumer<Context> f) {
-    IContextEnumerator en = tool.contexts(a, c, TLCState.Empty, TLCState.Empty, EvalControl.Clear);
-    for (Context k; (k = en.nextElement()) != null;) f.accept(k);
-  }
-
-  void fairness(ExprNode n0, Context c0) {
-    Leaf u = unfold(n0, c0);
-    ExprNode n = u.e();
-    Context c = u.c();
-    if (n.getLevel() == 0) {
-      if (constBool(n, c)) return;
-      throw refuse("fairness conjunct that is FALSE", n);
-    }
-    if (n.getLevel() < 3) throw refuse("fairness conjunct of level " + n.getLevel(), n);
-    OpApplNode a = (OpApplNode) n;
-    ExprOrOpArgNode[] g = a.getArgs();
-    switch (opcode(n)) {
-    case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode x : g) fairness((ExprNode) x, c); return;
-    case OPCODE_bf: each(a, c, k -> fairness((ExprNode) g[0], k)); return;
-    case OPCODE_implies:
-      if (levelOfNode(g[0]) > 0) throw refuse("fairness under a non-constant condition", n);
-      if (constBool((ExprNode) g[0], c)) fairness((ExprNode) g[1], c);
-      return;
-    case OPCODE_dl: case OPCODE_lor: {
-      ExprNode rest = null;
-      for (ExprOrOpArgNode x : g) {
-        if (levelOfNode(x) == 0) { if (constBool((ExprNode) x, c)) return; continue; }
-        if (rest != null) throw refuse("disjunction of fairness conditions", n);
-        rest = (ExprNode) x;
-      }
-      if (rest == null) throw refuse("fairness conjunct that is FALSE", n);
-      fairness(rest, c);
-      return;
-    }
-    case OPCODE_wf: case OPCODE_sf:
-      fairs.add(new Fair(opcode(n) == OPCODE_sf, new Leaf((ExprNode) g[1], c), new Leaf((ExprNode) g[0], c)));
-      return;
-    default:
-      throw refuse("fairness formula " + a.getOperator().getName(), n);
-    }
-  }
-
-  Leaf state(ExprOrOpArgNode n, Context c) {
-    Leaf u = unfold((ExprNode) n, c);
-    return u.e().getLevel() <= 1 ? u : null;
-  }
-
-  void prop(ExprNode n0, Context c0, List<Leaf> init, String name, boolean top) {
-    Leaf u = unfold(n0, c0);
-    ExprNode n = u.e();
-    Context c = u.c();
-    if (n.getLevel() == 0) {
-      if (constBool(n, c)) return;
-      throw refuse("temporal property " + name + " is FALSE", n);
-    }
-    if (n.getLevel() < 3) throw refuse("conjunct of level " + n.getLevel() + " in temporal property " + name, n);
-    OpApplNode a = (OpApplNode) n;
-    ExprOrOpArgNode[] g = a.getArgs();
-    switch (opcode(n)) {
-    case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode x : g) prop((ExprNode) x, c, init, name, top); return;
-    case OPCODE_bf: each(a, c, k -> prop((ExprNode) g[0], k, init, name, top)); return;
-    case OPCODE_implies: {
-      if (levelOfNode(g[0]) == 0) throw refuse("constant premise in temporal property " + name, n);
-      Leaf p = state(g[0], c);
-      if (p == null || !top) throw refuse("implication in temporal property " + name, n);
-      List<Leaf> i2 = new ArrayList<>(init);
-      i2.add(p);
-      prop((ExprNode) g[1], c, i2, name, true);
-      return;
-    }
-    case OPCODE_diamond: {
-      Leaf p = state(g[0], c);
-      if (p != null) { addLive(new Live(EV, p, null, init, name)); return; }
-      Leaf b = unfold((ExprNode) g[0], c);
-      if (opcode(b.e()) == OPCODE_box && (p = state(((OpApplNode) b.e()).getArgs()[0], b.c())) != null) { addLive(new Live(EVALW, p, null, init, name)); return; }
-      throw refuse("<> over a formula that is neither a state predicate nor []P in temporal property " + name, n);
-    }
-    case OPCODE_leadto: {
-      Leaf p = state(g[0], c), q = state(g[1], c);
-      if (p == null || q == null) throw refuse("~> between temporal formulas in temporal property " + name, n);
-      addLive(new Live(LEADSTO, p, q, init, name));
-      return;
-    }
-    case OPCODE_box: {
-      Leaf p = state(g[0], c);
-      if (p != null) { addLive(new Live(ALW, p, null, init, name)); return; }
-      Leaf b = unfold((ExprNode) g[0], c);
-      ExprOrOpArgNode[] h = b.e() instanceof OpApplNode ba ? ba.getArgs() : null;
-      int bo = opcode(b.e());
-      if (bo == OPCODE_diamond) {
-        if ((p = state(h[0], b.c())) == null) throw refuse("[]<> over a formula that is not a state predicate in temporal property " + name, n);
-        addLive(new Live(INFOFTEN, p, null, init, name));
-        return;
-      }
-      if (bo == OPCODE_leadto) { prop(b.e(), b.c(), init, name, false); return; }
-      if (bo == OPCODE_implies && (p = state(h[0], b.c())) != null) {
-        Leaf d = unfold((ExprNode) h[1], b.c()), q;
-        if (opcode(d.e()) == OPCODE_diamond && (q = state(((OpApplNode) d.e()).getArgs()[0], d.c())) != null) { addLive(new Live(LEADSTO, p, q, init, name)); return; }
-      }
-      throw refuse("[] over a formula other than a state predicate, <>P, P ~> Q or P => <>Q in temporal property " + name, n);
-    }
-    default:
-      throw refuse("temporal operator " + a.getOperator().getName() + " in temporal property " + name, n);
-    }
-  }
-
-  void addLive(Live l) {
-    for (Leaf x : l.init()) {
-      if (levelOfNode(x.e()) == 0) throw refuse("constant predicate in temporal property " + l.name(), x.e());
-      if (specHasLazyFcn && hasLazyLet(x.e(), new HashSet<>(), 0)) throw refuse("lazy-function LET domain in fast-path liveness", x.e());
-    }
-    if (levelOfNode(l.p().e()) == 0 || (l.q() != null && levelOfNode(l.q().e()) == 0)) throw refuse("constant predicate in temporal property " + l.name(), l.p().e());
-    if (specHasLazyFcn && (hasLazyLet(l.p().e(), new HashSet<>(), 0) || (l.q() != null && hasLazyLet(l.q().e(), new HashSet<>(), 0))))
-      throw refuse("lazy-function LET domain in fast-path liveness", l.p().e());
-    lives.add(l);
-  }
-
   String statePred(Leaf l) {
     String f = "lp" + (nk++);
     Ctx x = ctxOf(l.c(), l.e(), false);
@@ -314,158 +141,270 @@ abstract class TlacLive extends TlacAct {
     return f;
   }
 
-  String liveB() {
-    StringBuilder o = new StringBuilder();
-    List<String> fe = new ArrayList<>(), fs = new ArrayList<>(), st = new ArrayList<>();
-    for (Fair f : fairs) {
-      EnvPair ep = envPairOf(f.act().c(), f.act().e());
-      String en = "fe" + (nk++), sp = "fs" + (nk++);
-      StringBuilder b = new StringBuilder();
-      EnScope enScope = new EnScope();
-      Env brSub = Env.branch(ep.subst());
-      act(f.act().e(), new Ctx(ep.env(), false, false, null, new ArrayList<>(), 0L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope), (oo, y) -> {
-        Ctx s0 = new Ctx(ep.env(), false, false, null, y.live, -1L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope);
-        oo.append("if (!(").append(unchangedBo(f.sub().e(), s0, 0)).append(")) tl_en_flag = 1;\n");
-      }, b);
-      int ne = enScope.slots.size();
-      String s1decl = ne == 0 ? "V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);" : "V s1b[2 * NS + " + ne + "]; V *s1 = s1b; tl_unassigned(s1, NS); for (int _j = 0; _j < " + ne + "; _j++) s1[2 * NS + _j] = VNONE;";
-      protos.append("static int ").append(en).append("(V *s0);\nstatic int ").append(sp).append("(V *s0, V *s1);\n");
-      bodies.append("static int ").append(en).append("(V *s0) {\n  ").append(s1decl).append("\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
-      Ctx x = new Ctx(ep.env(), false, false, null, new ArrayList<>(), -1L, 0L, 0, false, Map.of(), Map.of(), ep.subst(), null);
-      String chg = "!(" + unchangedBo(f.sub().e(), x, 0) + ")", ab = bc(f.act().e(), x, mpFmt(false, EC.TLC_LIVE_ENCOUNTERED_NONBOOL_PREDICATE));
-      bodies.append("static int ").append(sp).append("(V *s0, V *s1) {\n  return ").append(chg).append(" && ").append(ab).append(";\n}\n");
-      fe.add(en);
-      fs.add(sp);
-      st.add(f.strong() ? "1" : "0");
-    }
-    o.append("static int (*const tl_fen[])(V *) = {").append(String.join(", ", fe)).append(fe.isEmpty() ? "NULL" : "").append("};\n");
-    o.append("static int (*const tl_fstep[])(V *, V *) = {").append(String.join(", ", fs)).append(fs.isEmpty() ? "NULL" : "").append("};\n");
-    o.append("static const unsigned char tl_fstrong[] = {").append(String.join(", ", st)).append(st.isEmpty() ? "0" : "").append("};\n");
-    o.append("static const tl_live tl_lives[] = {");
-    for (Live l : lives) {
-      String p = statePred(l.p()), q = l.q() == null ? "NULL" : statePred(l.q()), in = "NULL";
-      if (!l.init().isEmpty()) {
-        in = "li" + (nk++);
-        StringBuilder b = new StringBuilder();
-        for (Leaf i : l.init()) b.append(b.length() > 0 ? " && " : "").append(statePred(i)).append("(s0)");
-        bodies.append("static int ").append(in).append("(V *s0) {\n  return ").append(b).append(";\n}\n");
-      }
-      o.append("{").append(l.kind()).append(", ").append(p).append(", ").append(q).append(", ").append(in).append("}, ");
-    }
-    o.append(lives.isEmpty() ? "{0, NULL, NULL, NULL}" : "").append("};\n");
-    return o.toString();
+  boolean symTables;
+  OrderOfSolution[] gOss;
+
+  static final class IdKey {
+    final Object o;
+    IdKey(Object o) { this.o = o; }
+    @Override public int hashCode() { return System.identityHashCode(o); }
+    @Override public boolean equals(Object x) { return x instanceof IdKey k && k.o == o; }
   }
 
-  boolean symTables;
-  tlc2.tool.liveness.OrderOfSolution[] gOss;
+  Object ctxKey(Context c) {
+    if (c == null || c == Context.Empty) return List.of();
+    List<Object> r = new ArrayList<>();
+    for (Context k = c; k != null; k = (Context) rf(k, "next")) {
+      Object s = rf(k, "name"), v = rf(k, "value");
+      if (s == null) continue;
+      r.add(new IdKey(s));
+      r.add(v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue ? v : new IdKey(v));
+    }
+    return r;
+  }
 
+  Object lnKey(LiveExprNode ln) {
+    String k = ln.getClass().getSimpleName();
+    return switch (k) {
+    case "LNBool" -> List.of("B", rf(ln, "b"));
+    case "LNNeg" -> List.of("!", lnKey((LiveExprNode) rm(ln, "getBody")));
+    case "LNConj", "LNDisj" -> {
+      int n = (Integer) rm(ln, "getCount");
+      List<Object> r = new ArrayList<>(n + 1);
+      r.add(k);
+      for (int i = 0; i < n; i++) r.add(lnKey((LiveExprNode) rm(ln, "getBody", i)));
+      yield r;
+    }
+    case "LNStateAST" -> List.of("ST", new IdKey(rf(ln, "body")), ctxKey((Context) rf(ln, "con")));
+    case "LNStateEnabled" -> List.of("EN", new IdKey(rf(ln, "pred")), ctxKey((Context) rf(ln, "con")), new IdKey(rf(ln, "subscript")), rf(ln, "isBox"));
+    case "LNAction" -> List.of("ACT", new IdKey(rf(ln, "body")), ctxKey((Context) rf(ln, "con")), new IdKey(rf(ln, "subscript")), rf(ln, "isBox"));
+    default -> throw new Refuse("liveness formula node " + k);
+    };
+  }
 
-  String lx(tlc2.tool.liveness.LiveExprNode ln) {
+  String lx(LiveExprNode ln, Map<Object, String> leafFn) {
     String k = ln.getClass().getSimpleName();
     switch (k) {
     case "LNBool": return (Boolean) rf(ln, "b") ? "1" : "0";
-    case "LNNeg": return "!(" + lx((tlc2.tool.liveness.LiveExprNode) rm(ln, "getBody")) + ")";
+    case "LNNeg": return "!(" + lx((LiveExprNode) rm(ln, "getBody"), leafFn) + ")";
     case "LNConj": case "LNDisj": {
       int n = (Integer) rm(ln, "getCount");
       if (n == 0) return k.equals("LNConj") ? "1" : "0";
       StringBuilder b = new StringBuilder("(");
-      for (int i = 0; i < n; i++) b.append(i > 0 ? (k.equals("LNConj") ? " && " : " || ") : "").append(lx((tlc2.tool.liveness.LiveExprNode) rm(ln, "getBody", i)));
+      for (int i = 0; i < n; i++) b.append(i > 0 ? (k.equals("LNConj") ? " && " : " || ") : "").append(lx((LiveExprNode) rm(ln, "getBody", i), leafFn));
       return b.append(")").toString();
     }
-    case "LNStateAST": return statePred(new Leaf((ExprNode) rf(ln, "body"), (Context) rf(ln, "con"))) + "(s0)";
+    case "LNStateAST":
+      return leafFn.computeIfAbsent(lnKey(ln), k0 -> statePred(new Leaf((ExprNode) rf(ln, "body"), (Context) rf(ln, "con")))) + "(s0)";
     case "LNStateEnabled": {
       ExprNode pred = (ExprNode) rf(ln, "pred"), sub = (ExprNode) rf(ln, "subscript");
       if ((Boolean) rf(ln, "isBox") && sub != null) return "1";
-      EnvPair ep = envPairOf((Context) rf(ln, "con"), pred);
-      String en = "ge" + (nk++);
-      StringBuilder b = new StringBuilder();
-      EnScope enScope = new EnScope();
-      Env brSub = Env.branch(ep.subst());
-      act(pred, new Ctx(ep.env(), false, false, null, new ArrayList<>(), 0L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope), (oo, y) -> {
-        if (sub == null) { oo.append("tl_en_flag = 1;\n"); return; }
-        Ctx s0 = new Ctx(ep.env(), false, false, null, y.live, -1L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope);
-        oo.append("if (!(").append(unchangedBo(sub, s0, 0)).append(")) tl_en_flag = 1;\n");
-      }, b);
-      int ne = enScope.slots.size();
-      String s1decl = ne == 0 ? "V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);" : "V s1b[2 * NS + " + ne + "]; V *s1 = s1b; tl_unassigned(s1, NS); for (int _j = 0; _j < " + ne + "; _j++) s1[2 * NS + _j] = VNONE;";
-      protos.append("static int ").append(en).append("(V *s0);\n");
-      bodies.append("static int ").append(en).append("(V *s0) {\n  ").append(s1decl).append("\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
-      return en + "(s0)";
+      return leafFn.computeIfAbsent(lnKey(ln), k0 -> {
+        EnvPair ep = envPairOf((Context) rf(ln, "con"), pred);
+        String en = "ge" + (nk++);
+        StringBuilder b = new StringBuilder();
+        EnScope enScope = new EnScope();
+        Env brSub = Env.branch(ep.subst());
+        act(pred, new Ctx(ep.env(), false, false, null, new ArrayList<>(), 0L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope), (oo, y) -> {
+          if (sub == null) { oo.append("tl_en_flag = 1;\n"); return; }
+          Ctx s0 = new Ctx(ep.env(), false, false, null, y.live, -1L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope);
+          oo.append("if (!(").append(unchangedBo(sub, s0, 0)).append(")) tl_en_flag = 1;\n");
+        }, b);
+        int ne = enScope.slots.size();
+        String s1decl = ne == 0 ? "V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);" : "V s1b[2 * NS + " + ne + "]; V *s1 = s1b; tl_unassigned(s1, NS); for (int _j = 0; _j < " + ne + "; _j++) s1[2 * NS + _j] = VNONE;";
+        protos.append("static int ").append(en).append("(V *s0);\n");
+        bodies.append("static int ").append(en).append("(V *s0) {\n  ").append(s1decl).append("\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
+        return en;
+      }) + "(s0)";
     }
-    case "LNAction": {
-      ExprNode body = (ExprNode) rf(ln, "body"), sub = (ExprNode) rf(ln, "subscript");
-      Ctx x = ctxOf((Context) rf(ln, "con"), body, false);
-      String f = "gx" + (nk++), r = bc(body, x, mpFmt(false, EC.TLC_LIVE_ENCOUNTERED_NONBOOL_PREDICATE));
-      if (sub != null) {
-        String chg = "!(" + unchangedBo(sub, x, 0) + ")";
-        r = (Boolean) rf(ln, "isBox") ? "!" + chg + " || " + r : chg + " && " + r;
-      }
-      protos.append("static int ").append(f).append("(V *s0, V *s1);\n");
-      bodies.append("static int ").append(f).append("(V *s0, V *s1) {\n  return ").append(r).append(";\n}\n");
-      return f + "(s0, s1)";
-    }
+    case "LNAction":
+      return leafFn.computeIfAbsent(lnKey(ln), k0 -> {
+        ExprNode body = (ExprNode) rf(ln, "body"), sub = (ExprNode) rf(ln, "subscript");
+        Ctx x = ctxOf((Context) rf(ln, "con"), body, false);
+        String f = "gx" + (nk++), r = bc(body, x, mpFmt(false, EC.TLC_LIVE_ENCOUNTERED_NONBOOL_PREDICATE));
+        if (sub != null) {
+          String chg = "!(" + unchangedBo(sub, x, 0) + ")";
+          r = (Boolean) rf(ln, "isBox") ? "!" + chg + " || " + r : chg + " && " + r;
+        }
+        protos.append("static int ").append(f).append("(V *s0, V *s1);\n");
+        bodies.append("static int ").append(f).append("(V *s0, V *s1) {\n  return ").append(r).append(";\n}\n");
+        return f;
+      }) + "(s0, s1)";
     default: throw new Refuse("liveness formula node " + k);
     }
   }
 
-  String gFn(String b, boolean action, List<String> to) {
+  int gFn(String b, boolean action, List<String> to) {
     String f = (action ? "ga" : "gs") + (nk++);
-    if (action) bodies.append("static int ").append(f).append("(V *s0, V *s1) {\n  return ").append(b).append(";\n}\n");
-    else bodies.append("static int ").append(f).append("(V *s0) {\n  V *s1 = NULL; (void)s1;\n  return ").append(b).append(";\n}\n");
-    protos.append(action ? "static int " + f + "(V *s0, V *s1);\n" : "static int " + f + "(V *s0);\n");
+    bodies.append("static int ").append(f).append(action ? "(V *s0, V *s1) {\n  return " : "(V *s0) {\n  V *s1 = NULL; (void)s1;\n  return ").append(b).append(";\n}\n");
+    protos.append("static int ").append(f).append(action ? "(V *s0, V *s1);\n" : "(V *s0);\n");
     to.add(f);
-    return f;
+    return to.size() - 1;
   }
 
-  String gLive(tlc2.tool.liveness.OrderOfSolution[] oss) {
-    List<String> sp = new ArrayList<>(), ap = new ArrayList<>();
-    List<Integer> en = new ArrayList<>();
-    en.add(oss.length);
-    for (tlc2.tool.liveness.OrderOfSolution os : oss) {
-      tlc2.tool.liveness.LiveExprNode[] cs = os.getCheckState(), ca = os.getCheckAction();
-      int[] csi = new int[cs.length], cai = new int[ca.length];
-      for (int i = 0; i < cs.length; i++) { gFn(lx(cs[i]), false, sp); csi[i] = sp.size() - 1; }
-      for (int i = 0; i < ca.length; i++) { gFn(lx(ca[i]), true, ap); cai[i] = ap.size() - 1; }
-      tlc2.tool.liveness.TBGraph tb = os.getTableau();
-      Object[] pr = (Object[]) rm(os, "getPromises");
-      int nt = tb == null ? 0 : tb.size();
-      en.add(tb == null ? -1 : nt);
-      en.add(tb == null ? 0 : tb.getInitCnt());
-      en.add(pr.length);
-      en.add(cs.length);
-      for (int v : csi) en.add(v);
-      en.add(ca.length);
-      for (int v : cai) en.add(v);
-      for (int t = 0; t < nt; t++) {
-        tlc2.tool.liveness.LiveExprNode[] ps = (tlc2.tool.liveness.LiveExprNode[]) rf(tb.getNode(t), "statePreds");
-        if (ps.length == 0) { en.add(-1); continue; }
-        StringBuilder b = new StringBuilder();
-        for (tlc2.tool.liveness.LiveExprNode q : ps) b.append(b.length() > 0 ? " && " : "").append(lx(q));
-        gFn(b.toString(), false, sp);
-        en.add(sp.size() - 1);
-      }
-      for (int t = 0; t < nt; t++) {
-        tlc2.tool.liveness.TBGraphNode n = tb.getNode(t);
-        en.add(n.nextSize());
-        for (int j = 0; j < n.nextSize(); j++) en.add(n.nextAt(j).getIndex());
-      }
-      for (int t = 0; t < nt; t++) for (Object p : pr) en.add((Boolean) rm(tb.getNode(t).getPar(), "isFulfilling", p) ? 1 : 0);
-      tlc2.tool.liveness.PossibleErrorModel[] pems = os.getPems();
-      en.add(pems.length);
-      for (tlc2.tool.liveness.PossibleErrorModel pm : pems) {
-        for (String f : new String[] {"AEState", "AEAction", "EAAction"}) {
-          int[] a = (int[]) rf(pm, f);
-          en.add(a.length);
-          for (int v : a) en.add(f.equals("AEState") ? csi[v] : cai[v]);
+  List<List<Integer>> tabAccSccs(TBGraph tb, Object[] pr) {
+    int nt = tb.size(), np = pr.length;
+    int[] idx = new int[nt], low = new int[nt], stk = new int[nt], ct = {0, 0};
+    boolean[] on = new boolean[nt];
+    List<List<Integer>> acc = new ArrayList<>();
+    var dfs = new Object() {
+      void run(int v) {
+        idx[v] = low[v] = ++ct[0]; stk[ct[1]++] = v; on[v] = true;
+        TBGraphNode n = tb.getNode(v);
+        for (int j = 0; j < n.nextSize(); j++) {
+          int w = n.nextAt(j).getIndex();
+          if (idx[w] == 0) { run(w); low[v] = Math.min(low[v], low[w]); }
+          else if (on[w]) low[v] = Math.min(low[v], idx[w]);
         }
+        if (low[v] != idx[v]) return;
+        List<Integer> c = new ArrayList<>();
+        int w;
+        do { w = stk[--ct[1]]; on[w] = false; c.add(w); } while (w != v);
+        boolean ok = c.size() > 1;
+        for (int j = 0; !ok && j < n.nextSize(); j++) ok = n.nextAt(j).getIndex() == v;
+        for (int p = 0; ok && p < np; p++) {
+          boolean f = false;
+          for (int t : c) if ((Boolean) rm(tb.getNode(t).getPar(), "isFulfilling", pr[p])) { f = true; break; }
+          ok = f;
+        }
+        if (ok) { Collections.sort(c); acc.add(c); }
+      }
+    };
+    for (int t = 0; t < nt; t++) if (idx[t] == 0) dfs.run(t);
+    acc.sort(Comparator.comparingInt(c -> c.get(0)));
+    return acc;
+  }
+
+  Object actKey(LiveExprNode ln, String bodyField) {
+    return List.of(new IdKey(rf(ln, bodyField)), ctxKey((Context) rf(ln, "con")), new IdKey(rf(ln, "subscript")));
+  }
+
+  LiveExprNode wfInner(LiveExprNode ln) {
+    if (!ln.getClass().getSimpleName().equals("LNDisj") || (Integer) rm(ln, "getCount") != 2) return null;
+    LiveExprNode d0 = (LiveExprNode) rm(ln, "getBody", 0), d1 = (LiveExprNode) rm(ln, "getBody", 1);
+    if (!d0.getClass().getSimpleName().equals("LNNeg") || !d1.getClass().getSimpleName().equals("LNAction") || (Boolean) rf(d1, "isBox") || rf(d1, "subscript") == null) return null;
+    LiveExprNode in = (LiveExprNode) rm(d0, "getBody");
+    if (!in.getClass().getSimpleName().equals("LNStateEnabled") || (Boolean) rf(in, "isBox") || rf(in, "subscript") == null) return null;
+    return actKey(in, "pred").equals(actKey(d1, "body")) ? in : null;
+  }
+
+  String gLive(OrderOfSolution[] oss) {
+    List<String> sp = new ArrayList<>(), ap = new ArrayList<>();
+    List<Integer> apEn = new ArrayList<>(), apKind = new ArrayList<>(), apStut = new ArrayList<>(), en = new ArrayList<>();
+    Map<Object, Integer> spMap = new HashMap<>(), apMap = new HashMap<>(), enSp = new HashMap<>(), negEnSp = new HashMap<>();
+    Map<Object, String> leafFn = new HashMap<>();
+    int[] nstut = {0};
+    java.util.function.Function<LiveExprNode[], Integer> addCons = ps -> {
+      if (ps.length == 0) return -1;
+      List<Object> k = new ArrayList<>(ps.length + 1);
+      k.add("CONS");
+      for (LiveExprNode q : ps) k.add(lnKey(q));
+      return spMap.computeIfAbsent(k, k0 -> {
+        StringBuilder b = new StringBuilder();
+        for (LiveExprNode q : ps) b.append(b.length() > 0 ? " && " : "").append(lx(q, leafFn));
+        return gFn(b.toString(), false, sp);
+      });
+    };
+    java.util.function.Function<LiveExprNode, Integer> addSp = ln -> {
+      int r = spMap.computeIfAbsent(lnKey(ln), k0 -> gFn(lx(ln, leafFn), false, sp));
+      String kn = ln.getClass().getSimpleName();
+      if (kn.equals("LNStateEnabled") && !(Boolean) rf(ln, "isBox") && rf(ln, "subscript") != null) enSp.putIfAbsent(actKey(ln, "pred"), r);
+      else if (kn.equals("LNNeg")) {
+        LiveExprNode in = (LiveExprNode) rm(ln, "getBody");
+        if (in.getClass().getSimpleName().equals("LNStateEnabled") && !(Boolean) rf(in, "isBox") && rf(in, "subscript") != null) negEnSp.putIfAbsent(actKey(in, "pred"), r);
+      }
+      return r;
+    };
+    int[][] consIdx = new int[oss.length][], csiAll = new int[oss.length][], caiAll = new int[oss.length][];
+    boolean[][] caIsSp = new boolean[oss.length][];
+    for (int p = 0; p < 2; p++) {
+      for (int oi = 0; oi < oss.length; oi++) {
+        TBGraph tb = oss[oi].getTableau();
+        if (tb == null) continue;
+        if (p == 0) consIdx[oi] = new int[tb.size()];
+        for (int t = p == 0 ? 0 : tb.getInitCnt(), hi = p == 0 ? tb.getInitCnt() : tb.size(); t < hi; t++)
+          consIdx[oi][t] = addCons.apply((LiveExprNode[]) rf(tb.getNode(t), "statePreds"));
+      }
+      if (p == 0) nstut[0] = sp.size();
+    }
+    int nci = nstut[0], nc = sp.size();
+    nstut[0] = 0;
+    for (int oi = 0; oi < oss.length; oi++) {
+      LiveExprNode[] cs = oss[oi].getCheckState(), ca = oss[oi].getCheckAction();
+      csiAll[oi] = new int[cs.length]; caiAll[oi] = new int[ca.length]; caIsSp[oi] = new boolean[ca.length];
+      for (int i = 0; i < cs.length; i++) csiAll[oi][i] = addSp.apply(cs[i]);
+      for (int i = 0; i < ca.length; i++) {
+        if (!ca[i].containAction()) { caiAll[oi][i] = addSp.apply(ca[i]); caIsSp[oi][i] = true; }
+        else { LiveExprNode in = wfInner(ca[i]); if (in != null) addSp.apply(in); }
+      }
+    }
+    for (int oi = 0; oi < oss.length; oi++) {
+      LiveExprNode[] ca = oss[oi].getCheckAction();
+      for (int i = 0; i < ca.length; i++) {
+        if (caIsSp[oi][i]) continue;
+        LiveExprNode cn = ca[i];
+        caiAll[oi][i] = apMap.computeIfAbsent(lnKey(cn), k0 -> {
+          int kind = 0, ei = -1, stut = -1;
+          LiveExprNode comp = cn, in = wfInner(cn);
+          if (in != null) { ei = addSp.apply(in); kind = 1; comp = (LiveExprNode) rm(cn, "getBody", 1); }
+          else if (cn.getClass().getSimpleName().equals("LNAction") && !(Boolean) rf(cn, "isBox") && rf(cn, "subscript") != null) {
+            Object ak = actKey(cn, "body");
+            Integer v = enSp.get(ak);
+            if (v != null) { ei = v; kind = 2; } else if ((v = negEnSp.get(ak)) != null) { ei = v; kind = 3; }
+          }
+          if (kind == 0) stut = nstut[0]++;
+          apEn.add(ei); apKind.add(kind); apStut.add(stut);
+          return gFn(lx(comp, leafFn), true, ap);
+        });
+      }
+    }
+    en.add(oss.length);
+    for (int oi = 0; oi < oss.length; oi++) {
+      OrderOfSolution os = oss[oi];
+      TBGraph tb = os.getTableau();
+      Object[] pr = (Object[]) rm(os, "getPromises");
+      int nt = tb == null ? -1 : tb.size();
+      en.add(nt); en.add(tb == null ? 0 : tb.getInitCnt()); en.add(pr.length);
+      if (tb != null) {
+        int ni = tb.getInitCnt();
+        for (int t = 0; t < nt; t++) en.add(consIdx[oi][t]);
+        for (int t = 0; t < nt; t++) {
+          boolean u = t < ni && consIdx[oi][t] < 0 && tb.getNode(t).hasLink(tb.getNode(t));
+          en.add(u ? 1 : 0);
+        }
+        for (int t = 0; t < nt; t++) {
+          TBGraphNode n = tb.getNode(t);
+          en.add(n.nextSize());
+          for (int j = 0; j < n.nextSize(); j++) en.add(n.nextAt(j).getIndex());
+        }
+        for (int t = 0; t < nt; t++) for (Object p : pr) en.add((Boolean) rm(tb.getNode(t).getPar(), "isFulfilling", p) ? 1 : 0);
+        List<List<Integer>> accSccs = tabAccSccs(tb, pr);
+        en.add(accSccs.size());
+        for (List<Integer> sc : accSccs) { en.add(sc.size()); en.addAll(sc); }
+      }
+      PossibleErrorModel[] pems = os.getPems();
+      en.add(pems.length);
+      for (PossibleErrorModel pm : pems) {
+        Set<Integer> aes = new LinkedHashSet<>(), eas = new LinkedHashSet<>(), aea = new LinkedHashSet<>(), eaa = new LinkedHashSet<>();
+        for (int v : (int[]) rf(pm, "AEState")) aes.add(csiAll[oi][v]);
+        for (int v : (int[]) rf(pm, "AEAction")) (caIsSp[oi][v] ? aes : aea).add(caiAll[oi][v]);
+        for (int v : (int[]) rf(pm, "EAAction")) (caIsSp[oi][v] ? eas : eaa).add(caiAll[oi][v]);
+        for (Set<Integer> s : List.of(aes, eas, aea, eaa)) { en.add(s.size()); en.addAll(s); }
       }
     }
     StringBuilder o = new StringBuilder();
     o.append("static int (*const tl_gsp[])(V *) = {").append(String.join(", ", sp)).append(sp.isEmpty() ? "NULL" : "").append("};\n");
     o.append("static int (*const tl_gap[])(V *, V *) = {").append(String.join(", ", ap)).append(ap.isEmpty() ? "NULL" : "").append("};\n");
-    o.append("static const int tl_gos[] = {");
+    o.append("static const int tl_gap_en[] = {");
+    for (int v : apEn) o.append(v).append(", ");
+    o.append("-1};\nstatic const unsigned char tl_gap_kind[] = {");
+    for (int v : apKind) o.append(v).append(", ");
+    o.append("0};\nstatic const int tl_gap_stut[] = {");
+    for (int v : apStut) o.append(v).append(", ");
+    o.append("-1};\nstatic const int tl_gos[] = {");
     for (int v : en) o.append(v).append(", ");
-    o.append("0};\nstatic const tl_glive tl_gl = {").append(sp.size()).append(", ").append(ap.size()).append(", tl_gsp, tl_gap, tl_gos};\n");
+    o.append("0};\nstatic const tl_glive tl_gl = {").append(sp.size()).append(", ").append(nci).append(", ").append(nc).append(", ")
+     .append(ap.size()).append(", ").append(nstut[0]).append(", tl_gsp, tl_gap, tl_gap_en, tl_gap_kind, tl_gap_stut, tl_gos};\n");
     return o.toString();
   }
 

@@ -19,7 +19,7 @@
 #define NV (tl_spec.nvars)
 #define NS (tl_spec.nslots)
 #define NW (tl_spec.nwords)
-#define LIVE (tl_spec.nlive > 0 || tl_spec.glive)
+#define LIVE (tl_spec.glive != NULL)
 static int NT;
 static uint32_t *states;
 static uint32_t *parent;
@@ -62,7 +62,7 @@ static __thread uint64_t cur_succ;
 static __thread int in_search, dsearch;
 static __thread int no_trunc;
 static __thread uint64_t trunc_ix = UINT64_MAX;
-static int SW, ES, GB0, GSP, GAP;
+static int SW, ES, GSP, GAP;
 static uint64_t ninit, *sbits, *eix;
 typedef struct { uint32_t *p; uint64_t n, cap; } elog_t;
 static elog_t *elogs;
@@ -70,8 +70,6 @@ static __thread uint64_t cur_rec;
 static _Atomic uint64_t *ipend;
 static __thread uint32_t *nsuc;
 static __thread uint64_t nsn, nscap;
-static __thread V *fbuf;
-static __thread uint64_t fcap;
 static jmp_buf ljb;
 static int lreplay;
 static void live_init(uint64_t ix, V *s);
@@ -1896,55 +1894,21 @@ void tl_emit_a(V *s0, V *s1, int a) {
   emit_aid = -1;
 }
 
-static inline void sset(uint64_t v, int b) {
-  atomic_fetch_or_explicit((_Atomic uint64_t *)&sbits[v * (uint64_t)SW + (uint64_t)(b >> 6)], 1ull << (b & 63), memory_order_relaxed);
+static inline void sset_w(uint64_t v, int w, uint64_t m) {
+  if (m) atomic_fetch_or_explicit((_Atomic uint64_t *)&sbits[v * (uint64_t)SW + (uint64_t)w], m, memory_order_relaxed);
 }
-
-static inline int ltab(const tl_live *L) { return L->kind == 0 || L->kind == 1 || L->kind == 3 || L->init; }
 
 #define LEV(e) ({ uint64_t m_ = TL_MARK(); int r_ = (e); TL_REL0(m_); r_; })
 
-static const int *gos_next(const int *P, int *nt, int *ni, int *np, const int **cs, const int **ca, const int **cons) {
-  *nt = *P++; *ni = *P++; *np = *P++;
-  *cs = P; P += 1 + P[0];
-  *ca = P; P += 1 + P[0];
-  int t = *nt < 0 ? 0 : *nt;
-  *cons = P; P += t;
-  for (int k = 0; k < t; k++) P += 1 + P[0];
-  P += (size_t)t * (size_t)*np;
-  int npem = *P++;
-  for (int i = 0; i < npem; i++) for (int k = 0; k < 3; k++) P += 1 + P[0];
-  return P;
-}
-
 static void live_init(uint64_t ix, V *s) {
-  int nf = tl_spec.nfair, pend = 0;
-  for (int l = 0; l < tl_spec.nlive; l++) {
-    const tl_live *L = &tl_spec.lives[l];
-    int kb = nf + 3 * l;
-    if (!ltab(L)) { sset(ix, kb + 2); continue; }
-    pend = 1;
-    if (L->init && !LEV(L->init(s))) continue;
-    sset(ix, kb + 2);
-    if (L->kind == 2 || L->kind == 4) continue;
-    if (LEV(L->p(s))) {
-      sset(ix, kb);
-      if (L->kind == 1 && LEV(L->q(s))) sset(ix, kb + 1);
-    }
+  const tl_glive *G = tl_spec.glive;
+  if (G->nci) {
+    uint64_t loc[SW];
+    memset(loc, 0, sizeof loc);
+    for (int c = 0; c < G->nci; c++) if (LEV(G->sp[c](s))) loc[c >> 6] |= 1ull << (c & 63);
+    for (int w = 0; w < SW; w++) sset_w(ix, w, loc[w]);
   }
-  if (tl_spec.glive) {
-    const int *P = tl_spec.glive->os;
-    int nos = *P++;
-    for (int o = 0; o < nos; o++) {
-      int nt, ni, np;
-      const int *cs, *ca, *cons;
-      P = gos_next(P, &nt, &ni, &np, &cs, &ca, &cons);
-      if (nt < 0) continue;
-      pend = 1;
-      for (int t = 0; t < ni; t++) if (cons[t] >= 0 && LEV(tl_spec.glive->sp[cons[t]](s))) sset(ix, GB0 + cons[t]);
-    }
-  }
-  if (pend) atomic_fetch_or_explicit(&ipend[ix >> 6], 1ull << (ix & 63), memory_order_relaxed);
+  if (G->nc > G->nci) atomic_fetch_or_explicit(&ipend[ix >> 6], 1ull << (ix & 63), memory_order_relaxed);
 }
 
 static inline int claim(uint64_t j) {
@@ -1954,66 +1918,43 @@ static inline int claim(uint64_t j) {
 }
 
 static void live_after(uint64_t i, V *s0) {
-  int nf = tl_spec.nfair;
+  const tl_glive *G = tl_spec.glive;
   const uint32_t *rec = elogs[tid].p + cur_rec;
   uint32_t n = rec[0];
   V sv[2 * NS];
   tl_phase = PH_LIVE;
-  for (int f = 0; f < nf; f++) if (LEV(tl_spec.fen[f](s0))) sset(i, f);
-  if (nf) for (uint32_t x = 0; x < n; x++) {
-    uint32_t *e = (uint32_t *)rec + 1 + (uint64_t)x * ES;
-    unpack(states + (uint64_t)e[0] * NW, sv);
-    for (int f = 0; f < nf; f++) if (sbit(i, f) && LEV(tl_spec.fstep[f](s0, sv))) e[1 + (f >> 5)] |= 1u << (f & 31);
+  if (G->nc > G->nci) {
+    if (claim(i)) npush(i);
+    for (uint32_t x = 0; x < n; x++) if (claim(rec[1 + (uint64_t)x * ES])) npush(rec[1 + (uint64_t)x * ES]);
   }
-  for (int l = 0; l < tl_spec.nlive; l++) {
-    const tl_live *L = &tl_spec.lives[l];
-    if ((L->kind == 2 || L->kind == 4) && LEV(L->p(s0))) sset(i, nf + 3 * l);
-  }
-  if (claim(i)) npush(i);
-  for (uint32_t x = 0; x < n; x++) {
-    uint32_t j = rec[1 + (uint64_t)x * ES];
-    if (claim(j)) npush(j);
-  }
-  if (nsn > fcap) { fcap = nsn * 2; fbuf = realloc(fbuf, fcap * 2 * (size_t)NS * sizeof(V)); if (!fbuf) { perror("realloc"); exit(75); } }
-  for (uint64_t k = 0; k < nsn; k++) unpack(states + (uint64_t)nsuc[k] * NW, fbuf + k * 2 * (size_t)NS);
-  for (int l = 0; l < tl_spec.nlive; l++) {
-    const tl_live *L = &tl_spec.lives[l];
-    if (!ltab(L)) continue;
-    int kb = nf + 3 * l;
-    for (uint64_t k = 0; k < nsn; k++) {
-      V *sj = fbuf + k * 2 * (size_t)NS;
-      if (L->init) (void)LEV(L->init(sj));
-      if (L->kind == 2 || L->kind == 4) continue;
-      if (LEV(L->p(sj))) sset(nsuc[k], kb);
-      if (L->kind == 1 && LEV(L->q(sj))) sset(nsuc[k], kb + 1);
-    }
-  }
-  if (tl_spec.glive) {
-    const int *P = tl_spec.glive->os;
-    int nos = *P++;
-    for (int o = 0; o < nos; o++) {
-      int nt, ni, np;
-      const int *cs, *ca, *cons;
-      P = gos_next(P, &nt, &ni, &np, &cs, &ca, &cons);
-      if (ca[0]) {
-        for (uint32_t x = 0; x < n; x++) {
-          uint32_t *e = (uint32_t *)rec + 1 + (uint64_t)x * ES;
-          unpack(states + (uint64_t)e[0] * NW, sv);
-          for (int k = 0; k < ca[0]; k++) {
-            int a = ca[1 + k], f = nf + a;
-            if (LEV(tl_spec.glive->ap[a](s0, sv))) e[1 + (f >> 5)] |= 1u << (f & 31);
-          }
-        }
-        for (int k = 0; k < ca[0]; k++) if (LEV(tl_spec.glive->ap[ca[1 + k]](s0, s0))) sset(i, GB0 + GSP + ca[1 + k]);
-      }
-      for (int k = 0; k < cs[0]; k++) if (LEV(tl_spec.glive->sp[cs[1 + k]](s0))) sset(i, GB0 + cs[1 + k]);
-      for (int t = 0; t < nt; t++) {
-        if (cons[t] < 0) continue;
-        for (uint64_t k = 0; k < nsn; k++) if (LEV(tl_spec.glive->sp[cons[t]](fbuf + k * 2 * (size_t)NS))) sset(nsuc[k], GB0 + cons[t]);
-      }
-    }
+  uint64_t loc[SW];
+  if (nsn && G->nc) for (uint64_t k = 0; k < nsn; k++) {
+    uint32_t j = nsuc[k];
+    unpack(states + (uint64_t)j * NW, sv);
+    memset(loc, 0, sizeof loc);
+    for (int c = j < ninit ? G->nci : 0; c < G->nc; c++) if (LEV(G->sp[c](sv))) loc[c >> 6] |= 1ull << (c & 63);
+    for (int w = 0; w < SW; w++) sset_w(j, w, loc[w]);
   }
   nsn = 0;
+  memset(loc, 0, sizeof loc);
+  for (int c = G->nc; c < GSP; c++) if (LEV(G->sp[c](s0))) loc[c >> 6] |= 1ull << (c & 63);
+  if (G->nstut) for (int a = 0; a < GAP; a++) if (G->ap_kind[a] == 0 && LEV(G->ap[a](s0, s0))) {
+    int b = GSP + G->ap_stut[a]; loc[b >> 6] |= 1ull << (b & 63);
+  }
+  for (int w = 0; w < SW; w++) sset_w(i, w, loc[w]);
+  if (GAP && n) {
+    const uint64_t *sb = sbits + i * (uint64_t)SW;
+    int act[GAP], nact = 0;
+    for (int a = 0; a < GAP; a++) {
+      unsigned char k = G->ap_kind[a];
+      if (!k || (k == 3 ? !((sb[G->ap_en[a] >> 6] >> (G->ap_en[a] & 63)) & 1u) : ((sb[G->ap_en[a] >> 6] >> (G->ap_en[a] & 63)) & 1u))) act[nact++] = a;
+    }
+    if (nact) for (uint32_t x = 0; x < n; x++) {
+      uint32_t *e = (uint32_t *)rec + 1 + (uint64_t)x * ES;
+      unpack(states + (uint64_t)e[0] * NW, sv);
+      for (int k = 0; k < nact; k++) { int a = act[k]; if (LEV(G->ap[a](s0, sv))) e[1 + (a >> 5)] |= 1u << (a & 31); }
+    }
+  }
   tl_phase = PH_NONE;
 }
 
@@ -2181,611 +2122,549 @@ static void *worker(void *arg) {
 
 static void on_term(int sig) { (void)sig; if (bfsdone) _exit(143); term = 1; }
 
-static uint32_t *tag, *idx, *low, *stk, *outb, *sb, *mark, *bpar, *bq;
-static uint8_t *onstk;
-typedef struct { uint32_t v, pos; } frame_t;
-static frame_t *cs;
+typedef struct { uint32_t v, low; uint64_t pos; } gframe_t;
+typedef struct { uint32_t *p; uint64_t n, cap; } u32v_t;
 
-static uint32_t tarjan(const uint32_t *seg, uint32_t n, uint32_t tg) {
-  for (uint32_t i = 0; i < n; i++) idx[seg[i]] = 0;
-  uint32_t cnt = 0, top = 0, ow = 0, nb = 0;
-  for (uint32_t i = 0; i < n; i++) {
-    uint32_t r = seg[i];
-    if (idx[r]) continue;
-    uint32_t csp = 0;
-    cs[csp++] = (frame_t){r, 0};
-    idx[r] = low[r] = ++cnt;
-    stk[top++] = r;
-    onstk[r] = 1;
-    while (csp) {
-      uint32_t v = cs[csp - 1].v;
-      const uint32_t *rec = adj(v);
-      if (cs[csp - 1].pos < rec[0]) {
-        uint32_t w = rec[1 + (uint64_t)(cs[csp - 1].pos++) * ES];
-        if (tag[w] != tg) continue;
-        if (!idx[w]) {
-          idx[w] = low[w] = ++cnt;
-          stk[top++] = w;
-          onstk[w] = 1;
-          cs[csp++] = (frame_t){w, 0};
-        } else if (onstk[w] && idx[w] < low[v]) low[v] = idx[w];
-        continue;
-      }
-      csp--;
-      if (low[v] == idx[v]) {
-        sb[nb++] = ow;
-        uint32_t w;
-        do { w = stk[--top]; onstk[w] = 0; outb[ow++] = w; } while (w != v);
-      }
-      if (csp && low[v] < low[cs[csp - 1].v]) low[cs[csp - 1].v] = low[v];
-    }
+static inline void u32v_push(u32v_t *q, uint32_t x) {
+  if (q->n == q->cap) {
+    q->cap = q->cap ? q->cap * 2 : 1024;
+    q->p = realloc(q->p, q->cap * 4);
+    if (!q->p) { perror("realloc"); exit(75); }
   }
-  return nb;
+  q->p[q->n++] = x;
 }
 
-static uint32_t mstamp;
+static inline int gabit(uint32_t s, const uint32_t *ed, int a) {
+  const tl_glive *G = tl_spec.glive;
+  unsigned char k = G->ap_kind[a];
+  if (k == 1) return !sbit(s, G->ap_en[a]) || (ed ? (int)((ed[1 + (a >> 5)] >> (a & 31)) & 1u) : 0);
+  if (k >= 2) return ed ? (int)((ed[1 + (a >> 5)] >> (a & 31)) & 1u) : 0;
+  return ed ? (int)((ed[1 + (a >> 5)] >> (a & 31)) & 1u) : sbit(s, GSP + G->ap_stut[a]);
+}
 
-static uint32_t *path_to(uint32_t from, uint32_t to, uint32_t tg, uint32_t *out, uint64_t *on) {
-  if (from == to) return out;
-  mstamp++;
+static inline int eaa_ok(uint32_t s, const uint32_t *ed, const int *eaa) {
+  for (int i = 0; i < eaa[0]; i++) if (!gabit(s, ed, eaa[1 + i])) return 0;
+  return 1;
+}
+
+static inline int eas_ok(uint32_t s, const uint64_t *m) {
+  const uint64_t *sb = sbits + (uint64_t)s * (uint64_t)SW;
+  for (int w = 0; w < SW; w++) if ((sb[w] & m[w]) != m[w]) return 0;
+  return 1;
+}
+
+typedef struct {
+  uint64_t N;
+  int tab, nt, ni, np, K;
+  const int *cons, *ful, *tmap, *tloc;
+  const int *const *nx;
+  const int *const *acc_nx;
+  const uint8_t *t_self;
+  const uint32_t *id, *gst, *gtn, *gcomp;
+  const int *aes, *aea, *eaa;
+  uint32_t nn;
+} gctx_t;
+
+static inline uint32_t gc_s(const gctx_t *C, uint32_t v) { return C->K == 1 ? v : C->gst[v]; }
+static inline int gc_lt(const gctx_t *C, uint32_t v) { return C->K == 1 ? 0 : (int)C->gtn[v]; }
+static inline int gc_t(const gctx_t *C, uint32_t v) { return C->K == 1 ? C->tmap[0] : C->tmap[C->gtn[v]]; }
+static inline uint32_t gc_id(const gctx_t *C, uint32_t s, int lt) { return C->K == 1 ? s : C->id[(uint64_t)s * (uint64_t)C->K + (uint64_t)lt]; }
+static inline int gc_deg(const gctx_t *C, int lt) { return C->K == 1 ? 1 : C->acc_nx[lt][0]; }
+static inline int gc_nx(const gctx_t *C, int lt, int ki) { return C->K == 1 ? 0 : C->acc_nx[lt][1 + ki]; }
+static inline int gc_self(const gctx_t *C, int lt) { return C->K == 1 ? 1 : C->t_self[lt]; }
+
+static uint32_t gnode_mask(const gctx_t *C, uint32_t v, int np_eff) {
+  uint32_t m = 0, s = gc_s(C, v);
+  int b = 0;
+  for (int i = 0; i < C->aes[0]; i++, b++) if (sbit(s, C->aes[1 + i])) m |= 1u << b;
+  if (np_eff) {
+    int t = gc_t(C, v);
+    for (int p = 0; p < np_eff; p++, b++) if (C->ful[(uint64_t)t * (uint64_t)C->np + (uint64_t)p]) m |= 1u << b;
+  }
+  return m;
+}
+
+static uint32_t gedge_mask(const gctx_t *C, uint32_t s, const uint32_t *ed, int base) {
+  uint32_t m = 0;
+  for (int i = 0; i < C->aea[0]; i++) if (gabit(s, ed, C->aea[1 + i])) m |= 1u << (base + i);
+  return m;
+}
+
+static uint64_t gcycle(const gctx_t *C, uint32_t ev, uint32_t cid, const uint32_t *scc, uint32_t kn, const uint32_t *cidx, uint32_t **out_cyc) {
+  int np_eff = C->K > 1 ? C->np : 0, base = C->aes[0] + np_eff, R = base + C->aea[0];
+  if (R > 20 || ((uint64_t)kn << R) > (1u << 22)) return 0;
+  uint32_t M = 1u << R, full = M - 1u, m0 = gnode_mask(C, ev, np_eff);
+  if (gc_self(C, gc_lt(C, ev)) && (!C->eaa[0] || eaa_ok(gc_s(C, ev), NULL, C->eaa)) && (m0 | gedge_mask(C, gc_s(C, ev), NULL, base)) == full) {
+    uint32_t *cyc = malloc(4); cyc[0] = ev; *out_cyc = cyc; return 1;
+  }
+  uint64_t S = (uint64_t)kn * (uint64_t)M;
+  uint32_t *par = malloc(S * 4), *dist = malloc(S * 4), s0 = cidx[ev] * M + m0, goal_prev = NONE, goal_d = NONE, d = 0;
+  memset(par, 0xFF, S * 4); memset(dist, 0xFF, S * 4);
+  u32v_t q0 = {0}, q1 = {0};
+  par[s0] = s0; dist[s0] = 0; u32v_push(&q0, s0);
+  while (q0.n) {
+    for (uint64_t h = 0; h < q0.n; h++) {
+      uint32_t c = q0.p[h];
+      if (dist[c] != d) continue;
+      uint32_t v = scc[c / M], m = c % M, s = gc_s(C, v);
+      int lt = gc_lt(C, v), deg = gc_deg(C, lt);
+      const uint32_t *rec = adj(s);
+      int64_t lim = goal_d != NONE ? 0 : (int64_t)rec[0];
+      for (int64_t x = -1; x < lim; x++) {
+        const uint32_t *ed = x < 0 ? NULL : rec + 1 + (uint64_t)x * ES;
+        if (C->eaa[0] && !eaa_ok(s, ed, C->eaa)) continue;
+        uint32_t s1 = x < 0 ? s : ed[0], em = gedge_mask(C, s, ed, base), nd = d + (uint32_t)(x >= 0);
+        for (int ki = 0; ki < deg; ki++) {
+          uint32_t w = gc_id(C, s1, gc_nx(C, lt, ki));
+          if (w == NONE || C->gcomp[w] != cid) continue;
+          uint32_t m2 = m | em | gnode_mask(C, w, np_eff);
+          if (w == ev && m2 == full) { goal_prev = c; goal_d = nd; if (x < 0) goto done_bfs; break; }
+          uint32_t nc_ = cidx[w] * M + m2;
+          if (dist[nc_] > nd) { dist[nc_] = nd; par[nc_] = c; u32v_push(x < 0 ? &q0 : &q1, nc_); }
+        }
+      }
+    }
+    if (goal_d != NONE) break;
+    u32v_t tmp = q0; q0 = q1; q1 = tmp; q1.n = 0; d++;
+  }
+done_bfs:;
+  uint64_t nc = 0;
+  if (goal_prev != NONE) {
+    for (uint32_t c = goal_prev; c != s0; c = par[c]) nc++;
+    nc += 2;
+    uint32_t *cyc = malloc(nc * 4);
+    uint64_t p = nc - 1;
+    cyc[p] = ev;
+    for (uint32_t c = goal_prev; c != s0; c = par[c]) cyc[--p] = scc[c / M];
+    cyc[0] = ev; *out_cyc = cyc;
+  }
+  free(q0.p); free(q1.p); free(par); free(dist);
+  return nc;
+}
+
+static uint32_t gpath_greedy(const gctx_t *C, uint32_t from, int kind, int idx_, uint32_t cid, uint32_t *mark, uint32_t *mstamp, uint32_t *bpar, uint32_t *bq, u32v_t *cyc) {
+  uint32_t st = ++(*mstamp);
   uint64_t h = 0, t = 0;
-  bq[t++] = from;
-  mark[from] = mstamp;
+  bq[t++] = from; mark[from] = st;
   while (h < t) {
-    uint32_t v = bq[h++];
-    const uint32_t *rec = adj(v);
-    for (uint32_t e = 0; e < rec[0]; e++) {
-      uint32_t w = rec[1 + (uint64_t)e * ES];
-      if (tag[w] != tg || mark[w] == mstamp) continue;
-      mark[w] = mstamp;
-      bpar[w] = v;
-      if (w == to) {
-        uint64_t k = 0;
-        for (uint32_t x = to; x != from; x = bpar[x]) k++;
-        uint64_t j = k;
-        for (uint32_t x = to; x != from; x = bpar[x]) out[--j] = x;
-        *on += k;
-        return out + k;
-      }
-      bq[t++] = w;
+    uint32_t v = bq[h++], s = gc_s(C, v), step = NONE;
+    int lt = gc_lt(C, v), deg = gc_deg(C, lt), hit = 0;
+    const uint32_t *rec = adj(s);
+    if (kind == 0) hit = sbit(s, idx_);
+    else if (kind == 1) hit = C->ful[(uint64_t)gc_t(C, v) * (uint64_t)C->np + (uint64_t)idx_];
+    else if (kind == 2) hit = v == (uint32_t)idx_;
+    else for (int64_t x = -1; x < (int64_t)rec[0] && !hit; x++) {
+      const uint32_t *ed = x < 0 ? NULL : rec + 1 + (uint64_t)x * ES;
+      if ((C->eaa[0] && !eaa_ok(s, ed, C->eaa)) || (kind == 3 && !gabit(s, ed, idx_))) continue;
+      for (int ki = 0; ki < deg && !hit; ki++) { uint32_t w = gc_id(C, x < 0 ? s : ed[0], gc_nx(C, lt, ki)); if (w != NONE && C->gcomp[w] == cid) { hit = 1; step = w; } }
     }
-  }
-  tl_fail(75, "liveness: no path inside a strongly connected component");
-}
-
-static void step_labels(uint32_t a, uint32_t b, uint32_t *seen) {
-  const uint32_t *rec = adj(a);
-  for (uint32_t e = 0; e < rec[0]; e++) {
-    const uint32_t *x = rec + 1 + (uint64_t)e * ES;
-    if (x[0] == b) for (int w = 1; w < ES; w++) seen[w - 1] |= x[w];
-  }
-}
-
-static uint8_t lneed[257], lsat[257];
-
-static void lmark_node(uint32_t v, int nf, int kb) {
-  for (int f = 0; f < nf; f++) if (lneed[f] == 2 && !lsat[f] && !sbit(v, f)) lsat[f] = 1;
-  if (lneed[nf] == 3 && !lsat[nf] && !sbit(v, kb)) lsat[nf] = 1;
-}
-
-static void lmark_edge(const uint32_t *lab, int nf) {
-  for (int f = 0; f < nf; f++) if ((lneed[f] == 1 || lneed[f] == 2) && !lsat[f] && (lab[f >> 5] >> (f & 31) & 1u)) lsat[f] = 1;
-}
-
-static int lgoal_node(uint32_t v, int nf, int kb) {
-  for (int f = 0; f < nf; f++) if (lneed[f] == 2 && !lsat[f] && !sbit(v, f)) return 1;
-  return lneed[nf] == 3 && !lsat[nf] && !sbit(v, kb);
-}
-
-static int lgoal_edge(const uint32_t *lab, int nf) {
-  for (int f = 0; f < nf; f++) if ((lneed[f] == 1 || lneed[f] == 2) && !lsat[f] && (lab[f >> 5] >> (f & 31) & 1u)) return 1;
-  return 0;
-}
-
-static uint64_t lcycle(uint32_t e, const uint32_t *scc, uint32_t k, uint32_t tg, int nf, int kb, uint32_t *cyc) {
-  int rf[257], R = 0;
-  for (int f = 0; f <= nf; f++) if (lneed[f]) rf[R++] = f;
-  if (R > 20 || ((uint64_t)k << R) > (1u << 24)) return 0;
-  uint32_t full = (1u << R) - 1, M = 1u << R;
-  for (uint32_t i = 0; i < k; i++) idx[scc[i]] = i;
-  uint32_t m0 = 0;
-  for (int j = 0; j < R; j++) {
-    int f = rf[j];
-    if ((f < nf && lneed[f] == 2 && !sbit(e, f)) || (f == nf && !sbit(e, kb))) m0 |= 1u << j;
-  }
-  if (m0 == full) { cyc[0] = e; return 1; }
-  uint64_t S = (uint64_t)k * M;
-  uint32_t *par = malloc(S * 4), *qq = malloc(S * 4);
-  memset(par, 0xFF, S * 4);
-  uint64_t h = 0, t = 0, goal = NONE;
-  uint32_t s0 = idx[e] * M + m0;
-  par[s0] = s0;
-  qq[t++] = s0;
-  while (h < t && goal == NONE) {
-    uint32_t c = qq[h++], v = scc[c / M], m = c % M;
-    const uint32_t *rec = adj(v);
-    for (uint32_t x = 0; x < rec[0]; x++) {
-      const uint32_t *ed = rec + 1 + (uint64_t)x * ES;
-      uint32_t w = ed[0];
-      if (tag[w] != tg) continue;
-      uint32_t m2 = m;
-      for (int j = 0; j < R; j++) {
-        int f = rf[j];
-        if (f < nf) {
-          if (ed[1 + (f >> 5)] >> (f & 31) & 1u) m2 |= 1u << j;
-          else if (lneed[f] == 2 && !sbit(w, f)) m2 |= 1u << j;
-        } else if (!sbit(w, kb)) m2 |= 1u << j;
-      }
-      uint32_t d = idx[w] * M + m2;
-      if (par[d] != NONE) continue;
-      par[d] = c;
-      if (w == e && m2 == full) { goal = d; break; }
-      qq[t++] = d;
-    }
-  }
-  uint64_t n = 0;
-  if (goal != NONE) {
-    for (uint32_t c = (uint32_t)goal; c != s0; c = par[c]) n++;
-    n++;
-    uint64_t q = n;
-    for (uint32_t c = (uint32_t)goal; c != s0; c = par[c]) cyc[--q] = scc[c / M];
-    cyc[0] = e;
-  }
-  free(par);
-  free(qq);
-  return n;
-}
-
-static _Noreturn void lasso(int kind, int kb, const uint32_t *scc, uint32_t k, uint32_t tg, const uint32_t *order, uint64_t norder,
-                            const uint32_t *pb, const uint32_t *pa, const uint8_t *en_any, const uint8_t *nen_any) {
-  int nf = tl_spec.nfair;
-  uint32_t e = NONE;
-  for (uint64_t i = 0; i < norder && e == NONE; i++) if (tag[order[i]] == tg) e = order[i];
-  uint64_t np = 0;
-  uint32_t r = e;
-  for (uint32_t x = e; x != NONE; x = pb[x]) { np++; r = x; }
-  for (uint32_t x = pa[r]; x != NONE; x = pa[x]) np++;
-  uint32_t *pre = malloc(np * 4);
-  uint64_t j = np;
-  for (uint32_t x = e; x != NONE; x = pb[x]) pre[--j] = x;
-  for (uint32_t x = pa[r]; x != NONE; x = pa[x]) pre[--j] = x;
-  for (int f = 0; f < nf; f++) lneed[f] = tl_spec.fstrong[f] ? (en_any[f] ? 1 : 0) : (nen_any[f] ? 2 : 1);
-  lneed[nf] = kind == 2 ? 3 : 0;
-  memset(lsat, 0, sizeof lsat);
-  uint32_t *cyc = malloc(((uint64_t)k + 1) * 4 * (uint64_t)(nf + 3));
-  uint64_t nc = lcycle(e, scc, k, tg, nf, kb, cyc);
-  if (!nc) {
-  cyc[nc++] = e;
-  lmark_node(e, nf, kb);
-  uint32_t cur = e;
-  for (;;) {
-    int open = 0;
-    for (int f = 0; f <= nf; f++) if (lneed[f] && !lsat[f]) open = 1;
-    if (!open) break;
-    mstamp++;
-    uint64_t h = 0, t = 0;
-    bq[t++] = cur;
-    mark[cur] = mstamp;
-    uint32_t fv = NONE, fw = NONE;
-    const uint32_t *flab = NULL;
-    while (h < t && fv == NONE) {
-      uint32_t v = bq[h++];
-      const uint32_t *rec = adj(v);
-      for (uint32_t x = 0; x < rec[0]; x++) {
-        const uint32_t *ed = rec + 1 + (uint64_t)x * ES;
-        uint32_t w = ed[0];
-        if (tag[w] != tg) continue;
-        if (lgoal_edge(ed + 1, nf) || (mark[w] != mstamp && lgoal_node(w, nf, kb))) { fv = v; fw = w; flab = ed + 1; break; }
-        if (mark[w] == mstamp) continue;
-        mark[w] = mstamp;
-        bpar[w] = v;
-        bq[t++] = w;
-      }
-    }
-    if (fv == NONE) tl_fail(75, "liveness: no path inside a strongly connected component");
-    uint64_t len = 0;
-    for (uint32_t x = fv; x != cur; x = bpar[x]) len++;
-    uint64_t b = nc;
-    nc += len;
-    for (uint32_t x = fv, q = (uint32_t)nc; x != cur; x = bpar[x]) cyc[--q] = x;
-    cyc[nc++] = fw;
-    for (uint64_t i = b; i < nc; i++) {
-      uint32_t lab[8] = {0};
-      step_labels(cyc[i - 1], cyc[i], lab);
-      lmark_edge(lab, nf);
-      lmark_node(cyc[i], nf, kb);
-    }
-    lmark_edge(flab, nf);
-    cur = fw;
-  }
-  path_to(cur, e, tg, cyc + nc, &nc);
-  }
-  tl_err_lock();
-  printf("%s", tl_msgs[TL_MSG_TEMPORAL]);
-  int n = 1;
-  for (uint64_t i = 0; i < np; i++, n++) print_packed(n, states + (uint64_t)pre[i] * NW, n == 1);
-  for (uint64_t i = 1; i + 1 < nc; i++, n++) print_packed(n, states + (uint64_t)cyc[i] * NW, 0);
-  if (nc == 1) printf(tl_msgs[TL_MSG_STUTTER], n);
-  else printf(tl_msgs[TL_MSG_BACK_ULL], (unsigned long long)np);
-  finish(13);
-}
-
-typedef struct { uint32_t to, s; const uint32_t *ed; } gedge_t;
-static gedge_t *ge;
-static uint64_t *goff;
-static uint32_t *gst, *gtn, *gpar, *gcomp;
-static uint8_t *gea;
-
-static int gabit(const gedge_t *x, int a) {
-  int f = tl_spec.nfair + a;
-  return x->ed ? (int)(x->ed[1 + (f >> 5)] >> (f & 31) & 1u) : sbit(x->s, GB0 + GSP + a);
-}
-
-static uint32_t gpath(uint32_t from, int (*goal)(uint32_t, const void *), const void *arg, uint32_t cid, uint32_t *out, uint64_t *n) {
-  mstamp++;
-  uint64_t h = 0, t = 0;
-  bq[t++] = from;
-  mark[from] = mstamp;
-  while (h < t) {
-    uint32_t v = bq[h++];
-    if (goal(v, arg)) {
+    if (hit) {
       uint64_t k = 0;
       for (uint32_t x = v; x != from; x = bpar[x]) k++;
-      uint64_t j = *n + k;
-      for (uint32_t x = v; x != from; x = bpar[x]) out[--j] = x;
-      *n += k;
+      uint64_t j = cyc->n + k;
+      for (uint64_t i = 0; i < k; i++) u32v_push(cyc, 0);
+      for (uint32_t x = v; x != from; x = bpar[x]) cyc->p[--j] = x;
+      if (step != NONE) { u32v_push(cyc, step); return step; }
       return v;
     }
-    for (uint64_t e = goff[v]; e < goff[v + 1]; e++) {
-      uint32_t w = ge[e].to;
-      if (!gea[e] || gcomp[w] != cid || mark[w] == mstamp) continue;
-      mark[w] = mstamp;
-      bpar[w] = v;
-      bq[t++] = w;
+    for (int64_t x = -1; x < (int64_t)rec[0]; x++) {
+      const uint32_t *ed = x < 0 ? NULL : rec + 1 + (uint64_t)x * ES;
+      if (C->eaa[0] && !eaa_ok(s, ed, C->eaa)) continue;
+      for (int ki = 0; ki < deg; ki++) {
+        uint32_t w = gc_id(C, x < 0 ? s : ed[0], gc_nx(C, lt, ki));
+        if (w != NONE && C->gcomp[w] == cid && mark[w] != st) { mark[w] = st; bpar[w] = v; bq[t++] = w; }
+      }
     }
   }
   tl_fail(75, "liveness: no path inside a strongly connected component");
 }
 
-typedef struct { int kind, idx, np; const int *ful; } ggoal_t;
-static int ggoal(uint32_t v, const void *a) {
-  const ggoal_t *g = a;
-  if (g->kind == 0) return sbit(gst[v], GB0 + g->idx);
-  if (g->kind == 1) return g->ful[(uint64_t)gtn[v] * g->np + g->idx];
-  if (g->kind == 2) return v == (uint32_t)g->idx;
-  for (uint64_t e = goff[v]; e < goff[v + 1]; e++) if (gea[e] && gcomp[ge[e].to] == gcomp[v] && gabit(&ge[e], g->idx)) return 1;
-  return 0;
+static uint64_t gcycle_greedy(const gctx_t *C, uint32_t ev, uint32_t cid, uint32_t **out_cyc) {
+  uint32_t *mark = calloc((size_t)C->nn + 1, 4), *bpar = malloc(((size_t)C->nn + 1) * 4), *bq = malloc(((size_t)C->nn + 1) * 4), mstamp = 0, cur = ev;
+  u32v_t cyc = {0};
+  u32v_push(&cyc, ev);
+  for (int i = 0; i < C->aes[0]; i++) {
+    int ok = 0;
+    for (uint64_t k = 0; k < cyc.n && !ok; k++) ok = sbit(gc_s(C, cyc.p[k]), C->aes[1 + i]);
+    if (!ok) cur = gpath_greedy(C, cur, 0, C->aes[1 + i], cid, mark, &mstamp, bpar, bq, &cyc);
+  }
+  if (C->K > 1) for (int p = 0; p < C->np; p++) {
+    int ok = 0;
+    for (uint64_t k = 0; k < cyc.n && !ok; k++) ok = C->ful[(uint64_t)gc_t(C, cyc.p[k]) * (uint64_t)C->np + (uint64_t)p];
+    if (!ok) cur = gpath_greedy(C, cur, 1, p, cid, mark, &mstamp, bpar, bq, &cyc);
+  }
+  for (int i = 0; i < C->aea[0]; i++) {
+    int a = C->aea[1 + i], ok = 0;
+    for (uint64_t k = 0; k + 1 < cyc.n && !ok; k++) {
+      uint32_t s0 = gc_s(C, cyc.p[k]), s1 = gc_s(C, cyc.p[k + 1]);
+      if (s0 == s1) ok = (!C->eaa[0] || eaa_ok(s0, NULL, C->eaa)) && gabit(s0, NULL, a);
+      else for (uint32_t x = 0, n = adj(s0)[0]; x < n && !ok; x++) { const uint32_t *ed = adj(s0) + 1 + (uint64_t)x * ES; ok = ed[0] == s1 && (!C->eaa[0] || eaa_ok(s0, ed, C->eaa)) && gabit(s0, ed, a); }
+    }
+    if (!ok) cur = gpath_greedy(C, cur, 3, a, cid, mark, &mstamp, bpar, bq, &cyc);
+  }
+  if (cur == ev && cyc.n == 1) cur = gpath_greedy(C, cur, 4, 0, cid, mark, &mstamp, bpar, bq, &cyc);
+  if (cur != ev) gpath_greedy(C, cur, 2, (int)ev, cid, mark, &mstamp, bpar, bq, &cyc);
+  free(mark); free(bpar); free(bq);
+  *out_cyc = cyc.p;
+  return cyc.n;
 }
 
-static _Noreturn void glasso(uint32_t e, uint32_t cid, const int *aes, const int *aea, int np, const int *ful, uint64_t cap) {
+static uint64_t cyc_print_len(const gctx_t *C, uint32_t ev, const uint32_t *cyc, uint64_t nc) {
+  uint32_t es = gc_s(C, ev), last = es;
+  uint64_t ce = nc ? nc - 1 : 0, cnt = 0;
+  while (ce > 1 && gc_s(C, cyc[ce - 1]) == es) ce--;
+  for (uint64_t i = 1; i < ce; i++) { uint32_t s = gc_s(C, cyc[i]); if (s != last) { last = s; cnt++; } }
+  return cnt;
+}
+
+static _Noreturn void glasso_emit(const gctx_t *C, const uint8_t *acc_bits) {
+  u32v_t ents = {0};
+  uint32_t *ppar = NULL;
+  if (!C->tab) {
+    uint32_t *dep = malloc(C->N * 4), dmin = NONE;
+    for (uint64_t s = 0; s < C->N; s++) {
+      dep[s] = parent[s] == NONE ? 0 : parent[s] == HOLE ? NONE : dep[parent[s]] + 1;
+      uint32_t c = C->gcomp[s];
+      if (c != NONE && (acc_bits[c >> 3] >> (c & 7) & 1u) && dep[s] < dmin) dmin = dep[s];
+    }
+    for (uint64_t s = 0; s < C->N; s++) {
+      uint32_t c = C->gcomp[s];
+      if (c != NONE && (acc_bits[c >> 3] >> (c & 7) & 1u) && dep[s] == dmin) u32v_push(&ents, (uint32_t)s);
+    }
+    free(dep);
+  } else {
+    uint64_t M = C->N * (uint64_t)C->nt;
+    if (M >= NONE) tl_fail(75, "liveness: behaviour graph too large");
+    uint32_t *dist = malloc(M * 4), d = 0;
+    ppar = malloc(M * 4);
+    memset(dist, 0xFF, M * 4); memset(ppar, 0xFF, M * 4);
+    u32v_t q0 = {0}, q1 = {0};
+    for (uint64_t s = 0; s < ninit; s++) for (int t = 0; t < C->ni; t++) if (C->cons[t] < 0 || sbit(s, C->cons[t])) {
+      uint32_t u = (uint32_t)(s * (uint64_t)C->nt + (uint64_t)t);
+      dist[u] = 0; ppar[u] = NONE; u32v_push(&q0, u);
+    }
+    while (q0.n) {
+      for (uint64_t h = 0; h < q0.n; h++) {
+        uint32_t u = q0.p[h];
+        if (dist[u] != d) continue;
+        uint32_t s = u / (uint32_t)C->nt;
+        int t = (int)(u % (uint32_t)C->nt), lt = C->tloc[t];
+        if (lt >= 0) {
+          uint32_t v = gc_id(C, s, lt);
+          if (v != NONE && C->gcomp[v] != NONE && (acc_bits[C->gcomp[v] >> 3] >> (C->gcomp[v] & 7) & 1u)) u32v_push(&ents, u);
+        }
+        const int *ntx = C->nx[t];
+        const uint32_t *rec = adj(s);
+        int64_t lim = ents.n ? 0 : (int64_t)rec[0];
+        for (int64_t x = -1; x < lim; x++) {
+          uint32_t s1 = x < 0 ? s : rec[1 + (uint64_t)x * ES], nd = d + (uint32_t)(x >= 0);
+          for (int k = 0; k < ntx[0]; k++) {
+            int t1 = ntx[1 + k];
+            if (C->cons[t1] >= 0 && !sbit(s1, C->cons[t1])) continue;
+            uint32_t w = s1 * (uint32_t)C->nt + (uint32_t)t1;
+            if (dist[w] > nd) { dist[w] = nd; ppar[w] = u; u32v_push(x < 0 ? &q0 : &q1, w); }
+          }
+        }
+      }
+      if (ents.n) break;
+      u32v_t tmp = q0; q0 = q1; q1 = tmp; q1.n = 0; d++;
+    }
+    free(q0.p); free(q1.p); free(dist);
+  }
+  uint32_t *scc = malloc(((size_t)C->nn + 1) * 4), *cidx = malloc(((size_t)C->nn + 1) * 4);
+  uint32_t best_u = ents.p[0], best_ev = 0, last_cid = NONE, *best_cyc = NULL;
+  uint64_t best_nc = 0, best_len = UINT64_MAX, kn = 0, lim = ents.n < 32 ? ents.n : 32;
+  for (uint64_t ei = 0; ei < lim; ei++) {
+    uint32_t u = ents.p[ei], ev = !C->tab ? u : gc_id(C, u / (uint32_t)C->nt, C->tloc[u % (uint32_t)C->nt]), cid = C->gcomp[ev];
+    if (cid != last_cid) {
+      kn = 0;
+      for (uint32_t v = 0; v < C->nn; v++) if (C->gcomp[v] == cid) { cidx[v] = (uint32_t)kn; scc[kn++] = v; }
+      last_cid = cid;
+    }
+    uint32_t *cyc = NULL;
+    uint64_t nc = gcycle(C, ev, cid, scc, (uint32_t)kn, cidx, &cyc);
+    if (!nc) { if (best_cyc) continue; nc = gcycle_greedy(C, ev, cid, &cyc); best_u = u; best_ev = ev; best_cyc = cyc; best_nc = nc; break; }
+    uint64_t pl = cyc_print_len(C, ev, cyc, nc);
+    if (pl < best_len) { free(best_cyc); best_u = u; best_ev = ev; best_cyc = cyc; best_nc = nc; best_len = pl; if (pl == 0) break; }
+    else free(cyc);
+  }
   uint64_t npre = 0;
-  for (uint32_t x = e; x != NONE; x = gpar[x]) npre++;
+  for (uint32_t x = best_u; x != NONE; x = C->tab ? ppar[x] : parent[x]) npre++;
   uint32_t *pre = malloc(npre * 4);
   uint64_t j = npre;
-  for (uint32_t x = e; x != NONE; x = gpar[x]) pre[--j] = x;
-  uint32_t *cyc = malloc(cap * 4);
-  uint64_t nc = 0;
-  cyc[nc++] = e;
-  uint32_t cur = e;
-  for (int i = 0; i < aes[0]; i++) {
-    ggoal_t g = {0, aes[1 + i], np, ful};
-    int done_ = 0;
-    for (uint64_t k = 0; k < nc && !done_; k++) done_ = ggoal(cyc[k], &g);
-    if (!done_) cur = gpath(cur, ggoal, &g, cid, cyc, &nc);
-  }
-  for (int i = 0; i < np; i++) {
-    ggoal_t g = {1, i, np, ful};
-    int done_ = 0;
-    for (uint64_t k = 0; k < nc && !done_; k++) done_ = ggoal(cyc[k], &g);
-    if (!done_) cur = gpath(cur, ggoal, &g, cid, cyc, &nc);
-  }
-  for (int i = 0; i < aea[0]; i++) {
-    int a = aea[1 + i], done_ = 0;
-    for (uint64_t k = 0; k + 1 < nc && !done_; k++)
-      for (uint64_t x = goff[cyc[k]]; x < goff[cyc[k] + 1] && !done_; x++) done_ = gea[x] && ge[x].to == cyc[k + 1] && gabit(&ge[x], a);
-    if (done_) continue;
-    ggoal_t g = {3, a, np, ful};
-    cur = gpath(cur, ggoal, &g, cid, cyc, &nc);
-    for (uint64_t x = goff[cur]; x < goff[cur + 1]; x++) if (gea[x] && gcomp[ge[x].to] == cid && gabit(&ge[x], a)) { cur = ge[x].to; cyc[nc++] = cur; break; }
-  }
-  if (cur != e) {
-    ggoal_t g = {2, (int)e, np, ful};
-    gpath(cur, ggoal, &g, cid, cyc, &nc);
-  } else if (nc == 1) {
-    int self = 0;
-    for (uint64_t x = goff[e]; x < goff[e + 1] && !self; x++) self = gea[x] && ge[x].to == e;
-    if (self) cyc[nc++] = e;
-    else {
-      ggoal_t g = {2, (int)e, np, ful};
-      for (uint64_t x = goff[e]; x < goff[e + 1]; x++) if (gea[x] && gcomp[ge[x].to] == cid) { cyc[nc++] = ge[x].to; gpath(ge[x].to, ggoal, &g, cid, cyc, &nc); break; }
-    }
-  }
+  for (uint32_t x = best_u; x != NONE; x = C->tab ? ppar[x] : parent[x]) pre[--j] = C->tab ? x / (uint32_t)C->nt : x;
   tl_err_lock();
   printf("%s", tl_msgs[TL_MSG_TEMPORAL]);
   int n = 1;
-  uint32_t last = NONE;
-  for (uint64_t i = 0; i < npre; i++) if (gst[pre[i]] != last) { last = gst[pre[i]]; print_packed(n, states + (uint64_t)last * NW, n == 1); n++; }
+  uint32_t last = NONE, es = gc_s(C, best_ev);
+  for (uint64_t i = 0; i < npre; i++) if (pre[i] != last) { last = pre[i]; print_packed(n, states + (uint64_t)last * NW, n == 1); n++; }
   int np0 = n - 1;
-  uint64_t ce = nc - 1;
-  while (ce > 1 && gst[cyc[ce - 1]] == gst[e]) ce--;
-  for (uint64_t i = 1; i < ce; i++) if (gst[cyc[i]] != last) { last = gst[cyc[i]]; print_packed(n, states + (uint64_t)last * NW, 0); n++; }
+  uint64_t ce = best_nc ? best_nc - 1 : 0;
+  while (ce > 1 && gc_s(C, best_cyc[ce - 1]) == es) ce--;
+  for (uint64_t i = 1; i < ce; i++) { uint32_t s = gc_s(C, best_cyc[i]); if (s != last) { last = s; print_packed(n, states + (uint64_t)last * NW, 0); n++; } }
   if (n == np0 + 1) printf(tl_msgs[TL_MSG_STUTTER], n);
   else printf(tl_msgs[TL_MSG_BACK_INT], np0);
   finish(13);
 }
 
-static void gcheck(uint64_t N) {
-  const int *P = tl_spec.glive->os;
-  int nos = *P++;
-  for (int o = 0; o < nos; o++) {
-    int nt = *P++, ni = *P++, np = *P++, tab = nt >= 0;
-    if (!tab) nt = 0;
-    P += 1 + P[0];
-    P += 1 + P[0];
-    const int *cons = P;
-    P += nt;
-    const int **nx = malloc(((size_t)nt + 1) * sizeof(int *));
-    for (int t = 0; t < nt; t++) { nx[t] = P; P += 1 + P[0]; }
-    const int *ful = P;
-    P += (size_t)nt * (size_t)np;
-    int npem = *P++;
-    const int *pems = P;
-    for (int i = 0; i < npem; i++) for (int k = 0; k < 3; k++) P += 1 + P[0];
-    uint64_t T = tab ? (uint64_t)nt : 1, M = N * T;
-    if (!T) { free(nx); continue; }
-    if (M >= NONE) tl_fail(75, "liveness: behaviour graph too large");
-    uint32_t *id = malloc(M * 4);
-    memset(id, 0xFF, M * 4);
-    uint64_t cap = 1024, ecap = 4096, nn = 0, ne = 0;
-    gst = malloc(cap * 4); gtn = malloc(cap * 4); gpar = malloc(cap * 4);
-    ge = malloc(ecap * sizeof(gedge_t));
-    goff = malloc((cap + 1) * 8);
-#define GVALID(s, t) (!tab || cons[t] < 0 || sbit(s, GB0 + cons[t]))
-#define GADD(s, t, p) do { uint64_t k_ = (uint64_t)(s) * T + (t); if (id[k_] == NONE) { \
-      if (nn == cap) { cap *= 2; gst = realloc(gst, cap * 4); gtn = realloc(gtn, cap * 4); gpar = realloc(gpar, cap * 4); goff = realloc(goff, (cap + 1) * 8); } \
-      id[k_] = (uint32_t)nn; gst[nn] = (uint32_t)(s); gtn[nn] = (uint32_t)(t); gpar[nn] = (p); nn++; } } while (0)
-    for (uint64_t s = 0; s < ninit; s++) {
-      if (!tab) GADD(s, 0, NONE);
-      else for (int t = 0; t < ni; t++) if (GVALID(s, t)) GADD(s, t, NONE);
+static int gscc_ok(const gctx_t *C, uint32_t cid, const uint32_t *cm, uint32_t kn,
+                   const uint64_t *aes_m, const uint64_t *wf_en_m, const uint32_t *req_a, int all_wf) {
+  const tl_glive *G = tl_spec.glive;
+  int has_aes = C->aes[0] > 0, has_aea = C->aea[0] > 0, has_eaa = C->eaa[0] > 0, EW = ES - 1;
+  if (kn == 1) {
+    uint32_t v = cm[0], s = gc_s(C, v);
+    if (!gc_self(C, gc_lt(C, v)) || (has_eaa && !eaa_ok(s, NULL, C->eaa))) return 0;
+    if (C->K > 1) for (int p = 0; p < C->np; p++) if (!C->ful[(uint64_t)gc_t(C, v) * (uint64_t)C->np + (uint64_t)p]) return 0;
+    if (has_aes && !eas_ok(s, aes_m)) return 0;
+    if (has_aea) {
+      if (all_wf) {
+        const uint64_t *sb = sbits + (uint64_t)s * (uint64_t)SW;
+        for (int sw = 0; sw < SW; sw++) if (sb[sw] & wf_en_m[sw]) return 0;
+      } else for (int i = 0; i < C->aea[0]; i++) if (!gabit(s, NULL, C->aea[1 + i])) return 0;
     }
-    for (uint64_t v = 0; v < nn; v++) {
-      goff[v] = ne;
-      uint32_t s = gst[v];
-      int t = (int)gtn[v];
-      const uint32_t *rec = adj(s);
-      int nts = tab ? nx[t][0] : 1;
-      for (int64_t x = -1; x < (int64_t)rec[0]; x++) {
-        uint32_t s1 = x < 0 ? s : rec[1 + (uint64_t)x * ES];
-        const uint32_t *ed = x < 0 ? NULL : rec + 1 + (uint64_t)x * ES;
-        for (int k = 0; k < nts; k++) {
-          int t1 = tab ? nx[t][1 + k] : 0;
-          if (!GVALID(s1, t1)) continue;
-          GADD(s1, t1, (uint32_t)v);
-          if (ne == ecap) { ecap *= 2; ge = realloc(ge, ecap * sizeof(gedge_t)); }
-          ge[ne++] = (gedge_t){id[(uint64_t)s1 * T + t1], s, ed};
-        }
-      }
-    }
-    goff[nn] = ne;
-#undef GADD
-#undef GVALID
-    free(id);
-    gea = malloc(ne + 1);
-    gcomp = malloc(((size_t)nn + 1) * 4);
-    uint32_t *gidx = malloc(((size_t)nn + 1) * 4), *glow = malloc(((size_t)nn + 1) * 4), *gstk = malloc(((size_t)nn + 1) * 4);
-    uint64_t *gpos = malloc(((size_t)nn + 1) * 8);
-    uint32_t *gcs = malloc(((size_t)nn + 1) * 4), *cmem = malloc(((size_t)nn + 1) * 4);
-    uint8_t *gon = malloc((size_t)nn + 1);
-    const int *pm = pems;
-    for (int pi = 0; pi < npem; pi++) {
-      const int *aes = pm, *aea = aes + 1 + aes[0], *eaa = aea + 1 + aea[0];
-      pm = eaa + 1 + eaa[0];
-      for (uint64_t e = 0; e < ne; e++) {
-        int ok = 1;
-        for (int i = 0; i < eaa[0] && ok; i++) ok = gabit(&ge[e], eaa[1 + i]);
-        gea[e] = (uint8_t)ok;
-      }
-      memset(gidx, 0, (size_t)nn * 4);
-      memset(gon, 0, nn);
-      for (uint64_t v = 0; v < nn; v++) gcomp[v] = NONE;
-      uint32_t cnt = 0, top = 0, ncomp = 0;
-      for (uint64_t r = 0; r < nn; r++) {
-        if (gidx[r]) continue;
-        uint32_t csp = 0;
-        gcs[csp++] = (uint32_t)r;
-        gpos[r] = goff[r];
-        gidx[r] = glow[r] = ++cnt;
-        gstk[top++] = (uint32_t)r;
-        gon[r] = 1;
-        while (csp) {
-          uint32_t v = gcs[csp - 1];
-          if (gpos[v] < goff[v + 1]) {
-            uint64_t e = gpos[v]++;
-            if (!gea[e]) continue;
-            uint32_t w = ge[e].to;
-            if (!gidx[w]) {
-              gidx[w] = glow[w] = ++cnt;
-              gstk[top++] = w;
-              gon[w] = 1;
-              gpos[w] = goff[w];
-              gcs[csp++] = w;
-            } else if (gon[w] && gidx[w] < glow[v]) glow[v] = gidx[w];
-            continue;
-          }
-          csp--;
-          if (csp && glow[v] < glow[gcs[csp - 1]]) glow[gcs[csp - 1]] = glow[v];
-          if (glow[v] != gidx[v]) continue;
-          uint32_t kn = 0, w, cid = ncomp++;
-          do { w = gstk[--top]; gon[w] = 0; gcomp[w] = cid; cmem[kn++] = w; } while (w != v);
-          int ok = kn > 1;
-          for (uint64_t e = goff[v]; e < goff[v + 1] && !ok; e++) ok = gea[e] && ge[e].to == v;
-          for (int i = 0; i < aes[0] && ok; i++) {
-            int f = 0;
-            for (uint32_t k = 0; k < kn && !f; k++) f = sbit(gst[cmem[k]], GB0 + aes[1 + i]);
-            ok = f;
-          }
-          for (int i = 0; i < np && ok; i++) {
-            int f = 0;
-            for (uint32_t k = 0; k < kn && !f; k++) f = ful[(uint64_t)gtn[cmem[k]] * np + i];
-            ok = f;
-          }
-          for (int i = 0; i < aea[0] && ok; i++) {
-            int f = 0;
-            for (uint32_t k = 0; k < kn && !f; k++)
-              for (uint64_t e = goff[cmem[k]]; e < goff[cmem[k] + 1] && !f; e++) f = gea[e] && gcomp[ge[e].to] == cid && gabit(&ge[e], aea[1 + i]);
-            ok = f;
-          }
-          if (!ok) continue;
-          uint32_t e0 = cmem[0];
-          for (uint32_t k = 1; k < kn; k++) if (cmem[k] < e0) e0 = cmem[k];
-          free(bq); free(bpar); free(mark);
-          bq = malloc(((size_t)nn + 1) * 4); bpar = malloc(((size_t)nn + 1) * 4); mark = calloc((size_t)nn + 1, 4);
-          glasso(e0, cid, aes, aea, np, ful, 2 * (uint64_t)kn * (uint64_t)(aes[0] + aea[0] + np + 2) + 4);
-        }
-      }
-    }
-    free(gea); free(gcomp); free(gidx); free(glow); free(gstk); free(gpos); free(gcs); free(cmem); free(gon);
-    free(ge); free(goff); free(gst); free(gtn); free(gpar); free(nx);
+    return 1;
   }
+  if (C->K > 1) for (int p = 0; p < C->np; p++) {
+    int f = 0;
+    for (uint32_t k = 0; k < kn && !f; k++) f = C->ful[(uint64_t)gc_t(C, cm[k]) * (uint64_t)C->np + (uint64_t)p];
+    if (!f) return 0;
+  }
+  if (!has_aes && !has_aea) return 1;
+  uint64_t got_s[SW], all_en[SW], stut_s[SW];
+  if (has_aes) memset(got_s, 0, sizeof got_s);
+  if (has_aea) { memset(all_en, 0xFF, sizeof all_en); if (!all_wf) memset(stut_s, 0, sizeof stut_s); }
+  for (uint32_t k = 0; k < kn; k++) {
+    uint32_t u = cm[k], su = gc_s(C, u);
+    const uint64_t *sb = sbits + (uint64_t)su * (uint64_t)SW;
+    if (has_aes) for (int sw = 0; sw < SW; sw++) got_s[sw] |= sb[sw];
+    if (has_aea) {
+      for (int sw = 0; sw < SW; sw++) all_en[sw] &= sb[sw];
+      if (!all_wf && (!has_eaa || eaa_ok(su, NULL, C->eaa))) {
+        int ltu = gc_lt(C, u), has_st = C->K == 1;
+        for (int ki = 0; !has_st && ki < gc_deg(C, ltu); ki++) {
+          uint32_t wu = gc_id(C, su, gc_nx(C, ltu, ki));
+          has_st = wu != NONE && C->gcomp[wu] == cid;
+        }
+        if (has_st) for (int sw = 0; sw < SW; sw++) stut_s[sw] |= sb[sw];
+      }
+    }
+  }
+  if (has_aes) for (int sw = 0; sw < SW; sw++) if ((got_s[sw] & aes_m[sw]) != aes_m[sw]) return 0;
+  if (!has_aea) return 1;
+  uint32_t got_a[EW ? EW : 1];
+  memset(got_a, 0, sizeof got_a);
+  for (int i = 0; i < C->aea[0]; i++) {
+    int a = C->aea[1 + i];
+    if (G->ap_kind[a] == 1) { int e = G->ap_en[a]; if (!((all_en[e >> 6] >> (e & 63)) & 1u)) got_a[a >> 5] |= 1u << (a & 31); }
+    else if (G->ap_kind[a] == 0) { int st = GSP + G->ap_stut[a]; if ((stut_s[st >> 6] >> (st & 63)) & 1u) got_a[a >> 5] |= 1u << (a & 31); }
+  }
+  int sat = 1;
+  for (int ew = 0; ew < EW; ew++) if ((got_a[ew] & req_a[ew]) != req_a[ew]) { sat = 0; break; }
+  for (uint32_t k = 0; k < kn && !sat; k++) {
+    uint32_t u = cm[k], su = gc_s(C, u);
+    int ltu = gc_lt(C, u), deg = gc_deg(C, ltu);
+    const uint32_t *r2 = adj(su);
+    for (uint32_t x = 0; x < r2[0]; x++) {
+      const uint32_t *ed = r2 + 1 + (uint64_t)x * ES;
+      if (has_eaa && !eaa_ok(su, ed, C->eaa)) continue;
+      int in_c = 0;
+      if (C->K == 1) in_c = C->gcomp[ed[0]] == cid;
+      else for (int ki = 0; ki < deg && !in_c; ki++) { uint32_t wu = gc_id(C, ed[0], gc_nx(C, ltu, ki)); in_c = wu != NONE && C->gcomp[wu] == cid; }
+      if (!in_c) continue;
+      for (int ew = 0; ew < EW; ew++) got_a[ew] |= ed[1 + ew];
+      sat = 1;
+      for (int ew = 0; ew < EW; ew++) if ((got_a[ew] & req_a[ew]) != req_a[ew]) { sat = 0; break; }
+      if (sat) break;
+    }
+  }
+  return sat;
 }
 
-static const uint32_t *ldep;
-static int dep_cmp(const void *a, const void *b) {
-  uint32_t x = ldep[*(const uint32_t *)a], y = ldep[*(const uint32_t *)b];
-  return x < y ? -1 : x > y ? 1 : *(const uint32_t *)a < *(const uint32_t *)b ? -1 : 1;
+static void gcheck(uint64_t N) {
+  const tl_glive *G = tl_spec.glive;
+  const int *P = G->os;
+  int nos = *P++, EW = ES - 1;
+  uint64_t scap = N + 1, abcap = 0;
+  uint32_t *gidx = malloc(scap * 4), *gstk = malloc(scap * 4), *gcomp = malloc(scap * 4);
+  gframe_t *gcs = malloc(scap * sizeof(gframe_t));
+  uint8_t *acc_bits = NULL;
+  for (int o = 0; o < nos; o++) {
+    int nt = *P++, ni = *P++, np = *P++, tab = nt >= 0, nscc = 1, t0_def[1] = {0}, univ_def[1] = {1};
+    const int *cons = NULL, *t_univ = univ_def, *ful = NULL, **nx = NULL, **scc_nodes = NULL;
+    int *scc_sz = NULL;
+    if (tab) {
+      cons = P; P += nt; t_univ = P; P += nt;
+      nx = malloc(((size_t)nt + 1) * sizeof(int *));
+      for (int t = 0; t < nt; t++) { nx[t] = P; P += 1 + P[0]; }
+      ful = P; P += (size_t)nt * (size_t)np;
+      nscc = *P++;
+      scc_nodes = malloc(((size_t)nscc + 1) * sizeof(int *));
+      scc_sz = malloc(((size_t)nscc + 1) * 4);
+      for (int j = 0; j < nscc; j++) { scc_sz[j] = *P++; scc_nodes[j] = P; P += scc_sz[j]; }
+    } else {
+      nt = 1; ni = 1; np = 0;
+      scc_nodes = malloc(sizeof(int *)); scc_sz = malloc(4);
+      scc_sz[0] = 1; scc_nodes[0] = t0_def;
+    }
+    int npem = *P++;
+    const int *pems = P;
+    for (int i = 0; i < npem; i++) for (int k = 0; k < 4; k++) P += 1 + P[0];
+    if (!nscc || !npem) { free(nx); free(scc_nodes); free(scc_sz); continue; }
+    uint8_t *reach = NULL;
+    if (tab) {
+      int need_bfs = 0;
+      for (int j = 0; j < nscc && !need_bfs; j++) for (int k = 0; k < scc_sz[j] && !need_bfs; k++) if (!t_univ[scc_nodes[j][k]]) need_bfs = 1;
+      if (need_bfs) {
+        uint64_t M = N * (uint64_t)nt;
+        if (M >= NONE) tl_fail(75, "liveness: behaviour graph too large");
+        reach = calloc((M + 7) >> 3, 1);
+        uint8_t *u_nx = calloc((size_t)nt, 1);
+        for (int u = 0; u < nt; u++) if (t_univ[u]) for (int k = 0; k < nx[u][0]; k++) if (!t_univ[nx[u][1 + k]]) u_nx[nx[u][1 + k]] = 1;
+        u32v_t rq = {0};
+        for (int t = 0; t < nt; t++) if (u_nx[t]) for (uint64_t s = 0; s < N; s++) if (parent[s] != HOLE && (cons[t] < 0 || sbit(s, cons[t]))) {
+          uint32_t k = (uint32_t)(s * (uint64_t)nt + (uint64_t)t);
+          reach[k >> 3] |= (uint8_t)(1u << (k & 7)); u32v_push(&rq, k);
+        }
+        free(u_nx);
+        for (uint64_t s = 0; s < ninit; s++) for (int t = 0; t < ni; t++) if (!t_univ[t] && (cons[t] < 0 || sbit(s, cons[t]))) {
+          uint32_t k = (uint32_t)(s * (uint64_t)nt + (uint64_t)t);
+          if (!(reach[k >> 3] >> (k & 7) & 1u)) { reach[k >> 3] |= (uint8_t)(1u << (k & 7)); u32v_push(&rq, k); }
+        }
+        for (uint64_t h = 0; h < rq.n; h++) {
+          uint32_t u = rq.p[h], s = u / (uint32_t)nt;
+          const int *ntx = nx[u % (uint32_t)nt];
+          const uint32_t *rec = adj(s);
+          for (int64_t x = -1; x < (int64_t)rec[0]; x++) {
+            uint32_t s1 = x < 0 ? s : rec[1 + (uint64_t)x * ES];
+            for (int k = 0; k < ntx[0]; k++) {
+              int t1 = ntx[1 + k];
+              if (t_univ[t1] || (cons[t1] >= 0 && !sbit(s1, cons[t1]))) continue;
+              uint32_t w = s1 * (uint32_t)nt + (uint32_t)t1;
+              if (!(reach[w >> 3] >> (w & 7) & 1u)) { reach[w >> 3] |= (uint8_t)(1u << (w & 7)); u32v_push(&rq, w); }
+            }
+          }
+        }
+        free(rq.p);
+      }
+    }
+#define IS_REACH(s_, t_) (t_univ[t_] ? (parent[s_] != HOLE) : ((reach[((uint64_t)(s_) * (uint64_t)nt + (uint64_t)(t_)) >> 3] >> (((uint64_t)(s_) * (uint64_t)nt + (uint64_t)(t_)) & 7)) & 1u))
+    int *tloc = malloc((size_t)nt * 4);
+    for (int sj = 0; sj < nscc; sj++) {
+      int K = scc_sz[sj], **acc_nx = NULL;
+      const int *tmap = scc_nodes[sj];
+      uint8_t *t_self = NULL;
+      for (int t = 0; t < nt; t++) tloc[t] = -1;
+      for (int lt = 0; lt < K; lt++) tloc[tmap[lt]] = lt;
+      if (K > 1) {
+        acc_nx = malloc((size_t)K * sizeof(int *)); t_self = calloc((size_t)K, 1);
+        for (int lt = 0; lt < K; lt++) {
+          const int *ntx = nx[tmap[lt]];
+          int *an = malloc(((size_t)ntx[0] + 1) * 4), cnt = 0;
+          for (int k = 0; k < ntx[0]; k++) { int lt1 = tloc[ntx[1 + k]]; if (lt1 >= 0) { an[1 + cnt++] = lt1; if (lt1 == lt) t_self[lt] = 1; } }
+          an[0] = cnt; acc_nx[lt] = an;
+        }
+      }
+      const int *pm = pems;
+      for (int pi = 0; pi < npem; pi++) {
+        const int *aes = pm, *eas = aes + 1 + aes[0], *aea = eas + 1 + eas[0], *eaa = aea + 1 + aea[0];
+        pm = eaa + 1 + eaa[0];
+        uint64_t aes_m[SW], eas_m[SW], wf_en_m[SW];
+        uint32_t req_a[EW ? EW : 1];
+        memset(aes_m, 0, sizeof aes_m); memset(eas_m, 0, sizeof eas_m); memset(wf_en_m, 0, sizeof wf_en_m); memset(req_a, 0, sizeof req_a);
+        for (int i = 0; i < aes[0]; i++) aes_m[aes[1 + i] >> 6] |= 1ull << (aes[1 + i] & 63);
+        for (int i = 0; i < eas[0]; i++) eas_m[eas[1 + i] >> 6] |= 1ull << (eas[1 + i] & 63);
+        int all_wf = 1, has_eas = eas[0] > 0, has_eaa = eaa[0] > 0;
+        for (int i = 0; i < aea[0]; i++) {
+          int a = aea[1 + i];
+          req_a[a >> 5] |= 1u << (a & 31);
+          if (G->ap_kind[a] == 1) wf_en_m[G->ap_en[a] >> 6] |= 1ull << (G->ap_en[a] & 63);
+          else all_wf = 0;
+        }
+        uint32_t nn = (uint32_t)N, *id = NULL, *gst = NULL, *gtn = NULL;
+        if (K > 1) {
+          uint64_t MK = N * (uint64_t)K, cap = 1024;
+          if (MK >= NONE) tl_fail(75, "liveness: behaviour graph too large");
+          id = malloc(MK * 4); memset(id, 0xFF, MK * 4);
+          gst = malloc(cap * 4); gtn = malloc(cap * 4); nn = 0;
+          for (uint64_t s = 0; s < N; s++) if (!has_eas || eas_ok((uint32_t)s, eas_m)) for (int lt = 0; lt < K; lt++) if (IS_REACH(s, tmap[lt])) {
+            if (nn == cap) { cap *= 2; gst = realloc(gst, cap * 4); gtn = realloc(gtn, cap * 4); }
+            id[s * (uint64_t)K + (uint64_t)lt] = nn; gst[nn] = (uint32_t)s; gtn[nn] = (uint32_t)lt; nn++;
+          }
+          if ((uint64_t)nn + 1 > scap) {
+            scap = (uint64_t)nn + 1;
+            gidx = realloc(gidx, scap * 4); gstk = realloc(gstk, scap * 4);
+            gcomp = realloc(gcomp, scap * 4); gcs = realloc(gcs, scap * sizeof(gframe_t));
+          }
+        }
+        gctx_t C = {N, tab, nt, ni, np, K, cons, ful, tmap, tloc, nx, (const int *const *)acc_nx, t_self, id, gst, gtn, gcomp, aes, aea, eaa, nn};
+        memset(gidx, 0, (size_t)nn * 4); memset(gcomp, 0xFF, (size_t)nn * 4);
+        uint32_t cnt = 0, top = 0, ncomp = 0;
+        int any_acc = 0, t0 = tmap[0];
+        if (acc_bits) memset(acc_bits, 0, abcap);
+        for (uint32_t r = 0; r < nn; r++) {
+          if (gidx[r] || (K == 1 && (!IS_REACH(r, t0) || (has_eas && !eas_ok(r, eas_m))))) continue;
+          uint32_t csp = 0;
+          gidx[r] = ++cnt; gcs[csp++] = (gframe_t){r, cnt, 0}; gstk[top++] = r;
+          while (csp) {
+            uint32_t v = gcs[csp - 1].v, w = NONE;
+            if (K == 1) {
+              const uint32_t *rec = adj(v);
+              if (gcs[csp - 1].pos < rec[0]) {
+                const uint32_t *ed = rec + 1 + gcs[csp - 1].pos++ * ES;
+                uint32_t s1 = ed[0];
+                if (!IS_REACH(s1, t0) || (has_eas && !eas_ok(s1, eas_m)) || (has_eaa && !eaa_ok(v, ed, eaa))) continue;
+                w = s1;
+              }
+            } else {
+              uint32_t s = gst[v];
+              int lt = (int)gtn[v], deg = acc_nx[lt][0];
+              const uint32_t *rec = adj(s);
+              if (gcs[csp - 1].pos < (uint64_t)(rec[0] + 1) * (uint64_t)deg) {
+                uint64_t pos = gcs[csp - 1].pos++;
+                int64_t x = (int64_t)(pos / (uint64_t)deg) - 1;
+                int ki = (int)(pos % (uint64_t)deg);
+                const uint32_t *ed = x < 0 ? NULL : rec + 1 + (uint64_t)x * ES;
+                if (ki == 0 && has_eaa && !eaa_ok(s, ed, eaa)) { gcs[csp - 1].pos += (uint64_t)(deg - 1); continue; }
+                w = id[(uint64_t)(x < 0 ? s : ed[0]) * (uint64_t)K + (uint64_t)acc_nx[lt][1 + ki]];
+                if (w == NONE) continue;
+              }
+            }
+            if (w != NONE) {
+              if (!gidx[w]) { gidx[w] = ++cnt; gstk[top++] = w; gcs[csp++] = (gframe_t){w, cnt, 0}; }
+              else if (gcomp[w] == NONE && gidx[w] < gcs[csp - 1].low) gcs[csp - 1].low = gidx[w];
+              continue;
+            }
+            uint32_t vlow = gcs[--csp].low;
+            if (csp && vlow < gcs[csp - 1].low) gcs[csp - 1].low = vlow;
+            if (vlow != gidx[v]) continue;
+            uint32_t cid = ncomp++, top0 = top, u;
+            do { u = gstk[--top]; gcomp[u] = cid; } while (u != v);
+            if (gscc_ok(&C, cid, gstk + top, top0 - top, aes_m, wf_en_m, req_a, all_wf)) {
+              if ((uint64_t)(cid >> 3) >= abcap) {
+                uint64_t nc_ = ((uint64_t)(cid >> 3) + 1) * 2;
+                acc_bits = realloc(acc_bits, nc_); memset(acc_bits + abcap, 0, nc_ - abcap); abcap = nc_;
+              }
+              acc_bits[cid >> 3] |= (uint8_t)(1u << (cid & 7));
+              any_acc = 1;
+            }
+          }
+        }
+        if (any_acc) glasso_emit(&C, acc_bits);
+        free(id); free(gst); free(gtn);
+      }
+      if (acc_nx) { for (int lt = 0; lt < K; lt++) free(acc_nx[lt]); free(acc_nx); free(t_self); }
+    }
+#undef IS_REACH
+    free(tloc); free(reach); free(nx); free(scc_nodes); free(scc_sz);
+  }
+  free(acc_bits); free(gidx); free(gstk); free(gcomp); free(gcs);
 }
 
 static void live_check(void) {
   uint64_t N = atomic_load(&nalloc);
-  int nf = tl_spec.nfair;
-  if (nf > 256) tl_fail(75, "liveness: more than 256 fairness conditions");
   printf("Checking temporal properties for the complete state space with %llu total distinct states\n", (unsigned long long)N);
   fflush(stdout);
-  size_t B = (size_t)N * 4 + 4;
-  uint32_t *pa_own = malloc(B), *pb = malloc(B), *q = malloc(B), *work = malloc(B);
-  tag = malloc(B); idx = malloc(B); low = malloc(B); stk = malloc(B); outb = malloc(B); sb = malloc(B);
-  mark = calloc(N + 1, 4); bpar = malloc(B); bq = malloc(B);
-  onstk = calloc(N + 1, 1);
-  cs = malloc((N + 1) * sizeof(frame_t));
-  uint8_t *reach = malloc(N + 1), *inq = onstk, *accs = NULL;
-  uint32_t *dep = bpar, *dd = low, *qf = stk, *rr = outb;
-  uint64_t acap = 0;
-  typedef struct { uint32_t s, n, tg; } seg_t;
-  uint64_t segcap = 1024, nseg;
-  seg_t *segs = malloc(segcap * sizeof(seg_t));
-  uint8_t en_any[256], nen_any[256], taken[256], bad[256];
-  for (int l = 0; l < tl_spec.nlive; l++) {
-    const tl_live *L = &tl_spec.lives[l];
-    int kind = L->kind, kb = nf + 3 * l;
-    const uint32_t *pa = parent;
-    if (L->init) {
-      memset(reach, 0, N);
-      uint64_t h = 0, t = 0;
-      for (uint64_t v = 0; v < ninit; v++) if (sbit(v, kb + 2)) { reach[v] = 1; pa_own[v] = NONE; dep[v] = 0; q[t++] = (uint32_t)v; }
-      while (h < t) {
-        uint32_t v = q[h++];
-        const uint32_t *rec = adj(v);
-        for (uint32_t e = 0; e < rec[0]; e++) {
-          uint32_t w = rec[1 + (uint64_t)e * ES];
-          if (!reach[w]) { reach[w] = 1; pa_own[w] = v; dep[w] = dep[v] + 1; q[t++] = w; }
-        }
-      }
-      pa = pa_own;
-    } else {
-      memset(reach, 1, N);
-      for (uint64_t v = 0; v < N; v++) dep[v] = parent[v] == NONE ? 0 : parent[v] == HOLE ? NONE : dep[parent[v]] + 1;
-    }
-#define INR(v) (kind == 0 || kind == 4 ? !sbit(v, kb) : kind == 1 ? !sbit(v, kb + 1) : 1)
-#define INS(v) (kind == 0 || kind == 2 ? sbit(v, kb + 2) && INR(v) : reach[v] && (kind == 1 ? sbit(v, kb) && !sbit(v, kb + 1) : !sbit(v, kb)))
-    memset(tag, 0, B);
-    uint64_t nr = 0, qh = 0, qw = 0, qt = 0, ri = 0;
-    for (uint64_t v = 0; v < N; v++) if (INS(v)) rr[nr++] = (uint32_t)v;
-    ldep = dep;
-    qsort(rr, nr, 4, dep_cmp);
-    while (ri < nr || qh < qw) {
-      uint32_t v, from, dv;
-      if (ri < nr && (qh == qw || dep[rr[ri]] <= dd[work[qh]])) { v = rr[ri++]; from = NONE; dv = dep[v]; }
-      else { v = work[qh++]; from = qf[v]; dv = dd[v]; }
-      if (tag[v]) continue;
-      tag[v] = 1; pb[v] = from; dd[v] = dv; q[qt++] = v;
-      const uint32_t *rec = adj(v);
-      for (uint32_t e = 0; e < rec[0]; e++) {
-        uint32_t w = rec[1 + (uint64_t)e * ES];
-        if (!tag[w] && !inq[w] && INR(w)) { inq[w] = 1; qf[w] = v; dd[w] = dv + 1; work[qw++] = w; }
-      }
-    }
-    memcpy(work, q, qt * 4);
-    memset(onstk, 0, N);
-    uint32_t tagc = 1;
-    nseg = 0;
-    if (qt) segs[nseg++] = (seg_t){0, (uint32_t)qt, 1};
-    while (nseg) {
-      seg_t sg = segs[--nseg];
-      uint32_t nb = tarjan(work + sg.s, sg.n, sg.tg);
-      memcpy(work + sg.s, outb, (size_t)sg.n * 4);
-      sb[nb] = sg.n;
-      for (uint32_t c = 0; c < nb; c++) {
-        uint32_t *K = work + sg.s + sb[c], kn = sb[c + 1] - sb[c], tn = ++tagc;
-        int acc = kind != 2;
-        memset(en_any, 0, (size_t)nf); memset(nen_any, 0, (size_t)nf); memset(taken, 0, (size_t)nf);
-        for (uint32_t i = 0; i < kn; i++) tag[K[i]] = tn;
-        for (uint32_t i = 0; i < kn; i++) {
-          uint32_t v = K[i];
-          for (int f = 0; f < nf; f++) { if (sbit(v, f)) en_any[f] = 1; else nen_any[f] = 1; }
-          if (kind == 2 && !sbit(v, kb)) acc = 1;
-          const uint32_t *rec = adj(v);
-          for (uint32_t e = 0; e < rec[0]; e++) {
-            const uint32_t *ed = rec + 1 + (uint64_t)e * ES;
-            if (tag[ed[0]] != tn) continue;
-            for (int f = 0; f < nf; f++) if (ed[1 + (f >> 5)] >> (f & 31) & 1u) taken[f] = 1;
-          }
-        }
-        int anybad = 0;
-        for (int f = 0; f < nf; f++) { bad[f] = tl_spec.fstrong[f] && en_any[f] && !taken[f]; anybad |= bad[f]; }
-        if (anybad) {
-          uint32_t w = 0;
-          for (uint32_t i = 0; i < kn; i++) {
-            int rm = 0;
-            for (int f = 0; f < nf && !rm; f++) rm = bad[f] && sbit(K[i], f);
-            if (rm) tag[K[i]] = 0; else K[w++] = K[i];
-          }
-          if (w) {
-            if (nseg == segcap) { segcap *= 2; segs = realloc(segs, segcap * sizeof(seg_t)); if (!segs) { perror("realloc"); exit(75); } }
-            segs[nseg++] = (seg_t){(uint32_t)(K - work), w, tn};
-          }
-          continue;
-        }
-        int ok = acc;
-        for (int f = 0; f < nf && ok; f++) if (!tl_spec.fstrong[f]) ok = nen_any[f] || taken[f];
-        if (!ok) continue;
-        if (tn / 8 >= acap) {
-          uint64_t nc = (tn / 8 + 1) * 2;
-          accs = realloc(accs, nc);
-          if (!accs) { perror("realloc"); exit(75); }
-          memset(accs + acap, 0, nc - acap);
-          acap = nc;
-        }
-        accs[tn / 8] |= (uint8_t)(1u << (tn % 8));
-      }
-    }
-    uint32_t btn = 0;
-    for (uint64_t i = 0; i < qt && !btn; i++) { uint32_t t = tag[q[i]]; if (t / 8 < acap && (accs[t / 8] >> (t % 8) & 1u)) btn = t; }
-    if (btn) {
-      uint32_t bk = 0;
-      memset(en_any, 0, (size_t)nf); memset(nen_any, 0, (size_t)nf);
-      for (uint64_t i = 0; i < qt; i++) {
-        uint32_t v = q[i];
-        if (tag[v] != btn) continue;
-        outb[bk++] = v;
-        for (int f = 0; f < nf; f++) { if (sbit(v, f)) en_any[f] = 1; else nen_any[f] = 1; }
-      }
-      lasso(kind, kb, outb, bk, btn, q, qt, pb, pa, en_any, nen_any);
-    }
-    if (accs) memset(accs, 0, acap);
-#undef INR
-#undef INS
-  }
-  if (tl_spec.glive) gcheck(N);
+  gcheck(N);
 }
 
 #define DKB 6
@@ -3771,11 +3650,11 @@ int main(void) {
   bflush_fn = NW == 2 ? bflush_2 : NW == 4 ? bflush_4 : NW == 3 ? bflush_3 : NW == 1 ? bflush_1 : bflush_g;
   CHUNK_IX = LIVE ? 1 : 64;
   if (LIVE) {
-    GB0 = tl_spec.nfair + 3 * tl_spec.nlive;
-    if (tl_spec.glive) { GSP = tl_spec.glive->nsp; GAP = tl_spec.glive->nap; }
-    SW = (GB0 + GSP + GAP + 63) / 64;
+    GSP = tl_spec.glive->nsp;
+    GAP = tl_spec.glive->nap;
+    SW = (GSP + tl_spec.glive->nstut + 63) / 64;
     if (!SW) SW = 1;
-    ES = 1 + (tl_spec.nfair + GAP + 31) / 32;
+    ES = 1 + (GAP + 31) / 32;
     sbits = reserve((size_t)SW << 35);
     ipend = reserve((size_t)1 << 29);
     tl_liveinit_hook = liveinit_fail;

@@ -513,16 +513,12 @@ V tl_tostring(V v);
 V tl_tostring_rec(const V *k, const V *v, size_t n);
 
 typedef struct {
-  int kind;
-  int (*p)(V *s0);
-  int (*q)(V *s0);
-  int (*init)(V *s0);
-} tl_live;
-
-typedef struct {
-  int nsp, nap;
+  int nsp, nci, nc, nap, nstut;
   int (*const *sp)(V *s0);
   int (*const *ap)(V *s0, V *s1);
+  const int *ap_en;
+  const unsigned char *ap_kind;
+  const int *ap_stut;
   const int *os;
 } tl_glive;
 
@@ -540,12 +536,6 @@ typedef struct {
   int (*initprop)(V *s0);
   int nsym;
   void (*canon)(V *s);
-  int nfair;
-  const unsigned char *fstrong;
-  int (*const *fen)(V *s0);
-  int (*const *fstep)(V *s0, V *s1);
-  int nlive;
-  const tl_live *lives;
   int nslots, nwords;
   const char *const *slotnames;
   const unsigned char *typed;

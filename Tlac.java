@@ -91,20 +91,8 @@ public class Tlac extends TlacLive {
       } catch (RuntimeException e) {
         throw new Refuse("temporal formula TLC cannot check: " + e.getMessage());
       }
-      if (tlcOss.length == 0) {
-        liveTaut = true;
-      } else {
-        try {
-          for (Action f : tool.getTemporals()) fairness(unlabel(f.pred), f.con);
-          String[] names = tool.getImpliedTemporalNames();
-          for (int i = 0; i < its.length; i++) prop(unlabel(its[i].pred), its[i].con, List.of(), names[i], true);
-          if (lives.isEmpty()) throw new Refuse("temporal properties that are all TRUE");
-        } catch (Refuse r) {
-          fairs.clear();
-          lives.clear();
-          gOss = tlcOss;
-        }
-      }
+      if (tlcOss.length == 0) liveTaut = true;
+      else gOss = tlcOss;
     }
 
     StringBuilder initB = new StringBuilder();
@@ -230,7 +218,7 @@ public class Tlac extends TlacLive {
     else assumeCode(assumePre);
 
     checkCancel();
-    String liveDefs = liveB() + (gOss != null ? gLive(gOss) : "");
+    String liveDefs = gOss != null ? gLive(gOss) : "";
     boolean anyTyped = hasAnyTyped();
     StringBuilder invbB = new StringBuilder();
     if (anyTyped) {
@@ -317,8 +305,7 @@ public class Tlac extends TlacLive {
     out.append("NULL};\n");
     out.append("const tl_model tl_spec = {").append(vars.length).append(", tl_varnames, ").append(invs.length).append(", ").append(acts.length).append(", ")
        .append(ips.length).append(", tl_invnames, tl_actnames, tl_initnames, ").append(mc.getCheckDeadlock() ? 1 : 0)
-       .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : anyTyped ? "1, tl_canon_t" : "1, tl_sym_canon").append(", ").append(fairs.size())
-       .append(", tl_fstrong, tl_fen, tl_fstep, ").append(lives.size()).append(", tl_lives, ")
+       .append(", tl_consts, tl_init, tl_next, tl_inv, tl_act, tl_initprop, ").append(symInit.isEmpty() ? "0, NULL" : anyTyped ? "1, tl_canon_t" : "1, tl_sym_canon").append(", ")
        .append(layout != null ? layout : nslots + ", " + nslots + ", tl_slotnames_, NULL, NULL, NULL, NULL, tl_inv")
        .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
        .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons" : ", NULL, NULL").append(gOss != null ? ", &tl_gl" : ", NULL")
