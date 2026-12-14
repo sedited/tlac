@@ -1107,10 +1107,10 @@ V tl_lzt_force_slow(V t, int cache) {
 static V lzf_take_except(V f, const V *path, int plen, V nv) {
   V forced = vp(f)[4 + LZF_HDR];
   if (forced != VNONE) return fcn_update(forced, (V *)path, plen, nv);
-  uint32_t *e = vp(f), old_pl = e[1], new_pl = old_pl + 2u + (uint32_t)plen;
+  uint32_t old_pl = vp(f)[1], new_pl = old_pl + 2u + (uint32_t)plen;
   V id;
   uint32_t *d = ta_alloc(K_FCN | F_LAZY | F_HAS_LAZY, new_pl, new_pl, &id);
-  memcpy(d + 4, e + 4, (size_t)old_pl * sizeof(V));
+  memcpy(d + 4, vp(f) + 4, (size_t)old_pl * sizeof(V));
   d[5] += 2u;
   d[4 + old_pl] = v_int(plen);
   for (int i = 0; i < plen; i++) d[4 + old_pl + 1 + i] = path[i];
@@ -1162,7 +1162,13 @@ static V lzf_apply_sel(V f, V arg, int sel) {
   for (int j = nsub - 1; j >= 0; j--) {
     uint32_t off = sub[j];
     uint32_t ep = (uint32_t)ival(vp(f)[4 + off]);
-    res = fcn_update(res, vp(f) + 4 + off + 2, (int)(ep - 1u), vp(f)[4 + off + 1 + ep]);
+    V ps[16];
+    size_t ptm = ep - 1u > 16u ? tmp_mark() : 0;
+    V *pb = ep - 1u > 16u ? tmp_alloc(ep - 1u) : ps;
+    memcpy(pb, vp(f) + 4 + off + 2, (size_t)(ep - 1u) * sizeof(V));
+    V nv = vp(f)[4 + off + 1 + ep];
+    res = fcn_update(res, pb, (int)(ep - 1u), nv);
+    if (ep - 1u > 16u) tmp_release(ptm);
   }
   if (nexc > 16) tmp_release(tm);
   return res;
@@ -1182,7 +1188,13 @@ V fcn_force(V f) {
     uint32_t p = LZF_HDR + 2u + tl_lzfs[desc].ncaps;
     for (uint32_t i = 0; i < nexc; i++) {
       uint32_t ep = (uint32_t)ival(vp(f)[4 + p]);
-      r = fcn_update(r, vp(f) + 4 + p + 1, (int)ep, vp(f)[4 + p + 1 + ep]);
+      V ps[16];
+      size_t ptm = ep > 16u ? tmp_mark() : 0;
+      V *pb = ep > 16u ? tmp_alloc(ep) : ps;
+      memcpy(pb, vp(f) + 4 + p + 1, (size_t)ep * sizeof(V));
+      V nv = vp(f)[4 + p + 1 + ep];
+      r = fcn_update(r, pb, (int)ep, nv);
+      if (ep > 16u) tmp_release(ptm);
       p += ep + 2u;
     }
   }

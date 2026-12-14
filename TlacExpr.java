@@ -2070,8 +2070,7 @@ abstract class TlacExpr extends TlacTypes {
     return o.append("} ").append(fr).append("; })").toString();
   }
 
-  record ExcStep(OpApplNode exc, Env env, Env subst) {}
-  record InfFcn(OpApplNode fc, Env env, Env subst, List<ExcStep> excs) {}
+  record InfFcn(OpApplNode fc, Env env, Env subst) {}
 
   boolean isInfBound(ExprNode b, Env env, Set<OpDefNode> seen, int depth) {
     if (b == null || depth > 16) return false;
@@ -2110,7 +2109,7 @@ abstract class TlacExpr extends TlacTypes {
         case OPCODE_sor:
           for (ExprOrOpArgNode p : g) if (p instanceof OpApplNode pa && pa.getArgs()[1] instanceof ExprNode e && isInfBound(e, env, seen, depth + 1)) return true;
           return false;
-        case OPCODE_domain: return resolveInfFcn(g[0], env, null, depth + 1) != null;
+        case OPCODE_domain: return resolveInfFcn(g[0], env, null, depth + 1, true) != null;
         case 0:
           if (d.getKind() == BuiltInKind) return d.getName().toString().equals("STRING");
           if (isStd(d)) { String sn = d.getName().toString(); return sn.equals("Nat") || sn.equals("Int") || sn.equals("Seq"); }
@@ -2139,8 +2138,12 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   InfFcn resolveInfFcn(SemanticNode n, Env env, Env subst, int depth) {
+    return resolveInfFcn(n, env, subst, depth, false);
+  }
+
+  InfFcn resolveInfFcn(SemanticNode n, Env env, Env subst, int depth, boolean allowExc) {
     if (n == null || depth > 12) return null;
-    if (n instanceof LabelNode l) return resolveInfFcn(l.getBody(), env, subst, depth + 1);
+    if (n instanceof LabelNode l) return resolveInfFcn(l.getBody(), env, subst, depth + 1, allowExc);
     if (n instanceof SubstInNode s) {
       Env se = new Env(subst);
       for (Subst u : s.getSubsts()) {
@@ -2148,48 +2151,42 @@ abstract class TlacExpr extends TlacTypes {
         ExprOrOpArgNode expr = u.getExpr();
         se.m.put(op, op.getArity() > 0 || expr instanceof OpArgNode ? new BSubstOp(expr, env, subst) : new BSubst(expr, env, subst));
       }
-      return resolveInfFcn(s.getBody(), env, se, depth + 1);
+      return resolveInfFcn(s.getBody(), env, se, depth + 1, allowExc);
     }
     if (!(n instanceof OpApplNode a)) return null;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
     if (op instanceof FormalParamNode fp && g.length == 0 && env != null) {
       Bind b = env.get(fp);
-      return b instanceof BExpr be ? resolveInfFcn(be.e(), be.env(), be.subst(), depth + 1) : null;
+      return b instanceof BExpr be ? resolveInfFcn(be.e(), be.env(), be.subst(), depth + 1, allowExc) : null;
     }
     if (op instanceof OpDeclNode cd && g.length == 0) {
       if (subst != null) {
         Bind sb = subst.get(cd);
-        if (sb instanceof BSubst bs) return resolveInfFcn(bs.e(), bs.env(), bs.subst(), depth + 1);
+        if (sb instanceof BSubst bs) return resolveInfFcn(bs.e(), bs.env(), bs.subst(), depth + 1, allowExc);
       }
       if (cd.getKind() == ConstantDeclKind) {
         Object o = tool.lookup(cd, Context.Empty, false);
         if (o instanceof OpDefNode od && od.getArity() == 0 && od.getBody() != null)
-          return resolveInfFcn(od.getBody(), new Env(null), null, depth + 1);
+          return resolveInfFcn(od.getBody(), new Env(null), null, depth + 1, allowExc);
       }
       return null;
     }
     if (!(op instanceof OpDefNode d)) return null;
     int oc = BuiltInOPs.getOpCode(d.getName());
-    if (oc == OPCODE_nop) return resolveInfFcn(g[0], env, subst, depth + 1);
-    if (oc == OPCODE_fc || oc == OPCODE_nrfs) return hasInfBound(a, env) ? new InfFcn(a, env, subst, List.of()) : null;
-    if (oc == OPCODE_exc) {
-      InfFcn base = resolveInfFcn(g[0], env, subst, depth + 1);
-      if (base == null) return null;
-      List<ExcStep> ex = new ArrayList<>(base.excs());
-      ex.add(new ExcStep(a, env, subst));
-      return new InfFcn(base.fc(), base.env(), base.subst(), ex);
-    }
+    if (oc == OPCODE_nop) return resolveInfFcn(g[0], env, subst, depth + 1, allowExc);
+    if (oc == OPCODE_fc || oc == OPCODE_nrfs) return hasInfBound(a, env) ? new InfFcn(a, env, subst) : null;
+    if (oc == OPCODE_exc) return allowExc ? resolveInfFcn(g[0], env, subst, depth + 1, true) : null;
     if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
       Bind b = env != null ? env.get(d) : null;
-      if (b instanceof BLet bl && bl.def().getBody() != null) return resolveInfFcn(bl.def().getBody(), bl.env(), bl.subst(), depth + 1);
-      if (b instanceof BExpr be) return resolveInfFcn(be.e(), be.env(), be.subst(), depth + 1);
+      if (b instanceof BLet bl && bl.def().getBody() != null) return resolveInfFcn(bl.def().getBody(), bl.env(), bl.subst(), depth + 1, allowExc);
+      if (b instanceof BExpr be) return resolveInfFcn(be.e(), be.env(), be.subst(), depth + 1, allowExc);
       if (b != null) return null;
       Object o = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(d);
       if (dd == null) dd = d;
       if (dd.getBody() != null && !dd.getInRecursive() && rfsBody(dd) == null)
-        return resolveInfFcn(dd.getBody(), new Env(null), subst, depth + 1);
+        return resolveInfFcn(dd.getBody(), new Env(null), subst, depth + 1, allowExc);
     }
     return null;
   }
@@ -2218,83 +2215,16 @@ abstract class TlacExpr extends TlacTypes {
     return o.append("}; set_prod(").append(arr).append(", ").append(total).append("); })").toString();
   }
 
-  void infFcnEvalExcs(InfFcn f, Ctx x, String d, String ekArr, String evArr, String ecnt, StringBuilder o) {
-    OpApplNode fc = f.fc();
-    int nExc = 0;
-    for (ExcStep es : f.excs()) nExc += es.exc().getArgs().length - 1;
-    o.append("V ").append(ekArr).append("[").append(nExc).append("], ").append(evArr).append("[").append(nExc).append("]; int ").append(ecnt).append(" = 0; ");
-    for (ExcStep es : f.excs()) {
-      Ctx ex = x.withSubst(es.env(), es.subst()).live(d);
-      ExprOrOpArgNode[] eg = es.exc().getArgs();
-      for (int i = 1; i < eg.length; i++) {
-        ExprOrOpArgNode[] pa = ((OpApplNode) eg[i]).getArgs();
-        ExprOrOpArgNode[] path = ((OpApplNode) pa[0]).getArgs();
-        String ek = nm("_ek"), cur = nm("_ec"), at = nm("_at"), nv = nm("_ev"), j = nm("_j");
-        o.append("{ ");
-        String p = null;
-        if (path.length == 1) {
-          o.append("V ").append(ek).append(" = ").append(ev(path[0], ex)).append("; ");
-        } else {
-          p = nm("_p");
-          o.append("V ").append(p).append("[").append(path.length).append("]; ").append(list(path, ex, p));
-          o.append("V ").append(ek).append(" = ").append(p).append("[0]; ");
-        }
-        o.append("V ").append(cur).append(" = VNONE; ");
-        o.append("for (int ").append(j).append(" = ").append(ecnt).append(" - 1; ").append(j).append(" >= 0; ").append(j).append("--) ")
-            .append("if (veq(").append(ekArr).append("[").append(j).append("], ").append(ek).append(")) { ").append(cur).append(" = ").append(evArr).append("[").append(j).append("]; break; } ");
-        o.append("if (").append(cur).append(" == VNONE && set_mem(").append(d).append(", ").append(ek).append(")) { ");
-        Ctx[] bcx = { x.withSubst(f.env(), f.subst()).live(d, ek) };
-        bindInfParams(o, fc.getBdedQuantSymbolLists(), fc.isBdedQuantATuple(), d, ek, bcx);
-        o.append(cur).append(" = ").append(ev(fc.getArgs()[0], bcx[0])).append("; } ");
-        o.append("if (").append(cur).append(" != VNONE) { ");
-        if (path.length == 1) {
-          o.append("V ").append(at).append(" = ").append(cur).append("; ");
-          o.append("V ").append(nv).append(" = ").append(ev(pa[1], ex.at(at).live(ek, at))).append("; ");
-          o.append(ekArr).append("[").append(ecnt).append("] = ").append(ek).append("; ");
-          o.append(evArr).append("[").append(ecnt).append("] = ").append(nv).append("; ");
-          o.append(ecnt).append("++; ");
-        } else {
-          o.append("V ").append(at).append(" = fcn_select(").append(cur).append(", ").append(p).append(" + 1, ").append(path.length - 1).append("); ");
-          o.append("if (").append(at).append(" != VNONE) { ");
-          o.append("V ").append(nv).append(" = ").append(ev(pa[1], ex.at(at).live(ek, at))).append("; ");
-          o.append(ekArr).append("[").append(ecnt).append("] = ").append(ek).append("; ");
-          o.append(evArr).append("[").append(ecnt).append("] = fcn_update(").append(cur).append(", ").append(p).append(" + 1, ").append(path.length - 1).append(", ").append(nv).append("); ");
-          o.append(ecnt).append("++; } ");
-        }
-        o.append("} } ");
-      }
-    }
-  }
-
-  String infFcnDom(InfFcn f, Ctx x) {
-    if (f.excs().isEmpty()) return infFcnDomBase(f, x);
-    String d = nm("_ld"), ekArr = nm("_eks"), evArr = nm("_evs"), ecnt = nm("_en");
-    StringBuilder o = new StringBuilder("({ V " + d + " = " + infFcnDomBase(f, x) + "; ");
-    infFcnEvalExcs(f, x, d, ekArr, evArr, ecnt, o);
-    return o.append(d).append("; })").toString();
-  }
+  String infFcnDom(InfFcn f, Ctx x) { return infFcnDomBase(f, x); }
 
   String infFcnApply(InfFcn f, ExprOrOpArgNode ae, Ctx x) {
     OpApplNode fc = f.fc();
     String d = nm("_ld"), a = nm("_la");
     StringBuilder o = new StringBuilder("({ V " + d + " = " + infFcnDomBase(f, x) + "; ");
-    if (f.excs().isEmpty()) {
-      o.append("V ").append(a).append(" = ").append(ev(ae, x)).append("; ");
-      Ctx[] cx = { x.withSubst(f.env(), f.subst()).live(d, a) };
-      bindInfParams(o, fc.getBdedQuantSymbolLists(), fc.isBdedQuantATuple(), d, a, cx);
-      return o.append(ev(fc.getArgs()[0], cx[0])).append("; })").toString();
-    }
-    String ekArr = nm("_eks"), evArr = nm("_evs"), ecnt = nm("_en"), rv = nm("_rv"), j = nm("_j");
-    infFcnEvalExcs(f, x, d, ekArr, evArr, ecnt, o);
-    o.append("V ").append(a).append(" = ").append(ev(ae, x.live(d))).append("; ");
-    o.append("V ").append(rv).append(" = VNONE; ");
-    o.append("for (int ").append(j).append(" = ").append(ecnt).append(" - 1; ").append(j).append(" >= 0; ").append(j).append("--) ")
-        .append("if (veq(").append(ekArr).append("[").append(j).append("], ").append(a).append(")) { ").append(rv).append(" = ").append(evArr).append("[").append(j).append("]; break; } ");
-    o.append("if (").append(rv).append(" == VNONE) { ");
+    o.append("V ").append(a).append(" = ").append(ev(ae, x)).append("; ");
     Ctx[] cx = { x.withSubst(f.env(), f.subst()).live(d, a) };
     bindInfParams(o, fc.getBdedQuantSymbolLists(), fc.isBdedQuantATuple(), d, a, cx);
-    o.append(rv).append(" = ").append(ev(fc.getArgs()[0], cx[0])).append("; } ");
-    return o.append(rv).append("; })").toString();
+    return o.append(ev(fc.getArgs()[0], cx[0])).append("; })").toString();
   }
 
   <T extends Bind> T resolveBind(SemanticNode s, Env env, Class<T> k, int depth) {
