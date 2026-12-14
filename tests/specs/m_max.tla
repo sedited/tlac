@@ -12,4 +12,6 @@ LoadLe == Load <= 14
 LoadLt == Load <= 13
 NegLe == Neg <= 0
 NegLt == Neg <= -1
+DivZero == 1 \div (a - 1)
+InitDivZero == 1 \div a
 ====

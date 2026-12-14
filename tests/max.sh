@@ -13,6 +13,9 @@ while IFS=$'\t' read -r C M X E; do
     RC=$?
     if [ $RC = 0 ]; then
       G=$(awk '/^Maximum of /{n=$3; sub(/:$/, "", n); v[++k]=n " " $4; c[k]=0; next} /^State [0-9]+:/{if (k) c[k]++; next} /^Model checking/{exit} END{for (i = 1; i <= k; i++) printf "%s%s %d", (i > 1 ? "," : ""), v[i], c[i]}' "$W/$I"/tlac/*/"$C/$C.out")
+    elif [[ "$E" == *": "* ]]; then
+      GL=$(grep -m1 '^Error: ' "$W/$I"/tlac/*/"$C/$C.out" 2>/dev/null)
+      G="exit $RC: $GL"
     else G="exit $RC"; fi
     if [ "$G" = "$E" ]; then
       echo "1 0" > "$W/res/$I.st"

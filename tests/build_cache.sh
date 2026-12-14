@@ -632,12 +632,14 @@ write_bin_a "$W/bin_mut"
 CC="$W/vcc/countcc" COUNTCC_FAIL=1 TLA_OUT="$W/o/bin_var" TLAC_CACHE="$W/c_bin" TLAC_DAEMON_IDLE=10 "$T" "$W/bin_mut" BinMut BinMut 30 >"$W/o/bin_var/sum_a2" 2>&1 || fail "bin variant A cache hit failed or invoked CC ($(cat "$W/o/bin_var/sum_a2"))"
 norm_out "$BIN_DS/BinMut.out" > "$W/o/bin_var/a2.norm"
 cmp -s "$W/o/bin_var/a1.norm" "$W/o/bin_var/a2.norm" || fail "bin variant A output differed on cache hit"
-[ "$(sed -n '7p' "$BIN_DS/model.replay")" = "$W/bin_mut" ] || fail "bin variant A .replay spec dir wrong"
+SN1=$(sed -n '7p' "$BIN_DS/model.replay")
+[ -d "$SN1" ] && cmp -s "$SN1/BinMut.tla" "$W/bin_mut/BinMut.tla" && cmp -s "$SN1/BinMut.cfg" "$W/bin_mut/BinMut.cfg" || fail "bin variant A .replay snapshot wrong ($SN1)"
 
 write_bin_a "$W/bin_mut_copy"
 CC="$W/vcc/countcc" COUNTCC_FAIL=1 TLA_OUT="$W/o/bin_var_copy" TLAC_CACHE="$W/c_bin" TLAC_DAEMON_IDLE=10 "$T" "$W/bin_mut_copy" BinMut BinMut 30 >"$W/o/bin_var_copy/sum" 2>&1 || fail "bin cross-dir cache hit failed or invoked CC"
 BIN_DS2=$(out_dir "$W/o/bin_var_copy" BinMut)
-[ "$(sed -n '7p' "$BIN_DS2/model.replay")" = "$W/bin_mut_copy" ] || fail "cross-dir bin hit reused stale .replay spec dir"
+SN2=$(sed -n '7p' "$BIN_DS2/model.replay")
+[ -d "$SN2" ] && cmp -s "$SN2/BinMut.tla" "$W/bin_mut_copy/BinMut.tla" && cmp -s "$SN2/BinMut.cfg" "$W/bin_mut_copy/BinMut.cfg" || fail "cross-dir bin hit .replay snapshot wrong ($SN2)"
 
 : > "$W/nocache_cc.log"
 CC="$W/vcc/countcc" COUNTCC_LOG="$W/nocache_cc.log" TLA_OUT="$W/o/bin_nocache" TLAC_CACHE="$W/c_nocache" TLAC_NO_CACHE=1 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/bin_mut" BinMut BinMut >/dev/null 2>&1 || fail "TLAC_NO_CACHE build failed"
@@ -693,11 +695,71 @@ for d in "$W"/c/rt-*; do
 done
 TLA_OUT="$W/o/bk_ck1" TLAC_CACHE="$W/c_bkey_ck" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk cls.key 1 failed"
 [ "$(ls "$W/c_bkey_ck"/bin-* | wc -l)" -eq 1 ] || fail "bk cls.key 1 expected 1 bin"
-CKF=$(ls "$W/c_bkey_ck"/classes-*/cls.key | head -1)
+RCP_CK=$(sed -n '6p' "$(out_dir "$W/o/bk_ck1" TwoPhase)/model.replay")
+CKF="${RCP_CK##*:}/cls.key"
 printf '0000000000000000\n' > "$CKF"
 TLA_OUT="$W/o/bk_ck2" TLAC_CACHE="$W/c_bkey_ck" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk cls.key 2 failed"
 [ "$(ls "$W/c_bkey_ck"/bin-* | wc -l)" -eq 2 ] || fail "cls.key change did not change BK"
 echo "ok   bin_cache_keys (TLAC_DISK, TLAC_NOFAST, TLAC_ASSERT_LAZY, classes dir, cls.key all distinct)"
+
+mkdir -p "$W/snap_spec" "$W/o/snap" "$W/c_snap"
+seed_cache "$W/c_snap"
+cat > "$W/snap_spec/SnapErr.tla" <<'EOF'
+---- MODULE SnapErr ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next == x' = x
+Inv == (1 \div x) = 1
+====
+EOF
+cat > "$W/snap_spec/SnapErr.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+EOF
+TLA_OUT="$W/o/snap" TLAC_CACHE="$W/c_snap" TLAC_DAEMON_IDLE=10 TLAC_BUILD_ONLY=1 "$T" "$W/snap_spec" SnapErr SnapErr >/dev/null 2>&1 || fail "snap build failed"
+SNAP_DS=$(out_dir "$W/o/snap" SnapErr)
+SNAP_D=$(sed -n '7p' "$SNAP_DS/model.replay")
+[ -d "$SNAP_D" ] && [ "$SNAP_D" != "$W/snap_spec" ] || fail "replay did not point to snapshot dir ($SNAP_D)"
+cat > "$W/snap_spec/SnapErr.tla" <<'EOF'
+---- MODULE SnapErr ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next == x' = x
+Inv == x = 0
+====
+EOF
+cat > "$W/snap_spec/SnapErr.cfg" <<'EOF'
+INIT Init
+NEXT Next
+EOF
+RC=0
+"$SNAP_DS/model" > "$W/o/snap/run_tlc.out" 2>&1 || RC=$?
+[ "$RC" = 75 ] || fail "post-edit replay expected exit 75, got $RC: $(head -5 "$W/o/snap/run_tlc.out")"
+grep -qF 'Error: The second argument of \div is 0.' "$W/o/snap/run_tlc.out" || fail "post-edit replay lost TLC error text: $(head -5 "$W/o/snap/run_tlc.out")"
+RC=0
+TLAC_NO_REPLAY=1 "$SNAP_DS/model" > "$W/o/snap/run_nr.out" 2>&1 || RC=$?
+[ "$RC" = 75 ] || fail "no-replay expected exit 75, got $RC"
+grep -qF 'Error: div by 0 (replay unavailable)' "$W/o/snap/run_nr.out" || fail "no-replay message wrong: $(head -5 "$W/o/snap/run_nr.out")"
+cat > "$W/slow_client" <<'EOF'
+#!/usr/bin/env bash
+sleep 5
+EOF
+chmod +x "$W/slow_client"
+cp "$SNAP_DS/model.replay" "$W/o/snap/model.replay.orig"
+{ printf '%s\n' "$W/slow_client"; tail -n +2 "$W/o/snap/model.replay.orig"; } > "$SNAP_DS/model.replay"
+RC=0
+TLAC_REPLAY_TIMEOUT_MS=50 "$SNAP_DS/model" > "$W/o/snap/run_to.out" 2>&1 || RC=$?
+mv "$W/o/snap/model.replay.orig" "$SNAP_DS/model.replay"
+[ "$RC" = 75 ] || fail "timeout replay expected exit 75, got $RC"
+grep -qF 'Error: div by 0 (replay timed out)' "$W/o/snap/run_to.out" || fail "timeout replay message wrong: $(head -5 "$W/o/snap/run_to.out")"
+rm -rf "$SNAP_D"
+RC=0
+TLA_OUT="$W/o/snap" TLAC_CACHE="$W/c_snap" TLAC_DAEMON_IDLE=10 "$T" "$W/snap_spec" SnapErr SnapErr 30 > "$W/o/snap/rebuilt.out" 2>&1 || RC=$?
+[ "$RC" = 0 ] || fail "evicted snapshot did not rebuild cleanly (rc=$RC)"
+echo "ok   replay_snapshot_and_error_forms (post-edit snapshot replay, unavailable, timed out, evicted rebuild)"
 
 wait "$P_FZ"
 echo "ok   fuzz_lib"

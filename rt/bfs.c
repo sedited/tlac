@@ -1372,8 +1372,10 @@ static int invoke_replay(char *fld[10], const char *body, size_t blen, char **ou
   close(pin[0]); close(pout[1]);
   fcntl(pin[1], F_SETFL, O_NONBLOCK);
   fcntl(pout[0], F_SETFL, O_NONBLOCK);
+  const char *tms_e = getenv("TLAC_REPLAY_TIMEOUT_MS");
   const char *te = getenv("TLAC_REPLAY_TIMEOUT");
-  int64_t tms = (te && atoi(te) > 0) ? (int64_t)atoi(te) * 1000 : 30000;
+  int64_t tms = (tms_e && atoi(tms_e) > 0) ? (int64_t)atoi(tms_e)
+              : (te && atoi(te) > 0) ? (int64_t)atoi(te) * 1000 : 30000;
   int64_t deadline = mono_ms() + tms;
   int in_fd = pin[1], out_fd = pout[0];
   size_t off = 0, cap = 4096, len = 0;
@@ -1564,16 +1566,28 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
   int timed_out = 0;
   const char *nr = getenv("TLAC_NO_REPLAY");
   char sc_buf[8192], *fld[10];
-  if (!local && tl_phase != PH_MAX && !(nr && *nr) && read_replay_sidecar(sc_buf, sizeof sc_buf, fld)) {
+  if (!local && !(nr && *nr) && read_replay_sidecar(sc_buf, sizeof sc_buf, fld)) {
     char *body = NULL; size_t blen = 0;
     FILE *rf = open_memstream(&body, &blen);
     if (rf) {
       fprintf(rf, "H");
       for (int i = 0; i < NV; i++) fprintf(rf, "\t%s", tl_spec.varnames[i]);
       fprintf(rf, "\nP\t%d\t%d\t%d\n", tl_phase, in_search ? 1 : 0, is_so);
+      if (tl_phase == PH_MAX && NMAX > 0) {
+        fputc('M', rf);
+        for (int i = 0; i < NMAX; i++) fprintf(rf, "\t%s", tl_spec.maxnames[i]);
+        fputc('\n', rf);
+      }
       void (*sv_nh)(int) = tl_nested_hook;
       tl_nested_hook = ser_abort;
-      if (in_search) {
+      if (tl_phase == PH_MAX) {
+        if (tl_phstate) {
+          if (!setjmp(ser_jb)) { fputc('0', rf); fslots(rf, tl_phstate); fputc('\n', rf); }
+#ifdef TLAC_LAZY_FCN
+          else { tl_keep_lazy = 0; tl_no_cache = 0; }
+#endif
+        }
+      } else if (in_search) {
         if (!setjmp(ser_jb)) {
           V cur[NS];
           unpack(DISK ? dread_state(head_ix) : states + head_ix * NW, cur);
@@ -1637,7 +1651,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
       free(resp);
     }
   }
-  if (local || tl_phase == PH_MAX) printf("Error: %s\n", msg);
+  if (local) printf("Error: %s\n", msg);
   else if (timed_out) printf("Error: %s (replay timed out)\n", msg);
   else printf("Error: %s (replay unavailable)\n", msg);
   if (c_show_tr) {

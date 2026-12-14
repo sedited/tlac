@@ -19,7 +19,7 @@ import java.util.stream.Collectors;
 
 public final class TlacReplay {
   static final int PH_NONE = 0, PH_CONST = 1, PH_INIT = 2, PH_NEXT = 3, PH_INV = 4, PH_ACT = 5,
-      PH_LIVE = 6, PH_LIVEINIT = 7, PH_ACONS = 8, PH_INCOMP = 9, PH_CONS = 10, PH_VIEW = 11, PH_INITPROP = 12;
+      PH_LIVE = 6, PH_LIVEINIT = 7, PH_ACONS = 8, PH_INCOMP = 9, PH_CONS = 10, PH_VIEW = 11, PH_INITPROP = 12, PH_MAX = 13;
 
   static final class Stop extends RuntimeException { private static final long serialVersionUID = 1L; }
 
@@ -431,6 +431,37 @@ public final class TlacReplay {
     return emit(out, ec, oskip, p1, p3);
   }
 
+  static int replayMax(PrintStream out, FastTool tool, String[] maxNames, TLCState target) {
+    if (maxNames == null || target == null) return 126;
+    Throwable err = null;
+    OpDefNode failMd = null;
+    String badNonInt = null;
+    for (String nm : maxNames) {
+      OpDefNode md = Tlac.rootOp(tool, nm);
+      if (md == null || md.getBody() == null) continue;
+      try {
+        Object v = tool.eval(md.getBody(), Context.Empty, target);
+        if (!(v instanceof IntValue)) { badNonInt = nm; break; }
+      } catch (Throwable t) { err = t; failMd = md; break; }
+    }
+    if (err != null) {
+      String p1 = fmtDoNextErr(err);
+      int ec = err instanceof EvalException ee ? ee.getErrorCode() : EC.GENERAL;
+      CallStackTool cst = new CallStackTool(tool);
+      String p3 = "";
+      try { cst.eval(failMd.getBody(), Context.Empty, target); }
+      catch (FingerprintException fe) { p3 = MP.getError(EC.TLC_FINGERPRINT_EXCEPTION, new String[]{fe.getTrace(), fe.getRootCause().getMessage()}); ec = EC.TLC_FINGERPRINT_EXCEPTION; }
+      catch (EvalException ee) { p3 = MP.getError(EC.TLC_NESTED_EXPRESSION, cst.toString()); ec = ee.getErrorCode(); }
+      catch (Throwable t) { p3 = MP.getError(EC.TLC_NESTED_EXPRESSION, cst.toString()); ec = EC.TLC_NESTED_EXPRESSION; }
+      return emit(out, ec, 0, p1, p3);
+    }
+    if (badNonInt != null) {
+      emit(out, EC.GENERAL, 0, "Error: TLAC_MAX " + badNonInt + " did not evaluate to an integer", "");
+      return 75;
+    }
+    return 126;
+  }
+
   public static int runDaemon(String[] a, PrintStream out, PrintStream err, Consumer<PrintStream> setOut, BooleanSupplier cancel) {
     PrintStream psNull = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
     setOut.accept(psNull);
@@ -442,6 +473,7 @@ public final class TlacReplay {
       FP64.Init(0);
       FastTool tool = new FastTool(a[0], a[1], new File(a[0], a[2]).getAbsolutePath(), Tlac.resolver(a[0], a[4], a[3]));
       UniqueString[] names = null;
+      String[] maxNames = null;
       int phase = PH_NONE, inSearch = 0, isStackOverflow = 0;
       TLCState s0 = null, s1 = null;
       for (String line : a[5].split("\n")) {
@@ -457,10 +489,12 @@ public final class TlacReplay {
             inSearch = Integer.parseInt(f[2]);
             isStackOverflow = Integer.parseInt(f[3]);
           }
+          case "M" -> maxNames = Arrays.copyOfRange(f, 1, f.length);
           case "0" -> s0 = parseState(names, f);
           case "1" -> s1 = parseState(names, f);
         }
       }
+      if (phase == PH_MAX) return replayMax(out, tool, maxNames, s1 != null ? s1 : s0);
       OrderOfSolution[] oss = null;
       if (tool.getImpliedTemporals().length > 0 && (phase == PH_LIVE || phase == PH_LIVEINIT || inSearch == 0))
         try { oss = Liveness.processLiveness(tool); } catch (RuntimeException ignored) {}

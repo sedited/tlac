@@ -47,12 +47,14 @@ CLS=$CACHE/classes-$( (echo "$JV"; for f in "$HERE"/*.java; do printf '%s\n' "${
 CLIENT=$CACHE/client-$( (echo "$CC $CCV"; cat "$HERE/tlac_client.c") | sha256sum | cut -c1-16)
 ORACLE_CLS=
 BIN_CACHE=
+SNAP=
+SNAP_LIB=
 kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
 stop() {
   trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
   for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
   wait
-  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$CLIENT.tmp$$" ${ORACLE_CLS:+"$ORACLE_CLS.tmp$$"} ${TARGET:+"$TARGET.tmp.$$"} ${BIN_CACHE:+"$BIN_CACHE.tmp.$$"}
+  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$CLIENT.tmp$$" ${ORACLE_CLS:+"$ORACLE_CLS.tmp$$"} ${TARGET:+"$TARGET.tmp.$$"} ${BIN_CACHE:+"$BIN_CACHE.tmp.$$"} ${SNAP:+"$SNAP.tmp$$"}
   echo "$C | interrupted"
   exit "$1"
 }
@@ -65,16 +67,16 @@ gc_cache() {
     flock -n 9 || exit 0
     local now p k f mt lim
     now=$(date +%s)
-    for p in classes rt client oracle bin; do
+    for p in classes rt client oracle bin snap; do
       lim=6
-      [ "$p" = bin ] && lim=$max_bin
+      [ "$p" = bin ] || [ "$p" = snap ] && lim=$max_bin
       k=0
       while IFS= read -r f; do
         [ -n "$f" ] || continue
         case "$f" in *.tmp*) continue ;; esac
         k=$((k + 1))
         [ "$k" -le "$lim" ] && continue
-        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$ORACLE_CLS" ] || [ "$f" = "$BIN_CACHE" ] && continue
+        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$ORACLE_CLS" ] || [ "$f" = "$BIN_CACHE" ] || [ "$f" = "$SNAP" ] && continue
         mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
         if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
           rm -rf "$f"
@@ -137,11 +139,51 @@ run_front() {
   wait $!
   RC=$?
 }
+snapshot_spec() {
+  if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
+    local sk
+    sk=$( (printf 'cfg=%s\n' "$C"; for f in "$SPECS"/*.tla "$SPECS/$C.cfg"; do [ -f "$f" ] && { printf '%s\n' "${f##*/}"; cat "$f"; }; done; lib_hash) | sha256sum | cut -c1-32)
+    SNAP="$CACHE/snap-$sk"
+  else
+    SNAP="$O/snap"
+  fi
+  if [ ! -d "$SNAP" ] || [ ! -f "$SNAP/$C.cfg" ]; then
+    local tmp="$SNAP.tmp$$"
+    rm -rf "$tmp" && mkdir -p "$tmp"
+    local f
+    for f in "$SPECS"/*.tla; do [ -f "$f" ] && cp -L "$f" "$tmp/"; done
+    cp -L "$SPECS/$C.cfg" "$tmp/$C.cfg"
+    local slib=""
+    if [ -n "$TLA_LIBRARY" ]; then
+      local -a ds
+      local i=0 d
+      IFS=: read -ra ds <<< "$TLA_LIBRARY"
+      for d in "${ds[@]}"; do
+        [ -d "$d" ] || continue
+        mkdir -p "$tmp/lib-$i"
+        for f in "$d"/*.tla; do [ -f "$f" ] && cp -L "$f" "$tmp/lib-$i/"; done
+        slib="${slib:+$slib:}$SNAP/lib-$i"
+        i=$((i + 1))
+      done
+    fi
+    printf '%s\n' "$slib" > "$tmp/.lib"
+    if [ "$SNAP" = "$O/snap" ]; then
+      rm -rf "$SNAP" && mv "$tmp" "$SNAP"
+    else
+      mv -T "$tmp" "$SNAP" 2>/dev/null && gc_cache
+      rm -rf "$tmp"
+    fi
+  else
+    touch -c "$SNAP" 2>/dev/null || true
+  fi
+  SNAP_LIB=$(cat "$SNAP/.lib" 2>/dev/null || true)
+}
 write_replay() {
   classes
   client_bin || true
   daemon_paths
-  printf '%s\n' "$CLIENT" "$SOCK" "$LOCK" "$STD" "$IDLE" "$JAR:$CLS" "$SPECS" "$M" "$C" "$TLA_LIBRARY" > "$TARGET.replay"
+  snapshot_spec
+  printf '%s\n' "$CLIENT" "$SOCK" "$LOCK" "$STD" "$IDLE" "$JAR:$CLS" "$SNAP" "$M" "$C" "$SNAP_LIB" > "$TARGET.replay"
 }
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
@@ -212,7 +254,8 @@ else
   if [ -x "$TARGET" ] && [ -f "$TARGET.replay" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ]; then
     RCP=$(sed -n '6p' "$TARGET.replay")
     RCLS=${RCP##*:}
-    [ -n "$RCLS" ] && [ -d "$RCLS" ] && [ -f "$RCLS/TlacReplay.class" ] && NEED_BUILD=0
+    RSNAP=$(sed -n '7p' "$TARGET.replay")
+    [ -n "$RCLS" ] && [ -d "$RCLS" ] && [ -f "$RCLS/TlacReplay.class" ] && [ -n "$RSNAP" ] && [ -d "$RSNAP" ] && [ -f "$RSNAP/$C.cfg" ] && NEED_BUILD=0
   fi
 fi
 if [ "$NEED_BUILD" = 0 ]; then
