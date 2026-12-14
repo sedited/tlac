@@ -555,6 +555,149 @@ K_JV2=$(cut -d' ' -f1 "$(out_dir "$W/o/vj2" TwoPhase)/model.key")
 [ "$(ls "$W/c_ver"/d-*/s | wc -l)" -eq 2 ] || fail "daemon socket not keyed by java -version"
 echo "ok   cache_version_keys (CC --version, java -version, and JAVA_TOOL_OPTIONS immunity verified)"
 
+seed_cache() {
+  local dst=$1 p d b f
+  mkdir -p "$dst"
+  for p in "$W"/c/classes-* "$W"/c/client-*; do
+    [ -e "$p" ] && ln -s "$p" "$dst/" 2>/dev/null || true
+  done
+  for d in "$W"/c/rt-*; do
+    [ -d "$d" ] || continue
+    b=$(basename "$d")
+    mkdir -p "$dst/$b"
+    for f in "$d"/*.o; do
+      [ -f "$f" ] && ln -s "$f" "$dst/$b/" 2>/dev/null || true
+    done
+  done
+}
+
+cat > "$W/vcc/countcc" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = "--version" ]; then exec "$REAL_CC" "\$@"; fi
+if [ -n "\${COUNTCC_FAIL:-}" ]; then echo "unexpected CC call: \$*" >&2; exit 99; fi
+[ -n "\${COUNTCC_LOG:-}" ] && echo "\$*" >> "\$COUNTCC_LOG"
+exec "$REAL_CC" "\$@"
+EOF
+chmod +x "$W/vcc/countcc"
+
+mkdir -p "$W/bin_mut" "$W/bin_mut_copy" "$W/o/bin_var" "$W/o/bin_var_copy" "$W/o/bin_nocache"
+seed_cache "$W/c_bin"
+seed_cache "$W/c_nocache"
+write_bin_a() {
+cat > "$1/BinMut.tla" <<'EOF'
+---- MODULE BinMut ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Next == x < 3 /\ x' = x + 1
+Inv == x <= 3
+====
+EOF
+cat > "$1/BinMut.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+}
+write_bin_b() {
+cat > "$1/BinMut.tla" <<'EOF'
+---- MODULE BinMut ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Next == x < 5 /\ x' = x + 1
+Inv == x <= 5
+====
+EOF
+}
+
+write_bin_a "$W/bin_mut"
+: > "$W/bin_cc.log"
+CC="$W/vcc/countcc" COUNTCC_LOG="$W/bin_cc.log" TLA_OUT="$W/o/bin_var" TLAC_CACHE="$W/c_bin" TLAC_DAEMON_IDLE=10 "$T" "$W/bin_mut" BinMut BinMut 30 >"$W/o/bin_var/sum_a1" 2>&1 || fail "bin variant A initial run failed"
+BIN_DS=$(out_dir "$W/o/bin_var" BinMut)
+grep -q "Model checking completed. No error has been found." "$BIN_DS/BinMut.out" || fail "bin variant A verdict wrong"
+grep -q "4 distinct states found" "$BIN_DS/BinMut.out" || fail "bin variant A state count wrong"
+norm_out "$BIN_DS/BinMut.out" > "$W/o/bin_var/a1.norm"
+[ "$(ls "$W/c_bin"/bin-* 2>/dev/null | wc -l)" -eq 1 ] || fail "expected 1 bin-* entry after variant A"
+[ -s "$W/bin_cc.log" ] || fail "expected CC to run on variant A miss"
+
+write_bin_b "$W/bin_mut"
+CC="$W/vcc/countcc" COUNTCC_LOG="$W/bin_cc.log" TLA_OUT="$W/o/bin_var" TLAC_CACHE="$W/c_bin" TLAC_DAEMON_IDLE=10 "$T" "$W/bin_mut" BinMut BinMut 30 >"$W/o/bin_var/sum_b" 2>&1 || fail "bin variant B run failed"
+grep -q "6 distinct states found" "$BIN_DS/BinMut.out" || fail "bin variant B state count wrong"
+[ "$(ls "$W/c_bin"/bin-* 2>/dev/null | wc -l)" -eq 2 ] || fail "expected 2 bin-* entries after variant B"
+
+write_bin_a "$W/bin_mut"
+CC="$W/vcc/countcc" COUNTCC_FAIL=1 TLA_OUT="$W/o/bin_var" TLAC_CACHE="$W/c_bin" TLAC_DAEMON_IDLE=10 "$T" "$W/bin_mut" BinMut BinMut 30 >"$W/o/bin_var/sum_a2" 2>&1 || fail "bin variant A cache hit failed or invoked CC ($(cat "$W/o/bin_var/sum_a2"))"
+norm_out "$BIN_DS/BinMut.out" > "$W/o/bin_var/a2.norm"
+cmp -s "$W/o/bin_var/a1.norm" "$W/o/bin_var/a2.norm" || fail "bin variant A output differed on cache hit"
+[ "$(sed -n '7p' "$BIN_DS/model.replay")" = "$W/bin_mut" ] || fail "bin variant A .replay spec dir wrong"
+
+write_bin_a "$W/bin_mut_copy"
+CC="$W/vcc/countcc" COUNTCC_FAIL=1 TLA_OUT="$W/o/bin_var_copy" TLAC_CACHE="$W/c_bin" TLAC_DAEMON_IDLE=10 "$T" "$W/bin_mut_copy" BinMut BinMut 30 >"$W/o/bin_var_copy/sum" 2>&1 || fail "bin cross-dir cache hit failed or invoked CC"
+BIN_DS2=$(out_dir "$W/o/bin_var_copy" BinMut)
+[ "$(sed -n '7p' "$BIN_DS2/model.replay")" = "$W/bin_mut_copy" ] || fail "cross-dir bin hit reused stale .replay spec dir"
+
+: > "$W/nocache_cc.log"
+CC="$W/vcc/countcc" COUNTCC_LOG="$W/nocache_cc.log" TLA_OUT="$W/o/bin_nocache" TLAC_CACHE="$W/c_nocache" TLAC_NO_CACHE=1 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/bin_mut" BinMut BinMut >/dev/null 2>&1 || fail "TLAC_NO_CACHE build failed"
+[ "$(ls "$W/c_nocache"/bin-* 2>/dev/null | wc -l)" -eq 0 ] || fail "TLAC_NO_CACHE=1 created bin-* cache entry"
+: > "$W/nocache_cc.log"
+CC="$W/vcc/countcc" COUNTCC_LOG="$W/nocache_cc.log" TLA_OUT="$W/o/bin_var" TLAC_CACHE="$W/c_bin" TLAC_NO_CACHE=1 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/bin_mut" BinMut BinMut >/dev/null 2>&1 || fail "TLAC_NO_CACHE rebuild failed"
+[ -s "$W/nocache_cc.log" ] || fail "TLAC_NO_CACHE=1 did not bypass cached binary"
+echo "ok   bin_cache_variant_switch (A->B->A cache hit with 0 CC calls, fresh .replay, TLAC_NO_CACHE verified)"
+
+seed_cache "$W/c_gc_bin"
+mkdir -p "$W/o/gc_bin1" "$W/o/gc_bin2"
+for k in 1 2 3 4 5 6; do
+  printf 'x' > "$W/c_gc_bin/bin-000000000000000000000000000000000000000000000000000000000000000$k"
+  touch -d "$((10 + k)) minutes ago" "$W/c_gc_bin/bin-000000000000000000000000000000000000000000000000000000000000000$k"
+done
+printf 'x' > "$W/c_gc_bin/bin-0000000000000000000000000000000000000000000000000000000000000007"
+TLA_OUT="$W/o/gc_bin1" TLAC_CACHE="$W/c_gc_bin" TLAC_CACHE_MAX_BIN=4 TLAC_CACHE_GRACE_SEC=300 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bin gc_cache build failed"
+[ -e "$W/c_gc_bin/bin-0000000000000000000000000000000000000000000000000000000000000007" ] || fail "fresh bin-* entry within grace window was deleted"
+[ "$(ls "$W/c_gc_bin"/bin-* | wc -l)" -le 4 ] || fail "old bin-* entries were not pruned (count=$(ls "$W/c_gc_bin"/bin-* | wc -l))"
+for k in 1 2 3 4 5; do
+  printf 'x' > "$W/c_gc_bin/bin-fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff$k"
+done
+TLA_OUT="$W/o/gc_bin2" TLAC_CACHE="$W/c_gc_bin" TLAC_CACHE_MAX_BIN=2 TLAC_CACHE_GRACE_SEC=300 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/bin_mut" BinMut BinMut >/dev/null 2>&1 || fail "bin gc_cache grace build failed"
+for k in 1 2 3 4 5; do
+  [ -e "$W/c_gc_bin/bin-fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff$k" ] || fail "grace-protected fresh bin-* $k was deleted"
+done
+echo "ok   bin_cache_eviction (old bin-* pruned to cap, fresh entries protected by grace window)"
+
+seed_cache "$W/c_bkey"
+mkdir -p "$W/o/bk1" "$W/o/bk2" "$W/o/bk3" "$W/o/bk4" "$W/o/bk5" "$W/o/bk_ck1" "$W/o/bk_ck2"
+TLA_OUT="$W/o/bk1" TLAC_CACHE="$W/c_bkey" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk baseline failed"
+[ "$(ls "$W/c_bkey"/bin-* | wc -l)" -eq 1 ] || fail "bk baseline expected 1 bin"
+TLA_OUT="$W/o/bk2" TLAC_CACHE="$W/c_bkey" TLAC_DISK="$W/dsk_flag" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk TLAC_DISK failed"
+[ "$(ls "$W/c_bkey"/bin-* | wc -l)" -eq 2 ] || fail "TLAC_DISK did not change BK"
+TLA_OUT="$W/o/bk3" TLAC_CACHE="$W/c_bkey" TLAC_NOFAST=1 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk TLAC_NOFAST failed"
+[ "$(ls "$W/c_bkey"/bin-* | wc -l)" -eq 3 ] || fail "TLAC_NOFAST did not change BK"
+TLA_OUT="$W/o/bk4" TLAC_CACHE="$W/c_bkey" TLAC_ASSERT_LAZY=1 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk TLAC_ASSERT_LAZY failed"
+[ "$(ls "$W/c_bkey"/bin-* | wc -l)" -eq 4 ] || fail "TLAC_ASSERT_LAZY did not change BK"
+FAKE_JV=21.0.9-bintest PATH="$W/vjv:$PATH" TLA_OUT="$W/o/bk5" TLAC_CACHE="$W/c_bkey" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk classes hash failed"
+[ "$(ls "$W/c_bkey"/bin-* | wc -l)" -eq 5 ] || fail "classes dir hash did not change BK"
+
+mkdir -p "$W/c_bkey_ck"
+for p in "$W"/c/classes-*; do
+  [ -d "$p" ] && cp -rL "$p" "$W/c_bkey_ck/"
+done
+for d in "$W"/c/rt-*; do
+  [ -d "$d" ] || continue
+  b=$(basename "$d")
+  mkdir -p "$W/c_bkey_ck/$b"
+  for f in "$d"/*.o; do
+    [ -f "$f" ] && ln -s "$f" "$W/c_bkey_ck/$b/" 2>/dev/null || true
+  done
+done
+TLA_OUT="$W/o/bk_ck1" TLAC_CACHE="$W/c_bkey_ck" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk cls.key 1 failed"
+[ "$(ls "$W/c_bkey_ck"/bin-* | wc -l)" -eq 1 ] || fail "bk cls.key 1 expected 1 bin"
+CKF=$(ls "$W/c_bkey_ck"/classes-*/cls.key | head -1)
+printf '0000000000000000\n' > "$CKF"
+TLA_OUT="$W/o/bk_ck2" TLAC_CACHE="$W/c_bkey_ck" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "bk cls.key 2 failed"
+[ "$(ls "$W/c_bkey_ck"/bin-* | wc -l)" -eq 2 ] || fail "cls.key change did not change BK"
+echo "ok   bin_cache_keys (TLAC_DISK, TLAC_NOFAST, TLAC_ASSERT_LAZY, classes dir, cls.key all distinct)"
+
 wait "$P_FZ"
 echo "ok   fuzz_lib"
 

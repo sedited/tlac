@@ -46,12 +46,13 @@ LIB=$CACHE/rt-$LK
 CLS=$CACHE/classes-$( (echo "$JV"; for f in "$HERE"/*.java; do printf '%s\n' "${f##*/}"; cat "$f"; done) | sha256sum | cut -c1-16)
 CLIENT=$CACHE/client-$( (echo "$CC $CCV"; cat "$HERE/tlac_client.c") | sha256sum | cut -c1-16)
 ORACLE_CLS=
+BIN_CACHE=
 kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
 stop() {
   trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
   for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
   wait
-  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$CLIENT.tmp$$" ${ORACLE_CLS:+"$ORACLE_CLS.tmp$$"}
+  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$CLIENT.tmp$$" ${ORACLE_CLS:+"$ORACLE_CLS.tmp$$"} ${TARGET:+"$TARGET.tmp.$$"} ${BIN_CACHE:+"$BIN_CACHE.tmp.$$"}
   echo "$C | interrupted"
   exit "$1"
 }
@@ -59,18 +60,21 @@ trap 'stop 130' INT
 trap 'stop 143' TERM HUP
 gc_cache() {
   local grace=${TLAC_CACHE_GRACE_SEC:-300}
+  local max_bin=${TLAC_CACHE_MAX_BIN:-128}
   (
     flock -n 9 || exit 0
-    local now p k f mt
+    local now p k f mt lim
     now=$(date +%s)
-    for p in classes rt client oracle; do
+    for p in classes rt client oracle bin; do
+      lim=6
+      [ "$p" = bin ] && lim=$max_bin
       k=0
       while IFS= read -r f; do
         [ -n "$f" ] || continue
         case "$f" in *.tmp*) continue ;; esac
         k=$((k + 1))
-        [ "$k" -le 6 ] && continue
-        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$ORACLE_CLS" ] && continue
+        [ "$k" -le "$lim" ] && continue
+        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$ORACLE_CLS" ] || [ "$f" = "$BIN_CACHE" ] && continue
         mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
         if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
           rm -rf "$f"
@@ -200,7 +204,9 @@ else
   TARGET="$O/model"; KEYF="$O/model.key"; RT_B=bfs.o; RT_C=bfs.c
 fi
 NEED_BUILD=1
-if [ -n "$FUZZ_LIB" ]; then
+if [ -n "$TLAC_NO_CACHE" ]; then
+  :
+elif [ -n "$FUZZ_LIB" ]; then
   [ -f "$TARGET" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
 else
   if [ -x "$TARGET" ] && [ -f "$TARGET.replay" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ]; then
@@ -240,10 +246,43 @@ else
       echo "$C | archive error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
     cp "$RT/fuzz_rt.h" "$O/fuzz_rt.h"
   else
-    single_mf
-    $CC $SMF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET" >> "$O/cc.log" 2>&1 &
-    wait $! || {
-      echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+    BK=
+    BIN_CACHE=
+    if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ]; then
+      BK=$( (
+        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nlk=%s\nto=%s\nbo=%s\ncj=%s\nlto=%s\ncflags=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\ncls=%s\nck=%s\njh=%s\n' \
+          "$CC" "$CCV" "$CF" "$MF" "$LK" "$TO" "$BO" "$CJ" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
+          "${TLAC_DISK:+1}" "${TLAC_DISK_MEM:+1}" "${TLAC_NOFAST:+1}" "${TLAC_STATS:+1}" \
+          "${TLAC_DUMP_DOT:+1}" "${TLAC_COUNT:+1}" "${TLAC_ASSERT_LAZY:+1}" "${TLAC_ORACLE:+1}" \
+          "$(basename "$CLS")" "$(cat "$CLS/cls.key" 2>/dev/null)" "$JH"
+        cat "$O/model.c"
+      ) | sha256sum | cut -d' ' -f1 )
+      BIN_CACHE="$CACHE/bin-$BK"
+    fi
+    BIN_HIT=0
+    if [ -n "$BIN_CACHE" ] && [ -s "$BIN_CACHE" ]; then
+      if cp "$BIN_CACHE" "$TARGET.tmp.$$" 2>/dev/null && chmod +x "$TARGET.tmp.$$" && mv -f "$TARGET.tmp.$$" "$TARGET"; then
+        touch -c "$BIN_CACHE" 2>/dev/null || true
+        BIN_HIT=1
+      else
+        rm -f "$TARGET.tmp.$$"
+      fi
+    fi
+    if [ "$BIN_HIT" = 0 ]; then
+      single_mf
+      $CC $SMF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET.tmp.$$" >> "$O/cc.log" 2>&1 &
+      wait $! || {
+        rm -f "$TARGET.tmp.$$"
+        echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+      mv -f "$TARGET.tmp.$$" "$TARGET"
+      if [ -n "$BIN_CACHE" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
+        if cp "$TARGET" "$BIN_CACHE.tmp.$$" 2>/dev/null && chmod +x "$BIN_CACHE.tmp.$$" 2>/dev/null && mv -f "$BIN_CACHE.tmp.$$" "$BIN_CACHE" 2>/dev/null; then
+          gc_cache
+        else
+          rm -f "$BIN_CACHE.tmp.$$"
+        fi
+      fi
+    fi
     write_replay
   fi
   T1=$(date +%s.%N)
