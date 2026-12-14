@@ -99,77 +99,92 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
   return 0;
 }
 
-int main(int argc, char **argv) {
-  if (argc != 14) return 125;
-  signal(SIGPIPE, SIG_IGN);
-  const char *sock = argv[1];
-  const char *lock = argv[2];
-  const char *stddir = argv[3];
-  const char *idle = argv[4];
-  const char *cp = argv[5];
+static int exec_replay_java(const char *cp, const char *spec, const char *mod, const char *cfg, const char *std, const char *lib) {
+  execlp("java", "java", "-Xss16m", "-cp", cp, "TlacReplay", spec, mod, cfg, std, lib, (char *)NULL);
+  return 125;
+}
 
-  ensure_dir0700(sock);
-  ensure_dir0700(lock);
-  int fd = try_connect(sock);
-  if (fd < 0) {
-    int lfd = open(lock, O_CREAT | O_RDWR, 0600);
-    if (lfd < 0) return 125;
-    while (flock(lfd, LOCK_EX) < 0) {
-      if (errno != EINTR) { close(lfd); return 125; }
+static char *read_stdin_all(void) {
+  size_t cap = 4096, len = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) return NULL;
+  for (;;) {
+    if (len + 4096 > cap) {
+      if (cap >= (64u << 20)) { free(buf); return NULL; }
+      char *nb = (char *)realloc(buf, cap *= 2);
+      if (!nb) { free(buf); return NULL; }
+      buf = nb;
     }
-    fd = try_connect(sock);
-    if (fd < 0) {
-      unlink(sock);
-      if (spawn_daemon(sock, stddir, idle, cp) == 0) {
-        for (int i = 0; i < 1000; i++) {
-          fd = try_connect(sock);
-          if (fd >= 0) break;
-          sleep_ms(5);
-        }
-      }
-    }
-    flock(lfd, LOCK_UN);
-    close(lfd);
+    ssize_t r = read(0, buf + len, cap - len - 1);
+    if (r < 0) { if (errno == EINTR) continue; free(buf); return NULL; }
+    if (r == 0) break;
+    for (ssize_t i = 0; i < r; i++) if (buf[len + (size_t)i] == 0) buf[len + (size_t)i] = ' ';
+    len += (size_t)r;
   }
-  if (fd < 0) return 125;
+  buf[len] = 0;
+  return buf;
+}
 
+static int connect_or_spawn(const char *sock, const char *lock, const char *stddir, const char *idle, const char *cp) {
+  ensure_dir0700(sock); ensure_dir0700(lock);
+  int fd = try_connect(sock);
+  if (fd >= 0) return fd;
+  int lfd = open(lock, O_CREAT | O_RDWR, 0600);
+  if (lfd < 0) return -1;
+  while (flock(lfd, LOCK_EX) < 0) if (errno != EINTR) { close(lfd); return -1; }
+  fd = try_connect(sock);
+  if (fd < 0) {
+    unlink(sock);
+    if (spawn_daemon(sock, stddir, idle, cp) == 0)
+      for (int i = 0; i < 1000 && (fd = try_connect(sock)) < 0; i++) sleep_ms(5);
+  }
+  flock(lfd, LOCK_UN); close(lfd);
+  return fd;
+}
+
+static int copy_stream(int fd, int out_fd, uint32_t len) {
+  if (len > (1u << 26)) return -1;
+  if (!len) return 0;
+  uint8_t *b = (uint8_t *)malloc(len);
+  if (!b || read_all(fd, b, len) < 0) { free(b); return -1; }
+  write_all(out_fd, b, len);
+  free(b);
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  signal(SIGPIPE, SIG_IGN);
+  int replay = (argc == 11 && strcmp(argv[1], "--replay") == 0);
+  if (!replay && argc != 14) return 125;
+  int off = replay ? 1 : 0;
+  const char *sock = argv[1 + off], *lock = argv[2 + off], *stddir = argv[3 + off], *idle = argv[4 + off], *cp = argv[5 + off];
+  if (replay) {
+    const char *ei = getenv("TLAC_DAEMON_IDLE"), *nd = getenv("TLAC_NO_DAEMON");
+    if (ei && *ei) idle = ei;
+    if ((nd && *nd) || strlen(sock) > 100) return exec_replay_java(cp, argv[7], argv[8], argv[9], stddir, argv[10]);
+  }
+  int fd = connect_or_spawn(sock, lock, stddir, idle, cp);
+  if (fd < 0) return replay ? exec_replay_java(cp, argv[7], argv[8], argv[9], stddir, argv[10]) : 125;
+  char *body = replay ? read_stdin_all() : NULL;
+  if (replay && !body) { close(fd); return 125; }
+  const char *flds[8];
+  int nf = replay ? 6 : 8;
+  if (replay) { flds[0] = "REPLAY"; flds[1] = argv[7]; flds[2] = argv[8]; flds[3] = argv[9]; flds[4] = argv[10]; flds[5] = body; }
+  else for (int i = 0; i < 8; i++) flds[i] = argv[6 + i];
   size_t total = 0;
-  for (int i = 6; i < 14; i++) total += strlen(argv[i]) + 1;
+  for (int i = 0; i < nf; i++) total += strlen(flds[i]) + 1;
   uint8_t *req = (uint8_t *)malloc(4 + total);
-  if (!req) { close(fd); return 125; }
+  if (!req) { free(body); close(fd); return 125; }
   uint32_t net_len = htonl((uint32_t)total);
   memcpy(req, &net_len, 4);
   uint8_t *q = req + 4;
-  for (int i = 6; i < 14; i++) {
-    size_t l = strlen(argv[i]) + 1;
-    memcpy(q, argv[i], l);
-    q += l;
-  }
+  for (int i = 0; i < nf; i++) { size_t l = strlen(flds[i]) + 1; memcpy(q, flds[i], l); q += l; }
+  free(body);
   int ok = write_all(fd, req, 4 + total);
   free(req);
-  if (ok < 0) { close(fd); return 125; }
-
-  uint32_t hdr[2];
-  if (read_all(fd, hdr, 8) < 0) { close(fd); return 125; }
-  int32_t rc = (int32_t)ntohl(hdr[0]);
-  uint32_t olen = ntohl(hdr[1]);
-  if (olen > (1u << 26)) { close(fd); return 125; }
-  if (olen > 0) {
-    uint8_t *ob = (uint8_t *)malloc(olen);
-    if (!ob || read_all(fd, ob, olen) < 0) { free(ob); close(fd); return 125; }
-    write_all(1, ob, olen);
-    free(ob);
-  }
-  uint32_t elen_n;
-  if (read_all(fd, &elen_n, 4) < 0) { close(fd); return 125; }
-  uint32_t elen = ntohl(elen_n);
-  if (elen > (1u << 26)) { close(fd); return 125; }
-  if (elen > 0) {
-    uint8_t *eb = (uint8_t *)malloc(elen);
-    if (!eb || read_all(fd, eb, elen) < 0) { free(eb); close(fd); return 125; }
-    write_all(2, eb, elen);
-    free(eb);
-  }
+  uint32_t hdr[2], elen_n;
+  if (ok < 0 || read_all(fd, hdr, 8) < 0 || copy_stream(fd, 1, ntohl(hdr[1])) < 0
+      || read_all(fd, &elen_n, 4) < 0 || copy_stream(fd, 2, ntohl(elen_n)) < 0) { close(fd); return 125; }
   close(fd);
-  return rc;
+  return (int32_t)ntohl(hdr[0]);
 }

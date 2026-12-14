@@ -70,8 +70,6 @@ static __thread uint64_t cur_rec;
 static _Atomic uint64_t *ipend;
 static __thread uint32_t *nsuc;
 static __thread uint64_t nsn, nscap;
-static jmp_buf ljb;
-static int lreplay;
 static void live_init(uint64_t ix, V *s);
 static void npush(uint64_t j);
 static int ALL_TYPED;
@@ -97,20 +95,18 @@ static void dmax_print(void);
 static void disk_emit(V *s0, V *s1, int chk);
 static void ddead(void);
 static void dfinish(void);
-static __thread const uint64_t *rlate;
 static __thread uint32_t rnlate;
-static __thread unsigned char rseen[BK];
 static int act_trunc(int64_t from, const V *to);
 static __thread jmp_buf rjb;
-static __thread uint8_t *dun;
-static __thread uint64_t dunn, dk;
-static const uint32_t *dreplay_prep(uint64_t p);
+static __thread uint64_t dk;
 static const uint32_t *dread_state(uint64_t p);
 static void dseg_event(void);
-static void replay_emit(V *s0, V *s1, int chk);
 static void ap_emit(V *s1, int chk);
 static inline int cons_ph(V *s1);
 static inline int acons_ph(V *s0, V *s1);
+static __thread sigjmp_buf so_jb;
+static __thread int so_armed;
+static void oracle_abort(void);
 
 #if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
 __thread int tl_act_id = -1;
@@ -265,7 +261,7 @@ static uint32_t obs_intern_slots(const V *s) {
     }
     j = (j + 1u) & mask;
   }
-  if (sh->cnt >= (1u << 24)) { obs_unlock(&sh->lk); tl_fail(75, "obs state table full"); }
+  if (sh->cnt >= (1u << 24)) { obs_unlock(&sh->lk); tl_fail(75 | TL_LOCAL, "obs state table full"); }
   if (sh->cnt == sh->kcap) {
     uint32_t nk = sh->kcap ? sh->kcap * 2 : 64u;
     sh->keys = realloc(sh->keys, (size_t)nk * (size_t)obs_n * sizeof(V));
@@ -886,7 +882,7 @@ static inline int64_t vprobe(vtab_t *tb, const uint32_t *s, uint64_t h, uint64_t
 static void alloc_chunk(void) {
   ch_cur = atomic_fetch_add_explicit(&nalloc, CHUNK_IX, memory_order_relaxed);
   ch_end = ch_cur + CHUNK_IX;
-  if (ch_end >= HOLE) tl_fail(75, "state table full");
+  if (ch_end >= HOLE) tl_fail(75 | TL_LOCAL, "state table full");
   if (NW) {
     size_t step = 4096u / ((size_t)NW * 4u);
     if (!step) step = 1;
@@ -1060,16 +1056,20 @@ static void print_packed(int k, const uint32_t *w, int init) {
 }
 
 
-static void ovals(const V *b) {
-  for (int i = 0; i < NV; i++) { fputc('\t', ofp); tl_oprint(ofp, b[i]); }
+static void fvals(FILE *f, const V *b) {
+  for (int i = 0; i < NV; i++) { fputc('\t', f); tl_oprint(f, b[i]); }
 }
 
-static void oslots(const V *s) {
-  if (!tl_spec.boxall) { ovals(s); return; }
+static void fslots(FILE *f, const V *s) {
+  if (!tl_spec.boxall) { fvals(f, s); return; }
   V b[NV];
   tl_spec.boxall(s, b);
-  ovals(b);
+  fvals(f, b);
 }
+
+static void ovals(const V *b) { fvals(ofp, b); }
+
+static void oslots(const V *s) { fslots(ofp, s); }
 
 static void opacked(const uint32_t *w) {
   V s[NS];
@@ -1253,7 +1253,7 @@ static void mem_stats(void) {
 }
 
 static void stats_line(void) {
-  printf(tl_msgs[TL_MSG_STATS],
+  printf("%llu states generated, %llu distinct states found, %llu states left on queue.\n",
          (unsigned long long)total_gen(), (unsigned long long)distinct(), (unsigned long long)queued());
   if (getenv("TLAC_MEMSTATS")) mem_stats();
 }
@@ -1309,90 +1309,178 @@ static _Noreturn void finish(int code) {
   _exit(code);
 }
 
-static void replay_nested(int code) { if (ocap == 3) longjmp(rjb, code == 255 ? 255 : code == 14 ? 14 : 75); }
+static __thread jmp_buf ser_jb;
+static void ser_abort(int code) { (void)code; longjmp(ser_jb, 1); }
 
-static void replay_emit(V *s0, V *s1, int chk) {
-  tstat[tid].gen++;
-  uint64_t rk = cur_succ++;
-  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) longjmp(rjb, 75);
-  int unseen = 1;
-  V psb[NS];
-  V *ps = persist_slots(s1, psb, 0);
-  if (!tl_spec.cons || (cons_ph(s1) && acons_ph(s0, s1))) {
-    uint32_t w[NW];
-    if (!pack_canon(ps, w, 0)) longjmp(rjb, 1);
-    if (DISK) { unseen = rk >= dunn || dun[rk]; if (unseen && rk > dk) dshow++; }
-    else {
-      int isnew;
-      int64_t idx;
-      if (tl_spec.view) {
-        uint64_t vm = TL_MARK();
-        V vw = tl_persist(v_norm(tl_spec.view(ps)));
-        TL_REL0(vm);
-        idx = insert_view(w, vw, (uint32_t)head_ix, &isnew);
-      } else {
-        idx = insert(w, (uint32_t)head_ix, &isnew);
-      }
-      unseen = isnew;
-      for (uint32_t i = 0; i < rnlate && !unseen; i++)
-        if (rlate[i] == (uint64_t)idx && !rseen[i]) { rseen[i] = 1; tstat[tid].nnew++; unseen = 1; }
+static int read_replay_sidecar(char *buf, size_t cap, char *fld[10]) {
+  char exe[4096];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 8);
+  if (n <= 0) return 0;
+  memcpy(exe + n, ".replay", 8);
+  FILE *f = fopen(exe, "r");
+  if (!f) return 0;
+  size_t r = fread(buf, 1, cap - 1, f);
+  fclose(f);
+  buf[r] = 0;
+  char *p = buf;
+  for (int i = 0; i < 10; i++) {
+    if (!p) return 0;
+    fld[i] = p;
+    char *nl = strchr(p, '\n');
+    p = nl ? (*nl = 0, nl + 1) : NULL;
+  }
+  return 1;
+}
+
+static int invoke_replay(char *fld[10], const char *body, size_t blen, char **out_resp) {
+  int pin[2], pout[2];
+  if (pipe(pin) < 0) return 125;
+  if (pipe(pout) < 0) { close(pin[0]); close(pin[1]); return 125; }
+  pid_t pid = fork();
+  if (pid < 0) { close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); return 125; }
+  if (pid == 0) {
+    dup2(pin[0], 0); dup2(pout[1], 1);
+    int dn = open("/dev/null", O_WRONLY);
+    if (dn >= 0) { dup2(dn, 2); if (dn > 2) close(dn); }
+    close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]);
+    execl(fld[0], fld[0], "--replay", fld[1], fld[2], fld[3], fld[4], fld[5], fld[6], fld[7], fld[8], fld[9], (char *)NULL);
+    execlp("java", "java", "-Xss16m", "-cp", fld[5], "TlacReplay", fld[6], fld[7], fld[8], fld[3], fld[9], (char *)NULL);
+    _exit(127);
+  }
+  close(pin[0]); close(pout[1]);
+  for (size_t off = 0; off < blen; ) {
+    ssize_t w = write(pin[1], body + off, blen - off);
+    if (w < 0) { if (errno == EINTR) continue; break; }
+    off += (size_t)w;
+  }
+  close(pin[1]);
+  size_t cap = 4096, len = 0;
+  char *resp = malloc(cap);
+  while (resp) {
+    if (len + 4096 > cap) {
+      char *nb = realloc(resp, cap *= 2);
+      if (!nb) { free(resp); resp = NULL; break; }
+      resp = nb;
     }
+    ssize_t r = read(pout[0], resp + len, cap - len - 1);
+    if (r < 0) { if (errno == EINTR) continue; break; }
+    if (r == 0) break;
+    len += (size_t)r;
   }
-  if (unseen && tl_spec.ninv && PHC(PH_INV, ps, tl_spec.inv(ps)) >= 0) longjmp(rjb, 1);
-  if (tl_spec.nact && PHC(PH_ACT, s1, tl_spec.act(s0, s1)) >= 0) longjmp(rjb, 1);
+  if (resp) resp[len] = 0;
+  close(pout[0]);
+  int st = 0;
+  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+  *out_resp = resp;
+  return WIFEXITED(st) ? WEXITSTATUS(st) : 125;
 }
 
-static void inv_replay(void) {
-  V cur[2 * NS], s1[2 * NS];
-  uint64_t p = head_ix;
-  const uint32_t *pw = DISK ? dreplay_prep(p) : states + p * NW;
-  if (!DISK && rnlate) { tstat[tid].nnew -= rnlate; memset(rseen, 0, rnlate); }
-  int sv = ocap;
-  ocap = 3;
-  tl_nested_hook = replay_nested;
-  int r = setjmp(rjb);
-  if (r == 0) {
-    tl_transient_begin();
-    unpack(pw, cur);
-    cur_succ = 0;
-    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
-    tl_phase = PH_NEXT;
-    tl_spec.next(cur, s1);
-  }
-  tl_nested_hook = NULL;
-  ocap = sv;
-  tl_phase = PH_INV;
-  if (r > 1) tl_exit_override = r;
-}
-
-static void on_error(void) {
-  static int busy;
-  if (busy) return;
-  busy = 1;
-  atomic_store(&halt, 1);
-  int act_tr = 0;
-  if (in_search && tl_phase == PH_ACT) act_tr = act_trunc((int64_t)head_ix, tl_phstate);
-  if (in_search && tl_phase != PH_LIVE && tl_phase != PH_ACONS) {
-    printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
-    print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_INCOMP || (tl_phase == PH_ACT && !act_tr)) ? tl_phstate : NULL);
-  }
-  if (in_search && tl_phase == PH_INV) inv_replay();
-  if (act_tr) tl_exit_override = act_tr;
+static _Noreturn void finish_error(int rc, int is_so) {
   stats_line();
   fflush(stdout);
-  if (ofp && !odone && !tl_oskip && (in_search || !bfsdone)) {
-    fputc('E', ofp);
-    if (in_search) opacked(states + head_ix * NW);
-    fputc('\n', ofp);
+  if (is_so) oracle_abort();
+  else {
+    if (ofp && !odone && !tl_oskip && (in_search || !bfsdone)) {
+      fputc('E', ofp);
+      if (in_search) opacked(states + head_ix * NW);
+      fputc('\n', ofp);
+    }
+    oracle_end();
   }
-  oracle_end();
+  _exit(rc);
+}
+
+static _Noreturn void handle_error(int code, const char *msg, int local, int is_so) {
+  static int busy;
+  if (busy) _exit(75);
+  busy = 1;
+  volatile int vcode = code;
+  atomic_store(&halt, 1);
+  const char *nr = getenv("TLAC_NO_REPLAY");
+  char sc_buf[8192], *fld[10];
+  if (!local && !(nr && *nr) && read_replay_sidecar(sc_buf, sizeof sc_buf, fld)) {
+    char *body = NULL; size_t blen = 0;
+    FILE *rf = open_memstream(&body, &blen);
+    if (rf) {
+      fprintf(rf, "H");
+      for (int i = 0; i < NV; i++) fprintf(rf, "\t%s", tl_spec.varnames[i]);
+      fprintf(rf, "\nP\t%d\t%d\t%d\n", tl_phase, in_search ? 1 : 0, is_so);
+      void (*sv_nh)(int) = tl_nested_hook;
+      tl_nested_hook = ser_abort;
+      if (in_search) {
+        if (!setjmp(ser_jb)) {
+          V cur[NS];
+          unpack(DISK ? dread_state(head_ix) : states + head_ix * NW, cur);
+          fputc('0', rf); fslots(rf, cur); fputc('\n', rf);
+        }
+      } else if (!is_so && tl_phstate && tl_phase != PH_CONST && tl_phase != PH_INIT && tl_phase != PH_NONE) {
+        if (!setjmp(ser_jb)) { fputc('0', rf); fslots(rf, tl_phstate); fputc('\n', rf); }
+      }
+      if (in_search && !is_so && tl_phstate &&
+          (tl_phase == PH_INV || tl_phase == PH_ACT || tl_phase == PH_ACONS || tl_phase == PH_CONS || tl_phase == PH_VIEW)) {
+        if (!setjmp(ser_jb)) { fputc('1', rf); fslots(rf, tl_phstate); fputc('\n', rf); }
+      }
+      tl_nested_hook = sv_nh;
+      fclose(rf);
+    }
+    if (body) {
+      char *resp = NULL;
+      int rrc = invoke_replay(fld, body, blen, &resp);
+      free(body);
+      if (rrc == 126) {
+        free(resp);
+        printf("refused: runtime evaluation diverged from TLC\n");
+        fflush(stdout);
+        oracle_abort();
+        _exit(4);
+      }
+      if (rrc != 125 && rrc != 127 && resp && strncmp(resp, "META ", 5) == 0) {
+        int show_tr = 0, show_s1 = 0, osk = 0; long long extra = 0;
+        sscanf(resp, "META %d %d %lld %d", &show_tr, &show_s1, &extra, &osk);
+        char *nl = strchr(resp, '\n'), *p1 = nl ? nl + 1 : "";
+        char *sep = strstr(p1, "\x1e\n"), *p3 = sep ? sep + 2 : "";
+        size_t p1len = sep ? (size_t)(sep - p1) : strlen(p1);
+        if (p1len) fwrite(p1, 1, p1len, stdout);
+        if (show_tr && in_search) {
+          printf("Error: The behavior up to this point is:\n");
+          print_trace((int64_t)head_ix, show_s1 && !is_so ? tl_phstate : NULL);
+        }
+        if (*p3) fputs(p3, stdout);
+        if (in_search && tl_phase == PH_INV) {
+          if (DISK) dshow += (uint64_t)extra;
+          else tstat[tid].nnew = tstat[tid].nnew - rnlate + (uint64_t)extra;
+        } else if (!in_search && extra > 0) tstat[tid].nnew += (uint64_t)extra;
+        if (osk) tl_oskip = 1;
+        free(resp);
+        finish_error(rrc, is_so);
+      }
+      free(resp);
+    }
+  }
+  printf("Error: %s\n", msg);
+  if (in_search && !is_so && tl_phase != PH_LIVE && tl_phase != PH_ACONS && tl_phase != PH_CONS && tl_phase != PH_VIEW) {
+    printf("Error: The behavior up to this point is:\n");
+    print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_INCOMP || tl_phase == PH_ACT) ? tl_phstate : NULL);
+  }
+  int c = vcode;
+  finish_error(local ? (c > 0 && c != 175 && c != 256 ? c : 75) : 75, is_so);
+}
+
+static void on_error(int code, const char *msg, int local) {
+  handle_error(code, msg, local, 0);
+}
+
+static _Noreturn void tl_fail_so(void) {
+  tl_err_lock();
+  fflush(stdout);
+  handle_error(75, "StackOverflowError", 0, 1);
 }
 
 static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   tl_err_lock();
   int tr = ((uint64_t)idx == trunc_ix && vact == trunc_act) || (!BATCH && !DISK && extra && idx >= 0 && act_trunc(idx, extra));
-  printf(tl_msgs[TL_MSG_INV_VIOL], tl_spec.invnames[k]);
-  printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
+  printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
+  printf("Error: The behavior up to this point is:\n");
   print_trace(idx, tr ? NULL : extra);
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(extra); fputc('\n', ofp); }
   finish(12);
@@ -1454,8 +1542,8 @@ static int act_trunc(int64_t from, const V *to) {
 static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   tl_err_lock();
   int tr = act_trunc(from, to);
-  printf(tl_msgs[TL_MSG_ACT_VIOL], tl_spec.actnames[k]);
-  printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
+  printf("Error: Action property %s is violated.\n", tl_spec.actnames[k]);
+  printf("Error: The behavior up to this point is:\n");
   print_trace(from, tr ? NULL : to);
   if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
   finish(13);
@@ -1481,12 +1569,12 @@ static _Noreturn void outside(const V *s, int init) {
   dshow += DISK;
   if (ofp && !odone) { fprintf(ofp, "V\t%d", k); ovals(b); fputc('\n', ofp); }
   if (init) {
-    printf(tl_msgs[TL_MSG_INV_INIT], tl_spec.invnames[k]);
+    printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
     print_vars(0, b, 1);
     finish(12);
   }
-  printf(tl_msgs[TL_MSG_INV_VIOL], tl_spec.invnames[k]);
-  printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
+  printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
+  printf("Error: The behavior up to this point is:\n");
   print_trace((int64_t)head_ix, NULL);
   uint64_t len = DISK ? (uint64_t)dtl + 1 : 0;
   if (!DISK) for (int64_t i = (int64_t)head_ix; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
@@ -1502,7 +1590,6 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const u
     uint32_t par = parent[ix];
     unpack(states + ix * (uint64_t)nw, st);
     head_ix = par;
-    rlate = nw_ix + i + 1;
     rnlate = nn - 1 - i;
     uint64_t m = TL_MARK();
     int k;
@@ -1561,7 +1648,6 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     uint64_t ix = nw_ix[i];
     unpack(states + ix * (uint64_t)nw, st);
     head_ix = parent[ix];
-    rlate = nw_ix + i + 1;
     rnlate = nn - 1 - i;
     uint64_t m = TL_MARK();
     int k = PHC(PH_INV, st, tl_spec.inv(st));
@@ -1599,7 +1685,7 @@ static void close_chunk(void) {
 void tl_emit_init(V *s0) {
   tstat[tid].gen++;
   for (int i = 0; i < NS; i++) if (s0[i] == VNONE) tl_fail(256, "current state is not a legal state");
-  int out = tl_spec.cons && !tl_spec.cons(s0);
+  int out = tl_spec.cons && !PHC(PH_CONS, s0, tl_spec.cons(s0));
   uint32_t w[NW];
   if (!pack_canon(s0, w, 0)) outside(s0, 1);
   int isnew = 1;
@@ -1607,33 +1693,30 @@ void tl_emit_init(V *s0) {
   if (!out) {
     if (tl_spec.view) {
       uint64_t vm = TL_MARK();
-      V vw = tl_persist(v_norm(tl_spec.view(s0)));
+      V vw = tl_persist(v_norm(PHC(PH_VIEW, s0, tl_spec.view(s0))));
       TL_REL0(vm);
       ix = insert_view(w, vw, 0xFFFFFFFFu, &isnew);
     } else {
       ix = insert(w, 0xFFFFFFFFu, &isnew);
     }
   }
-  if (!isnew && !lreplay) return;
-  if (LIVE && isnew && !out) {
-    if (lreplay) PHC(PH_LIVEINIT, s0, (live_init((uint64_t)ix, s0), 0));
-    else if (!setjmp(ljb)) PHC(PH_LIVEINIT, s0, (live_init((uint64_t)ix, s0), 0));
-  }
-  int k = tl_spec.inv(s0);
+  if (!isnew) return;
+  if (LIVE && !out) PHC(PH_LIVEINIT, s0, (live_init((uint64_t)ix, s0), 0));
+  int k = PHC(PH_INV, s0, tl_spec.inv(s0));
   if (k >= 0) {
     tl_err_lock();
-    printf(tl_msgs[TL_MSG_INV_INIT], tl_spec.invnames[k]);
+    printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
     print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(s0); fputc('\n', ofp); }
-    finish(lreplay ? 0 : 12);
+    finish(12);
   }
-  k = tl_spec.initprop(s0);
+  k = PHC(PH_INITPROP, s0, tl_spec.initprop(s0));
   if (k >= 0) {
     tl_err_lock();
-    printf(tl_msgs[TL_MSG_PROP_INIT], tl_spec.initnames[k]);
+    printf("Error: Property %s is violated by the initial state:\n", tl_spec.initnames[k]);
     print_state(0, s0, 1);
     if (ofp && !odone) { fprintf(ofp, "P\t%d", k); oslots(s0); fputc('\n', ofp); }
-    finish(lreplay ? 0 : 13);
+    finish(13);
   }
   if (NMAX && !out) max_eval(s0, ix);
 #ifdef TLAC_DUMP_DOT
@@ -1691,41 +1774,35 @@ static inline int rflt_hit(const uint32_t *w, uint64_t h) {
 
 static inline int cons_ph(V *s1) {
   int p = tl_phase;
-  tl_phase = PH_ACONS;
+  const V *sv = tl_phstate;
+  tl_phase = PH_CONS;
+  tl_phstate = s1;
   int r = tl_spec.cons(s1);
   tl_phase = p;
+  tl_phstate = sv;
   return r;
 }
 
 static inline int acons_ph(V *s0, V *s1) {
   int p = tl_phase;
+  const V *sv = tl_phstate;
   tl_phase = PH_ACONS;
+  tl_phstate = s1;
   int r = tl_spec.acons(s0, s1);
   tl_phase = p;
+  tl_phstate = sv;
   return r;
 }
 
 static __thread int emit_aid = -1;
 
 static _Noreturn void unassigned_fail(V *s1) {
-  char vs[4096];
-  size_t n = 0;
-  int c = 0;
-  vs[0] = 0;
-  const char *prev = NULL;
-  for (int i = 0; i < NS; i++) if (s1[i] == VNONE && (!prev || strcmp(prev, tl_spec.slotnames[i]) != 0)) {
-    prev = tl_spec.slotnames[i];
-    n += (size_t)snprintf(vs + n, n < sizeof vs ? sizeof vs - n : 0, "%s%s", c++ ? ", " : "", prev);
-  }
   tl_phase = PH_INCOMP; tl_phstate = s1;
-  int aid = emit_aid >= 0 ? emit_aid : tl_aid;
-  const char *an = aid >= 0 && tl_spec.actopnames && aid < tl_spec.nactops ? tl_spec.actopnames[aid] : NULL;
-  if (an) tl_fail(175, tl_msgs[TL_MSG_INCOMP_ACT], an, c > 1 ? "s are" : " is", vs);
-  tl_fail(175, tl_msgs[TL_MSG_INCOMP_NEXT], c > 1 ? "s are" : " is", vs);
+  tl_fail(175, "successor state is not completely specified");
 }
 
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
-  if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 3) replay_emit(s0, s1, chk); else if (ocap == 4) ap_emit(s1, chk); else disk_emit(s0, s1, chk); return; }
+  if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 4) ap_emit(s1, chk); else disk_emit(s0, s1, chk); return; }
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
@@ -1819,7 +1896,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   }
   if (tl_spec.view) {
     uint64_t vm = TL_MARK();
-    V vw = tl_persist(v_norm(PHC(PH_ACT, ps, tl_spec.view(ps))));
+    V vw = tl_persist(v_norm(PHC(PH_VIEW, ps, tl_spec.view(ps))));
     TL_REL0(vm);
     idx = insert_view(w, vw, (uint32_t)head_ix, &isnew);
 #ifdef TLAC_STATS
@@ -1934,18 +2011,6 @@ static void live_after(uint64_t i, V *s0) {
   tl_phase = PH_NONE;
 }
 
-static void liveinit_fail(int code, const char *pre, const char *m) {
-  tl_oskip = 1;
-  if (lreplay) { if (tl_error_hook) tl_error_hook(); fflush(stdout); _exit(75); }
-  printf("Error: %s%s\n", pre, m);
-  if (code == 75) { printf("%s", tl_msgs[TL_MSG_WHILE_INIT]); print_state(0, tl_phstate, 1); }
-  fflush(stdout);
-  lreplay = 1;
-  tl_exit_override = 75;
-  tl_phase = PH_NONE;
-  longjmp(ljb, 1);
-}
-
 static void expand(uint64_t i, const uint32_t *st) {
   V cur[2 * NS], s1[2 * NS];
   head_ix = i;
@@ -1977,8 +2042,8 @@ static void expand(uint64_t i, const uint32_t *st) {
     if (ocap == 2 && !dimm) { ddead(); return; }
     eflush(0);
     tl_err_lock();
-    printf("%s", tl_msgs[TL_MSG_DEADLOCK]);
-    printf("%s", tl_msgs[TL_MSG_BEHAVIOR]);
+    printf("Error: Deadlock reached.\n");
+    printf("Error: The behavior up to this point is:\n");
     print_trace((int64_t)i, NULL);
     if (ofp && !odone) { fputc('D', ofp); opacked(st); fputc('\n', ofp); }
     finish(11);
@@ -2002,19 +2067,8 @@ static void on_segv(int sig, siginfo_t *si, void *uc) {
   char *a = si->si_addr;
   if (!stk_lo || a < stk_lo - (64 << 20) || a >= stk_lo + 65536) { signal(sig, SIG_DFL); return; }
   dseg_event();
-  atomic_store(&halt, 1);
-  if (!in_search && !dsearch) {
-    printf("%s", tl_msgs[TL_MSG_STACK_OVF]);
-    fflush(stdout);
-    oracle_abort();
-    _exit(75);
-  }
-  printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.StackOverflowError");
-  printf("\n");
-  stats_line();
-  fflush(stdout);
-  oracle_abort();
-  _exit(tl_phase == PH_NEXT || tl_phase == PH_ACT ? 75 : 255);
+  if (so_armed) siglongjmp(so_jb, 1);
+  _exit(75);
 }
 
 static void stack_guard(void) {
@@ -2037,6 +2091,8 @@ static void *worker(void *arg) {
   dot_thread_open();
 #endif
   in_search = 1;
+  if (sigsetjmp(so_jb, 1)) { so_armed = 0; tl_fail_so(); }
+  so_armed = 1;
   if (BATCH) {
     bw = malloc((size_t)BK * (size_t)(NW ? NW : 1) * 4);
     bpr = malloc(BK * 4);
@@ -2252,7 +2308,7 @@ static uint32_t gpath_greedy(const gctx_t *C, uint32_t from, int kind, int idx_,
       }
     }
   }
-  tl_fail(75, "liveness: no path inside a strongly connected component");
+  tl_fail(75 | TL_LOCAL, "liveness: no path inside a strongly connected component");
 }
 
 static uint64_t gcycle_greedy(const gctx_t *C, uint32_t ev, uint32_t cid, uint32_t **out_cyc) {
@@ -2310,7 +2366,7 @@ static _Noreturn void glasso_emit(const gctx_t *C, const uint8_t *acc_bits) {
     free(dep);
   } else {
     uint64_t M = C->N * (uint64_t)C->nt;
-    if (M >= NONE) tl_fail(75, "liveness: behaviour graph too large");
+    if (M >= NONE) tl_fail(75 | TL_LOCAL, "liveness: behaviour graph too large");
     uint32_t *dist = malloc(M * 4), d = 0;
     ppar = malloc(M * 4);
     memset(dist, 0xFF, M * 4); memset(ppar, 0xFF, M * 4);
@@ -2370,7 +2426,7 @@ static _Noreturn void glasso_emit(const gctx_t *C, const uint8_t *acc_bits) {
   uint64_t j = npre;
   for (uint32_t x = best_u; x != NONE; x = C->tab ? ppar[x] : parent[x]) pre[--j] = C->tab ? x / (uint32_t)C->nt : x;
   tl_err_lock();
-  printf("%s", tl_msgs[TL_MSG_TEMPORAL]);
+  printf("Error: Temporal properties were violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
   int n = 1;
   uint32_t last = NONE, es = gc_s(C, best_ev);
   for (uint64_t i = 0; i < npre; i++) if (pre[i] != last) { last = pre[i]; print_packed(n, states + (uint64_t)last * NW, n == 1); n++; }
@@ -2378,8 +2434,8 @@ static _Noreturn void glasso_emit(const gctx_t *C, const uint8_t *acc_bits) {
   uint64_t ce = best_nc ? best_nc - 1 : 0;
   while (ce > 1 && gc_s(C, best_cyc[ce - 1]) == es) ce--;
   for (uint64_t i = 1; i < ce; i++) { uint32_t s = gc_s(C, best_cyc[i]); if (s != last) { last = s; print_packed(n, states + (uint64_t)last * NW, 0); n++; } }
-  if (n == np0 + 1) printf(tl_msgs[TL_MSG_STUTTER], n);
-  else printf(tl_msgs[TL_MSG_BACK_INT], np0);
+  if (n == np0 + 1) printf("State %d: Stuttering\n\n", n);
+  else printf("Back to state %d\n\n", np0);
   finish(13);
 }
 
@@ -2492,7 +2548,7 @@ static void gcheck(uint64_t N) {
       for (int j = 0; j < nscc && !need_bfs; j++) for (int k = 0; k < scc_sz[j] && !need_bfs; k++) if (!t_univ[scc_nodes[j][k]]) need_bfs = 1;
       if (need_bfs) {
         uint64_t M = N * (uint64_t)nt;
-        if (M >= NONE) tl_fail(75, "liveness: behaviour graph too large");
+        if (M >= NONE) tl_fail(75 | TL_LOCAL, "liveness: behaviour graph too large");
         reach = calloc((M + 7) >> 3, 1);
         uint8_t *u_nx = calloc((size_t)nt, 1);
         for (int u = 0; u < nt; u++) if (t_univ[u]) for (int k = 0; k < nx[u][0]; k++) if (!t_univ[nx[u][1 + k]]) u_nx[nx[u][1 + k]] = 1;
@@ -2559,7 +2615,7 @@ static void gcheck(uint64_t N) {
         uint32_t nn = (uint32_t)N, *id = NULL, *gst = NULL, *gtn = NULL;
         if (K > 1) {
           uint64_t MK = N * (uint64_t)K, cap = 1024;
-          if (MK >= NONE) tl_fail(75, "liveness: behaviour graph too large");
+          if (MK >= NONE) tl_fail(75 | TL_LOCAL, "liveness: behaviour graph too large");
           id = malloc(MK * 4); memset(id, 0xFF, MK * 4);
           gst = malloc(cap * 4); gtn = malloc(cap * 4); nn = 0;
           for (uint64_t s = 0; s < N; s++) if (!has_eas || eas_ok((uint32_t)s, eas_m)) for (int lt = 0; lt < K; lt++) if (IS_REACH(s, tmap[lt])) {
@@ -2682,9 +2738,6 @@ static dmx_t *dmx;
 static atomic_int dmxlk;
 static __thread int djon, demit, dmerging, dperr;
 static __thread uint32_t dpact, dvact;
-static __thread int dcollect;
-static __thread uint64_t dcn, dccap;
-static __thread uint8_t *dcw;
 static __thread uint64_t dvk;
 static __thread uint64_t dcur_key, dbn, dbcap, dnloc;
 static __thread const uint8_t *dcur_w;
@@ -2914,18 +2967,12 @@ static void dmax_eval(V *st, uint64_t lvl, uint64_t g, const uint8_t *w) {
 }
 
 static void dseg_event(void) {
-  if (!dmerging || !djon) return;
-  djon = 0;
-  dev_record(dcur_key, 1, dcur_w);
-  sigset_t m;
-  sigemptyset(&m);
-  sigaddset(&m, SIGSEGV);
-  pthread_sigmask(SIG_UNBLOCK, &m, NULL);
-  siglongjmp(djb, 1);
+  if (!djon) return;
+  disk_fail();
 }
 
 static __attribute__((noinline)) void dcheck(const uint8_t *w, uint64_t g) {
-  if (sigsetjmp(djb, 0)) { tl_phase = PH_NONE; dmerging = 0; return; }
+  if (sigsetjmp(djb, 1)) { tl_phase = PH_NONE; dmerging = 0; return; }
   dcur_key = g << 1;
   dcur_w = w;
   dmerging = 1;
@@ -3067,27 +3114,10 @@ static uint64_t dcount_lt(uint64_t E) {
 }
 
 static __attribute__((noinline)) void dprobe_one(uint64_t p, const uint32_t *w) {
-  if (sigsetjmp(djb, 0)) { tl_phase = PH_NONE; return; }
+  if (sigsetjmp(djb, 1)) { tl_phase = PH_NONE; return; }
   djon = 1;
   expand(p, w);
   djon = 0;
-}
-
-static __thread jmp_buf dcjb;
-static int dcmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
-static void dcoll_nested(int code) { (void)code; longjmp(dcjb, 1); }
-
-static int dvis_has(const uint8_t *w, uint64_t h) {
-  unsigned b = (unsigned)(h >> (64 - DKB));
-  uint64_t lo = 0, hi = vn[b], rb[(RS + 7) / 8];
-  while (lo < hi) {
-    uint64_t m = lo + (hi - lo) / 2;
-    dread(vfd[b], rb, VS, m * VS);
-    int c = dcmp(dhash((const uint8_t *)rb), (const uint8_t *)rb, h, w);
-    if (!c) return 1;
-    if (c < 0) lo = m + 1; else hi = m;
-  }
-  return 0;
 }
 
 static const uint32_t *dread_state(uint64_t p) {
@@ -3095,75 +3125,6 @@ static const uint32_t *dread_state(uint64_t p) {
   free(pb);
   pb = dalloc(RS + 8);
   dread(flfd[dtl], pb, RS, p * RS);
-  return (const uint32_t *)((const uint8_t *)pb + DWO);
-}
-
-static const uint32_t *dreplay_prep(uint64_t p) {
-  static __thread uint64_t *pb;
-  free(pb);
-  pb = dalloc(RS + 8);
-  dread(flfd[dtl], pb, RS, p * RS);
-  uint64_t vk = dk, g0 = tstat[tid].gen;
-  V cur[2 * NS], s1[2 * NS];
-  dcn = 0;
-  dcollect = 1;
-  int sv = ocap;
-  ocap = 2;
-  tl_nested_hook = dcoll_nested;
-  if (!setjmp(dcjb)) {
-    tl_transient_begin();
-    unpack((const uint32_t *)((const uint8_t *)pb + DWO), cur);
-    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
-    cur_succ = 0;
-    tl_aid = -1;
-    tl_phase = PH_NEXT;
-    tl_spec.next(cur, s1);
-  }
-  tl_nested_hook = NULL;
-  dcollect = 0;
-  ocap = sv;
-  tstat[tid].gen = g0;
-  uint64_t n = 0;
-  for (uint64_t i = 0; i < dcn; i++) { uint64_t k; memcpy(&k, dcw + i * RS + DGO, 8); if (k + 1 > n) n = k + 1; }
-  free(dun);
-  dun = dalloc(n + 1);
-  memset(dun, 1, n + 1);
-  dunn = n;
-  uint64_t *ch = dalloc((dcn + 1) * 16), nc = 0;
-  for (uint64_t i = 0; i < dcn; i++) {
-    const uint8_t *r = dcw + i * RS;
-    uint64_t k, h = dhash(r);
-    memcpy(&k, r + DGO, 8);
-    if (k == vk) { dun[k] = 0; continue; }
-    if (!dvis_has(r, h)) continue;
-    dun[k] = 0;
-    ch[2 * nc] = h; ch[2 * nc + 1] = i; nc++;
-  }
-  if (nc) {
-    qsort(ch, nc, 16, dcmp_u64);
-    size_t cap = ((1u << 20) / RS + 1) * RS;
-    uint8_t *b = dalloc(cap);
-    for (int r = 0; r < dP; r++) {
-      uint64_t len = atomic_load(&drlen[r]);
-      for (uint64_t off = 0; off < len; off += cap) {
-        size_t m = len - off < cap ? (size_t)(len - off) : cap;
-        dread(drfd[r], b, m, off);
-        for (size_t j = 0; j < m; j += RS) {
-          uint64_t h = dhash(b + j), lo = 0, hi = nc;
-          while (lo < hi) { uint64_t mid = (lo + hi) / 2; if (ch[2 * mid] < h) lo = mid + 1; else hi = mid; }
-          for (uint64_t c = lo; c < nc && ch[2 * c] == h; c++) {
-            const uint8_t *cw = dcw + ch[2 * c + 1] * RS;
-            if (memcmp(cw, b + j, VS)) continue;
-            uint64_t k;
-            memcpy(&k, cw + DGO, 8);
-            dun[k] = dgen(b + j) >= (p << 24 | k);
-          }
-        }
-      }
-    }
-    free(b);
-  }
-  free(ch);
   return (const uint32_t *)((const uint8_t *)pb + DWO);
 }
 
@@ -3204,7 +3165,7 @@ static _Noreturn void dreport(uint64_t E) {
     dimm = 1;
     expand(p, (const uint32_t *)((const uint8_t *)rb + DWO));
   }
-  tl_fail(75, "TLAC_DISK: a violation found on disk did not reproduce");
+  tl_fail(75 | TL_LOCAL, "TLAC_DISK: a violation found on disk did not reproduce");
 }
 
 static void dprint_trace(int64_t last, const V *extra) {
@@ -3259,7 +3220,7 @@ static void dvalcheck(void) {
 }
 
 static __attribute__((noinline)) void dexp_one(uint64_t i, const uint32_t *w) {
-  if (sigsetjmp(djb, 0)) { tl_phase = PH_NONE; demit = 0; return; }
+  if (sigsetjmp(djb, 1)) { tl_phase = PH_NONE; demit = 0; return; }
   djon = 1;
   expand(i, w);
   djon = 0;
@@ -3275,7 +3236,7 @@ static void dlevel_alloc(uint64_t n) {
   free((void *)dblk);
   dblk = calloc(nb, sizeof(uint64_t));
   if (!dblk) dio_fail("calloc");
-  if (n >= (1ull << 39)) tl_fail(75, "TLAC_DISK: more than 2^39 states in one level");
+  if (n >= (1ull << 39)) tl_fail(75 | TL_LOCAL, "TLAC_DISK: more than 2^39 states in one level");
 }
 
 static void dpush_level(int fd, uint64_t n) {
@@ -3323,7 +3284,7 @@ static void dlevel_end(void) {
   if (E != UINT64_MAX) dreport(E);
   uint64_t tot = 0;
   for (int r = 0; r < dP; r++) { droff[r] = tot; tot += atomic_load(&drlen[r]) / RS; dlive_add((int64_t)atomic_load(&drlen[r])); }
-  if (tot != nn) tl_fail(75, "TLAC_DISK: lost states");
+  if (tot != nn) tl_fail(75 | TL_LOCAL, "TLAC_DISK: lost states");
   if (!nn) { ddone = 1; dqueue = 0; return; }
   dpush_level(dtmp(), nn);
   dlive_add((int64_t)(nn * RS));
@@ -3362,6 +3323,8 @@ static void *dworker(void *arg) {
   tid = (int)(intptr_t)arg;
   if (tid) stack_guard();
   dsearch = 1;
+  if (sigsetjmp(so_jb, 1)) { so_armed = 0; tl_fail_so(); }
+  so_armed = 1;
   tl_thread_init();
   ocap = 2;
   dbcap = dbcap0;
@@ -3502,20 +3465,15 @@ static void disk_emit(V *s0, V *s1, int chk) {
   tstat[tid].gen++;
   uint64_t k = cur_succ++;
   if (dprobe) { if (k == dvk) dvact = tl_actseq; return; }
-  if (k >= DKMAX) tl_fail(75, "TLAC_DISK: a state has more than %llu successors", (unsigned long long)(DKMAX - 1));
+  if (k >= DKMAX) tl_fail(75 | TL_LOCAL, "TLAC_DISK: a state has more than %llu successors", (unsigned long long)(DKMAX - 1));
   uint64_t g = (uint64_t)head_ix << 24 | k, key = g << 1;
-  if (dcollect) {
-    if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) return;
-  } else {
-    if (!dimm && key >= atomic_load_explicit(&ev_key, memory_order_relaxed)) return;
-    dk = k;
-  }
+  if (!dimm && key >= atomic_load_explicit(&ev_key, memory_order_relaxed)) return;
+  dk = k;
   demit = 1;
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) unassigned_fail(s1);
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
-      if (dcollect) goto rel;
       for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { if (dimm) outside(s1, 0); dev_record(key, 0, NULL); goto rel; }
       int kk = PHC(PH_INV, s1, tl_spec.inv(s1));
       if (kk >= 0) { if (dimm) violated_inv(kk, (int64_t)head_ix, s1); dev_record(key, 0, NULL); goto rel; }
@@ -3533,7 +3491,6 @@ static void disk_emit(V *s0, V *s1, int chk) {
   w[0] = 0;
   int ok = persist_and_pack(s1, psb, &ps, w, 0, 0);
   if (!ok) {
-    if (dcollect) { demit = 0; return; }
     if (dimm) outside(s1, 0);
     dev_record(key, 0, NULL);
     demit = 0;
@@ -3542,17 +3499,8 @@ static void disk_emit(V *s0, V *s1, int chk) {
   V vw = 0;
   if (tl_spec.view) {
     uint64_t vm = TL_MARK();
-    vw = tl_persist(v_norm(PHC(PH_ACT, ps, tl_spec.view(ps))));
+    vw = tl_persist(v_norm(PHC(PH_VIEW, ps, tl_spec.view(ps))));
     TL_REL0(vm);
-  }
-  if (dcollect) {
-    if (dcn == dccap) { dccap = dccap ? dccap * 2 : 64; dcw = realloc(dcw, dccap * RS); if (!dcw) dio_fail("realloc"); }
-    if (DWO) memcpy(dcw + dcn * RS, &vw, 4);
-    memcpy(dcw + dcn * RS + DWO, w, DWS);
-    memcpy(dcw + dcn * RS + DGO, &k, 8);
-    dcn++;
-    demit = 0;
-    return;
   }
   if (!dimm && !(rflt_on && rflt_hit(w, shash(w)))) {
     if (dbn >= dblim) dspill();
@@ -3615,7 +3563,6 @@ int main(void) {
     ES = 1 + (GAP + 31) / 32;
     sbits = reserve((size_t)SW << 35);
     ipend = reserve((size_t)1 << 29);
-    tl_liveinit_hook = liveinit_fail;
     eix = reserve((size_t)1 << 35);
     elogs = calloc((size_t)NT, sizeof(elog_t));
   }
@@ -3637,6 +3584,9 @@ int main(void) {
     mx = calloc((size_t)NMAX, sizeof(max_t));
     if (!mx) { perror("calloc"); exit(75); }
   }
+  if (sigsetjmp(so_jb, 1)) { so_armed = 0; tl_fail_so(); }
+  so_armed = 1;
+  tl_phase = PH_CONST;
   tl_spec.consts();
   if (tl_spec.typed) {
     untyped_ix = malloc((size_t)(NS ? NS : 1) * sizeof(int));
@@ -3646,12 +3596,13 @@ int main(void) {
   }
   V s0[2 * NS];
   tl_unassigned(s0, NS);
+  tl_phase = PH_INIT;
   tl_spec.init(s0);
+  tl_phase = PH_NONE;
   close_chunk();
   ninit = atomic_load(&nalloc);
-  if (lreplay) finish(0);
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)distinct());
-  if (tl_spec.noact && ninit) tl_oskip = 1, tl_fail(75, tl_msgs[TL_MSG_NO_NEXT]);
+  if (tl_spec.noact && ninit) tl_oskip = 1, tl_fail(75 | TL_LOCAL, "No next state actions defined to generate successor states from.");
   lvl_lo = 0;
   lvl_hi = ninit;
   lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
@@ -3666,7 +3617,7 @@ int main(void) {
     for (int i = 1; i < NT; i++) pthread_join(th[i], NULL);
     bfsdone = 1;
     if (NMAX) max_print();
-    printf("%s", tl_msgs[TL_MSG_SUCCESS]);
+    printf("Model checking completed. No error has been found.\n");
     finish(0);
   }
   for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
@@ -3680,6 +3631,6 @@ int main(void) {
   bfsdone = 1;
   if (NMAX) max_print();
   if (LIVE) live_check();
-  printf("%s", tl_msgs[TL_MSG_SUCCESS]);
+  printf("Model checking completed. No error has been found.\n");
   finish(0);
 }

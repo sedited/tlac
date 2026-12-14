@@ -21,7 +21,7 @@ N={
 'n01_typed_int_range':(JT,'vty[i] = new Ty(TI, u.lo, u.lo + u.n - 1, null, null); }','vty[i] = new Ty(TI, u.lo, u.lo + u.n - 2, null, null); }'),
 'n02_mixed_radix':(JT,'up.append("  { uint32_t _r = _acc % ")','up.append("  { uint32_t _r = (_acc ^ 1u) % ")'),
 'n03_bitmask_cup':(JT,'String op = oc == OPCODE_cup ? " | "','String op = oc == OPCODE_cup ? " ^ "'),
-'n04_fused_filter':(JE,'filterLoop(o, fs, cx -> "if (" + bc(fs.pred(), cx, nbLoc(NB_SSO, fs.pred())) + ") " + c + "++; ");','filterLoop(o, fs, cx -> "if (" + bc(fs.pred(), cx, nbLoc(NB_SSO, fs.pred())) + ") " + c + " += 2; ");'),
+'n04_fused_filter':(JE,'filterLoop(o, fs, cx -> "if (" + bo(fs.pred(), cx) + ") " + c + "++; ");','filterLoop(o, fs, cx -> "if (" + bo(fs.pred(), cx) + ") " + c + " += 2; ");'),
 'n05_literal_set_in':(JE,'    for (int i = 0; i < atoms.size(); i++) {','    for (int i = 0; i + 1 < atoms.size(); i++) {'),
 'n06_set_mem_compare':(R+'tlac.c','(__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1)','(__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm > x ? -1 : 1)'),
 'n07_veq_scalar':(R+'tlac.h','(ka == K_INT && !((a | b) & VINT_HEAP))) return 0;','(ka == K_INT && !((a | b) & VINT_HEAP))) return a < b;'),

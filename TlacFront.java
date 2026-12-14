@@ -382,7 +382,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   String enSlotRead(OpDeclNode d, Ctx x, SemanticNode where) {
     int idx = x.en.slot(d);
-    return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], " + cq(d.getName().toString()) + ", " + cq(where.toString()) + "); _rv; })";
+    return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })";
   }
 
   static void substConst(FastTool tool, int id, OpDeclNode d, Set<OpDeclNode> done) {
@@ -510,18 +510,6 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       out.append("  fputs(").append(cq(s.substring(off, Math.min(s.length(), off + MAX_CONST_STR)))).append(", stdout);\n");
   }
 
-  RuntimeException fpCheck(SemanticNode n, RuntimeException ex, boolean forceFp) {
-    if (n == null || ex instanceof tlc2.tool.FingerprintException || !(ex instanceof tlc2.tool.EvalException)) return ex;
-    RuntimeException[] res = { ex };
-    captureTlcOut(() -> {
-      try {
-        Object o = new tlc2.tool.impl.CallStackTool(tool).eval(n, Context.Empty, TLCState.Empty);
-        if (forceFp && o instanceof tlc2.value.impl.Value v) v.fingerPrint(0L);
-      } catch (tlc2.tool.FingerprintException fe) { res[0] = fe; } catch (RuntimeException ignored) {}
-    });
-    return res[0];
-  }
-
   EvalRes evalConstCap(SemanticNode n) {
     tlc2.value.impl.Value[] val = { null };
     RuntimeException[] err = { null };
@@ -533,28 +521,12 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         err[0] = ex;
       }
     });
-    if (err[0] != null) err[0] = fpCheck(n, err[0], false);
     return new EvalRes(val[0], err[0], printed);
   }
 
   String deferredFail(RuntimeException ex, String printed, boolean isBool) {
-    boolean fromFcn = false;
-    if (ex instanceof tlc2.tool.FingerprintException fe && fe.getRootCause() instanceof RuntimeException re) {
-      ex = re;
-      fromFcn = true;
-    }
-    int code = 75;
-    String msg;
-    if (ex instanceof tlc2.tool.EvalException ee) {
-      boolean isAssert = ee.getErrorCode() == EC.TLC_VALUE_ASSERT_FAILED && ee.hasParameters() && ee.getParameters().length > 0;
-      code = isAssert ? 14 : 255;
-      msg = isAssert ? ee.getParameters()[0] : (ee.getMessage() != null ? ee.getMessage() : ee.toString());
-    } else {
-      Throwable rc = ex instanceof tlc2.tool.FingerprintException fe && fe.getRootCause() != null ? fe.getRootCause() : ex;
-      msg = rc.getMessage() != null ? rc.getMessage() : ex.toString();
-    }
     return "({ " + (printed != null && !printed.isEmpty() ? "fputs(" + cq(printed) + ", stdout); " : "")
-        + (fromFcn ? "tl_in_fcn++; " : "") + "tl_fail(" + code + ", \"%s\", " + cq(trimNl(msg)) + "); " + (isBool ? "0; })" : "VNONE; })");
+        + "tl_fail(75, \"eval\"); " + (isBool ? "0; })" : "VNONE; })");
   }
 
   boolean isClosedConst(SemanticNode n, Ctx x) {
@@ -787,6 +759,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
     if (defOp.getKind() == BuiltInKind) return true;
     if (defOp.getKind() != UserDefinedOpKind) return false;
+    if (defOp.getInRecursive() || rfsBody(defOp) != null) return false;
     Object o = tool.lookup(defOp, Context.Empty, false);
     if (o instanceof tlc2.value.impl.Value v && g.length == 0) return !force || smallVal(v, new int[]{maxElem}, false);
     OpDefNode dd = o instanceof OpDefNode od ? od : defOp;
@@ -829,7 +802,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         : isBool && rn.val instanceof BoolValue bv ? (bv.val ? "1" : "0")
         : emitConstVal(rn.val, n, false);
     if (res == null) return null;
-    if (isPr && isBool && !(rn.val instanceof BoolValue)) res = boolCtx == null ? "truth(" + res + ")" : "truth_m(" + res + ", " + cq(boolCtx) + ")";
+    if (isPr && isBool && !(rn.val instanceof BoolValue)) res = "truth(" + res + ")";
     return "({ fputs(" + cq(rn.printed) + ", stdout); " + res + "; })";
   }
 
@@ -878,7 +851,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     } catch (Refuse r) {
       throw r;
     } catch (RuntimeException ex) {
-      return deferredFail(fpCheck(where, ex, true), null, false);
+      return deferredFail(ex, null, false);
     }
     String name = nameFn.get();
     protos.append("static V ").append(name).append(";\n");
@@ -900,148 +873,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return emitConstSlot(() -> { String k = "K" + constVals.size(); constVals.put(s, k); return k; }, v, where);
   }
 
-  String boolCtx;
-  boolean boolCtxVal;
-  static final String NB_NOT = "Attempted to apply the operator ~ to a non-boolean\n(%s)";
-  static final String NB_AND_P = "Attempted to evaluate an expression of form P /\\ Q when P was\n%s.", NB_AND_Q = "Attempted to evaluate an expression of form P /\\ Q when Q was\n%s.";
-  static final String NB_OR_P = "Attempted to evaluate an expression of form P \\/ Q when P was\n%s.", NB_OR_Q = "Attempted to evaluate an expression of form P \\/ Q when Q was\n%s.";
-  static final String NB_IMP_P = "Attempted to evaluate an expression of form P => Q when P was\n%s.", NB_IMP_Q = "Attempted to evaluate an expression of form P => Q when Q was\n%s.";
-  static final String NB_IF = "A non-boolean expression (%s) was used as the condition of an IF.", NB_CASE = "A non-boolean expression (%s) was used as a condition of a CASE. ";
-  static final String NB_EQUIV = "Attempted to evaluate an expression of form P <=> Q when P or Q was not a boolean.";
-
-  static String nbLoc(String msg, SemanticNode n) { return n == null ? msg : msg + "\n" + cFmtEscape(n.toString()); }
-
-  String javaOvSig(OpDefNode d) {
-    if (d != null) {
-      Object o = tool.lookup(d, Context.Empty, false);
-      if (o instanceof tlc2.value.impl.MethodValue mv) return ((java.lang.reflect.Method) rf(mv, "md")).toString();
-    }
-    return JAVA_OV;
-  }
-
-  static final String NPE_EXPR_KIND = npeExprKind();
-
-  static String npeExprKind() {
-    try {
-      SemanticNode expr = null;
-      if (System.nanoTime() != 0L) expr.getKind();
-      return "null";
-    } catch (NullPointerException e) {
-      String m = e.getMessage();
-      return m != null ? m.replace("\"<local0>\"", "\"expr\"") : "null";
-    }
-  }
-
-  static String cFmtEscape(String s) { return s.replace("%", "%%"); }
-
   static String trimNl(String s) { return s.endsWith("\n") ? s.substring(0, s.length() - 1) : s; }
 
-  static String mpFmt(boolean err, int code, String... specs) {
-    String[] toks = new String[specs.length];
-    for (int i = 0; i < specs.length; i++) toks[i] = "\u0001" + i + "\u0002";
-    String s = err ? MP.getError(code, toks) : MP.getMessage(code, toks);
-    s = s.replace("%", "%%");
-    for (int i = 0; i < specs.length; i++) s = s.replace(toks[i], specs[i]);
-    return s;
-  }
-
-  static String mpFirstLine(int code, String... p) {
-    String s = MP.getMessage(code, p);
-    int nl = s.indexOf('\n');
-    return nl >= 0 ? s.substring(0, nl) : s;
-  }
-
-  static String argErr(boolean an, String ord, String op, String exp) {
-    return trimNl(MP.getMessage(an ? EC.TLC_MODULE_ARGUMENT_ERROR_AN : EC.TLC_MODULE_ARGUMENT_ERROR,
-        new String[]{ord, op, exp, ""}));
-  }
-
-  static String mpUnexpected() {
-    String s = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", new RuntimeException("")));
-    int p = s.lastIndexOf("\n: ");
-    if (p >= 0) s = s.substring(0, p + 1);
-    return s.replace("%", "%%").replace(RuntimeException.class.getName(), "%s");
-  }
-
-  static String nbAt(SemanticNode n) { return mpFmt(false, EC.TLC_EXPECTED_VALUE, "boolean", cFmtEscape(n.toString())); }
-
-  String bc(SemanticNode n, Ctx x, String ctx) {
-    String sv = boolCtx;
-    boolean svv = boolCtxVal;
-    boolCtx = ctx;
-    boolCtxVal = false;
-    try { return bo(n, x); } finally { boolCtx = sv; boolCtxVal = svv; }
-  }
-
-  String bcVal(SemanticNode n, Ctx x, String ctx) {
-    String sv = boolCtx;
-    boolean svv = boolCtxVal;
-    boolCtx = ctx;
-    boolCtxVal = true;
-    try { return bo(n, x); } finally { boolCtx = sv; boolCtxVal = svv; }
-  }
-
-  static final String JAVA_OV = mpFirstLine(EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, "", "");
-  static final String NB_SSO = "Attempted to evaluate an expression of form {x \\in S : P(x)} when P was %s.";
-
   static String cq(String m) { return "\"" + m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r") + "\""; }
-
-  static String emitMsgs() {
-    StringBuilder b = new StringBuilder("const char *const tl_msgs[TL_MSG_COUNT] = {\n");
-    String checkMem = mpFmt(false, EC.TLC_MODULE_CHECK_MEMBER_OF, "%s", "%s");
-    String[][] ms = {
-      {"TL_MSG_UNDEF_ID", mpFmt(false, EC.TLC_CONFIG_UNDEFINED_OR_NO_OPERATOR, "%s", "%s")},
-      {"TL_MSG_ARG_MISMATCH", mpFmt(false, EC.TLC_ARGUMENT_MISMATCH)},
-      {"TL_MSG_ASSERT_PRE", MP.getMessage(EC.TLC_VALUE_ASSERT_FAILED, "")},
-      {"TL_MSG_UNEXPECTED", mpUnexpected()},
-      {"TL_MSG_INV_EVAL_FAIL", mpFmt(true, EC.TLC_INVARIANT_EVALUATION_FAILED, "%s", "%s%s") + "\n"},
-      {"TL_MSG_ACT_EVAL_FAIL", mpFmt(true, EC.TLC_ACTION_PROPERTY_EVALUATION_FAILED, "%s", "%s%s") + "\n"},
-      {"TL_MSG_OVF_UNARY", mpFmt(false, EC.TLC_MODULE_OVERFLOW, "-%lld")},
-      {"TL_MSG_OVF_BIN", mpFmt(false, EC.TLC_MODULE_OVERFLOW, "%lld%s%lld")},
-      {"TL_MSG_CMP_VAL", mpFmt(false, EC.TLC_MODULE_COMPARE_VALUE, "%s", "%s")},
-      {"TL_MSG_JAVA_OV_HEAD", JAVA_OV},
-      {"TL_MSG_JAVA_OV", mpFmt(false, EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE, "%s", "%s")},
-      {"TL_MSG_CHECK_MEM", checkMem},
-      {"TL_MSG_CHECK_MEM_VAL", checkMem.endsWith(".") ? checkMem.substring(0, checkMem.length() - 1) : checkMem},
-      {"TL_MSG_CARD_VAL", mpFmt(false, EC.TLC_MODULE_COMPUTING_CARDINALITY, "%s")},
-      {"TL_MSG_ARG_LEN", trimNl(MP.getMessage(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, new String[]{"Len", "sequence", ""}))},
-      {"TL_MSG_ARG_HEAD", trimNl(MP.getMessage(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, new String[]{"Head", "sequence", ""}))},
-      {"TL_MSG_ARG_TAIL", trimNl(MP.getMessage(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, new String[]{"Tail", "sequence", ""}))},
-      {"TL_MSG_EMPTY_SEQ", mpFmt(false, EC.TLC_MODULE_APPLY_EMPTY_SEQ, "%s")},
-      {"TL_MSG_EVAL_NOT_STR", mpFmt(false, EC.TLC_MODULE_EVALUATING, "%s", "string", "%s")},
-      {"TL_MSG_EVAL_APPEND", trimNl(MP.getMessage(EC.TLC_MODULE_EVALUATING, new String[]{"Append(v, s)", "sequence", ""}))},
-      {"TL_MSG_EVAL_CAT1", trimNl(MP.getMessage(EC.TLC_MODULE_EVALUATING, new String[]{"s \\o t", "sequence", ""}))},
-      {"TL_MSG_EVAL_CAT2", trimNl(MP.getMessage(EC.TLC_MODULE_EVALUATING, new String[]{"t \\o s", "sequence", ""}))},
-      {"TL_MSG_ARG_SUBSEQ1", argErr(false, "first", "SubSeq", "sequence")},
-      {"TL_MSG_ARG_NOT_IN_DOM", mpFmt(false, EC.TLC_MODULE_ARGUMENT_NOT_IN_DOMAIN, "%s", "SubSeq", "first", "%s", "%lld")},
-      {"TL_MSG_ARG_MERGE1", argErr(false, "first", "@@", "function")},
-      {"TL_MSG_ARG_MERGE2", argErr(false, "second", "@@", "function")},
-      {"TL_MSG_APPLY_WRONG", mpFmt(false, EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, "%s", "%s", "%s")},
-      {"TL_MSG_DIV_ZERO", mpFmt(false, EC.TLC_MODULE_DIVISION_BY_ZERO)},
-      {"TL_MSG_MOD_ARG", mpFmt(false, EC.TLC_MODULE_ARGUMENT_ERROR, "second", "%%", "positive number", "%lld")},
-      {"TL_MSG_POW_ARG", mpFmt(false, EC.TLC_MODULE_ARGUMENT_ERROR, "second", "^", "natural number", "%lld")},
-      {"TL_MSG_NULL_POW", mpFmt(false, EC.TLC_MODULE_NULL_POWER_NULL)},
-      {"TL_MSG_STATS", mpFmt(false, EC.TLC_STATS, "%llu", "%llu", "%llu") + "\n"},
-      {"TL_MSG_BEHAVIOR", MP.getError(EC.TLC_BEHAVIOR_UP_TO_THIS_POINT) + "\n"},
-      {"TL_MSG_INV_VIOL", mpFmt(true, EC.TLC_INVARIANT_VIOLATED_BEHAVIOR, "%s") + "\n"},
-      {"TL_MSG_ACT_VIOL", mpFmt(true, EC.TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, "%s") + "\n"},
-      {"TL_MSG_INV_INIT", mpFmt(true, EC.TLC_INVARIANT_VIOLATED_INITIAL, "%s", "")},
-      {"TL_MSG_PROP_INIT", mpFmt(true, EC.TLC_PROPERTY_VIOLATED_INITIAL, "%s", "")},
-      {"TL_MSG_INCOMP_ACT", trimNl(mpFmt(false, EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, "%s", "%s", "%s"))},
-      {"TL_MSG_INCOMP_NEXT", trimNl(mpFmt(false, EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT, "%s", "%s"))},
-      {"TL_MSG_WHILE_INIT", MP.getMessage(EC.TLC_INITIAL_STATE, new String[]{"", ""}).substring(1)},
-      {"TL_MSG_DEADLOCK", MP.getError(EC.TLC_DEADLOCK_REACHED) + "\n"},
-      {"TL_MSG_STACK_OVF", MP.getError(EC.SYSTEM_STACK_OVERFLOW) + "\n"},
-      {"TL_MSG_TEMPORAL", MP.getError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED) + "\n" + MP.getError(EC.TLC_COUNTER_EXAMPLE) + "\n"},
-      {"TL_MSG_STUTTER", mpFmt(false, EC.TLC_STATE_PRINT3, "State %d") + "\n\n"},
-      {"TL_MSG_BACK_ULL", mpFmt(false, EC.TLC_BACK_TO_STATE, "%llu") + "\n"},
-      {"TL_MSG_BACK_INT", mpFmt(false, EC.TLC_BACK_TO_STATE, "%d") + "\n"},
-      {"TL_MSG_NO_NEXT", mpFmt(false, EC.TLC_STATES_AND_NO_NEXT_ACTION)},
-      {"TL_MSG_SUCCESS", mpFirstLine(EC.TLC_SUCCESS, "", "") + "\n"}
-    };
-    for (String[] m : ms) b.append("  [").append(m[0]).append("] = ").append(cq(m[1])).append(",\n");
-    return b.append("};\n").toString();
-  }
 
   static String arithFn(String s) {
     return switch (s) {

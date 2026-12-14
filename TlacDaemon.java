@@ -106,17 +106,18 @@ public final class TlacDaemon {
   private static void handleClient(SocketChannel ch, URLClassLoader res, String stdDir,
       Semaphore sem, MuxOut muxOut, MuxOut muxErr) throws IOException {
     int len = ByteBuffer.wrap(readExact(ch, 4)).getInt();
-    if (len < 0 || len > 1 << 20) return;
+    if (len < 0 || len > 64 << 20) return;
     byte[] payload = readExact(ch, len);
-    String[] fields = new String[8];
-    int idx = 0, start = 0;
-    for (int i = 0; i < payload.length && idx < fields.length; i++) {
+    List<String> fields = new ArrayList<>();
+    int start = 0;
+    for (int i = 0; i < payload.length; i++) {
       if (payload[i] == 0) {
-        fields[idx++] = new String(payload, start, i - start, StandardCharsets.UTF_8);
+        fields.add(new String(payload, start, i - start, StandardCharsets.UTF_8));
         start = i + 1;
       }
     }
-    if (idx != fields.length) return;
+    boolean isReplay = fields.size() == 6 && "REPLAY".equals(fields.get(0));
+    if (!isReplay && fields.size() != 8) return;
 
     ch.configureBlocking(false);
     ByteBuffer probe = ByteBuffer.allocate(1);
@@ -138,10 +139,10 @@ public final class TlacDaemon {
       AtomicInteger rcBox = new AtomicInteger(6);
       ByteArrayOutputStream reqOut = new ByteArrayOutputStream();
       ByteArrayOutputStream reqErr = new ByteArrayOutputStream();
-      String[] reqArgs = new String[] {
-        fields[0], fields[1], fields[2], fields[3],
-        stdDir, fields[5], fields[6], fields[7]
-      };
+      String clsName = isReplay ? "TlacReplay" : "Tlac";
+      String[] reqArgs = isReplay
+          ? new String[] { fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5) }
+          : new String[] { fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(5), fields.get(6), fields.get(7) };
 
       Thread worker = new Thread(() -> {
         PrintStream psOut = new PrintStream(reqOut, true, StandardCharsets.UTF_8);
@@ -151,7 +152,7 @@ public final class TlacDaemon {
         Consumer<PrintStream> setOut = muxOut.local::set;
         try (ReqLoader cl = new ReqLoader(res)) {
           Thread.currentThread().setContextClassLoader(cl);
-          Class<?> tlacCls = Class.forName("Tlac", true, cl);
+          Class<?> tlacCls = Class.forName(clsName, true, cl);
           Method m = tlacCls.getMethod("runDaemon",
               String[].class, PrintStream.class, PrintStream.class,
               Consumer.class, BooleanSupplier.class);

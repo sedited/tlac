@@ -100,59 +100,8 @@ void tl_retire(void *p, uint64_t bytes);
 typedef struct { uint64_t vals[8], slab, shapes, payload, headers, heap, tails, off, index, retired, ta_cur, ta_max, ta_sum, rss; } tl_mem;
 void tl_mem_stats(tl_mem *m);
 uint64_t tl_val_bytes(void);
+#define TL_LOCAL 0x1000
 _Noreturn void tl_fail(int code, const char *fmt, ...);
-enum {
-  TL_MSG_UNDEF_ID,
-  TL_MSG_ARG_MISMATCH,
-  TL_MSG_ASSERT_PRE,
-  TL_MSG_UNEXPECTED,
-  TL_MSG_INV_EVAL_FAIL,
-  TL_MSG_ACT_EVAL_FAIL,
-  TL_MSG_OVF_UNARY,
-  TL_MSG_OVF_BIN,
-  TL_MSG_CMP_VAL,
-  TL_MSG_JAVA_OV_HEAD,
-  TL_MSG_JAVA_OV,
-  TL_MSG_CHECK_MEM,
-  TL_MSG_CHECK_MEM_VAL,
-  TL_MSG_CARD_VAL,
-  TL_MSG_ARG_LEN,
-  TL_MSG_ARG_HEAD,
-  TL_MSG_ARG_TAIL,
-  TL_MSG_EMPTY_SEQ,
-  TL_MSG_EVAL_NOT_STR,
-  TL_MSG_EVAL_APPEND,
-  TL_MSG_EVAL_CAT1,
-  TL_MSG_EVAL_CAT2,
-  TL_MSG_ARG_SUBSEQ1,
-  TL_MSG_ARG_NOT_IN_DOM,
-  TL_MSG_ARG_MERGE1,
-  TL_MSG_ARG_MERGE2,
-  TL_MSG_APPLY_WRONG,
-  TL_MSG_DIV_ZERO,
-  TL_MSG_MOD_ARG,
-  TL_MSG_POW_ARG,
-  TL_MSG_NULL_POW,
-  TL_MSG_STATS,
-  TL_MSG_BEHAVIOR,
-  TL_MSG_INV_VIOL,
-  TL_MSG_ACT_VIOL,
-  TL_MSG_INV_INIT,
-  TL_MSG_PROP_INIT,
-  TL_MSG_INCOMP_ACT,
-  TL_MSG_INCOMP_NEXT,
-  TL_MSG_WHILE_INIT,
-  TL_MSG_DEADLOCK,
-  TL_MSG_STACK_OVF,
-  TL_MSG_TEMPORAL,
-  TL_MSG_STUTTER,
-  TL_MSG_BACK_ULL,
-  TL_MSG_BACK_INT,
-  TL_MSG_NO_NEXT,
-  TL_MSG_SUCCESS,
-  TL_MSG_COUNT
-};
-extern const char *const tl_msgs[TL_MSG_COUNT];
 void tl_print(FILE *f, V v);
 void tl_oprint(FILE *f, V v);
 void tl_print_dot(FILE *f, V v);
@@ -163,9 +112,6 @@ extern V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 #define VINT_MAX (67108863ll)
 V v_int_slow(int64_t x);
 int64_t int_of_slow(V v);
-int64_t int_of_m_slow(V v, const char *msg);
-int truth_m_slow(V v, const char *msg);
-int truth_v_slow(V v, const char *msg);
 static inline V v_int(int64_t x) {
   if (__builtin_expect(x >= VINT_MIN && x <= VINT_MAX, 1))
     return (K_INT << VKSHIFT) | ((uint32_t)x & 0x07FFFFFFu);
@@ -176,24 +122,11 @@ static inline int64_t int_of(V v) {
     return (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);
   return int_of_slow(v);
 }
-static inline int64_t int_of_m(V v, const char *msg) {
-  if (__builtin_expect((v >> 27) == (K_INT << 1), 1))
-    return (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);
-  return int_of_m_slow(v, msg);
-}
 static inline V v_bool(int b) { return b ? VTRUE : VFALSE; }
 int truth_slow(V v);
 static inline int truth(V v) {
   if (__builtin_expect(v <= VTRUE, 1)) return (int)v;
   return truth_slow(v);
-}
-static inline int truth_m(V v, const char *msg) {
-  if (__builtin_expect(v <= VTRUE, 1)) return (int)v;
-  return truth_m_slow(v, msg);
-}
-static inline int truth_v(V v, const char *msg) {
-  if (__builtin_expect(v <= VTRUE, 1)) return (int)v;
-  return truth_v_slow(v, msg);
 }
 V v_str(uint32_t rank, const char *name);
 V v_mv(uint32_t rank, const char *name);
@@ -215,12 +148,6 @@ static inline V set_force(V s) {
   if (__builtin_expect(VK(s) == K_SET, 1)) return s;
   return set_force_slow(s);
 }
-V set_bound_slow(V s, int c, const char *loc);
-static inline V set_bound_l(V s, int c, const char *loc) {
-  if (__builtin_expect(VK(s) == K_SET, 1)) return s;
-  return set_bound_slow(s, c, loc);
-}
-static inline V set_bound(V s, int c) { return set_bound_l(s, c, NULL); }
 static inline V v_norm(V v) {
   if (__builtin_expect(VK(v) != K_LAZY, 1)) return v;
   return set_force_slow(v);
@@ -275,8 +202,7 @@ V set_first(V s);
 V set_del_first(V s);
 V set_inter(V a, V b);
 V set_diff(V a, V b);
-int set_subseteq_l(V a, V b, const char *loc);
-static inline int set_subseteq(V a, V b) { return set_subseteq_l(a, b, NULL); }
+int set_subseteq(V a, V b);
 int64_t set_card_lazy(V s);
 static inline int64_t set_card(V s) { return VK(s) == K_SET ? (int64_t)VN(s) : set_card_lazy(s); }
 V set_bigunion(V s);
@@ -286,10 +212,10 @@ V set_seqs(V s);
 V set_prod(V *s, size_t n);
 V set_rcds(V *k, V *s, size_t n);
 
-V fcn_apply_slow_l(V f, V x, const char *loc);
-static inline V fcn_apply_l(V f, V x, const char *loc) {
+V fcn_apply_slow(V f, V x);
+static inline V fcn_apply(V f, V x) {
 #ifdef TLAC_NOFAST
-  return fcn_apply_slow_l(f, x, loc);
+  return fcn_apply_slow(f, x);
 #else
   if (__builtin_expect(!VRS(f) && ((f >> VKSHIFT) & 7u) == K_FCN && (x >> 27) == (K_INT << 1), 0)) {
     uint32_t *e = vp(f);
@@ -299,30 +225,25 @@ static inline V fcn_apply_l(V f, V x, const char *loc) {
       if (__builtin_expect(i >= 1 && (uint32_t)i <= n, 1)) { TLC(TLC_APPLY); return e[4 + n + (uint32_t)(i - 1)]; }
     }
   }
-  return fcn_apply_slow_l(f, x, loc);
+  return fcn_apply_slow(f, x);
 #endif
 }
-static inline V fcn_apply(V f, V x) { return fcn_apply_l(f, x, NULL); }
-V fcn_apply_fr_l(V f, V x, const char *loc);
-static inline V fcn_apply_fr(V f, V x) { return fcn_apply_fr_l(f, x, NULL); }
+V fcn_apply_fr(V f, V x);
 V fcn_apply_pos(V f, V x, uint32_t *pos);
-V fcn_apply2_l(V f, V a, V b, const char *loc);
-static inline V fcn_apply2(V f, V a, V b) { return fcn_apply2_l(f, a, b, NULL); }
-V fcn_domain_l(V f, const char *loc);
-static inline V fcn_domain(V f) { return fcn_domain_l(f, NULL); }
+V fcn_apply2(V f, V a, V b);
+V fcn_domain(V f);
 V fcn_select(V f, V *path, int plen);
 V fcn_select1_pos(V f, V k, uint32_t *pos);
 V fcn_update(V f, V *path, int plen, V nv);
 V fcn_update_own(V f, V *path, int plen, V nv);
 V fcn_update1_pos(V f, uint32_t pos, V nv);
 V fcn_update1_own_pos(V f, uint32_t pos, V nv);
-V rec_get_l(V r, V field, const char *loc);
-static inline V rec_get(V r, V field) { return rec_get_l(r, field, NULL); }
-V rec_get_slow_l(V r, V field, uint64_t *ic, const char *loc);
-static inline V rec_get_cl(V r, V field, uint64_t *ic, const char *loc) {
+V rec_get(V r, V field);
+V rec_get_slow(V r, V field, uint64_t *ic);
+static inline V rec_get_c(V r, V field, uint64_t *ic) {
 #ifdef TLAC_NOFAST
   (void)ic;
-  return rec_get_l(r, field, loc);
+  return rec_get(r, field);
 #endif
   TLC(TLC_RECGET);
   uint64_t c = *ic;
@@ -333,9 +254,8 @@ static inline V rec_get_cl(V r, V field, uint64_t *ic, const char *loc) {
     uint32_t *e = vp(r);
     if ((e[0] & F_REC) && e[4] == (uint32_t)(c >> 32)) return e[5 + (uint32_t)c];
   }
-  return rec_get_slow_l(r, field, ic, loc);
+  return rec_get_slow(r, field, ic);
 }
-static inline V rec_get_c(V r, V field, uint64_t *ic) { return rec_get_cl(r, field, ic, NULL); }
 
 typedef struct { V *t; uint32_t cap, look, hit; int off, keep; } tl_mc;
 V *tl_memo_slot(tl_mc *c, int n, const V *k);
@@ -393,7 +313,6 @@ static inline V tl_memo_put(tl_mc *c, V *e, int n, const V *k, V r) {
 }
 
 int64_t seq_len_slow(V s);
-int64_t seq_len_m(V s, const char *m);
 V tl_str_tup(V s);
 V seq_head_slow(V s);
 static inline int64_t seq_len(V s) {
@@ -419,35 +338,29 @@ V seq_concat(V a, V b);
 V seq_subseq(V s, int64_t m, int64_t n);
 
 static inline int64_t i_chk(int64_t x) {
-  if (__builtin_expect(x > 2147483647ll || x < -2147483648ll, 0)) tl_fail(255, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
+  if (__builtin_expect(x > 2147483647ll || x < -2147483648ll, 0)) tl_fail(255, "overflow");
   return x;
 }
-_Noreturn void tl_ovf(const char *op, int64_t a, int64_t b);
-static inline int64_t i_ovck(int64_t r, const char *op, int64_t a, int64_t b) {
-  if (__builtin_expect(r > 2147483647ll || r < -2147483648ll, 0)) tl_ovf(op, a, b);
-  return r;
-}
-static inline int64_t i_add(int64_t a, int64_t b) { return i_ovck(a + b, "+", a, b); }
-static inline int64_t i_sub(int64_t a, int64_t b) { return i_ovck(a - b, "-", a, b); }
-static inline int64_t i_mul(int64_t a, int64_t b) { return i_ovck(a * b, "*", a, b); }
-static inline int64_t i_neg(int64_t a) { return i_ovck(-a, NULL, a, 0); }
+static inline int64_t i_add(int64_t a, int64_t b) { return i_chk(a + b); }
+static inline int64_t i_sub(int64_t a, int64_t b) { return i_chk(a - b); }
+static inline int64_t i_mul(int64_t a, int64_t b) { return i_chk(a * b); }
+static inline int64_t i_neg(int64_t a) { return i_chk(-a); }
 static inline int64_t i_div(int64_t x, int64_t y) {
-  if (y == 0) tl_fail(255, tl_msgs[TL_MSG_DIV_ZERO]);
+  if (y == 0) tl_fail(255, "div by 0");
   int64_t q = x / y;
   if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
-  return i_ovck(q, " \\div ", x, y);
+  return i_chk(q);
 }
 static inline int64_t i_mod(int64_t x, int64_t y) {
-  if (y <= 0) tl_fail(255, tl_msgs[TL_MSG_MOD_ARG], (long long)y);
+  if (y <= 0) tl_fail(255, "mod");
   int64_t r = x % y;
   if (r < 0) r += y;
   return r;
 }
 static inline int64_t i_pow(int64_t x, int64_t y) {
   int64_t r = 1;
-  if (y < 0) tl_fail(255, tl_msgs[TL_MSG_POW_ARG], (long long)y);
-  if (y == 0 && x == 0) tl_fail(255, tl_msgs[TL_MSG_NULL_POW]);
-  for (int64_t i = 0; i < y; i++) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_ovf("^", x, y); }
+  if (y < 0 || (y == 0 && x == 0)) tl_fail(255, "pow");
+  for (int64_t i = 0; i < y; i++) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_fail(255, "overflow"); }
   return r;
 }
 typedef struct tl_th { V (*f)(struct tl_th *); V *s0, *s1; V memo; V *c; void **p; } tl_th;
@@ -529,19 +442,13 @@ static inline uint32_t *tl_fvals(V f) {
   uint32_t *e = vp(f);
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
 }
-_Noreturn void tl_dfail(V f, V k);
-_Noreturn void tl_lzfail(V d, V k);
-_Noreturn void tl_lzfail_pat(V d, V k);
 int tl_lpos(V k, const V *u, uint32_t n);
-extern void (*tl_error_hook)(void);
-enum { PH_NONE, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT, PH_ACONS, PH_INCOMP };
-extern __thread int tl_phase, tl_curk, tl_aid;
+extern void (*tl_error_hook)(int code, const char *msg, int local);
+enum { PH_NONE, PH_CONST, PH_INIT, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT, PH_ACONS, PH_INCOMP, PH_CONS, PH_VIEW, PH_INITPROP };
+extern __thread int tl_phase, tl_aid;
 extern __thread uint32_t tl_actseq;
 extern __thread const V *tl_phstate;
 extern int tl_oskip;
 extern void (*tl_flush_hook)(void);
-extern void (*tl_liveinit_hook)(int code, const char *pre, const char *m);
-extern int tl_exit_override;
-extern __thread int tl_in_fcn;
 extern void (*tl_nested_hook)(int code);
 #endif

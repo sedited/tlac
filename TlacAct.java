@@ -540,10 +540,7 @@ abstract class TlacAct extends TlacExpr {
     }
     case OPCODE_ite: {
       K kk = lift(k, x);
-      String ifMsg = !x.init && x.en == null
-          ? "In computing next states, a non-boolean expression (%s) was used as the condition of an IF." + n.getLocation()
-          : NB_IF + "\n" + n.getLocation();
-      o.append("if (").append(bc(g[0], x, ifMsg)).append(") {\n");
+      o.append("if (").append(bo(g[0], x)).append(") {\n");
       act(g[1], x, kk, o);
       o.append("} else {\n");
       act(g[2], x, kk, o);
@@ -557,14 +554,14 @@ abstract class TlacAct extends TlacExpr {
       for (ExprOrOpArgNode p : g) {
         ExprOrOpArgNode[] pa = ((OpApplNode) p).getArgs();
         if (pa[0] == null) { other = pa[1]; continue; }
-        o.append(first ? "if (" : "else if (").append(bc(pa[0], x, NB_CASE + pa[0].getLocation())).append(") {\n");
+        o.append(first ? "if (" : "else if (").append(bo(pa[0], x)).append(") {\n");
         act(pa[1], x, kk, o);
         o.append("}\n");
         first = false;
       }
       o.append(first ? "{\n" : "else {\n");
       if (other != null) act(other, x, kk, o);
-      else o.append("tl_fail(75, \"In computing next states, TLC encountered a CASE with no conditions true.\\n" + n.getLocation() + "\");\n");
+      else o.append("tl_fail(75, \"CASE\");\n");
       o.append("}\n");
       return;
     }
@@ -595,7 +592,7 @@ abstract class TlacAct extends TlacExpr {
         String av = nm("_fa"), dm = nm("_fd");
         Ctx dc = x.withSubst(fcEnv, fcSubst);
         o.append("{ V ").append(av).append(" = ").append(ev(g[1], x)).append("; V ").append(dm).append(" = ").append(ev(fc.getBdedQuantBounds()[0], dc)).append(";\n");
-        o.append("if (!set_mem(").append(dm).append(", ").append(av).append(")) tl_fail(75, \"In applying a function, an argument is not in its domain.\");\n");
+        o.append("if (!set_mem(").append(dm).append(", ").append(av).append(")) tl_fail(75, \"domain\");\n");
         Env be = fcEnv.with(fc.getBdedQuantSymbolLists()[0][0], bv(av));
         act(fc.getArgs()[0], x.withSubst(be, fcSubst).live(av), k, o);
         o.append("}\n");
@@ -610,7 +607,7 @@ abstract class TlacAct extends TlacExpr {
           String av = nm("_fa");
           Ctx dc = x.withSubst(fcEnv, fcSubst);
           o.append("{ V ").append(av).append(" = ").append(ev(g[1], x)).append(";\n");
-          o.append("if (!(VK(").append(av).append(") == K_FCN && VSEQ(").append(av).append(") && VN(").append(av).append(") == ").append(m).append("u)) tl_fail(75, \"In applying a function, an argument is not in its domain.\");\n");
+          o.append("if (!(VK(").append(av).append(") == K_FCN && VSEQ(").append(av).append(") && VN(").append(av).append(") == ").append(m).append("u)) tl_fail(75, \"domain\");\n");
           Env be = fcEnv;
           List<String> lv = new ArrayList<>();
           lv.add(av);
@@ -621,7 +618,7 @@ abstract class TlacAct extends TlacExpr {
             for (FormalParamNode p : sl[i]) {
               String cv = nm("_fc");
               o.append("V ").append(cv).append(" = VD(").append(av).append(")[").append(m + j++).append("];\n");
-              o.append("if (!set_mem(").append(dm).append(", ").append(cv).append(")) tl_fail(75, \"In applying a function, an argument is not in its domain.\");\n");
+              o.append("if (!set_mem(").append(dm).append(", ").append(cv).append(")) tl_fail(75, \"domain\");\n");
               be = be.with(p, bv(cv));
               lv.add(cv);
             }
@@ -1183,11 +1180,7 @@ abstract class TlacAct extends TlacExpr {
     unchanged(g[i], x, (oo, y) -> unchangedList(g, i + 1, x.merge(y), k, oo), o);
   }
 
-  String guardCond(SemanticNode n, Ctx x) {
-    if (x.en != null) return bcVal(n, x, "In computing ENABLED, TLC expected a boolean expression,\nbut instead found %s.\n" + cFmtEscape(n.toString()));
-    if (!x.init) return bcVal(n, x, "In computing next states, TLC expected a boolean expression,\nbut instead found %s.\n" + cFmtEscape(n.toString()));
-    return bo(n, x);
-  }
+  String guardCond(SemanticNode n, Ctx x) { return bo(n, x); }
 
   void guard(SemanticNode n, Ctx x, K k, StringBuilder o) {
     String cond = guardCond(n, x);
@@ -1404,7 +1397,7 @@ abstract class TlacAct extends TlacExpr {
           if (er.err() != null) { o.append("(void)").append(deferredFail(er.err(), null, false)).append(";\n"); return; }
           if (er.val() != null && smallVal(er.val(), new int[]{MAX_CONST_NODES}, false)) {
             try { er.val().fingerPrint(0L); } catch (RuntimeException ex) {
-              o.append("(void)").append(deferredFail(fpCheck(a, ex, true), null, false)).append(";\n");
+              o.append("(void)").append(deferredFail(ex, null, false)).append(";\n");
               return;
             }
           }
@@ -1419,10 +1412,7 @@ abstract class TlacAct extends TlacExpr {
           o.append("for (uint32_t ").append(k).append(" = 0; ").append(k).append(" < ").append(L.dom.n).append("u; ").append(k).append("++) { V ").append(xv).append(" = U").append(L.dom.id).append("v[").append(k).append("];\n");
           BVal kbv = new BVal(xv, et, null, null, false, null, null, null, false, null, null, -1, L.dom, k, x.scope);
           Ctx kx = new Ctx(x.env.with(ps[0][0], kbv), x.primed, x.init, x.at, x.live, x.mayAssign, x.mustAssign, x.scope, x.s0Known, x.fcnCse, x.recCse).live(xv);
-          boolean red = dv instanceof tlc2.value.impl.Reducible;
-          if (red) o.append("tl_in_fcn++;\n");
           assignInto(L.el, "(" + p + " + " + k + " * " + L.el.n + ")", g[0], kx, o, f);
-          if (red) o.append("tl_in_fcn--;\n");
           o.append("}\n");
           return;
         }

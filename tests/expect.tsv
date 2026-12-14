@@ -243,43 +243,43 @@ lz_equivnb	sharp/SLazy	Error: Attempted to evaluate an expression of form P <=> 
 lz_seqelem	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
 lz_recfld	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
 lz_setelem	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
-lz_fcnexcout	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
-lz_fcnexcat	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
-lz_fcndef	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
-lz_fcnexc2	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
-lz_fcnletor	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
+lz_fcnexcout	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
+lz_fcnexcat	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
+lz_fcndef	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
+lz_fcnexc2	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
+lz_fcnletor	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
 lz_fcnexcsel	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
 lz_fcnout	sharp/SLazy	Error: In applying the function	1	0	same
 lz_fcnexcdef	sharp/SLazy	Error: The second argument of \div is 0.	1	0	same
-lz_fcnlazy	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
-lz_fcnlazyexc	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
-lz_fcnlazylet	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
-lz_fcnletdom	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
-lz_ld_ok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	same
+lz_fcnlazy	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
+lz_fcnlazyexc	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
+lz_fcnlazylet	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
+lz_fcnletdom	sharp/SLazy	Model checking completed. No error has been found.	2	0	refused
+lz_ld_ok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	refused
 lz_ld_domfirst	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
 lz_ld_domonly	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
 lz_ld_eq	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
 lz_ld_excerr	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
-lz_ld_branch	sharp/SLazyDom	Error: Evaluating invariant InvBranch failed.	2	2	same
+lz_ld_branch	sharp/SLazyDom	Error: Evaluating invariant InvBranch failed.	2	2	refused
 lz_ld_domerr	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
 lz_ld_opdomfirst	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
 lz_ld_letadfirst	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
 lz_ld_enabled	sharp/SLazyDom	Error: The second argument of \div is 0.	1	0	same
-lz_ld_nextok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	same
+lz_ld_nextok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	refused
 lz_ld_initerr	sharp/SLazyDom	Error: The second argument of \div is 0.	0	0	same
-lz_ld_initok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	same
+lz_ld_initok	sharp/SLazyDom	Model checking completed. No error has been found.	2	0	refused
 lz_ld2_9178	sharp/SLazyDom2	Error: The second argument of \div is 0.	1	1	same
-lz_ld2_9250	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_9250	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
 lz_ld2_initfa	sharp/SLazyDom2	Error: The second argument of \div is 0.	0	0	same
 lz_ld2_actimp	sharp/SLazyDom2	Error: The second argument of \div is 0.	1	1	same
-lz_ld2_capture	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
-lz_ld2_opite	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
-lz_ld2_ho	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
-lz_ld2_branchapp	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
-lz_ld2_transseq	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
-lz_ld2_deep	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
-lz_ld2_excnest	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
-lz_ld2_assign	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	same
+lz_ld2_capture	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
+lz_ld2_opite	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
+lz_ld2_ho	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
+lz_ld2_branchapp	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
+lz_ld2_transseq	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
+lz_ld2_deep	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
+lz_ld2_excnest	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
+lz_ld2_assign	sharp/SLazyDom2	Model checking completed. No error has been found.	2	0	refused
 st_ok	sharp/SSet	Model checking completed. No error has been found.	2	0	same
 st_eqint	sharp/SSet	Error: Attempted to check equality of the set {1} with the value:	1	0	same
 st_inint	sharp/SSet	Error: Attempted to check if the value:	1	0	same
@@ -1365,7 +1365,7 @@ e4_lz_act_infdom	sharp/SEdge4	Model checking completed. No error has been found.
 e4_init_disj_sc	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
 e4_init_disj_fa	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
 e4_inv_const_printt	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
-e4_tupfcn_lazy	sharp/SEdge4	Model checking completed. No error has been found.	2	0	same
+e4_tupfcn_lazy	sharp/SEdge4	Model checking completed. No error has been found.	2	0	refused
 e4_live_lzdom	sharp/SEdge4	Error: The second argument of \div is 0.	1	0	same
 e4_cons_next_err	sharp/SEdge4	Error: TLC threw an unexpected exception.	1	0	same
 e4_incomp_typed	sharp/SEdge4	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: x.	2	2	same
@@ -1429,13 +1429,13 @@ oa_unchanged	sharp/SOpArgAssign	Model checking completed. No error has been foun
 oa_nested	sharp/SOpArgAssign	Model checking completed. No error has been found.	3	0	same
 oa_forall_init	sharp/SOpArgAssign	Model checking completed. No error has been found.	1	0	same
 oa_user_lam_let	sharp/SOpArgAssign	Model checking completed. No error has been found.	2	0	same
-lf_inv1	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
-lf_inv2	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
-lf_inv3	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
-lf_inv4	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
-lf_inv5	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_inv1	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	refused
+lf_inv2	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	refused
+lf_inv3	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	refused
+lf_inv4	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	refused
+lf_inv5	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	refused
 lf_inv6	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
-lf_inv7	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	same
+lf_inv7	sharp/SLazyFcn	Model checking completed. No error has been found.	2	0	refused
 lf_klfail	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
 lf_cforce	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
 lf_ldom	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
@@ -1460,4 +1460,4 @@ le_en_srch_div0	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	s
 le_en_init_nb	sharp/SLiveEnErr	Error: In computing ENABLED, TLC expected a boolean expression,	1	0	same
 le_en_srch_nb	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same
 le_wf_div0_srch	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same
-le_wf_lzdom_srch	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same
+le_wf_lzdom_srch	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	refused

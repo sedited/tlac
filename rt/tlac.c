@@ -44,11 +44,8 @@ static char *mvtypes;
 static int mv_any_typed;
 static uint32_t nmvnames;
 V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
-void (*tl_error_hook)(void);
+void (*tl_error_hook)(int code, const char *msg, int local);
 void (*tl_flush_hook)(void);
-void (*tl_liveinit_hook)(int code, const char *pre, const char *m);
-int tl_exit_override = -1;
-__thread int tl_in_fcn;
 void (*tl_nested_hook)(int code);
 static void pre_fail(void) { if (tl_flush_hook) tl_flush_hook(); }
 #define ENUM_LIMIT (1ull << 28)
@@ -77,62 +74,29 @@ static inline void spin_lock(atomic_int *l) {
 }
 static inline void spin_unlock(atomic_int *l) { atomic_store_explicit(l, 0, memory_order_release); }
 
-__thread int tl_phase, tl_curk, tl_aid = -1;
+__thread int tl_phase, tl_aid = -1;
 __thread uint32_t tl_actseq;
 __thread const V *tl_phstate;
 int tl_oskip;
 
-static __thread const char *tl_wrap;
 static int is_fin(V s);
 
 _Noreturn void tl_fail(int code, const char *fmt, ...) {
+  int local = (code & TL_LOCAL) != 0;
+  code &= ~TL_LOCAL;
+  if (tl_nested_hook) tl_nested_hook(code);
+  pre_fail();
   va_list ap;
   char *m = NULL;
-  int in_fcn = tl_in_fcn;
-  tl_in_fcn = 0;
-  const char *wr = tl_wrap;
-  tl_wrap = NULL;
-  if (tl_nested_hook) tl_nested_hook(in_fcn && code != 75 ? 75 : code);
-  pre_fail();
   va_start(ap, fmt);
   if (vasprintf(&m, fmt, ap) < 0) m = (char *)fmt;
   va_end(ap);
-  if (wr) { char *w = NULL; if (asprintf(&w, tl_msgs[TL_MSG_JAVA_OV], wr, m) >= 0) m = w; }
-  const char *pre = code == 14 ? tl_msgs[TL_MSG_ASSERT_PRE] : "";
-  if (tl_phase == PH_LIVEINIT && tl_liveinit_hook) tl_liveinit_hook(code, pre, m);
   tl_err_lock();
   fflush(stdout);
-  int ex = code == 256 ? 255 : code == 14 || code == 255 || code == 175 || code == 176 ? 75 : code;
-  switch (code == 175 || code == 256 ? PH_NONE : tl_phase) {
-  case PH_LIVE:
-    tl_oskip = 1;
-    printf(tl_msgs[TL_MSG_UNEXPECTED], code == 75 ? "java.lang.RuntimeException" : "tlc2.tool.EvalException");
-    printf(": %s%s\n", pre, m);
-    ex = 255;
-    break;
-  case PH_ACONS:
-    printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.RuntimeException");
-    printf(": %s: %s%s\n", code == 75 ? "util.Assert$TLCRuntimeException" : "tlc2.tool.EvalException", pre, m);
-    ex = (in_fcn || code == 176) ? 75 : code == 14 ? 14 : code == 255 ? 255 : 75;
-    break;
-  case PH_INV:
-    printf(tl_msgs[TL_MSG_INV_EVAL_FAIL], tl_spec.invnames[tl_curk], pre, m);
-    ex = 76;
-    break;
-  case PH_ACT:
-    printf(tl_msgs[TL_MSG_ACT_EVAL_FAIL], tl_spec.actnames[tl_curk], pre, m);
-    ex = (in_fcn || code == 176) ? 75 : code == 14 ? 14 : code == 255 ? 255 : 75;
-    break;
-  case PH_NEXT:
-    if (code == 75) { printf(tl_msgs[TL_MSG_UNEXPECTED], "java.lang.RuntimeException"); printf(": %s\n", m); }
-    else { printf("Error: %s%s\n", pre, m); ex = (in_fcn || code == 176) ? 75 : code; }
-    break;
-  default:
-    printf("Error: %s%s\n", pre, m);
-  }
-  if (tl_error_hook) tl_error_hook();
+  if (tl_error_hook) tl_error_hook(code, m, local);
+  printf("Error: %s\n", m);
   fflush(stdout);
-  _exit(tl_exit_override >= 0 ? tl_exit_override : ex);
+  _exit(code > 0 && code != 175 && code != 256 ? code : 75);
 }
 
 static uint32_t plen_of(uint32_t w0, uint32_t n) {
@@ -346,7 +310,7 @@ static V idalloc(uint32_t kind) {
   if (id_cur[kind] == id_end[kind]) {
     id_cur[kind] = atomic_fetch_add_explicit(&nvals[kind], IDCHUNK, memory_order_relaxed);
     id_end[kind] = id_cur[kind] + IDCHUNK;
-    if (id_end[kind] > VIDX) tl_fail(75, "value table full");
+    if (id_end[kind] > VIDX) tl_fail(75 | TL_LOCAL, "value table full");
   }
   return (V)(kind << VKSHIFT) | (V)id_cur[kind]++;
 }
@@ -444,7 +408,7 @@ static V mkv(uint32_t w0, uint32_t n, const uint32_t *pay) {
   if (!tl_transient) return intern(w0, n, pay);
   TLC(TLC_TRANS);
   uint64_t words = (4 + pl + 3) & ~3ull;
-  if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+  if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75 | TL_LOCAL, "transient arena full: one expansion built more than 4 GiB of intermediate values");
   uint32_t *e = tl_ta + tl_ta_top;
   e[0] = w0; e[1] = n; e[2] = 0; e[3] = 0;
   memcpy(e + 4, pay, (size_t)pl * 4);
@@ -703,18 +667,16 @@ void tl_rt_init(void) {
   VBOOL_SET = intern(K_SET, 2, bb);
 }
 
-static _Noreturn void val_fail(const char *head, V v);
 static int is_seqv(V v);
-static const char *kindw(V v);
 
 V v_int_slow(int64_t x) {
-  if (x > 2147483647ll || x < -2147483648ll) tl_fail(255, "Overflow: integer %lld out of TLC's 32-bit range", (long long)x);
+  if (x > 2147483647ll || x < -2147483648ll) tl_fail(255, "overflow");
   uint32_t p[2] = {(uint32_t)x, (uint32_t)((uint64_t)x >> 32)};
   return intern(K_INT, 0, p);
 }
 
 int64_t int_of_slow(V v) {
-  if (VK(v) != K_INT) val_fail("Attempted to use a non-integer as an integer:", v);
+  if (VK(v) != K_INT) tl_fail(75, "not an integer");
   uint32_t *d = VD(v);
   return (int64_t)(((uint64_t)d[1] << 32) | d[0]);
 }
@@ -722,7 +684,7 @@ int64_t int_of_slow(V v) {
 int truth_slow(V v) {
   if (v == VTRUE) return 1;
   if (v == VFALSE) return 0;
-  val_fail("Attempted to use a non-Boolean as a Boolean:", v);
+  tl_fail(75, "not a boolean");
 }
 
 #define STR_CAP (1u << 24)
@@ -774,7 +736,7 @@ V tl_str_of(const char *s, size_t n) {
     if (strlen(t) == n && !memcmp(t, s, n)) { V v = (K_STR << VKSHIFT) | (stab[j] - 1); spin_unlock(&stab_lk); return v; }
   }
   uint32_t r = atomic_load(&nstr);
-  if (r >= STR_CAP) tl_fail(75, "string table full");
+  if (r >= STR_CAP) tl_fail(75 | TL_LOCAL, "string table full");
   size_t need = n + 1;
   if (!str_blks || str_blks->cap - str_blks->used < need) {
     size_t cap = need > 4096 ? need : 4096;
@@ -829,156 +791,24 @@ static inline uint32_t *fvals(V f) {
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
 }
 
-static __thread char *vstr_bufs[4];
-static __thread unsigned vstr_pos;
-
-static char *vstr_track(char *p) {
-  unsigned i = vstr_pos++ & 3u;
-  free(vstr_bufs[i]);
-  vstr_bufs[i] = p;
-  return p;
-}
-
-static char *vstr(V v) {
-  char *t = NULL;
-  size_t n = 0;
-  FILE *f = open_memstream(&t, &n);
-  tl_print(f, v);
-  fclose(f);
-  return vstr_track(t);
-}
-
 static int is_seqv(V v) { return VK(v) == K_FCN && (VSEQ(v) || VN(v) == 0); }
-
-static const char *kindw(V v) {
-  switch (VK(v)) {
-  case K_BOOL: return "a boolean";
-  case K_INT: return "an integer";
-  case K_STR: return "a string";
-  case K_MV: return "a model value";
-  case K_SET: case K_LAZY: return "a set of the form {e1, ... ,eN}";
-  default:
-    return is_rec(v) && VN(v) ? "a record" : is_seqv(v) ? "a tuple" : "a function  of the form (d1 :> e1 @@ ... @@ dN :> eN)";
-  }
-}
-
-_Noreturn void tl_ovf(const char *op, int64_t a, int64_t b) {
-  if (!op) tl_fail(255, tl_msgs[TL_MSG_OVF_UNARY], (long long)a);
-  tl_fail(255, tl_msgs[TL_MSG_OVF_BIN], (long long)a, op, (long long)b);
-}
-
-static _Noreturn void val_fail(const char *head, V v) { tl_fail(75, "%s\n%s", head, vstr(v)); }
-static _Noreturn void val_fail_ec(const char *head, V v) { tl_fail(255, "%s\n%s", head, vstr(v)); }
 static int is_fin(V s);
 static int can_enum(V s) { return VK(s) == K_SET || (VK(s) == K_LAZY && is_fin(s)); }
-static char *tdesc(V v) {
-  char *t = NULL;
-  size_t n = 0;
-  const char *w = VK(v) == K_INT ? "the integer " : VK(v) == K_BOOL ? "the boolean " : VK(v) == K_STR ? "the string " : VK(v) == K_MV ? "the model value " : VK(v) == K_FCN ? "the function " : VK(v) == K_LAZY && (VSUB(v) == L_NAT || VSUB(v) == L_INT || VSUB(v) == L_SEQ || VSUB(v) == L_ANY) ? "the overridden value " : "the value ";
-  FILE *f = open_memstream(&t, &n);
-  if (!f) return (char *)w;
-  fputs(w, f);
-  tl_print(f, v);
-  fclose(f);
-  return vstr_track(t);
-}
-static const char *vclass(V v) {
-  switch (VK(v)) {
-  case K_BOOL: return "BoolValue";
-  case K_INT: return "IntValue";
-  case K_STR: return "StringValue";
-  case K_MV: return "ModelValue";
-  case K_SET: return "SetEnumValue";
-  case K_LAZY:
-    switch (VSUB(v)) {
-    case L_INTV: return "IntervalValue";
-    case L_SUBSET: return "SubsetValue";
-    case L_FCNS: return "SetOfFcnsValue";
-    case L_RCDS: return "SetOfRcdsValue";
-    case L_PROD: return "SetOfTuplesValue";
-    case L_CUP: return "SetCupValue";
-    case L_DIFF: return "SetDiffValue";
-    case L_CAP: return "SetCapValue";
-    case L_NAT: case L_INT: case L_STRING: case L_SEQ: case L_ANY: return "UserValue";
-    default: return "SetEnumValue";
-    }
-  default: return is_rec(v) && VN(v) ? "RecordValue" : is_seqv(v) ? "TupleValue" : "FcnRcdValue";
-  }
-}
-
-static _Noreturn void cup_fail(V a, V b) { tl_fail(75, "Attempted to enumerate S \\cup T when S:\n%s\nand T:\n%s\nare not both enumerable", vstr(a), vstr(b)); }
-__thread int tl_bctx;
-static __thread const char *tl_bloc;
-
-int64_t int_of_m_slow(V v, const char *msg) {
-  if (VK(v) != K_INT) {
-    if (!strncmp(msg, "public ", 7)) {
-      char b[160];
-      snprintf(b, sizeof(b), "Cannot cast tlc2.value.impl.%s to tlc2.value.impl.IntValue", vclass(v));
-      tl_fail(75, tl_msgs[TL_MSG_JAVA_OV], msg, b);
-    }
-    if (!strncmp(msg, "The ", 4)) val_fail_ec(msg, v);
-    val_fail(msg, v);
-  }
-  return int_of_slow(v);
-}
-
-int truth_m_slow(V v, const char *msg) {
-  if (v == VTRUE) return 1;
-  if (v == VFALSE) return 0;
-  tl_fail(75, msg, kindw(v));
-}
-
-int truth_v_slow(V v, const char *msg) {
-  if (v == VTRUE) return 1;
-  if (v == VFALSE) return 0;
-  tl_fail(75, msg, vstr(v));
-}
-
-static _Noreturn void cmp_fail(V a, V b) {
-  const char *x = vstr(a), *y = vstr(b);
-  switch (VK(a)) {
-  case K_INT: tl_fail(75, "Attempted to compare integer %s with non-integer:\n%s", x, y);
-  case K_STR: tl_fail(75, "Attempted to compare string %s with non-string:\n%s", x, y);
-  case K_BOOL: tl_fail(75, "Attempted to compare boolean %s with non-boolean:\n%s", x, y);
-  case K_SET: tl_fail(75, "Attempted to compare the set %s with the value:\n%s", x, y);
-  default: if (is_rec(a)) tl_fail(75, "Attempted to compare record:\n%s\nwith non-record\n%s", x, y);
-    tl_fail(75, "Attempted to compare the function %s with the value:\n%s", x, y);
-  }
-}
-
-static _Noreturn void eq_fail(V a, V b) {
-  const char *x = vstr(a), *y = vstr(b);
-  switch (VK(a)) {
-  case K_INT: tl_fail(75, "Attempted to check equality of integer %s with non-integer:\n%s", x, y);
-  case K_STR: tl_fail(75, "Attempted to check equality of string %s with non-string:\n%s", x, y);
-  case K_BOOL: tl_fail(75, "Attempted to compare equality of boolean %s with non-boolean:\n%s", x, y);
-  case K_SET: tl_fail(75, "Attempted to check equality of the set %s with the value:\n%s", x, y);
-  default: if (is_rec(a) && VN(a)) tl_fail(75, "Attempted to check equality of record:\n%s\nwith non-record\n%s", x, y);
-    tl_fail(75, "Attempted to check equality of the function %s with the value:\n%s", x, y);
-  }
-}
 
 static char mv_type(V v) {
   uint32_t r = v & VIDX;
   return r < nmvnames ? mvtypes[r] : 0;
 }
 
-static _Noreturn void mv_fail(const char *fmt, V a, V b) {
-  const char *t = vstr(a), *u = vstr(b);
-  tl_fail(75, fmt, t, u);
-}
-
-static void mv_check(V a, V b, int eq) {
+static void mv_check(V a, V b) {
   if (!mv_any_typed) return;
   uint32_t ka = VK(a), kb = VK(b);
   if (ka == K_MV && kb == K_MV) {
     char ta = mv_type(a), tb = mv_type(b);
-    if (ta && tb && ta != tb) mv_fail(eq ? "Attempted to check equality of the differently-typed model values %s and %s" : "Attempted to compare the differently-typed model values %s and %s", a, b);
+    if (ta && tb && ta != tb) tl_fail(75, "typed model values");
     return;
   }
-  if (ka == K_MV && mv_type(a)) mv_fail(eq ? "Attempted to check equality of typed model value %s and non-model value\n%s" : "Attempted to compare the typed model value %s and non-model value\n%s", a, b);
-  if (kb == K_MV && mv_type(b)) mv_fail(eq ? "Attempted to check equality of the typed model value %s and the non-model value\n%s" : "Attempted to compare the typed model value %s and non-model value\n%s", b, a);
+  if ((ka == K_MV && mv_type(a)) || (kb == K_MV && mv_type(b))) tl_fail(75, "typed model value");
 }
 
 V tl_chr[128];
@@ -1009,12 +839,10 @@ enum { RC_REC, RC_TUP, RC_FD };
 
 static int fcls(V v) { return VN(v) == 0 || VSEQ(v) ? RC_TUP : is_rec(v) ? RC_REC : RC_FD; }
 
-static _Noreturn void icmp_fail(V d, int colon) { tl_fail(75, colon ? "Attempted to compare integer with non-integer:\n%s." : "Attempted to compare integer with non-integer\n%s.", vstr(d)); }
-
 static int fcmp_cls(V a, V b, int ca) {
   uint32_t n = VN(a), *k = ca == RC_TUP ? fkeys(b) : fkeys(a), *xa = fvals(a), *xb = fvals(b);
   for (uint32_t i = 0; i < n; i++) {
-    if (VK(k[i]) != K_INT) icmp_fail(k[i], ca == RC_TUP);
+    if (VK(k[i]) != K_INT) tl_fail(75, "compare");
     int64_t d = ca == RC_TUP ? (int64_t)i + 1 - ival(k[i]) : ival(k[i]) - (int64_t)i - 1;
     if (d) return d < 0 ? -1 : 1;
     int c = vcmp(xa[i], xb[i]);
@@ -1062,7 +890,7 @@ static int has_any(V v) {
   for (uint32_t i = 0; i < n; i++) if (has_any(d[i])) return 1;
   return 0;
 }
-static void any_self(V v) { if (has_any(v)) tl_fail(75, tl_msgs[TL_MSG_CMP_VAL], "ANY", "ANY"); }
+static void any_self(V v) { if (has_any(v)) tl_fail(75, "compare ANY"); }
 #endif
 
 int vcmp(V a, V b) {
@@ -1078,10 +906,8 @@ int vcmp(V a, V b) {
 #endif
   if (__builtin_expect(ka == K_LAZY || kb == K_LAZY, 0)) {
     if ((ka == K_LAZY && VSUB(a) == L_ANY) || (kb == K_LAZY && VSUB(b) == L_ANY)) {
-      if (ka == K_MV || kb == K_MV) { mv_check(a, b, 0); return ka == K_MV ? -1 : 1; }
-      if (ovr(a) && ovr(b)) tl_fail(75, tl_msgs[TL_MSG_CMP_VAL], "ANY", vstr(VSUB(a) == L_ANY ? b : a));
-      if (ka == K_LAZY && VSUB(a) == L_ANY) tl_fail(75, "Attempted to compare overridden value %s with non-overridden value:\n%s", vstr(a), vstr(b));
-      cmp_fail(a, b);
+      if (ka == K_MV || kb == K_MV) { mv_check(a, b); return ka == K_MV ? -1 : 1; }
+      tl_fail(75, "compare");
     }
 #ifdef TLAC_NOFAST
     if (ka == K_LAZY) { a = v_norm(a); ka = VK(a); }
@@ -1092,14 +918,14 @@ int vcmp(V a, V b) {
 #endif
   }
   if (ka != kb) {
-    if (ka == K_MV || kb == K_MV) mv_check(a, b, 0);
+    if (ka == K_MV || kb == K_MV) mv_check(a, b);
     if (ka == K_MV) return -1;
     if (kb == K_MV) return 1;
     if (kb == K_STR && is_tup(a)) return ts_str(a, b, 0);
-    cmp_fail(a, b);
+    tl_fail(75, "compare");
   }
   switch (ka) {
-  case K_MV: { if (mv_any_typed) mv_check(a, b, 0); uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }
+  case K_MV: { if (mv_any_typed) mv_check(a, b); uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }
   case K_BOOL: return (int)a - (int)b;
   case K_INT: { int64_t x = ival(a), y = ival(b); return x < y ? -1 : x > y; }
   case K_STR: { uint32_t x = a & VIDX, y = b & VIDX; return x < y ? -1 : x > y; }
@@ -1181,9 +1007,9 @@ int vcmp(V a, V b) {
     uint32_t na = VN(a), nb = VN(b);
     int ca = fcls(a), cb = fcls(b);
     if (ca != cb && !(ca == RC_FD && cb == RC_REC)) {
-      if (ca == RC_REC) { if (cb == RC_TUP && nb == 0) return na != 0; cmp_fail(a, b); }
+      if (ca == RC_REC) { if (cb == RC_TUP && nb == 0) return na != 0; tl_fail(75, "compare"); }
       if (na != nb) return na < nb ? -1 : 1;
-      if (cb == RC_REC) icmp_fail(fkeys(b)[0], 1);
+      if (cb == RC_REC) tl_fail(75, "compare");
       return fcmp_cls(a, b, ca);
     }
     if (na != nb) return na < nb ? -1 : 1;
@@ -1197,8 +1023,6 @@ int vcmp(V a, V b) {
   }
   return 0;
 }
-
-static _Noreturn void int_fail(V d) { tl_fail(75, "Attempted to compare an integer with non-integer:\n%s.", vstr(d)); }
 
 static int teq_f(V a, V b, int ca) {
   uint32_t na = VN(a), nb = VN(b);
@@ -1220,7 +1044,7 @@ static int teq_f(V a, V b, int ca) {
   }
   if (ca == RC_REC) {
     if (cb == RC_TUP && nb == 0) return 0;
-    eq_fail(a, b);
+    tl_fail(75, "equality");
   }
   if (na != nb) return 0;
   uint32_t *k = ca == RC_TUP ? fkeys(b) : fkeys(a), *xa = fvals(a), *xb = fvals(b);
@@ -1230,7 +1054,7 @@ static int teq_f(V a, V b, int ca) {
     return 1;
   }
   for (uint32_t i = 0; i < na; i++) {
-    if (VK(k[i]) != K_INT) int_fail(k[i]);
+    if (VK(k[i]) != K_INT) tl_fail(75, "equality");
     if (ival(k[i]) != (int64_t)i + 1 || !veq(xa[i], xb[i])) return 0;
   }
   return 1;
@@ -1246,7 +1070,7 @@ int veq_fr(V a, V b) {
   if (VK(a) != K_FCN) return veq(a, b);
   if (VK(b) == K_LAZY) b = v_norm(b);
   if (VK(b) == K_MV) return veq(a, b);
-  if (VK(b) != K_FCN) tl_fail(75, "Attempted to check equality of the function %s with the value:\n%s", vstr(a), vstr(b));
+  if (VK(b) != K_FCN) tl_fail(75, "equality");
   return a == b || teq_f(a, b, RC_FD);
 }
 int veq_slow(V a, V b) {
@@ -1256,15 +1080,14 @@ int veq_slow(V a, V b) {
   if (a == b) return 1;
 #endif
   if (a == VNONE || b == VNONE) return 0;
-  if (VK(a) == K_SET && VK(b) == K_LAZY && !is_fin(b)) eq_fail(a, b);
+  if (VK(a) == K_SET && VK(b) == K_LAZY && !is_fin(b)) tl_fail(75, "equality");
   if (ovr(a) && !ovr(b)) {
-    if (VK(b) == K_MV) { mv_check(a, b, 1); return 0; }
-    tl_fail(75, "Attempted to compare overridden value %s with non-overridden value:\n%s", vstr(a), vstr(b));
+    if (VK(b) == K_MV) { mv_check(a, b); return 0; }
+    tl_fail(75, "equality");
   }
   if ((VK(a) == K_LAZY && VSUB(a) == L_ANY) || (VK(b) == K_LAZY && VSUB(b) == L_ANY)) {
-    if (VK(a) == K_MV || VK(b) == K_MV) { mv_check(a, b, 1); return 0; }
-    if (ovr(a) && ovr(b)) tl_fail(75, tl_msgs[TL_MSG_CMP_VAL], "ANY", vstr(VSUB(a) == L_ANY ? b : a));
-    eq_fail(a, b);
+    if (VK(a) == K_MV || VK(b) == K_MV) { mv_check(a, b); return 0; }
+    tl_fail(75, "equality");
   }
   if (VK(a) == K_LAZY) a = v_norm(a);
   if (VK(b) == K_LAZY) b = v_norm(b);
@@ -1274,11 +1097,11 @@ int veq_slow(V a, V b) {
   if (ka == K_SET && kb == K_SET) return teq_s(a, b);
   if ((a | b) & VT) return vcmp(a, b) == 0;
   if (ka != kb) {
-    if (ka == K_MV || kb == K_MV) { mv_check(a, b, 1); return 0; }
+    if (ka == K_MV || kb == K_MV) { mv_check(a, b); return 0; }
     if (kb == K_STR && is_tup(a)) return ts_str(a, b, 1);
-    eq_fail(a, b);
+    tl_fail(75, "equality");
   }
-  if (ka == K_MV && mv_any_typed) mv_check(a, b, 1);
+  if (ka == K_MV && mv_any_typed) mv_check(a, b);
   return 0;
 }
 
@@ -1353,7 +1176,7 @@ static V mk_rec(V shape, const V *v, size_t n) {
 #endif
     TLC(TLC_TRANS);
     uint64_t words = (5 + n + 3) & ~3ull;
-    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75 | TL_LOCAL, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_FCN | F_REC; e[1] = (uint32_t)n; e[2] = 0; e[3] = 0;
     e[4] = shape;
@@ -1430,7 +1253,7 @@ V mk_seq(V *v, size_t n) {
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + 2 * n + 3) & ~3ull;
-    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75 | TL_LOCAL, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_FCN | F_SEQ; e[1] = (uint32_t)n; e[2] = 0; e[3] = 0;
     for (size_t i = 0; i < n; i++) e[4 + i] = v_int((int64_t)i + 1);
@@ -1466,7 +1289,7 @@ V v_interval(int64_t lo, int64_t hi) {
 }
 
 static void need_set(V s) {
-  if (VK(s) != K_SET && VK(s) != K_LAZY) val_fail("Attempted to use a non-set as a set:", s);
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "not a set");
 }
 
 static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int perkey) {
@@ -1474,7 +1297,7 @@ static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int per
   for (size_t i = 0; i < nk; i++) {
     uint64_t c = VN(perkey ? ranges[i] : r);
     total *= c;
-    if (total > ENUM_LIMIT) tl_fail(75, "Overflow when computing the number of elements in:\n[%s -> %s]", vstr(d), vstr(r));
+    if (total > ENUM_LIMIT) tl_fail(75, "overflow");
   }
   size_t m = tmp_mark();
   V *out = tmp_alloc(total ? total : 1);
@@ -1567,8 +1390,7 @@ static V set_force_raw(V s) {
   for (uint32_t i = 0; i < n && i < 8; i++) a[i] = VD(s)[i];
   switch (VSUB(s)) {
   case L_FCNS: {
-    if (!can_enum(a[0])) tl_fail(75, "Attempted to enumerate a set of the form [D -> R],but the domain D:\n%s\ncannot be enumerated.", vstr(a[0]));
-    if (!can_enum(a[1])) tl_fail(75, "Attempted to enumerate a set of the form [D -> R],but the range R:\n%s\ncannot be enumerated.", vstr(a[1]));
+    if (!can_enum(a[0]) || !can_enum(a[1])) tl_fail(75, "non-enumerable");
     V d = set_force(a[0]), r = set_force(a[1]);
     return force_fcns(d, r, VD(d), VN(d), NULL, 0);
   }
@@ -1576,12 +1398,7 @@ static V set_force_raw(V s) {
     size_t nf = n / 2, m = tmp_mark();
     V *keys = tmp_alloc(nf), *rs = tmp_alloc(nf);
     for (size_t i = 0; i < nf; i++) {
-      if (!can_enum(VD(s)[nf + i])) {
-        char *k = vstr(VD(s)[i]);
-        size_t kl = strlen(k);
-        if (kl >= 2 && k[0] == '"') { k[kl - 1] = 0; k++; }
-        tl_fail(75, "Attempted to enumerate a set of the form [l1 : v1, ..., ln : vn],\nbut can't enumerate the value of the `%s' field:\n%s", k, vstr(VD(s)[nf + i]));
-      }
+      if (!can_enum(VD(s)[nf + i])) tl_fail(75, "non-enumerable");
       keys[i] = VD(s)[i]; rs[i] = set_force(VD(s)[nf + i]);
     }
     V res = force_fcns(VNONE, VNONE, keys, nf, rs, 1);
@@ -1592,7 +1409,7 @@ static V set_force_raw(V s) {
     size_t m = tmp_mark();
     V *keys = tmp_alloc(n), *rs = tmp_alloc(n);
     for (uint32_t i = 0; i < n; i++) {
-      if (!can_enum(VD(s)[i])) tl_fail(75, "Attempted to enumerate a set of the form s1 \\X s2 ... \\X sn,\nbut can't enumerate s%u:\n%s", i, vstr(VD(s)[i]));
+      if (!can_enum(VD(s)[i])) tl_fail(75, "non-enumerable");
       keys[i] = v_int(i + 1); rs[i] = set_force(VD(s)[i]);
     }
     V res = force_fcns(VNONE, VNONE, keys, n, rs, 1);
@@ -1600,10 +1417,10 @@ static V set_force_raw(V s) {
     return res;
   }
   case L_SUBSET: {
-    if (!can_enum(a[0]) && (VK(a[0]) != K_LAZY || ovr(a[0]))) tl_fail(75, "Attempted to compute the number of elements in %s.", tdesc(a[0]));
+    if (!can_enum(a[0]) && (VK(a[0]) != K_LAZY || ovr(a[0]))) tl_fail(75, "non-enumerable");
     V b = set_force(a[0]);
     uint32_t nb = VN(b);
-    if (nb > 28) tl_fail(75, "Overflow when computing the number of elements in:\nSUBSET %s", vstr(b));
+    if (nb > 28) tl_fail(75, "overflow");
     uint64_t total = 1ull << nb;
     size_t m = tmp_mark();
     V *out = tmp_alloc(total), *el = tmp_alloc(nb + 1);
@@ -1616,7 +1433,7 @@ static V set_force_raw(V s) {
     tmp_release(m);
     return res;
   }
-  case L_CUP: if (!can_enum(a[0]) || !can_enum(a[1])) cup_fail(a[0], a[1]); return set_union(set_force(a[0]), set_force(a[1]));
+  case L_CUP: if (!can_enum(a[0]) || !can_enum(a[1])) tl_fail(75, "non-enumerable"); return set_union(set_force(a[0]), set_force(a[1]));
   case L_DIFF: return set_diff(set_force(a[0]), a[1]);
   case L_CAP: return VK(a[0]) == K_SET ? set_inter(a[0], a[1]) : VK(a[1]) == K_SET ? set_inter(a[1], a[0]) : set_inter(set_force(a[0]), a[1]);
   case L_ENUM: {
@@ -1643,36 +1460,8 @@ static V set_force_raw(V s) {
     tmp_release(m);
     return r;
   }
-  case L_INTV: tl_fail(75, "Size of interval value exceeds the maximum representable size (32bits): %lld..%lld.", (long long)ival(a[0]), (long long)ival(a[1]));
-  default:
-    if (tl_bctx == 1) tl_fail(75, "Attempted to enumerate { x \\in S : p(x) } when S:\n%s\nis not enumerable", vstr(s));
-    if (tl_bctx == 2) {
-      if (tl_bloc) tl_fail(75, "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.\n%s", tl_bloc);
-      tl_fail(75, "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.");
-    }
-    if (tl_bloc) tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.\n%s", vstr(s), tl_bloc);
-    tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.", vstr(s));
+  default: tl_fail(75, "non-enumerable");
   }
-}
-
-V set_bound_slow(V s, int c, const char *loc) {
-  if (VK(s) != K_LAZY) {
-    if (c == 1) tl_fail(75, "Attempted to enumerate { x \\in S : p(x) } when S:\n%s\nis not enumerable", vstr(s));
-    if (c == 2) {
-      if (loc) tl_fail(75, "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.\n%s", loc);
-      tl_fail(75, "Attempted to compute the value of an expression of\nform CHOOSE x \\in S: P, but S was not enumerable.");
-    }
-    if (loc) tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.\n%s", vstr(s), loc);
-    tl_fail(75, "TLC encountered a non-enumerable quantifier bound\n%s.", vstr(s));
-  }
-  int sv = tl_bctx;
-  const char *svl = tl_bloc;
-  tl_bctx = c;
-  tl_bloc = loc;
-  s = set_force(s);
-  tl_bctx = sv;
-  tl_bloc = svl;
-  return s;
 }
 
 static int fcn_find(V f, V x, uint32_t *pos) {
@@ -1888,13 +1677,13 @@ static void mem_kind(V s, V x, V dm) {
   for (uint32_t i = 0; i < VN(s); i++) {
     V e = VD(s)[i];
     if (VK(e) == kx || VK(e) == K_MV) { if (veq(e, x)) return; continue; }
-    eq_fail(e, x);
+    tl_fail(75, "equality");
   }
 }
 
 static int set_mem_e(V s, V x) {
   TLC(TLC_SETMEM);
-  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, tl_msgs[TL_MSG_CHECK_MEM_VAL], vstr(x), tdesc(s));
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "membership");
   if (VK(s) == K_SET) {
     uint32_t lo = 0, hi = VN(s);
     uint32_t *d = VD(s);
@@ -1929,14 +1718,12 @@ static int set_mem_e(V s, V x) {
     }
     if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) {
       if (xk == K_MV) return 0;
-      char *sb = NULL;
-      if (asprintf(&sb, "Seq(%s)", vstr(a[0])) >= 0) tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), sb);
-      tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), "Seq(...)");
+      tl_fail(255, "membership");
     }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[VN(x) + i])) return 0;
     return 1;
   case L_FCNS: {
-    if (xk != K_FCN) { if (xk == K_MV) return 0; tl_fail(75, "Attempted to check if \n%s\nwhich is not a TLC function value, is in the set of functions:\n%s", vstr(x), vstr(s)); }
+    if (xk != K_FCN) { if (xk == K_MV) return 0; tl_fail(75, "membership"); }
     if (VK(a[0]) == K_SET) {
       uint32_t nx = VN(x);
       if (nx != VN(a[0])) return 0;
@@ -1956,9 +1743,9 @@ static int set_mem_e(V s, V x) {
   }
   case L_RCDS: {
     uint32_t nf = n / 2;
-    if (xk != K_FCN) { if (xk == K_MV) return 0; tl_fail(75, "Attempted to check if non-record\n%s\nis in the set of records:\n%s", vstr(x), vstr(s)); }
+    if (xk != K_FCN) { if (xk == K_MV) return 0; tl_fail(75, "membership"); }
     if (VN(x) == 0) return 0;
-    if (!is_rec(x)) for (uint32_t i = 0; i < VN(x); i++) if (VK(fkeys(x)[i]) != K_STR) tl_fail(75, "Attempted to check if non-record\n%s\nis in the set of records:\n%s", vstr(x), vstr(s));
+    if (!is_rec(x)) for (uint32_t i = 0; i < VN(x); i++) if (VK(fkeys(x)[i]) != K_STR) tl_fail(75, "membership");
     if (VN(x) != nf) return 0;
     uint32_t *xk = fkeys(x), *xv = fvals(x);
     for (uint32_t i = 0; i < nf; i++) {
@@ -1968,17 +1755,17 @@ static int set_mem_e(V s, V x) {
     return 1;
   }
   case L_PROD:
-    if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) { if (xk == K_MV) return 0; tl_fail(75, "Attempted to check if non-tuple\n%s\nis in the set of tuples:\n%s", vstr(x), vstr(s)); }
+    if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) { if (xk == K_MV) return 0; tl_fail(75, "membership"); }
     if (VN(x) != n) return 0;
     for (uint32_t i = 0; i < n; i++) if (!set_mem(a[i], VD(x)[n + i])) return 0;
     return 1;
   case L_SUBSET:
-    if (xk != K_SET) { if (xk == K_LAZY) return 0; tl_fail(75, "Attempted to check if the non-enumerable value\n%s\nis element of\n%s", vstr(x), vstr(s)); }
+    if (xk != K_SET) { if (xk == K_LAZY) return 0; tl_fail(75, "membership"); }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[i])) return 0;
     return 1;
-  case L_NAT: if (xk != K_INT) { if (xk == K_MV) return 0; tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), "Nat"); } return ival(x) >= 0;
-  case L_INT: if (xk != K_INT) { if (xk == K_MV) return 0; tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), "Int"); } return 1;
-  case L_STRING: if (xk != K_STR) { if (xk == K_MV) return 0; tl_fail(255, tl_msgs[TL_MSG_CHECK_MEM], vstr(x), "STRING"); } return 1;
+  case L_NAT: if (xk != K_INT) { if (xk == K_MV) return 0; tl_fail(255, "membership"); } return ival(x) >= 0;
+  case L_INT: if (xk != K_INT) { if (xk == K_MV) return 0; tl_fail(255, "membership"); } return 1;
+  case L_STRING: if (xk != K_STR) { if (xk == K_MV) return 0; tl_fail(255, "membership"); } return 1;
   case L_ANY: return 1;
   case L_CUP: return set_mem(a[0], x) || set_mem(a[1], x);
   case L_DIFF: return set_mem(a[0], x) && !set_mem(a[1], x);
@@ -2059,27 +1846,13 @@ static int is_fin(V s) {
 }
 
 V tl_isfinite(V s) {
-  if (VK(s) != K_SET && VK(s) != K_LAZY) {
-    tl_wrap = "public static tlc2.value.IBoolValue tlc2.module.FiniteSets.IsFiniteSet(tlc2.value.impl.Value)";
-    tl_fail(75, "Attempted to check if %s is a finite set.", tdesc(s));
-  }
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "IsFiniteSet");
   return is_fin(s) ? VTRUE : VFALSE;
 }
 
 int64_t set_card_lazy(V s) {
-  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, tl_msgs[TL_MSG_CARD_VAL], vstr(s));
-  const char *jm = "public static tlc2.value.impl.IntValue tlc2.module.FiniteSets.Cardinality(tlc2.value.impl.Value)";
-  if (VK(s) == K_LAZY && !is_fin(s)) {
-    V *a = VD(s);
-    if (VSUB(s) == L_DIFF) { tl_wrap = jm; tl_fail(75, "Attempted to enumerate S \\ T when S:\n%s\nis not enumerable.", vstr(a[0])); }
-    if (VSUB(s) == L_CAP) { tl_wrap = jm; tl_fail(75, "Attempted to enumerate S \\cap T when neither S:\n%s\nnor T:\n%s\nis enumerable", vstr(a[0]), vstr(a[1])); }
-    if (VSUB(s) == L_CUP) { tl_wrap = jm; tl_fail(75, "Attempted to enumerate S \\cup T when S:\n%s\nand T:\n%s\nare not both enumerable", vstr(a[0]), vstr(a[1])); }
-    tl_fail(75, tl_msgs[TL_MSG_CARD_VAL], vstr(s));
-  }
-  tl_wrap = jm;
-  s = set_force(s);
-  tl_wrap = NULL;
-  return (int64_t)VN(s);
+  if ((VK(s) != K_SET && VK(s) != K_LAZY) || (VK(s) == K_LAZY && !is_fin(s))) tl_fail(75, "Cardinality");
+  return (int64_t)VN(set_force(s));
 }
 
 static int kmix(V x, V y) {
@@ -2103,7 +1876,7 @@ static V cup_scan(V a, const V *b, uint32_t nb) {
 }
 
 V set_union(V a, V b) {
-  if ((VK(a) != K_SET && VK(a) != K_LAZY) || (VK(b) != K_SET && VK(b) != K_LAZY)) cup_fail(a, b);
+  if ((VK(a) != K_SET && VK(a) != K_LAZY) || (VK(b) != K_SET && VK(b) != K_LAZY)) tl_fail(75, "union");
   if (is_enum(a) && is_enum(b) && (VK(a) == K_LAZY || VK(b) == K_LAZY)) {
     if (!VN(a)) return b;
     b = set_force(b);
@@ -2131,7 +1904,7 @@ V set_union(V a, V b) {
 }
 
 static V set_add_k(V s, V x, int er) {
-  if (VK(s) != K_SET && VK(s) != K_LAZY) cup_fail(s, mk_set(&x, 1));
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "union");
   if (VK(s) == K_LAZY) { V e = x; return set_union(s, mk_set(&e, 1)); }
   if (VK(x) == K_LAZY) x = v_norm(x);
   int can_m = tl_transient && !((s | x) & VT);
@@ -2154,7 +1927,7 @@ static V set_add_k(V s, V x, int er) {
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + (uint64_t)(n + 1) + 3) & ~3ull;
-    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75 | TL_LOCAL, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_SET; e[1] = n + 1; e[2] = 0; e[3] = 0;
     if (lo) memcpy(e + 4, d, (size_t)lo * 4);
@@ -2177,7 +1950,7 @@ static V set_add_k(V s, V x, int er) {
 
 V set_add(V s, V x) { return set_add_k(s, x, 0); }
 V set_add_rev(V x, V s) {
-  if (VK(s) != K_SET && VK(s) != K_LAZY) cup_fail(mk_set(&x, 1), s);
+  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "union");
   if (VK(s) == K_LAZY) { V e = x; return set_union(mk_set(&e, 1), s); }
   return set_add_k(s, x, 0);
 }
@@ -2197,7 +1970,7 @@ V set_del_at(V s, uint32_t idx) {
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + (uint64_t)(n - 1) + 3) & ~3ull;
-    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75 | TL_LOCAL, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = K_SET; e[1] = n - 1; e[2] = 0; e[3] = 0;
     if (idx) memcpy(e + 4, d, (size_t)idx * 4);
@@ -2218,13 +1991,13 @@ V set_del_at(V s, uint32_t idx) {
 
 V set_first(V s) {
   s = set_force(s);
-  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.");
+  if (!VN(s)) tl_fail(75, "CHOOSE");
   return VD(s)[0];
 }
 
 V set_del_first(V s) {
   s = set_force(s);
-  if (!VN(s)) tl_fail(75, "Attempted to compute the value of an expression of form\nCHOOSE x \\in S: P, but no element of S satisfied P.");
+  if (!VN(s)) tl_fail(75, "CHOOSE");
   return set_del_at(s, 0);
 }
 
@@ -2293,27 +2066,24 @@ V set_diff(V a, V b) {
   return r;
 }
 
-int set_subseteq_l(V a, V b, const char *loc) {
-  if (VK(a) == K_LAZY && VSUB(a) == L_SUBSET && VK(b) == K_LAZY && VSUB(b) == L_SUBSET) return set_subseteq_l(VD(a)[0], VD(b)[0], loc);
-  if (VK(a) == K_LAZY && !is_fin(a)) {
-    if (loc) tl_fail(75, "Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.\n%s", loc);
-    tl_fail(75, "Attempted to evaluate an expression of form S \\subseteq T, but S was not enumerable.");
-  }
+int set_subseteq(V a, V b) {
+  if (VK(a) == K_LAZY && VSUB(a) == L_SUBSET && VK(b) == K_LAZY && VSUB(b) == L_SUBSET) return set_subseteq(VD(a)[0], VD(b)[0]);
+  if (VK(a) == K_LAZY && !is_fin(a)) tl_fail(75, "subseteq");
   a = set_force(a);
   for (uint32_t i = 0; i < VN(a); i++) if (!set_mem(b, VD(a)[i])) return 0;
   return 1;
 }
 
 V set_bigunion(V s) {
-  if (!can_enum(s)) tl_fail(75, "Attempted to enumerate the nonenumerable set:\n%s", vstr(s));
+  if (!can_enum(s)) tl_fail(75, "UNION");
   s = set_force(s);
-  for (uint32_t i = 0; i < VN(s); i++) if (!can_enum(VD(s)[i])) tl_fail(75, "Attempted to enumerate UNION(s), but some element of s is nonenumerable.");
+  for (uint32_t i = 0; i < VN(s); i++) if (!can_enum(VD(s)[i])) tl_fail(75, "UNION");
   V r = mk_set_sorted(NULL, 0);
   for (uint32_t i = 0; i < VN(s); i++) r = set_union(r, set_force(VD(s)[i]));
   return r;
 }
 
-V set_subset(V s) { if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "Attempted to compute the number of elements in %s.", tdesc(s)); return mk_lazy(L_SUBSET, &s, 1); }
+V set_subset(V s) { if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "SUBSET"); return mk_lazy(L_SUBSET, &s, 1); }
 V set_fcns(V d, V r) {
   V a[2] = {can_enum(d) ? set_force(d) : d, r};
   return mk_lazy(L_FCNS, a, 2);
@@ -2336,64 +2106,37 @@ V set_rcds(V *k, V *s, size_t n) {
   return r;
 }
 
-static void need_fcn_l(V f, const char *loc) {
-  if (VK(f) != K_FCN) {
-    if (loc) tl_fail(75, "A non-function (%s) was applied as a function.\n%s", kindw(f), loc);
-    tl_fail(75, "A non-function (%s) was applied as a function.\n%s", kindw(f), vstr(f));
-  }
-}
-static void need_fcn(V f) { need_fcn_l(f, NULL); }
-
-static _Noreturn void apply_fail(V f, V x) {
-  if (is_seqv(f)) {
-    if (VK(x) != K_INT) tl_fail(75, "Attempted to apply tuple to a non-integer argument.");
-    tl_fail(75, "Attempted to apply tuple\n%s\nto integer %s which is out of domain.", vstr(f), vstr(x));
-  }
-  if (is_rec(f)) {
-    if (VK(x) != K_STR) tl_fail(75, "Attempted to apply record to a non-string value %s.", vstr(x));
-    tl_fail(75, "Attempted to apply the record\n%s\nto nonexistent record field %s.", vstr(f), str_txt(x));
-  }
-  tl_fail(75, "Attempted to apply function:\n%s\nto argument %s, which is not in the domain of the function.", vstr(f), vstr(x));
+static void need_fcn(V f) {
+  if (VK(f) != K_FCN) tl_fail(75, "not a function");
 }
 
-V fcn_apply_fr_l(V f, V x, const char *loc) {
-  need_fcn_l(f, loc);
+V fcn_apply_fr(V f, V x) {
+  need_fcn(f);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(f), *k = fkeys(f), *v = fvals(f);
   for (uint32_t i = 0; i < n; i++) if (veq(k[i], x)) return v[i];
-  tl_fail(75, "Attempted to apply function:\n%s\nto argument %s, which is not in the domain of the function.", vstr(f), vstr(x));
-}
-
-V rec_sel_fail_l(V r, V field, const char *loc) {
-  if (VK(r) == K_FCN && is_rec(r) && VK(field) == K_STR) {
-    uint32_t pos;
-    if (!fcn_find(r, field, &pos)) {
-      if (loc) tl_fail(75, "Attempted to select nonexistent field %s from the record\n%s\n%s", vstr(field), vstr(r), loc);
-      tl_fail(75, "Attempted to select nonexistent field %s from the record\n%s", vstr(field), vstr(r));
-    }
-  }
-  return fcn_apply_l(r, field, loc);
+  tl_fail(75, "domain");
 }
 
 V fcn_apply_pos(V f, V x, uint32_t *pos) {
   TLC(TLC_APPLY);
   need_fcn(f);
   if (VK(x) == K_LAZY) x = v_norm(x);
-  if ((VK(x) != K_STR && VN(f) && is_rec(f)) || !fcn_find(f, x, pos)) apply_fail(f, x);
+  if ((VK(x) != K_STR && VN(f) && is_rec(f)) || !fcn_find(f, x, pos)) tl_fail(75, "domain");
   return fvals(f)[*pos];
 }
 
-V fcn_apply_slow_l(V f, V x, const char *loc) {
+V fcn_apply_slow(V f, V x) {
   TLC(TLC_APPLY);
-  need_fcn_l(f, loc);
+  need_fcn(f);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t pos;
-  if ((VK(x) != K_STR && VN(f) && is_rec(f)) || !fcn_find(f, x, &pos)) apply_fail(f, x);
+  if ((VK(x) != K_STR && VN(f) && is_rec(f)) || !fcn_find(f, x, &pos)) tl_fail(75, "domain");
   return fvals(f)[pos];
 }
 
-V fcn_apply2_l(V f, V a, V b, const char *loc) {
-  need_fcn_l(f, loc);
+V fcn_apply2(V f, V a, V b) {
+  need_fcn(f);
   if (__builtin_expect(VK(a) == K_LAZY, 0)) a = v_norm(a);
   if (__builtin_expect(VK(b) == K_LAZY, 0)) b = v_norm(b);
   uint32_t n = VN(f);
@@ -2414,33 +2157,28 @@ V fcn_apply2_l(V f, V a, V b, const char *loc) {
   }
 slow:;
   V t[2] = {a, b};
-  return fcn_apply_l(f, mk_seq(t, 2), loc);
+  return fcn_apply(f, mk_seq(t, 2));
 }
 
-V rec_get_l(V r, V field, const char *loc) { return rec_sel_fail_l(r, field, loc); }
+V rec_get(V r, V field) { return fcn_apply(r, field); }
 
-V rec_get_slow_l(V r, V field, uint64_t *ic, const char *loc) {
-  need_fcn_l(r, loc);
+V rec_get_slow(V r, V field, uint64_t *ic) {
+  need_fcn(r);
   uint32_t pos;
   if (VK(field) == K_STR && fcn_find(r, field, &pos)) {
     if (is_rec(r)) *ic = ((uint64_t)rec_shape(r) << 32) | pos;
     return fvals(r)[pos];
   }
-  return rec_sel_fail_l(r, field, loc);
+  return fcn_apply(r, field);
 }
 
-V fcn_domain_l(V f, const char *loc) {
-  if (VK(f) != K_FCN) {
-    if (loc) tl_fail(75, "Attempted to apply the operator DOMAIN to a non-function\n(%s)\n%s", kindw(f), loc);
-    tl_fail(75, "Attempted to apply the operator DOMAIN to a non-function\n(%s)\n%s", kindw(f), vstr(f));
-  }
+V fcn_domain(V f) {
+  need_fcn(f);
   if (is_rec(f)) return rec_shape(f);
   return mk_set_sorted(VD(f), VN(f));
 }
 
-static _Noreturn void except_fail(V f) {
-  tl_fail(75, "Attempted to apply EXCEPT construct to the value %s.", vstr(f));
-}
+static _Noreturn void except_fail(V f) { (void)f; tl_fail(75, "EXCEPT"); }
 
 V fcn_select(V f, V *path, int plen) {
   for (int i = 0; i < plen; i++) {
@@ -2476,7 +2214,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
     if (tl_transient) {
       TLC(TLC_TRANS);
       uint64_t words = (5 + (uint64_t)n + 3) & ~3ull;
-      if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+      if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75 | TL_LOCAL, "transient arena full: one expansion built more than 4 GiB of intermediate values");
       uint32_t *e = tl_ta + tl_ta_top;
       e[0] = K_FCN | F_REC; e[1] = n; e[2] = 0; e[3] = 0;
       e[4] = rec_shape(f);
@@ -2499,7 +2237,7 @@ V fcn_update1_pos(V f, uint32_t pos, V nv) {
   if (tl_transient) {
     TLC(TLC_TRANS);
     uint64_t words = (4 + (uint64_t)pl + 3) & ~3ull;
-    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+    if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75 | TL_LOCAL, "transient arena full: one expansion built more than 4 GiB of intermediate values");
     uint32_t *e = tl_ta + tl_ta_top;
     e[0] = w0 & 0xffffu; e[1] = n; e[2] = 0; e[3] = 0;
     memcpy(e + 4, VD(f), (size_t)pl * 4);
@@ -2550,24 +2288,23 @@ V fcn_update(V f, V *path, int plen, V nv) {
   return fcn_update1_pos(f, pos, sub);
 }
 
-static void need_seq_m(V s, const char *msg) {
-  if (!is_seqv(s)) val_fail_ec(msg, s);
+static void need_seq(V s) {
+  if (!is_seqv(s)) tl_fail(255, "not a sequence");
 }
-#define need_seq(s) need_seq_m((s), "Attempted to use a non-sequence as a sequence:")
 
 int64_t seq_len_slow(V s) {
   if (VK(s) == K_STR) return (int64_t)strlen(str_txt(s));
-  need_seq_m(s, tl_msgs[TL_MSG_ARG_LEN]);
+  need_seq(s);
   return VN(s);
 }
 V seq_head_slow(V s) {
   if (VK(s) == K_STR) {
     const char *t = str_txt(s);
-    if (!*t) tl_fail(255, tl_msgs[TL_MSG_EMPTY_SEQ], "Head");
+    if (!*t) tl_fail(255, "empty sequence");
     return tl_str_of(t, 1);
   }
-  need_seq_m(s, tl_msgs[TL_MSG_ARG_HEAD]);
-  if (!VN(s)) tl_fail(255, tl_msgs[TL_MSG_EMPTY_SEQ], "Head");
+  need_seq(s);
+  if (!VN(s)) tl_fail(255, "empty sequence");
   return VD(s)[VN(s)];
 }
 
@@ -2581,8 +2318,8 @@ V tl_str_tup(V s) {
   return r;
 }
 
-static V str_cat(V a, V b, const char *form) {
-  if (VK(b) != K_STR) tl_fail(255, tl_msgs[TL_MSG_EVAL_NOT_STR], form, vstr(b));
+static V str_cat(V a, V b) {
+  if (VK(b) != K_STR) tl_fail(255, "not a string");
   const char *x = str_txt(a), *y = str_txt(b);
   size_t nx = strlen(x), ny = strlen(y);
   char *t = malloc(nx + ny + 1);
@@ -2593,17 +2330,12 @@ static V str_cat(V a, V b, const char *form) {
   free(t);
   return r;
 }
-int64_t seq_len_m(V s, const char *m) {
-  if (VK(s) == K_FCN && (VSEQ(s) || VN(s) == 0)) return (int64_t)VN(s);
-  need_seq_m(s, m);
-  return VN(s);
-}
 
 static inline V seq_ta_build(uint32_t m, const uint32_t *sv, uint32_t nc, int has_x, V x, int can_m, uint64_t mk, uint32_t tag) {
   TLC(TLC_FCNMK);
   TLC(TLC_TRANS);
   uint64_t words = (4 + 2 * (uint64_t)m + 3) & ~3ull;
-  if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75, "transient arena full: one expansion built more than 4 GiB of intermediate values");
+  if (tl_ta_top + words > TA_PIN_BASE) tl_fail(75 | TL_LOCAL, "transient arena full: one expansion built more than 4 GiB of intermediate values");
   uint32_t *e = tl_ta + tl_ta_top;
   e[0] = K_FCN | F_SEQ; e[1] = m; e[2] = 0; e[3] = 0;
   for (uint32_t i = 0; i < m; i++) e[4 + i] = v_int((int64_t)i + 1);
@@ -2619,12 +2351,12 @@ V seq_tail(V s) {
   TLC(TLC_SEQ);
   if (VK(s) == K_STR) {
     const char *t = str_txt(s);
-    if (!*t) tl_fail(255, tl_msgs[TL_MSG_EMPTY_SEQ], "Tail");
+    if (!*t) tl_fail(255, "empty sequence");
     return tl_str_of(t + 1, strlen(t) - 1);
   }
-  need_seq_m(s, tl_msgs[TL_MSG_ARG_TAIL]);
+  need_seq(s);
   uint32_t n = VN(s);
-  if (!n) tl_fail(255, tl_msgs[TL_MSG_EMPTY_SEQ], "Tail");
+  if (!n) tl_fail(255, "empty sequence");
   if (n == 1) return VEMPTY_SEQ;
   int can_m = tl_transient && !(s & VT);
   uint64_t mk = (uint64_t)s;
@@ -2639,7 +2371,7 @@ V seq_tail(V s) {
 V seq_tail_append(V s, V x) {
   TLC(TLC_SEQ);
   if (VK(s) == K_STR) return seq_tail(seq_append(s, x));
-  need_seq_m(s, tl_msgs[TL_MSG_EVAL_APPEND]);
+  need_seq(s);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   if (!n) return VEMPTY_SEQ;
@@ -2661,8 +2393,8 @@ V seq_tail_append(V s, V x) {
 
 V seq_append(V s, V x) {
   TLC(TLC_SEQ);
-  if (VK(s) == K_STR) return str_cat(s, x, "t \\o s");
-  need_seq_m(s, tl_msgs[TL_MSG_EVAL_APPEND]);
+  if (VK(s) == K_STR) return str_cat(s, x);
+  need_seq(s);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t n = VN(s);
   int can_m = tl_transient && !((s | x) & VT);
@@ -2683,10 +2415,10 @@ V seq_append(V s, V x) {
 
 V seq_concat(V a, V b) {
   TLC(TLC_SEQ);
-  if (VK(a) == K_STR) return str_cat(a, b, "t \\o s");
+  if (VK(a) == K_STR) return str_cat(a, b);
   if (VK(b) == K_STR && is_seqv(a)) b = tl_str_tup(b);
-  need_seq_m(a, tl_msgs[TL_MSG_EVAL_CAT1]);
-  need_seq_m(b, tl_msgs[TL_MSG_EVAL_CAT2]);
+  need_seq(a);
+  need_seq(b);
   uint32_t na = VN(a), nb = VN(b);
   if (!na) return b;
   if (!nb) return a;
@@ -2705,20 +2437,19 @@ V seq_subseq(V s, int64_t lo, int64_t hi) {
     const char *t = str_txt(s);
     int64_t n = (int64_t)strlen(t);
     if (lo > hi) return tl_str_of("", 0);
-    if (lo < 1 || lo > n) tl_fail(255, tl_msgs[TL_MSG_ARG_NOT_IN_DOM], "second", vstr(s), (long long)lo);
-    if (hi > n) tl_fail(255, tl_msgs[TL_MSG_ARG_NOT_IN_DOM], "third", vstr(s), (long long)hi);
+    if (lo < 1 || lo > n || hi > n) tl_fail(255, "SubSeq");
     return tl_str_of(t + lo - 1, (size_t)(hi - lo + 1));
   }
-  need_seq_m(s, tl_msgs[TL_MSG_ARG_SUBSEQ1]);
+  need_seq(s);
   int64_t n = VN(s);
   if (lo > hi) return VEMPTY_SEQ;
-  if (lo < 1 || lo > n) tl_fail(255, tl_msgs[TL_MSG_ARG_NOT_IN_DOM], "second", vstr(s), (long long)lo);
-  if (hi > n) tl_fail(255, tl_msgs[TL_MSG_ARG_NOT_IN_DOM], "third", vstr(s), (long long)hi);
+  if (lo < 1 || lo > n || hi > n) tl_fail(255, "SubSeq");
   return mk_seq(VD(s) + n + lo - 1, (size_t)(hi - lo + 1));
 }
 
 void tl_assert(V cond, V msg) {
-  if (cond != VTRUE) tl_fail(14, "%s", vstr(msg));
+  (void)msg;
+  if (cond != VTRUE) tl_fail(14, "Assert failed");
 }
 
 V tl_tostring(V v) {
@@ -2903,8 +2634,7 @@ void tl_unassigned(V *s, int nvars) {
 }
 
 V tl_merge(V f, V g) {
-  if (VK(f) != K_FCN) val_fail(tl_msgs[TL_MSG_ARG_MERGE1], f);
-  if (VK(g) != K_FCN) val_fail(tl_msgs[TL_MSG_ARG_MERGE2], g);
+  if (VK(f) != K_FCN || VK(g) != K_FCN) tl_fail(75, "@@");
   uint32_t nf = VN(f), ng = VN(g);
   size_t m = tmp_mark();
   V *k = tmp_alloc(nf + ng), *v = tmp_alloc(nf + ng);
@@ -2914,10 +2644,8 @@ V tl_merge(V f, V g) {
   for (uint32_t i = 0; i < ng; i++) {
     uint32_t pos;
     if (nf && (kmix(gk[i], fk[0]) || kmix(gk[i], fk[nf - 1]))) {
-      tl_wrap = "public static tlc2.value.impl.Value tlc2.module.TLC.CombineFcn(tlc2.value.impl.Value,tlc2.value.impl.Value)";
       uint32_t j = 0;
       while (j < nf && !veq(gk[i], fk[j])) j++;
-      tl_wrap = NULL;
       if (j < nf) continue;
     } else if (fcn_find(f, gk[i], &pos)) continue;
     k[w] = gk[i]; v[w++] = gv[i];
@@ -2928,10 +2656,10 @@ V tl_merge(V f, V g) {
 }
 
 V tl_permutations(V s) {
-  if (!can_enum(s)) tl_fail(255, tl_msgs[TL_MSG_APPLY_WRONG], "Permutations", "a finite set", vstr(s));
+  if (!can_enum(s)) tl_fail(255, "Permutations");
   s = set_force(s);
   uint32_t n = VN(s);
-  if (n > 11) tl_fail(75, tl_msgs[TL_MSG_JAVA_OV], "public static tlc2.value.impl.Value tlc2.module.TLC.Permutations(tlc2.value.impl.Value)", "Java heap space");
+  if (n > 11) tl_fail(75 | TL_LOCAL, "Attempted to apply the operator overridden by the Java method\npublic static tlc2.value.impl.Value tlc2.module.TLC.Permutations(tlc2.value.impl.Value),\nbut it produced the following error:\nJava heap space");
   uint64_t total = 1;
   for (uint32_t i = 2; i <= n; i++) total *= i;
   size_t m = tmp_mark();
@@ -3383,19 +3111,6 @@ void tl_sort_univ(V *u, uint32_t n) {
 
 _Noreturn void tl_oot(const char *var) {
   tl_fail(75, "%s was assigned a value outside the type derived from the invariants and then read in the same step", var);
-}
-
-_Noreturn void tl_lzfail(V d, V k) {
-  tl_fail(75, "In applying the function\n[x \\in %s |-> <expression>],\nthe first argument is:\n%s\nwhich is not in its domain.\n", vstr(d), vstr(k));
-}
-
-_Noreturn void tl_lzfail_pat(V d, V k) {
-  tl_fail(75, "In applying the function\n[x \\in %s |-> <expression>],\nthe first argument is:\n%s\nwhich does not match its formal parameter.\n", vstr(d), vstr(k));
-}
-
-_Noreturn void tl_dfail(V f, V k) {
-  fcn_apply(f, k);
-  tl_fail(75, "Attempted to apply function to an argument not in its domain");
 }
 
 int tl_lpos(V k, const V *u, uint32_t n) {

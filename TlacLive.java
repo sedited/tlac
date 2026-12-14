@@ -108,7 +108,7 @@ abstract class TlacLive extends TlacAct {
       });
       emitPrintC(pre, printed);
       if (m[0] != null) {
-        pre.append("  tl_oskip = 1; tl_fail(10, \"%s\", ").append(cq(m[0])).append(");\n");
+        pre.append("  tl_oskip = 1; tl_fail(10 | TL_LOCAL, \"%s\", ").append(cq(m[0])).append(");\n");
         break;
       }
     }
@@ -118,7 +118,7 @@ abstract class TlacLive extends TlacAct {
     String f = "lp" + (nk++);
     Ctx x = ctxOf(l.c(), l.e(), false);
     protos.append("static int ").append(f).append("(V *s0);\n");
-    String b = bc(l.e(), x, mpFmt(false, EC.TLC_LIVE_STATE_PREDICATE_NON_BOOL));
+    String b = bo(l.e(), x);
     bodies.append("static int ").append(f).append("(V *s0) {\n  V *s1 = NULL; (void)s1;\n  return ").append(b).append(";\n}\n");
     return f;
   }
@@ -203,7 +203,7 @@ abstract class TlacLive extends TlacAct {
       return leafFn.computeIfAbsent(lnKey(ln), k0 -> {
         ExprNode body = (ExprNode) rf(ln, "body"), sub = (ExprNode) rf(ln, "subscript");
         Ctx x = ctxOf((Context) rf(ln, "con"), body, false);
-        String f = "gx" + (nk++), r = bc(body, x, mpFmt(false, EC.TLC_LIVE_ENCOUNTERED_NONBOOL_PREDICATE));
+        String f = "gx" + (nk++), r = bo(body, x);
         if (sub != null) {
           String chg = "!(" + unchangedBo(sub, x, 0) + ")";
           r = (Boolean) rf(ln, "isBox") ? "!" + chg + " || " + r : chg + " && " + r;
@@ -446,15 +446,9 @@ abstract class TlacLive extends TlacAct {
       int oc = BuiltInOPs.getOpCode(d.getName());
       if (oc == OPCODE_cl || oc == OPCODE_land) {
         StringBuilder sb = new StringBuilder("(");
-        String sv = boolCtx;
-        try {
-          for (int i = 0; i < g.length; i++) {
-            if (i > 0) sb.append(" && ");
-            boolCtx = nbLoc(i == 0 ? NB_AND_P : NB_AND_Q, a);
-            sb.append(invIncBo(g[i], c, allMask, seen));
-          }
-        } finally {
-          boolCtx = sv;
+        for (int i = 0; i < g.length; i++) {
+          if (i > 0) sb.append(" && ");
+          sb.append(invIncBo(g[i], c, allMask, seen));
         }
         return sb.append(")").toString();
       }
@@ -476,15 +470,7 @@ abstract class TlacLive extends TlacAct {
           String r = nm("_q");
           StringBuilder o = new StringBuilder("({ int " + r + " = 1; ");
           Ctx[] cx = {c};
-          tlcLoops(o, ps, bs, tup, cx, null, () -> {
-            String sv = boolCtx;
-            boolCtx = nbAt(a);
-            try {
-              return "if (!(" + invIncBo(g[0], cx[0], allMask, seen) + ")) { " + r + " = 0; goto " + r + "_d; } ";
-            } finally {
-              boolCtx = sv;
-            }
-          });
+          tlcLoops(o, ps, bs, tup, cx, null, () -> "if (!(" + invIncBo(g[0], cx[0], allMask, seen) + ")) { " + r + " = 0; goto " + r + "_d; } ");
           o.append(r).append("_d: ; ").append(r).append("; })");
           if (om == 0L) return "((_d & (1ull << 63)) == 0 || " + o + ")";
           if (om > 0L && (om & allMask) != allMask) return "((_d & " + Long.toUnsignedString(om) + "ull) == 0 || " + o + ")";

@@ -82,7 +82,7 @@ javac_cmd() {
   if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
 }
 classes() {
-  [ -f "$CLS/Tlac.class" ] && [ -f "$CLS/TlacDaemon.class" ] && [ -f "$CLS/cls.key" ] && return
+  [ -f "$CLS/Tlac.class" ] && [ -f "$CLS/TlacDaemon.class" ] && [ -f "$CLS/TlacReplay.class" ] && [ -f "$CLS/cls.key" ] && return
   mkdir -p "$CLS.tmp$$"
   javac_cmd
   "${JC[@]}" -source 21 -target 21 -nowarn -cp "$JAR" -d "$CLS.tmp$$" "$HERE"/*.java > "$O/javac.log" 2>&1 &&
@@ -106,20 +106,23 @@ client_bin() {
   rm -f "$CLIENT.tmp$$"
   [ -x "$CLIENT" ]
 }
+daemon_paths() {
+  local dk
+  dk=$( (echo "$JH $JV"; cat "$CLS/cls.key") | sha256sum | cut -c1-16)
+  DDIR=$CACHE/d-$dk
+  SOCK=$DDIR/s
+  LOCK=$DDIR/l
+  STD=$CACHE/std-$JH
+  IDLE=${TLAC_DAEMON_IDLE:-60}
+}
 run_front() {
   classes
   if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && client_bin; then
-    local dk ddir sock lock std idle
-    dk=$( (echo "$JH $JV"; cat "$CLS/cls.key") | sha256sum | cut -c1-16)
-    ddir=$CACHE/d-$dk
-    sock=$ddir/s
-    lock=$ddir/l
-    std=$CACHE/std-$JH
-    idle=${TLAC_DAEMON_IDLE:-60}
-    if [ ${#sock} -le 100 ]; then
-      mkdir -m 0700 -p "$ddir" 2>/dev/null || true
-      chmod 0700 "$ddir" 2>/dev/null || true
-      "$CLIENT" "$sock" "$lock" "$std" "$idle" "$JAR:$CLS" "$SPECS" "$M" "$C" "$O/model.c" "$O/tmp" "$TLA_LIBRARY" "$TLAC_MAX" "${TLAC_NOFAST:+1}" > "$O/front.log" 2>&1 &
+    daemon_paths
+    if [ ${#SOCK} -le 100 ]; then
+      mkdir -m 0700 -p "$DDIR" 2>/dev/null || true
+      chmod 0700 "$DDIR" 2>/dev/null || true
+      "$CLIENT" "$SOCK" "$LOCK" "$STD" "$IDLE" "$JAR:$CLS" "$SPECS" "$M" "$C" "$O/model.c" "$O/tmp" "$TLA_LIBRARY" "$TLAC_MAX" "${TLAC_NOFAST:+1}" > "$O/front.log" 2>&1 &
       wait $!
       RC=$?
       [ $RC != 125 ] && return 0
@@ -128,6 +131,12 @@ run_front() {
   java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
   wait $!
   RC=$?
+}
+write_replay() {
+  classes
+  client_bin || true
+  daemon_paths
+  printf '%s\n' "$CLIENT" "$SOCK" "$LOCK" "$STD" "$IDLE" "$JAR:$CLS" "$SPECS" "$M" "$C" "$TLA_LIBRARY" > "$TARGET.replay"
 }
 [ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
 [ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
@@ -182,7 +191,7 @@ NEED_BUILD=1
 if [ -n "$FUZZ_LIB" ]; then
   [ -f "$TARGET" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
 else
-  [ -x "$TARGET" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
+  [ -x "$TARGET" ] && [ -f "$TARGET.replay" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
 fi
 if [ "$NEED_BUILD" = 0 ]; then
   BT=$(cut -d" " -f2 "$KEYF")
@@ -219,6 +228,7 @@ else
     $CC $SMF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$RT_B" -o "$TARGET" >> "$O/cc.log" 2>&1 &
     wait $! || {
       echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+    write_replay
   fi
   T1=$(date +%s.%N)
   BT=$(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")
@@ -232,6 +242,10 @@ fi
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1 &
 wait $!
 RC=$?
+if [ $RC = 4 ]; then
+  echo "$C | refused | $(grep -m1 -oE 'refused: .*|TLAC_DISK refused: .*' "$O/$C.out" | head -c 300) | ? | trace 0 states"
+  exit 4
+fi
 V=$(grep -m1 -oE "Model checking completed. No error has been found.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*" "$O/$C.out")
 S=$(grep -oE "[0-9,]+ distinct states found" "$O/$C.out" | tail -1)
 T=$(grep -cE "^State [0-9]+:" "$O/$C.out")

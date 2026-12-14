@@ -147,20 +147,13 @@ public class Tlac extends TlacLive {
       for (int i = 0; i < invs.length; i++) {
         Ctx ci = ctxOf(invs[i].con, invs[i].pred, true);
         invcB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
-        invcB.append("  tl_curk = ").append(i).append(";\n");
-        boolCtx = nbAt(unlabel(invs[i].pred));
-        try {
-          invcB.append("  if (!(").append(invs[i].con == Context.Empty ? invIncBo(unlabel(invs[i].pred), ci, allMask, new HashSet<>()) : bo(unlabel(invs[i].pred), ci)).append(")) return ").append(i).append(";\n");
-        } finally {
-          boolCtx = null;
-        }
+        invcB.append("  if (!(").append(invs[i].con == Context.Empty ? invIncBo(unlabel(invs[i].pred), ci, allMask, new HashSet<>()) : bo(unlabel(invs[i].pred), ci)).append(")) return ").append(i).append(";\n");
       }
     } else {
       for (int i = 0; i < invs.length; i++) {
         Ctx c = ctxOf(invs[i].con, invs[i].pred, true);
         invB.append("  TL_SITE(").append(site("invariant " + invNames[i])).append(");\n");
-        invB.append("  tl_curk = ").append(i).append(";\n");
-        invB.append("  if (!(").append(bc(unlabel(invs[i].pred), c, nbAt(unlabel(invs[i].pred)))).append(")) return ").append(i).append(";\n");
+        invB.append("  if (!(").append(bo(unlabel(invs[i].pred), c)).append(")) return ").append(i).append(";\n");
       }
     }
     StringBuilder maxB = new StringBuilder();
@@ -184,17 +177,16 @@ public class Tlac extends TlacLive {
     for (int i = 0; i < acts.length; i++) {
       Ctx c = ctxOf(acts[i].con, acts[i].pred, true);
       actB.append("  TL_SITE(").append(site("property " + actNames[i])).append(");\n");
-      actB.append("  tl_curk = ").append(i).append(";\n");
-      actB.append("  if (!(").append(bc(unlabel(acts[i].pred), c, nbAt(acts[i].pred))).append(")) return ").append(i).append(";\n");
+      actB.append("  if (!(").append(bo(unlabel(acts[i].pred), c)).append(")) return ").append(i).append(";\n");
     }
     StringBuilder consB = new StringBuilder(), aconsB = new StringBuilder();
     for (ExprNode e : tool.getModelConstraints()) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
-      consB.append("  TL_SITE(").append(site("constraint")).append(");\n  if (!(").append(bc(unlabel(e), c, nbAt(e))).append(")) return 0;\n");
+      consB.append("  TL_SITE(").append(site("constraint")).append(");\n  if (!(").append(bo(unlabel(e), c)).append(")) return 0;\n");
     }
     for (ExprNode e : tool.getActionConstraints()) {
       Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
-      aconsB.append("  TL_SITE(").append(site("action constraint")).append(");\n  if (!(").append(bc(unlabel(e), c, nbAt(e))).append(")) return 0;\n");
+      aconsB.append("  TL_SITE(").append(site("action constraint")).append(");\n  if (!(").append(bo(unlabel(e), c)).append(")) return 0;\n");
     }
     boolean cons = consB.length() > 0 || aconsB.length() > 0;
     if (cons && !maxNames.isEmpty()) throw new Refuse("CONSTRAINT or ACTION_CONSTRAINT with TLAC_MAX");
@@ -202,7 +194,7 @@ public class Tlac extends TlacLive {
     Action[] ips = tool.getImpliedInits();
     for (int i = 0; i < ips.length; i++) {
       Ctx c = ctxOf(ips[i].con, ips[i].pred, true);
-      ipB.append("  if (!(").append(bc(unlabel(ips[i].pred), c, nbAt(ips[i].pred))).append(")) return ").append(i).append(";\n");
+      ipB.append("  if (!(").append(bo(unlabel(ips[i].pred), c)).append(")) return ").append(i).append(";\n");
     }
 
     StringBuilder viewB = new StringBuilder();
@@ -213,7 +205,7 @@ public class Tlac extends TlacLive {
     }
     StringBuilder assumePre = new StringBuilder();
     emitPrintC(assumePre, startupPrint);
-    if (liveTaut) assumePre.append("  tl_oskip = 1; tl_fail(77, \"%s\", ").append(cq(trimNl(MP.getMessage(EC.TLC_LIVE_FORMULA_TAUTOLOGY)))).append(");\n");
+    if (liveTaut) assumePre.append("  tl_oskip = 1; tl_fail(77 | TL_LOCAL, \"%s\", ").append(cq(trimNl(MP.getMessage(EC.TLC_LIVE_FORMULA_TAUTOLOGY)))).append(");\n");
     else assumeCode(assumePre);
 
     checkCancel();
@@ -226,7 +218,7 @@ public class Tlac extends TlacLive {
       boxedMode = true;
       for (int i = 0; i < invs.length; i++) {
         Ctx c = ctxOf(invs[i].con, invs[i].pred, true);
-        invbB.append("  if (!(").append(bc(unlabel(invs[i].pred), c, nbAt(invs[i].pred))).append(")) return ").append(i).append(";\n");
+        invbB.append("  if (!(").append(bo(unlabel(invs[i].pred), c)).append(")) return ").append(i).append(";\n");
       }
       boxedMode = false;
       opFns.clear();
@@ -249,11 +241,8 @@ public class Tlac extends TlacLive {
     if (anyUsed) out.append("#define TLAC_ANY 1\n");
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
-    out.append("#define RVL(s, i, l) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], tl_spec.slotnames[i], (l)); _rv; })\n");
-    out.append("#define RVBL(s, i, l) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, tl_msgs[TL_MSG_UNDEF_ID], tl_spec.varnames[i], (l)); _rv; })\n");
-    out.append("#define RV(s, i) RVL(s, i, \"\")\n");
-    out.append("#define RVB(s, i) RVBL(s, i, \"\")\n");
-    out.append(emitMsgs());
+    out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })\n");
+    out.append("#define RVB(s, i) RV(s, i)\n");
     out.append("V tl_merge(V f, V g);\nstatic __thread int tl_en_flag;\n");
     for (String s : strVars.values()) out.append("static V ").append(s).append(";\n");
     for (String s : mvVars.values()) out.append("static V ").append(s).append(";\n");
