@@ -6,7 +6,7 @@ SEED=${2:-${TLAC_VALIDATE_SEED:-1}}
 [ $# -ge 1 ] && shift || true
 [ $# -ge 1 ] && shift || true
 CPU=$(nproc 2>/dev/null || echo 4)
-DEFJ=$(( CPU > 48 ? 48 : CPU ))
+DEFJ=$(( CPU > 72 ? 72 : CPU ))
 J=${TLAC_VALIDATE_JOBS:-$DEFJ}
 if [ -n "${TLAC_VALIDATE_WORK:-}" ]; then
   W=$TLAC_VALIDATE_WORK

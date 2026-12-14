@@ -10,7 +10,18 @@ run specdir module config *cap:
 test:
     tests/run.sh && tests/max.sh && tests/library.sh && python3 tests/fuzz/repro.py
 
-check: test build-cache order-oracle oracle nofast noreplay disk determinism
+check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export TLAC_CACHE_MAX_BIN="${TLAC_CACHE_MAX_BIN:-4096}"
+    {{just_executable()}} -f {{justfile()}} test
+    {{just_executable()}} -f {{justfile()}} build-cache
+    {{just_executable()}} -f {{justfile()}} order-oracle
+    {{just_executable()}} -f {{justfile()}} oracle
+    {{just_executable()}} -f {{justfile()}} nofast
+    {{just_executable()}} -f {{justfile()}} noreplay
+    {{just_executable()}} -f {{justfile()}} disk
+    {{just_executable()}} -f {{justfile()}} determinism
     tests/fuzz_rt.sh
     python3 tests/dump_dot.py
     tests/validate_traces.sh 100 1

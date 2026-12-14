@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 
 MICRO = ['st_ok', 'fn_ok', 'sq_ok', 'tm_ok', 'op_ok']
 
@@ -146,21 +147,34 @@ def parse_catches(mutant, out, cfgs):
     return [c for c in cfgs if c in hit]
 
 
-def find_subset_for_mutant(root, mutant, prev_cfgs, micro, hdr, by_cfg, dist, base_pool, all_ordered, build_jobs, env_base):
+def find_subset_for_mutant(root, mutant, prev_cfgs, micro, hdr, by_cfg, dist, base_pool, all_ordered, get_build_jobs, on_done, env_base):
     if mutant == 'm00_control':
+        on_done()
         return []
     work = tempfile.mkdtemp(prefix='mutsub_')
     try:
         tdir = os.path.join(work, 't')
         os.makedirs(tdir)
         root_files = [fn for fn in sorted(os.listdir(root)) if fn.endswith(('.java', '.c')) and os.path.isfile(os.path.join(root, fn))]
-        for item in (*root_files, 'tlac.sh', 'rt', 'tests'):
+        for item in (*root_files, 'tlac.sh', 'rt'):
             src = os.path.join(root, item)
             dst = os.path.join(tdir, item)
             if os.path.isdir(src):
                 shutil.copytree(src, dst, symlinks=True)
             else:
                 shutil.copy2(src, dst)
+        tests_src = os.path.join(root, 'tests')
+        tests_dst = os.path.join(tdir, 'tests')
+        os.makedirs(tests_dst)
+        for fn in os.listdir(tests_src):
+            s = os.path.join(tests_src, fn)
+            d = os.path.join(tests_dst, fn)
+            if fn in ('specs', 'traces', 'errbody', 'stdout'):
+                os.symlink(s, d)
+            elif os.path.isdir(s):
+                shutil.copytree(s, d, symlinks=True)
+            else:
+                shutil.copy2(s, d)
         r = subprocess.run(
             [sys.executable, '-I', os.path.join(root, 'tests', 'mutation', 'muts.py'), mutant, tdir],
             stdout=subprocess.PIPE,
@@ -181,8 +195,9 @@ def find_subset_for_mutant(root, mutant, prev_cfgs, micro, hdr, by_cfg, dist, ba
                 return []
             open(exp_path, 'w').write('\n'.join([hdr] + [by_cfg[c] for c in cfgs]) + '\n')
             env = env_base.copy()
-            env['TLAC_BUILD_JOBS'] = str(build_jobs)
-            env['TLAC_CC_JOBS'] = '2'
+            env['TLAC_BUILD_JOBS'] = str(get_build_jobs())
+            env['TLAC_CC_JOBS'] = '1'
+            env.setdefault('TLAC_CACHE_GRACE_SEC', '3600')
             env['CAP'] = '15' if mutant.startswith('n') else '10'
             env['TLAC_THREADS'] = '1'
             env['TLAC_NO_DAEMON'] = '1'
@@ -240,6 +255,7 @@ def find_subset_for_mutant(root, mutant, prev_cfgs, micro, hdr, by_cfg, dist, ba
                 break
         return found[:2]
     finally:
+        on_done()
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -298,8 +314,19 @@ def sync_subsets(sub_path, root, force):
     base_pool = sorted(prev_union, key=lambda c: (dist[c], c))
     all_ordered = sorted(by_cfg.keys(), key=lambda c: (dist[c], c))
     ncpu = os.cpu_count() or 4
-    workers = min(8, max(1, ncpu // 4))
-    build_jobs = max(1, ncpu // workers)
+    workers = min(len(muts), max(1, ncpu // 2))
+    lock = threading.Lock()
+    remaining = [len(muts)]
+
+    def get_build_jobs():
+        with lock:
+            act = max(1, min(workers, remaining[0]))
+        return max(1, min(48, ncpu // act))
+
+    def on_done():
+        with lock:
+            remaining[0] = max(0, remaining[0] - 1)
+
     res_map = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         futs = {
@@ -314,7 +341,8 @@ def sync_subsets(sub_path, root, force):
                 dist,
                 base_pool,
                 all_ordered,
-                build_jobs,
+                get_build_jobs,
+                on_done,
                 env_base,
             ): m
             for m in muts

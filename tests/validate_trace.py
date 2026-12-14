@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 DEFAULT_WORK = os.path.join('/home/dev/.work-tmp', 'tlac-trace-validator')
@@ -1267,12 +1267,19 @@ def run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar,
 
         base_consts = extract_cfg_constants(cfg_path)
         mv_consts = '\n'.join('CONSTANT __tv_mv_%s = %s' % (mv, mv) for mv in sorted(mvs))
-        jvm_base = ['java'] + (['-DTLA-Library=' + lib] if lib else []) + ['-Djava.io.tmpdir=' + d, '-XX:+UseSerialGC', '-Xmx512m', '-XX:TieredStopAtLevel=1']
-        if jsa:
-            jvm_base += ['-Xshare:auto', '-XX:SharedArchiveFile=' + jsa]
-        jvm_base += ['-cp', jar, 'tlc2.TLC', '-workers', '1', '-nowarning']
 
-        if meta.get('has_spec') == '1' and meta.get('spec'):
+        def make_jvm(tmp_sub):
+            os.makedirs(tmp_sub, exist_ok=True)
+            jb = ['java'] + (['-DTLA-Library=' + lib] if lib else []) + ['-Djava.io.tmpdir=' + tmp_sub, '-XX:+UseSerialGC', '-Xmx512m', '-XX:TieredStopAtLevel=1']
+            if jsa:
+                jb += ['-Xshare:auto', '-XX:SharedArchiveFile=' + jsa]
+            return jb + ['-cp', jar, 'tlc2.TLC', '-workers', '1', '-nowarning']
+
+        need_spec = meta.get('has_spec') == '1' and bool(meta.get('spec'))
+        props = [p for p in meta.get('props', '').split(',') if p]
+        spec_cmd = None
+        prop_cmd = None
+        if need_spec:
             spec_cfg = os.path.join(d, 'check_spec.cfg')
             with open(spec_cfg, 'w') as f:
                 if base_consts:
@@ -1282,7 +1289,31 @@ def run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar,
                 f.write('SPECIFICATION __tv_spec\n')
                 f.write('PROPERTY %s\n' % meta['spec'])
                 f.write('CHECK_DEADLOCK FALSE\n')
-            rc1, out1 = run_cmd(jvm_base + ['-metadir', os.path.join(d, 'm1'), '-config', spec_cfg, tla_path], cwd=d, cap=120)
+            spec_cmd = make_jvm(os.path.join(d, 't1')) + ['-metadir', os.path.join(d, 'm1'), '-config', spec_cfg, tla_path]
+        if props:
+            prop_cfg = os.path.join(d, 'check_prop.cfg')
+            with open(prop_cfg, 'w') as f:
+                if base_consts:
+                    f.write(base_consts + '\n')
+                if mv_consts:
+                    f.write(mv_consts + '\n')
+                f.write('SPECIFICATION __tv_spec\n')
+                for p in props:
+                    f.write('PROPERTY %s\n' % p)
+                f.write('CHECK_DEADLOCK FALSE\n')
+            prop_cmd = make_jvm(os.path.join(d, 't2')) + ['-metadir', os.path.join(d, 'm2'), '-config', prop_cfg, tla_path]
+
+        if spec_cmd and prop_cmd:
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                f1 = ex.submit(run_cmd, spec_cmd, cwd=d, cap=120)
+                f2 = ex.submit(run_cmd, prop_cmd, cwd=d, cap=120)
+                rc1, out1 = f1.result()
+                rc2, out2 = f2.result()
+        else:
+            rc1, out1 = run_cmd(spec_cmd, cwd=d, cap=120) if spec_cmd else (0, '')
+            rc2, out2 = run_cmd(prop_cmd, cwd=d, cap=120) if prop_cmd else (0, '')
+
+        if need_spec:
             if rc1 != 0 or 'Model checking completed. No error has been found' not in out1:
                 reason = 'lasso_violates_spec_or_fairness'
                 if 'Parsing or semantic analysis failed' in out1 or 'not defined in the specification' in out1:
@@ -1290,21 +1321,8 @@ def run_tlc_lasso_check(spec_dir, module, cfg_path, parsed, meta, work_dir, jar,
                 elif 'TLC threw an unexpected exception' in out1:
                     reason = 'lasso_tlc_spec_check_exception'
                 return False, reason, out1[-600:]
-
-        props = [p for p in meta.get('props', '').split(',') if p]
         if not props:
             return False, 'temporal_no_properties_in_cfg', ''
-        prop_cfg = os.path.join(d, 'check_prop.cfg')
-        with open(prop_cfg, 'w') as f:
-            if base_consts:
-                f.write(base_consts + '\n')
-            if mv_consts:
-                f.write(mv_consts + '\n')
-            f.write('SPECIFICATION __tv_spec\n')
-            for p in props:
-                f.write('PROPERTY %s\n' % p)
-            f.write('CHECK_DEADLOCK FALSE\n')
-        rc2, out2 = run_cmd(jvm_base + ['-metadir', os.path.join(d, 'm2'), '-config', prop_cfg, tla_path], cwd=d, cap=120)
         if 'Model checking completed. No error has been found' in out2:
             return False, 'spurious_temporal_lasso_satisfies_property', out2[-400:]
         if ('Error: Temporal properties were violated' in out2 or
@@ -1431,8 +1449,8 @@ def expect_verdict_class(v, trace=0):
 def _run_and_validate_expect_item(item):
     cfg, mod, sd, mm, expected_cls, tlac_out_root, work_dir, jar, cls_dir, jsa, cap = item
     env = dict(os.environ, TLA_OUT=tlac_out_root, TLA2TOOLS=jar)
-    if cfg.endswith('_w1'):
-        env['TLAC_THREADS'] = '1'
+    env['TLAC_THREADS'] = '1' if cfg.endswith('_w1') else '2'
+    env.setdefault('TLAC_CC_JOBS', '1')
     rc, summary = run_cmd([os.path.join(ROOT, 'tlac.sh'), sd, mm, cfg, str(cap)], env=env, cap=cap + 60)
     spec_name = os.path.basename(os.path.realpath(sd))
     if spec_name == 'specs':
@@ -1498,7 +1516,8 @@ def _run_and_validate_fuzz_seed(item):
         tla_txt, cfg_txt = gen.render(sp)
         gen.write(sp, d)
         lib = os.path.join(d, 'lib') if os.path.isdir(os.path.join(d, 'lib')) else None
-        env = dict(os.environ, TLA_OUT=out_root, TLA2TOOLS=jar, **({'TLA_LIBRARY': lib} if lib else {}))
+        env = dict(os.environ, TLA_OUT=out_root, TLA2TOOLS=jar, TLAC_THREADS='2', **({'TLA_LIBRARY': lib} if lib else {}))
+        env.setdefault('TLAC_CC_JOBS', '1')
         rc, summary = run_cmd([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz', str(cap)], env=env, cap=cap + 30)
         if rc == 4:
             return {'seed': seed, 'status': 'refused'}
@@ -1547,13 +1566,9 @@ def validate_fuzz_batch(count, seed_start, jobs, work_dir, cap=45):
     return all_res, time.time() - t0
 
 
-def run_self_test(work_dir):
-    jar = find_jar()
-    os.makedirs(work_dir, exist_ok=True)
-    cls_dir = ensure_java_validator(work_dir, jar)
-    jsa = ensure_cds_archive(work_dir, jar)
+def self_test_cases():
     specs = os.path.join(ROOT, 'tests', 'specs')
-    cases = [
+    return [
         ('valid_inv', os.path.join(specs, 'sharp'), 'SCfg', 'cf_inv1_w1',
          'Error: Invariant Inv1 is violated.\nError: The behavior up to this point is:\n'
          'State 1: <Initial predicate>\n/\\ owner = p1\n/\\ x = 0\n\n'
@@ -1621,13 +1636,29 @@ def run_self_test(work_dir):
          'State 2:\n/\\ x = 1\n/\\ y = 0\n\n'
          'Back to state 1\n', False, 'invalid_lasso_edge_2_to_1'),
     ]
+
+
+def _run_self_test_item(item):
+    idx, name, sd, mm, cfg, txt, expect_ok, expect_reason, work_dir, jar, cls_dir, jsa = item
+    res = validate_trace(sd, mm, cfg, txt, work_dir=work_dir, jar=jar, cls_dir=cls_dir, jsa=jsa)
+    reason = res.get('reason', '')
+    matched = (res['ok'] == expect_ok) and (expect_reason in reason)
+    return idx, name, expect_ok, res['ok'], reason, matched
+
+
+def run_self_test(work_dir, jobs=14):
+    jar = find_jar()
+    os.makedirs(work_dir, exist_ok=True)
+    cls_dir = ensure_java_validator(work_dir, jar)
+    jsa = ensure_cds_archive(work_dir, jar)
+    cases = self_test_cases()
+    items = [(i, *c, work_dir, jar, cls_dir, jsa) for i, c in enumerate(cases)]
+    with ProcessPoolExecutor(max_workers=min(jobs, len(items))) as ex:
+        rows = sorted((f.result() for f in as_completed([ex.submit(_run_self_test_item, it) for it in items])), key=lambda r: r[0])
     failed = 0
-    for name, sd, mm, cfg, txt, expect_ok, expect_reason in cases:
-        res = validate_trace(sd, mm, cfg, txt, work_dir=work_dir, jar=jar, cls_dir=cls_dir, jsa=jsa)
-        reason = res.get('reason', '')
-        matched = (res['ok'] == expect_ok) and (expect_reason in reason)
+    for _, name, expect_ok, got_ok, reason, matched in rows:
         tag = 'ok  ' if matched else 'FAIL'
-        print('%s self-test %-30s expect=%-5s got=%-5s reason=%s' % (tag, name, expect_ok, res['ok'], reason))
+        print('%s self-test %-30s expect=%-5s got=%-5s reason=%s' % (tag, name, expect_ok, got_ok, reason))
         if not matched:
             failed += 1
     return failed == 0
@@ -1669,7 +1700,7 @@ def main():
     ap.add_argument('--expect-tsv')
     ap.add_argument('--fuzz', type=int, default=0)
     ap.add_argument('--seed', type=int, default=1)
-    ap.add_argument('--jobs', type=int, default=min(os.cpu_count() or 4, 64))
+    ap.add_argument('--jobs', type=int, default=min(os.cpu_count() or 4, 72))
     ap.add_argument('--work-dir', default=DEFAULT_WORK)
     ap.add_argument('--cap', type=int, default=120)
     ap.add_argument('--json-out')
@@ -1679,10 +1710,6 @@ def main():
     os.makedirs(a.work_dir, exist_ok=True)
     ok = True
     summary_payload = {}
-
-    if a.self_test:
-        if not run_self_test(a.work_dir):
-            ok = False
 
     if a.trace_file:
         if not (a.spec_dir and a.module and a.config):
@@ -1694,38 +1721,95 @@ def main():
             ok = False
         summary_payload['single'] = res
 
-    if a.expect_tsv:
-        res_list, dt = validate_expect_tsv(a.expect_tsv, a.jobs, a.work_dir, cap=a.cap)
-        if not summarize_results('expect.tsv', res_list, dt):
-            ok = False
-        summary_payload['expect'] = {'elapsed_s': round(dt, 2), 'results': res_list}
-
-    if a.fuzz > 0:
-        all_fz, dt = validate_fuzz_batch(a.fuzz, a.seed, a.jobs, a.work_dir, cap=min(a.cap, 45))
-        counts = {}
-        validated = []
-        for r in all_fz:
-            st = r['status']
-            counts[st] = counts.get(st, 0) + 1
-            if st == 'validated':
-                validated.append(r)
-        print('[fuzz] generated=%d seeds=%d..%d elapsed=%.2fs (%s)' % (
-            a.fuzz, a.seed, a.seed + a.fuzz - 1, dt,
-            ' '.join('%s=%d' % kv for kv in sorted(counts.items()))
-        ))
-        for r in all_fz:
-            if r['status'] in ('compile_error', 'crash'):
+    if a.self_test or a.expect_tsv or a.fuzz > 0:
+        jar = find_jar()
+        cls_dir = ensure_java_validator(a.work_dir, jar)
+        jsa = ensure_cds_archive(a.work_dir, jar)
+        st_items = [(i, *c, a.work_dir, jar, cls_dir, jsa) for i, c in enumerate(self_test_cases())] if a.self_test else []
+        exp_items = []
+        if a.expect_tsv:
+            tlac_out_root = os.path.join(a.work_dir, 'tlac-out')
+            os.makedirs(tlac_out_root, exist_ok=True)
+            specs_root = os.path.join(os.path.dirname(os.path.abspath(a.expect_tsv)), 'specs')
+            with open(a.expect_tsv) as f:
+                for row in csv.DictReader(f, delimiter='\t'):
+                    if row['tlac'] == 'refused':
+                        continue
+                    ec = expect_verdict_class(row['verdict'], int(row['trace'] or 0))
+                    if not ec:
+                        continue
+                    mod = row['module']
+                    cfg = row['config']
+                    if '/' in mod:
+                        sd = os.path.join(specs_root, os.path.dirname(mod))
+                        mm = os.path.basename(mod)
+                    else:
+                        sd = specs_root
+                        mm = mod
+                    exp_items.append((cfg, mod, sd, mm, ec, tlac_out_root, a.work_dir, jar, cls_dir, jsa, a.cap))
+        fz_items = [(s, a.work_dir, jar, cls_dir, jsa, min(a.cap, 45)) for s in range(a.seed, a.seed + a.fuzz)] if a.fuzz > 0 else []
+        t0 = time.time()
+        st_rows = []
+        exp_res = []
+        fz_res = []
+        with ProcessPoolExecutor(max_workers=a.jobs) as ex:
+            fmap = {}
+            for it in st_items:
+                fmap[ex.submit(_run_self_test_item, it)] = 'st'
+            for it in exp_items:
+                fmap[ex.submit(_run_and_validate_expect_item, it)] = 'exp'
+            for it in fz_items:
+                fmap[ex.submit(_run_and_validate_fuzz_seed, it)] = 'fz'
+            for fut in as_completed(fmap):
+                kind = fmap[fut]
+                if kind == 'st':
+                    st_rows.append(fut.result())
+                elif kind == 'exp':
+                    exp_res.append(fut.result())
+                else:
+                    fz_res.append(fut.result())
+        dt = time.time() - t0
+        if a.self_test:
+            st_rows.sort(key=lambda r: r[0])
+            st_failed = 0
+            for _, name, expect_ok, got_ok, reason, matched in st_rows:
+                tag = 'ok  ' if matched else 'FAIL'
+                print('%s self-test %-30s expect=%-5s got=%-5s reason=%s' % (tag, name, expect_ok, got_ok, reason))
+                if not matched:
+                    st_failed += 1
+            if st_failed:
                 ok = False
-                print('  FAIL fuzz_%d: %s %s' % (r['seed'], r['status'], r.get('detail', '').replace('\n', ' ')[:300]))
-        if not summarize_results('fuzz-counterexamples', validated, dt):
-            ok = False
-        summary_payload['fuzz'] = {
-            'count': a.fuzz,
-            'seed_start': a.seed,
-            'elapsed_s': round(dt, 2),
-            'status_counts': counts,
-            'validated': validated,
-        }
+        if a.expect_tsv:
+            exp_res.sort(key=lambda r: r['name'])
+            if not summarize_results('expect.tsv', exp_res, dt):
+                ok = False
+            summary_payload['expect'] = {'elapsed_s': round(dt, 2), 'results': exp_res}
+        if a.fuzz > 0:
+            fz_res.sort(key=lambda r: r['seed'])
+            counts = {}
+            validated = []
+            for r in fz_res:
+                st = r['status']
+                counts[st] = counts.get(st, 0) + 1
+                if st == 'validated':
+                    validated.append(r)
+            print('[fuzz] generated=%d seeds=%d..%d elapsed=%.2fs (%s)' % (
+                a.fuzz, a.seed, a.seed + a.fuzz - 1, dt,
+                ' '.join('%s=%d' % kv for kv in sorted(counts.items()))
+            ))
+            for r in fz_res:
+                if r['status'] in ('compile_error', 'crash'):
+                    ok = False
+                    print('  FAIL fuzz_%d: %s %s' % (r['seed'], r['status'], r.get('detail', '').replace('\n', ' ')[:300]))
+            if not summarize_results('fuzz-counterexamples', validated, dt):
+                ok = False
+            summary_payload['fuzz'] = {
+                'count': a.fuzz,
+                'seed_start': a.seed,
+                'elapsed_s': round(dt, 2),
+                'status_counts': counts,
+                'validated': validated,
+            }
 
     if a.json_out:
         with open(a.json_out, 'w') as f:

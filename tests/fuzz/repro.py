@@ -1,4 +1,5 @@
 import os, sys, re, shutil, tempfile, subprocess
+from concurrent.futures import ProcessPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fuzz
 
@@ -47,6 +48,7 @@ def check(name, mode, exp, work):
         got.append(summary(rc, out))
     elif mode == 'oracle':
         env = dict(os.environ, TLA_OUT=os.path.join(work, 'oo'), TLAC_ORACLE='200', TLAC_THREADS='2', TLA2TOOLS=fuzz.JAR)
+        env.setdefault('TLAC_CC_JOBS', '1')
         rc, o = fuzz.run([os.path.join(fuzz.ROOT, 'tlac.sh'), d, 'Fz', 'Fz', '60'], env=env)
         of = os.path.join(work, 'oo', 'tlac', name, 'Fz', 'Fz.out')
         if not os.path.isfile(of):
@@ -60,6 +62,7 @@ def check(name, mode, exp, work):
         cc = os.environ.get('CC') or ('clang' if shutil.which('clang') else 'cc')
         fw = os.path.join(work, 'of')
         env = dict(os.environ, TLA_OUT=fw, TLAC_FUZZ_LIB='1', TLAC_FUZZ_CFLAGS=fuzz.SAN_FLAGS, TLA2TOOLS=fuzz.JAR, CC=cc)
+        env.setdefault('TLAC_CC_JOBS', '1')
         rc, out = fuzz.run([os.path.join(fuzz.ROOT, 'tlac.sh'), d, 'Fz', 'Fz'], env=env)
         if rc != 0: return [['build exit %s: %s' % (rc, out[:200])]]
         lib = out.split('|')[2].strip()
@@ -79,17 +82,26 @@ def check(name, mode, exp, work):
     return [g for g in got if g != exp]
 
 
+def _run_row(item):
+    idx, name, mode, exp, base_work = item
+    rwork = os.path.join(base_work, 'r%d_%s_%s' % (idx, name, mode))
+    os.makedirs(rwork, exist_ok=True)
+    return idx, name, mode, exp, check(name, mode, exp, rwork)
+
+
 def main():
     rows = [l.rstrip('\n').split('\t') for l in open(os.path.join(D, 'repro.tsv'))][1:]
     names = set(os.listdir(os.path.join(D, 'repro')))
     work = tempfile.mkdtemp(prefix='repro-')
-    fz_env = os.environ.get('FUZZ_JSA')
     p = f = 0
     try:
+        items = [(i, r[0], r[1], r[2:], work) for i, r in enumerate(rows)]
         for r in rows:
-            name, mode, exp = r[0], r[1], r[2:]
-            names.discard(name)
-            bad = check(name, mode, exp, work)
+            names.discard(r[0])
+        workers = min(len(items), max(1, os.cpu_count() or 4))
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            results = list(ex.map(_run_row, items))
+        for _, name, mode, exp, bad in results:
             if bad:
                 f += 1
                 print('FAIL %s (%s) | expected %s' % (name, mode, ' | '.join(exp)))

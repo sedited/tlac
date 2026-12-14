@@ -291,7 +291,7 @@ else
 fi
 [ -n "$FUZZ_LIB" ] && { echo "$C | fuzz-lib | $TARGET | build ${BT}s"; exit 0; }
 [ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
-[ -n "$TLAC_ORACLE" ] && { oracle_classes; export TLAC_ORACLE_CMD="$(printf '%q ' java "${JOPTS[@]}" -cp "$JAR:$ORACLE_CLS" Oracle "$SPECS" "$M" "$C")"; }
+[ -n "$TLAC_ORACLE" ] && { oracle_classes; export TLAC_ORACLE_CMD="$(printf '%q ' java -XX:+UseSerialGC -Xmx2g "${JOPTS[@]}" -cp "$JAR:$ORACLE_CLS" Oracle "$SPECS" "$M" "$C")"; }
 [ -n "$TLAC_DISK_MEM" ] && [ -z "$TLAC_DISK" ] && export TLAC_DISK="$O/tmp"
 [ -n "$TLAC_DUMP_DOT" ] && mkdir -p "$(dirname "$TLAC_DUMP_DOT")"
 timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1 &

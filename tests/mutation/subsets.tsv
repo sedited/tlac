@@ -1,4 +1,4 @@
-sha256	af9930941133078e485174de407ce2a2c31719e67090a09befd20ca034dcf3ed
+sha256	5f0679c4708d9d16ca9580a29b622fa814edd887336ca8cfb7e527f6f3237aa2
 micro	st_ok fn_ok sq_ok tm_ok op_ok
 m00_control	
 m01_vcmp_str_flip	eq_r21 fn_ok
@@ -19,12 +19,12 @@ n05_literal_set_in	MCFlashWithMutex ACP_NB_WRONG_TLC
 n06_set_mem_compare	str_ok test27
 n07_veq_scalar	tm_assertint cx_inv_eq_w1
 n08_vcmp_identity	tm_ok EmptySetEqStatesRcd
-n09_fcn_apply2	ElevatorSafetySmall
+n09_fcn_apply2	MCEcho Github1445e
 n10_seq_len	sq_ok RealQuicksort2
 n11_rec_cache	fn_ok MacroQuicksort
 n12_update_memo	RealQuicksort2 MacroQuicksort
 n13_operator_memo	MacroQuicksort MCDisruptor_SPMC
-n14_let_thunk	op_ok Chameneos
+n14_let_thunk	op_ok q_letchain
 n15_hoist	ss_ok eq_r20
 n16_incremental_inv	tlcs_TSnapShot_MC r_invovr
 n17_dup_prefilter	MCGermanCMPWithMutex VoucherLifeCycle

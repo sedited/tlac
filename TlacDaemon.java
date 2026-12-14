@@ -71,7 +71,7 @@ public final class TlacDaemon {
     @Override public Enumeration<URL> findResources(String name) throws IOException { return res.findResources(name); }
   }
 
-  private static void extractStdMods(Path dir, URLClassLoader res) throws IOException {
+  static void extractStdMods(Path dir, ClassLoader res) throws IOException {
     Files.createDirectories(dir);
     for (String name : STD_MODS) {
       Path dst = dir.resolve(name);
@@ -261,7 +261,7 @@ public final class TlacDaemon {
 
     AtomicLong lastActive = new AtomicLong(System.nanoTime());
     AtomicInteger inFlight = new AtomicInteger(0);
-    Semaphore sem = new Semaphore(Math.max(4, Runtime.getRuntime().availableProcessors()));
+    Semaphore sem = new Semaphore(Math.max(4, Math.min(Runtime.getRuntime().availableProcessors(), 32)));
 
     Thread watchdog = new Thread(() -> {
       while (true) {

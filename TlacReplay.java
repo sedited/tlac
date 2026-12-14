@@ -474,6 +474,7 @@ public final class TlacReplay {
   public static void main(String[] a) throws Exception {
     if (a.length < 3) System.exit(125);
     String std = a.length >= 4 ? a[3] : "", lib = a.length >= 5 ? a[4] : "";
+    if (!std.isEmpty()) TlacDaemon.extractStdMods(java.nio.file.Path.of(std), TlacReplay.class.getClassLoader());
     String body = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
     System.exit(runDaemon(new String[]{a[0], a[1], a[2], std, lib, body}, System.out, System.err, System::setOut, () -> false));
   }

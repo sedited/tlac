@@ -126,28 +126,61 @@ ta() { sed -n "s/^#define $2 \(.*\)$/\1/p" "$D/../rt/$1"; }
 
 run_case() {
   local mode=$1 sp=$2 mod=$3 cfg=$4
-  TLA_OUT=$W/out TLAC_FUZZ_LIB=1 TLAC_FUZZ_CFLAGS="$SAN" CC="$CC" "$T" "$sp" "$mod" "$cfg"
+  local outd="$W/out_$mode"
+  TLA_OUT="$outd" TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_FUZZ_LIB=1 TLAC_FUZZ_CFLAGS="$SAN" CC="$CC" "$T" "$sp" "$mod" "$cfg"
   local od
-  od=$(find "$W/out/tlac" -type d -name "$cfg" | head -1)
+  od=$(find "$outd/tlac" -type d -name "$cfg" | head -1)
   "$CC" $SAN -I"$od" "$D/fuzz_rt_test.c" "$od/libtlac_model.a" -pthread -o "$W/test_$mode"
   ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_$mode" "$mode"
 }
 
-run_case rich "$W/specs" FuzzRich FuzzRich
-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_rich" rich_mt > "$W/mt.out"
-cat "$W/mt.out"
-[ "$(grep -c '^rich mt marker$' "$W/mt.out")" = 1 ] || { echo "FAIL re-executed worker output reached the parent"; exit 1; }
-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_rich" pdeathsig
-run_case inv "$W/specs" FuzzInv FuzzInv
-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_inv" inv_par
-run_case act "$W/specs" FuzzAct FuzzAct
-run_case deadlock "$W/specs" FuzzDead FuzzDead
-run_case pack "$W/specs" FuzzPack FuzzPack
 FM=${FM:-$D/../../..}
+RUN_ADDRMAN=0
 if [ "$FM" = none ]; then echo "skip addrman (FM=none)"
 elif [ -f "$FM/models/addrman/cfgs.py" ]; then
   python3 "$FM/models/addrman/cfgs.py" K_both > /dev/null
-  run_case addrman "$FM/models/addrman/specs" MC_K_both K_both
+  RUN_ADDRMAN=1
 else echo "FAIL no formal-methods checkout at $FM: set FM=<path> or FM=none"; exit 1
 fi
+
+PIDS=()
+LOGS=()
+
+(
+  run_case rich "$W/specs" FuzzRich FuzzRich
+  ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_rich" rich_mt > "$W/mt.out"
+  cat "$W/mt.out"
+  [ "$(grep -c '^rich mt marker$' "$W/mt.out")" = 1 ] || { echo "FAIL re-executed worker output reached the parent"; exit 1; }
+  ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_rich" pdeathsig
+) > "$W/log_rich" 2>&1 &
+PIDS+=($!); LOGS+=("$W/log_rich")
+
+(
+  run_case inv "$W/specs" FuzzInv FuzzInv
+  ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_inv" inv_par
+) > "$W/log_inv" 2>&1 &
+PIDS+=($!); LOGS+=("$W/log_inv")
+
+( run_case act "$W/specs" FuzzAct FuzzAct ) > "$W/log_act" 2>&1 &
+PIDS+=($!); LOGS+=("$W/log_act")
+
+( run_case deadlock "$W/specs" FuzzDead FuzzDead ) > "$W/log_deadlock" 2>&1 &
+PIDS+=($!); LOGS+=("$W/log_deadlock")
+
+( run_case pack "$W/specs" FuzzPack FuzzPack ) > "$W/log_pack" 2>&1 &
+PIDS+=($!); LOGS+=("$W/log_pack")
+
+if [ "$RUN_ADDRMAN" = 1 ]; then
+  ( run_case addrman "$FM/models/addrman/specs" MC_K_both K_both ) > "$W/log_addrman" 2>&1 &
+  PIDS+=($!); LOGS+=("$W/log_addrman")
+fi
+
+BAD=0
+for idx in "${!PIDS[@]}"; do
+  rc=0
+  wait "${PIDS[$idx]}" || rc=$?
+  cat "${LOGS[$idx]}"
+  [ "$rc" = 0 ] || BAD=1
+done
+[ "$BAD" = 0 ] || exit 1
 echo "ALL FUZZ_RT TESTS PASSED"

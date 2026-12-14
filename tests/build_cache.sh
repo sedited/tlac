@@ -4,6 +4,7 @@ D=$(cd "$(dirname "$0")" && pwd)
 R=$(dirname "$D")
 T=$R/tlac.sh
 CC=${CC:-cc}
+export TLAC_CC_JOBS=${TLAC_CC_JOBS:-1}
 W=$(mktemp -d)
 cleanup() {
   local p

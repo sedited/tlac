@@ -5,13 +5,14 @@ if [ "$1" = --one ]; then
   shift
   I=$1 MODE=$2 SD=$3 M=$4 C=$5 O=$W/$2/$1
   [ "$MODE" = nofast ] && export TLAC_NOFAST=1
-  [ -n "$BUILD" ] && { TLA_OUT=$O TLAC_BUILD_ONLY=1 "$T" "$SD" "$M" "$C" > /dev/null 2>&1; exit 0; }
-  L=$(TLA_OUT=$O TLAC_THREADS=1 "$T" "$SD" "$M" "$C" "$CAP" < /dev/null 2>&1 | tail -1)
+  [ -n "$BUILD" ] && { TLA_OUT=$O TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_BUILD_ONLY=1 "$T" "$SD" "$M" "$C" > /dev/null 2>&1; exit 0; }
+  L=$(TLA_OUT=$O TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_THREADS=1 "$T" "$SD" "$M" "$C" "$CAP" < /dev/null 2>&1 | tail -1)
   F=$(ls "$O"/tlac/*/"$C/$C.out" 2> /dev/null | head -1)
   E=$( [ -n "$F" ] && grep -m1 '^Error' "$F")
   H=$( [ -n "$F" ] && awk '/^Error/{p=1} /states generated/{p=0} p{if(/StackOverflowError/)so=1; if(so && /^\tat /)next; if(so && /^Error: The error occurred when TLC was evaluating/){p=0;next} gsub(/@[0-9a-f]+/,"@ADDR"); print}' "$F" | sha256sum | cut -c1-16)
   IFS='|' read -r _ A V S R _ <<< "$L"
   printf '%s|%s|%s|%s|%s|%s\n' "$(echo $A)" "$(echo $V)" "$(echo $S)" "$(echo $R)" "$E" "$H" > "$W/res/$I.$MODE"
+  rm -rf "$O"
   exit 0
 fi
 export CAP=${CAP:-120}
@@ -33,8 +34,8 @@ if [ -f "$FM/tools/check/micro.txt" ] && [ -z "$NOFAST_NO_MICRO" ]; then
 else
   echo "skip micro configs: no $FM/tools/check/micro.txt (set FM=<formal-methods checkout>)"
 fi
-awk '{print NR, "fast", $0; print NR, "nofast", $0}' "$W/list" | BUILD=1 xargs -P "$J" -L1 "$0" --one
-awk '{print NR, "fast", $0; print NR, "nofast", $0}' "$W/list" | xargs -P "$J" -L1 "$0" --one
+awk '{print NR, "fast", $0; print NR, "nofast", $0}' "$W/list" | tac | BUILD=1 xargs -P "$J" -L1 "$0" --one
+awk '{print NR, "fast", $0; print NR, "nofast", $0}' "$W/list" | tac | xargs -P "$J" -L1 "$0" --one
 P=0; F=0; K=0; N=0
 while read -r SD M C; do
   N=$((N + 1))

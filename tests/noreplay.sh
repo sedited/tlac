@@ -3,10 +3,6 @@ D=$(cd "$(dirname "$0")" && pwd)
 T=$D/../tlac.sh
 CAP=${CAP:-60}
 E=$D/expect.tsv
-J=${TLAC_BUILD_JOBS:-$(nproc)}
-W=$(mktemp -d)
-trap 'rm -rf "$W"' EXIT
-export TLA_OUT=$W
 class() {
   case "$1" in
     "Model checking completed"*) echo pass ;;
@@ -28,8 +24,45 @@ trace_ok() {
 }
 sp() { case "$1" in */*) echo "$D/specs/${1%/*} ${1##*/}" ;; *) echo "$D/specs $1" ;; esac; }
 outf() { local N; N=$(basename "$1"); [ "$N" = specs ] && N=$(basename "$(dirname "$1")"); echo "$TLA_OUT/tlac/$N/$2/$2.out"; }
-declare -A WANT TT
-while IFS=$'\t' read -r C _; do TT[$C]=1; done < <(tail -n +2 "$D/trace-tolerated.tsv")
+if [ "$1" = --one ]; then
+  IDX=$2
+  IFS=$'\t' read -r C M V N R WF < <(sed -n "${IDX}p" "$W/rows")
+  read -r SD MM <<< "$(sp "$M")"
+  L=$(TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_NO_REPLAY=1 TLAC_THREADS=1 "$T" "$SD" "$MM" "$C" "$CAP" < /dev/null)
+  IFS='|' read -r _ A GV GS GT _ <<< "$L"
+  GV=$(echo $GV)
+  GN=$(echo "$GS" | grep -oE '[0-9,]+' | tr -d ,); GR=$(echo "$GT" | grep -oE '[0-9]+')
+  EC=$(class "$V")
+  GC=$(class "$GV")
+  WHY=
+  [ "$GC" = "$EC" ] || WHY="class $GC, expected $EC"
+  if [ -z "$WHY" ] && [ "$GN" != "$N" ]; then WHY="distinct ${GN:-?}, expected $N"; fi
+  if [ -z "$WHY" ] && ! trace_ok "$EC" "$R" "$GR"; then WHY="trace ${GR:-0}, expected $R"; fi
+  O=$(outf "$SD" "$C")
+  NT=0
+  if [ -z "$WHY" ] && [ -f "$D/traces/$C.txt" ]; then
+    TTT=$(awk -F'\t' -v c="$C" 'NR>1 && $1==c {print 1; exit}' "$D/trace-tolerated.tsv")
+    if [ -z "$TTT" ]; then
+      if diff <(awk -f "$D/trace.awk" "$D/traces/$C.txt") <(awk -f "$D/trace.awk" "$O") > /dev/null; then NT=1
+      else WHY="trace differs from traces/$C.txt"; fi
+    fi
+  fi
+  if [ -z "$WHY" ]; then
+    echo "1 0 $NT" > "$W/res/$IDX.st"
+    echo "ok   $C" > "$W/res/$IDX.out"
+  else
+    echo "0 1 0" > "$W/res/$IDX.st"
+    { echo "FAIL $C | expected $EC | $N | trace $R | $WHY"; echo "     $L"; } > "$W/res/$IDX.out"
+  fi
+  exit 0
+fi
+J=${TLAC_BUILD_JOBS:-$(nproc)}
+export W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+export TLA_OUT=$W
+export CAP
+mkdir -p "$W/res"
+declare -A WANT
 for C in \
   TwoPhase R_F1_P4 vw_init AssignmentInit oa_forall_init e2_fcnsub e4_init_disj_sc rf_eq \
   DieHard vw_inv e2_fcnsub_oot e4_inv_live_trunc d_except r2_init_forall_print_inv \
@@ -48,27 +81,14 @@ done
 while IFS=$'\t' read -r C M V N R WF; do
   [ -n "${WANT[$C]}" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$C" "$M" "$V" "$N" "$R" "$WF" >> "$W/rows"
 done < <(tail -n +2 "$E")
-awk -F'\t' '{print $2, $1}' "$W/rows" | while read -r M C; do echo $(sp "$M") "$C"; done | xargs -P "$J" -n 3 env TLAC_BUILD_ONLY=1 "$T" > /dev/null
+awk -F'\t' '{print $2, $1}' "$W/rows" | while read -r M C; do echo $(sp "$M") "$C"; done | xargs -P "$J" -n 3 env TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_BUILD_ONLY=1 "$T" > /dev/null
+CNT=$(wc -l < "$W/rows")
+[ "$CNT" -gt 0 ] && seq 1 "$CNT" | xargs -P "$J" -n 1 "$0" --one
 P=0; F=0; NT=0
-while IFS=$'\t' read -r C M V N R WF; do
-  read -r SD MM <<< "$(sp "$M")"
-  L=$(TLAC_NO_REPLAY=1 TLAC_THREADS=1 "$T" "$SD" "$MM" "$C" "$CAP" < /dev/null)
-  IFS='|' read -r _ A GV GS GT _ <<< "$L"
-  GV=$(echo $GV)
-  GN=$(echo "$GS" | grep -oE '[0-9,]+' | tr -d ,); GR=$(echo "$GT" | grep -oE '[0-9]+')
-  EC=$(class "$V")
-  GC=$(class "$GV")
-  WHY=
-  [ "$GC" = "$EC" ] || WHY="class $GC, expected $EC"
-  if [ -z "$WHY" ] && [ "$GN" != "$N" ]; then WHY="distinct ${GN:-?}, expected $N"; fi
-  if [ -z "$WHY" ] && ! trace_ok "$EC" "$R" "$GR"; then WHY="trace ${GR:-0}, expected $R"; fi
-  O=$(outf "$SD" "$C")
-  if [ -z "$WHY" ] && [ -f "$D/traces/$C.txt" ] && [ -z "${TT[$C]}" ]; then
-    if diff <(awk -f "$D/trace.awk" "$D/traces/$C.txt") <(awk -f "$D/trace.awk" "$O") > /dev/null; then NT=$((NT + 1))
-    else WHY="trace differs from traces/$C.txt"; fi
-  fi
-  if [ -z "$WHY" ]; then P=$((P + 1)); echo "ok   $C"
-  else F=$((F + 1)); echo "FAIL $C | expected $EC | $N | trace $R | $WHY"; echo "     $L"; fi
-done < "$W/rows"
+for ((i = 1; i <= CNT; i++)); do
+  cat "$W/res/$i.out"
+  read -r p f nt < "$W/res/$i.st"
+  P=$((P + p)); F=$((F + f)); NT=$((NT + nt))
+done
 echo "$P passed, $F failed ($NT exact traces)"
 [ $F = 0 ]

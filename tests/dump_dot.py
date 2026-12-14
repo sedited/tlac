@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import collections
+import concurrent.futures
 import os
 import re
 import shutil
@@ -227,7 +228,7 @@ def load_dot(path, open_ok=False):
     }
 
 
-def compare_graphs(tag, g_tlc, g_tlac):
+def compare_graphs_msg(tag, g_tlc, g_tlac):
     errs = []
     if g_tlc['n_nodes'] != g_tlac['n_nodes']:
         errs.append(f"nodes {g_tlc['n_nodes']} vs {g_tlac['n_nodes']}")
@@ -248,10 +249,14 @@ def compare_graphs(tag, g_tlc, g_tlac):
         sample_b = list(diff_b.items())[:2]
         errs.append(f'edge_multiset diff (+tlc={sum(diff_a.values())} +tlac={sum(diff_b.values())}, ex_tlc={[x[0][2] for x in sample_a]}, ex_tlac={[x[0][2] for x in sample_b]})')
     if errs:
-        print(f'FAIL {tag} | ' + '; '.join(errs))
-        return False
-    print(f"ok   {tag} | nodes={g_tlac['n_nodes']} inits={g_tlac['n_inits']} edges={g_tlac['n_edges']}")
-    return True
+        return False, f'FAIL {tag} | ' + '; '.join(errs)
+    return True, f"ok   {tag} | nodes={g_tlac['n_nodes']} inits={g_tlac['n_inits']} edges={g_tlac['n_edges']}"
+
+
+def compare_graphs(tag, g_tlc, g_tlac):
+    ok, msg = compare_graphs_msg(tag, g_tlc, g_tlac)
+    print(msg)
+    return ok
 
 
 def find_jar():
@@ -263,31 +268,36 @@ def find_jar():
 
 def run_model_case(work, model, mod, cfg, fmt):
     sd = os.path.join(FM, 'models', model, 'specs')
-    if not os.path.isfile(os.path.join(sd, cfg + '.cfg')):
-        subprocess.run(['python3', '-I', os.path.join(FM, 'models', model, 'cfgs.py')], stdout=subprocess.DEVNULL, check=True)
     cd = os.path.join(work, f'{model}_{cfg}_{fmt.replace(",", "_")}')
     os.makedirs(os.path.join(cd, 'jtmp'), exist_ok=True)
     tlc_base = os.path.join(cd, 'tlc')
-    r1 = subprocess.run(['java', '-XX:+UseParallelGC', '-Djava.io.tmpdir=' + os.path.join(cd, 'jtmp'), '-cp', find_jar(), 'tlc2.TLC',
-                         '-nowarning', '-workers', '4', '-dump', fmt, tlc_base, '-metadir', os.path.join(cd, 'meta'),
-                         '-config', cfg + '.cfg', mod + '.tla'], cwd=sd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if r1.returncode != 0:
-        return f'tlc rc={r1.returncode}: {r1.stdout.strip()[-300:]}', None, None
+    tlac_dot = os.path.join(cd, 'tlac.dot')
+    tlc_cmd = ['java', '-XX:+UseParallelGC', '-Djava.io.tmpdir=' + os.path.join(cd, 'jtmp'), '-cp', find_jar(), 'tlc2.TLC',
+               '-nowarning', '-workers', '4', '-dump', fmt, tlc_base, '-metadir', os.path.join(cd, 'meta'),
+               '-config', cfg + '.cfg', mod + '.tla']
     env = os.environ.copy()
     env['TLA_OUT'] = os.path.join(cd, 'out')
     env['TLAC_THREADS'] = '4'
-    env['TLAC_DUMP_DOT'] = os.path.join(cd, 'tlac.dot')
+    env['TLAC_DUMP_DOT'] = tlac_dot
+    env.setdefault('TLAC_CC_JOBS', '1')
     if 'actionlabels' in fmt:
         env['TLAC_DUMP_ACTIONLABELS'] = '1'
     else:
         env.pop('TLAC_DUMP_ACTIONLABELS', None)
-    r2 = subprocess.run(['bash', TLAC_SH, sd, mod, cfg, '300'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    tlac_cmd = ['bash', TLAC_SH, sd, mod, cfg, '300']
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        f1 = ex.submit(subprocess.run, tlc_cmd, cwd=sd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        f2 = ex.submit(subprocess.run, tlac_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        r1 = f1.result()
+        r2 = f2.result()
+    if r1.returncode != 0:
+        return f'tlc rc={r1.returncode}: {r1.stdout.strip()[-300:]}', None, None
     if r2.returncode != 0:
         return f'tlac rc={r2.returncode}: {r2.stdout.strip()}', None, None
-    return None, load_dot(tlc_base + '.dot'), load_dot(os.path.join(cd, 'tlac.dot'))
+    return None, load_dot(tlc_base + '.dot'), load_dot(tlac_dot)
 
 
-def run_synth_cases(tmp_root):
+def write_synth_specs(tmp_root):
     sp = os.path.join(tmp_root, 'synth_specs')
     os.makedirs(sp, exist_ok=True)
     with open(os.path.join(sp, 'OneVar.tla'), 'w', encoding='utf-8') as f:
@@ -347,11 +357,23 @@ def run_synth_cases(tmp_root):
     for cfg, body in [('ViolateInv', 'INVARIANT Inv\n'), ('ViolateInit', 'INVARIANT InvInit\n'), ('ViolateAct', 'PROPERTY Prop\n')]:
         with open(os.path.join(sp, cfg + '.cfg'), 'w', encoding='utf-8') as f:
             f.write('INIT Init\nNEXT Next\n' + body)
+    return sp
 
-    jar = find_jar()
-    res = []
-    for mod, cfg, fmt, workers, rc in [('OneVar', 'OneVar', 'dot,actionlabels', '2', 0), ('OneVar', 'OneVar', 'dot', '2', 0), ('RichVals', 'RichVals', 'dot,actionlabels', '2', 0),
-                                       ('Violate', 'ViolateInv', 'dot,actionlabels', '1', 12), ('Violate', 'ViolateInit', 'dot', '1', 12), ('Violate', 'ViolateAct', 'dot', '1', 13)]:
+
+SYNTH_CASES = [
+    ('OneVar', 'OneVar', 'dot,actionlabels', '2', 0),
+    ('OneVar', 'OneVar', 'dot', '2', 0),
+    ('RichVals', 'RichVals', 'dot,actionlabels', '2', 0),
+    ('Violate', 'ViolateInv', 'dot,actionlabels', '1', 12),
+    ('Violate', 'ViolateInit', 'dot', '1', 12),
+    ('Violate', 'ViolateAct', 'dot', '1', 13),
+]
+
+
+def _run_task(task):
+    kind = task[0]
+    if kind == 'synth':
+        _, tmp_root, sp, jar, mod, cfg, fmt, workers, rc = task
         od = os.path.join(tmp_root, f'synth_{cfg}_{fmt.replace(",", "_")}')
         os.makedirs(od, exist_ok=True)
         tlc_base = os.path.join(od, 'tlc')
@@ -359,30 +381,38 @@ def run_synth_cases(tmp_root):
         jtmp = os.path.join(od, 'jtmp')
         meta = os.path.join(od, 'meta')
         os.makedirs(jtmp, exist_ok=True)
-        r1 = subprocess.run(
-            ['java', '-XX:+UseParallelGC', f'-Djava.io.tmpdir={jtmp}', '-cp', jar, 'tlc2.TLC',
-             '-nowarning', '-workers', workers, '-dump', fmt, tlc_base, '-metadir', meta,
-             '-config', f'{cfg}.cfg', f'{mod}.tla'],
-            cwd=sp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        tlc_cmd = [
+            'java', '-XX:+UseParallelGC', f'-Djava.io.tmpdir={jtmp}', '-cp', jar, 'tlc2.TLC',
+            '-nowarning', '-workers', workers, '-dump', fmt, tlc_base, '-metadir', meta,
+            '-config', f'{cfg}.cfg', f'{mod}.tla',
+        ]
         env = os.environ.copy()
         env['TLA_OUT'] = od
         env['TLAC_SPECS'] = sp
         env['TLAC_THREADS'] = '4' if workers != '1' else '1'
         env['TLAC_DUMP_DOT'] = tlac_dot
+        env.setdefault('TLAC_CC_JOBS', '1')
         if 'actionlabels' in fmt:
             env['TLAC_DUMP_ACTIONLABELS'] = '1'
         else:
             env.pop('TLAC_DUMP_ACTIONLABELS', None)
-        r2 = subprocess.run(['bash', TLAC_SH, sp, mod, cfg, '60'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tlac_cmd = ['bash', TLAC_SH, sp, mod, cfg, '60']
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+            f1 = ex.submit(subprocess.run, tlc_cmd, cwd=sp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            f2 = ex.submit(subprocess.run, tlac_cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            r1 = f1.result()
+            r2 = f2.result()
         if r1.returncode != rc or r2.returncode != rc:
-            print(f'FAIL synth/{cfg} ({fmt}) | exit TLC {r1.returncode}, tlac {r2.returncode}, expected {rc}')
-            res.append(False)
-            continue
+            return False, f'FAIL synth/{cfg} ({fmt}) | exit TLC {r1.returncode}, tlac {r2.returncode}, expected {rc}'
         g_tlc = load_dot(tlc_base + '.dot', rc != 0)
         g_tlac = load_dot(tlac_dot, rc != 0)
-        res.append(compare_graphs(f'synth/{cfg} ({fmt})', g_tlc, g_tlac))
-    return res
+        return compare_graphs_msg(f'synth/{cfg} ({fmt})', g_tlc, g_tlac)
+    _, work, model, mod, cfg, fmt = task
+    tag = f'{model}/{cfg} ({fmt})'
+    err, g_tlc, g_tlac = run_model_case(work, model, mod, cfg, fmt)
+    if err:
+        return False, f'FAIL {tag} | {err}'
+    return compare_graphs_msg(tag, g_tlc, g_tlac)
 
 
 def main():
@@ -391,23 +421,29 @@ def main():
     work = tempfile.mkdtemp(prefix='tlac-dot-eq-', dir=base_tmp)
     passed = failed = skipped = 0
     try:
-        r = run_synth_cases(work)
-        passed += r.count(True)
-        failed += r.count(False)
+        jar = find_jar()
+        sp = write_synth_specs(work)
+        tasks = [('synth', work, sp, jar, mod, cfg, fmt, workers, rc) for mod, cfg, fmt, workers, rc in SYNTH_CASES]
         if FM == 'none' or not os.path.isdir(os.path.join(FM, 'models')):
             skipped = len(CASES)
             print(f'skip {skipped} model cases: no formal-methods checkout at {FM} (set FM=<path>, or FM=none)')
         else:
+            gen_models = set()
             for model, mod, cfg, fmt in CASES:
-                tag = f'{model}/{cfg} ({fmt})'
-                err, g_tlc, g_tlac = run_model_case(work, model, mod, cfg, fmt)
-                if err:
-                    print(f'FAIL {tag} | {err}')
-                    failed += 1
-                elif compare_graphs(tag, g_tlc, g_tlac):
-                    passed += 1
-                else:
-                    failed += 1
+                sd = os.path.join(FM, 'models', model, 'specs')
+                if not os.path.isfile(os.path.join(sd, cfg + '.cfg')) and model not in gen_models:
+                    subprocess.run(['python3', '-I', os.path.join(FM, 'models', model, 'cfgs.py')], stdout=subprocess.DEVNULL, check=True)
+                    gen_models.add(model)
+                tasks.append(('model', work, model, mod, cfg, fmt))
+        workers = min(12, len(tasks), max(1, os.cpu_count() or 4))
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
+            results = list(ex.map(_run_task, tasks))
+        for ok, msg in results:
+            print(msg)
+            if ok:
+                passed += 1
+            else:
+                failed += 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f'{passed} passed, {failed} failed, {skipped} skipped')

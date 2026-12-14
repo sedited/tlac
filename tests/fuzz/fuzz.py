@@ -495,6 +495,7 @@ def front_log(work, d):
 
 def build_tlac(d, work, extra_env=None):
     env = dict(os.environ, TLA_OUT=work, TLAC_BUILD_ONLY='1', TLA2TOOLS=JAR, **libenv(d))
+    env.setdefault('TLAC_CC_JOBS', '1')
     if extra_env: env.update(extra_env)
     rc, out = run([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz'], env=env)
     if rc == 4:
@@ -638,6 +639,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
     fwork = os.path.join(work, 'frt')
     os.makedirs(fwork, exist_ok=True)
     env = dict(os.environ, TLA_OUT=fwork, TLAC_FUZZ_LIB='1', TLA2TOOLS=JAR, CC=cc, **libenv(d))
+    env.setdefault('TLAC_CC_JOBS', '1')
     if use_san: env['TLAC_FUZZ_CFLAGS'] = SAN_FLAGS
     rc, out = run([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz'], env=env)
     if rc == 'timeout': return {'cls': 'timeout'}, 'fuzz_timeout'
@@ -750,6 +752,7 @@ def check_fuzz_rt(d, work, a, sp, drv_obj, use_san, seed):
 def check_oracle(d, work, a, samples):
     if a['cls'] in ('parse', 'timeout', 'none'): return {'cls': 'skip'}, None
     env = dict(os.environ, TLA_OUT=work, TLAC_ORACLE=str(samples), TLAC_THREADS='2', TLA2TOOLS=JAR, **libenv(d))
+    env.setdefault('TLAC_CC_JOBS', '1')
     rc, out = run([os.path.join(ROOT, 'tlac.sh'), d, 'Fz', 'Fz', str(CAP)], env=env)
     if rc == 'timeout': return {'cls': 'timeout'}, 'oracle_timeout'
     if rc == 4: return {'cls': 'refused'}, None
@@ -765,7 +768,7 @@ def check_oracle(d, work, a, samples):
     return {'cls': 'pass', 'rc': rc}, None
 
 
-THREADS = [1, None]
+THREADS = [1, 4]
 
 
 def check(sp, work, threads=THREADS, opts=None):
@@ -1166,6 +1169,7 @@ def warmup(out, opts):
         cc = os.environ.get('CC') or ('clang' if shutil.which('clang') else 'cc')
         use_san = not opts.get('no_san', False)
         fenv = dict(os.environ, TLA_OUT=os.path.join(wout, 'frt'), TLAC_FUZZ_LIB='1', TLA2TOOLS=JAR, CC=cc)
+        fenv.setdefault('TLAC_CC_JOBS', '1')
         if use_san: fenv['TLAC_FUZZ_CFLAGS'] = SAN_FLAGS
         run([os.path.join(ROOT, 'tlac.sh'), wd, 'Fz', 'Fz'], env=fenv)
         drv_obj = os.path.join(out, 'fuzz_rt_driver.o')
