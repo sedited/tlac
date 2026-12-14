@@ -30,7 +30,7 @@ if [ "$1" = --one ]; then
   KIND=$2; IDX=$3; SEENF=$4
   P=0; F=0; NE=0; NB=0; NT=0; NK=0
   if [ "$KIND" = e ]; then
-    IFS=$'\t' read -r C M V N R W < <(sed -n "$((IDX + 1))p" "$E")
+    IFS=$'\t' read -r C M V N R W REAS < <(sed -n "$((IDX + 1))p" "$E")
     read -r SD MM <<< "$(sp "$M")"
     L=$(TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_THREADS=$(th "$C") "$T" "$SD" "$MM" "$C" "$CAP" < /dev/null)
     RC=$?
@@ -41,6 +41,11 @@ if [ "$1" = --one ]; then
     if [ "$W" = refused ]; then
       OK=$([ $RC = 4 ] && [ "$A" = refused ] && echo y)
       case "$(echo $GV)" in "refused: front end error: java."*) OK=; WHY="front end crashed" ;; refused:*|failed:*) ;; *) OK=; WHY="front end crashed" ;; esac
+      if [ -n "$OK" ]; then
+        GRV=${GV%% at line [0-9]*}
+        if [ -z "$REAS" ]; then OK=; WHY="missing expected refusal reason"
+        elif [ "$GRV" != "$REAS" ]; then OK=; WHY="refusal reason: $GRV (expected $REAS)"; fi
+      fi
     else
       EC=$(class "$V")
       OK=$([ "$RC" != 6 ] && [ "$(class "$GV")" = "$EC" ] && { { [ "$EC" != pass ] && [ "$C" = "${C%_w1}" ]; } || [ "$GN" = "$N" ]; } && trace_ok "$EC" "$R" "$GR" && echo y)

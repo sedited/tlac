@@ -1,4 +1,4 @@
-config	module	verdict	distinct	trace	tlac
+config	module	verdict	distinct	trace	tlac	reason
 R_F1_P1	R	Error: Temporal properties were violated	6	5	same
 R_F1_P2	R	Error: Temporal properties were violated	6	4	same
 R_F1_P3	R	Error: Temporal properties were violated	6	4	same
@@ -153,8 +153,8 @@ u_actdisj	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
 u_actdisj_Let	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
 u_actdisj_C	u_actdisj	Error: Overflow when computing 65535*65535	1	1	same
 u_actdisj_Ex	u_actdisj	Model checking completed. No error has been found.	1	0	same
-u_livestart	u_livestart	Error: TLC threw an unexpected exception.	0	0	refused
-u_livestart2	u_livestart	Error: In evaluation, the identifier x is either undefined or not an operator.	0	0	refused
+u_livestart	u_livestart	Error: TLC threw an unexpected exception.	0	0	refused	refused: temporal formula TLC cannot check: Attempted to compute the value of an expression of form
+u_livestart2	u_livestart	Error: In evaluation, the identifier x is either undefined or not an operator.	0	0	refused	refused: temporal formula TLC cannot check: In evaluation, the identifier x is either undefined or not an operator.
 u_exceptoot	u_exceptoot	Model checking completed. No error has been found.	9	0	same
 s_modv	s_modv	Model checking completed. No error has been found.	1	0	same
 p_prime_param	p_prime	Model checking completed. No error has been found.	4	0	same
@@ -197,7 +197,7 @@ ar_subsetnat	sharp/SArith	Error: Attempted to compute the number of elements in 
 ar_eqnat	sharp/SArith	Error: Attempted to compare overridden value Nat with non-overridden value:	1	0	same
 ar_unionnat	sharp/SArith	Error: Attempted to enumerate S \cup T when S:	1	0	same
 ar_mininterval	sharp/SArith	Error: Attempted to apply the operator overridden by the Java method	1	0	same
-ar_lit	sharp/SArithLit	Error: TLC can't handle a number this big.	0	0	refused
+ar_lit	sharp/SArithLit	Error: TLC can't handle a number this big.	0	0	refused	failed: util.Assert$TLCRuntimeException: TLC can't handle a number this big.
 lz_ok	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
 lz_nextl	sharp/SLazy	Model checking completed. No error has been found.	2	0	same
 lz_nexte	sharp/SLazy	Error: The second argument of \div is 0.	2	2	same
@@ -386,11 +386,11 @@ tm_permint	sharp/STlc	Error: Applying Permutations to the following value,	1	0	s
 tm_printeq	sharp/STlc	Error: TLC expected a boolean value, but did not find one. line 33, col 14 to line 33, col 28 of module STlc	1	0	same
 tm_mergeset	sharp/STlc	Error: The first argument of @@ should be a function, but instead it is:	1	0	same
 tm_tostring	sharp/STlc	Model checking completed. No error has been found.	2	0	same
-tm_tlcget	sharp/STlc	Error: Invariant R_tlcget is violated by the initial state:	0	0	refused
-tm_tlcset	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
-tm_random	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_tlcget	sharp/STlc	Error: Invariant R_tlcget is violated by the initial state:	0	0	refused	refused: standard operator TLCGet
+tm_tlcset	sharp/STlc	Model checking completed. No error has been found.	2	0	refused	refused: standard operator TLCSet
+tm_random	sharp/STlc	Model checking completed. No error has been found.	2	0	refused	refused: standard operator RandomElement
 tm_any	sharp/STlc	Model checking completed. No error has been found.	2	0	same
-tm_javatime	sharp/STlc	Model checking completed. No error has been found.	2	0	refused
+tm_javatime	sharp/STlc	Model checking completed. No error has been found.	2	0	refused	refused: standard operator JavaTime
 tm_sortseq	sharp/STlc	Model checking completed. No error has been found.	2	0	same
 tm_printstate	sharp/STlc	Model checking completed. No error has been found.	2	0	same
 tm_bags	sharp/SBags	Model checking completed. No error has been found.	2	0	same
@@ -451,7 +451,7 @@ ac_inv_w1	sharp/SAct	Model checking completed. No error has been found.	6	0	same
 tp_nofair	sharp/STemp	Error: Temporal properties were violated.	6	4	same
 tp_wf	sharp/STemp	Model checking completed. No error has been found.	6	0	same
 tp_wfa	sharp/STemp	Model checking completed. No error has been found.	6	0	same
-tp_evang	sharp/STemp	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+tp_evang	sharp/STemp	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused	refused: temporal formula TLC cannot check: Temporal formulas containing actions must be of forms <>[]A or []<>A.
 tp_wfa_y	sharp/STemp	Error: Temporal properties were violated.	6	4	same
 tp_safebad	sharp/STemp	Error: Invariant SafeBad is violated.	4	3	same
 tp_sf	sharp/STemp	Model checking completed. No error has been found.	6	0	same
@@ -679,11 +679,11 @@ mx_7	sharp/SMix	Error: Attempted to compare string "a" with non-string:	1	0	same
 mx_8	sharp/SMix	Error: Attempted to check equality of string "a" with non-string:	1	0	same
 mx_9	sharp/SMix	Error: Attempted to compare record:	1	0	same
 mx_10	sharp/SMix	Error: Attempted to compare boolean TRUE with non-boolean:	1	0	same
-ActionLevelPropB	tlcsuite/ActionLevelProp	Error: The property line 12, col 8 to line 12, col 17 of module ActionLevelProp is not correctly defined.	0	0	refused
-ActionLevelPropA	tlcsuite/ActionLevelProp	Error: The property ActionLivePropA is not correctly defined.	0	0	refused
-ActionLevelPropD	tlcsuite/ActionLevelProp	Error: The property ActionLivePropD is not correctly defined.	0	0	refused
-ActionLevelPropC	tlcsuite/ActionLevelProp	Error: The property ActionLivePropC is not correctly defined.	0	0	refused
-ActionLevelPropE	tlcsuite/ActionLevelProp	Error: The property ActionLivePropE is not correctly defined.	0	0	refused
+ActionLevelPropB	tlcsuite/ActionLevelProp	Error: The property line 12, col 8 to line 12, col 17 of module ActionLevelProp is not correctly defined.	0	0	refused	failed: util.Assert$TLCRuntimeException: The property line 12, col 8 to line 12, col 17 of module ActionLevelProp is not correctly defined.
+ActionLevelPropA	tlcsuite/ActionLevelProp	Error: The property ActionLivePropA is not correctly defined.	0	0	refused	failed: util.Assert$TLCRuntimeException: The property ActionLivePropA is not correctly defined.
+ActionLevelPropD	tlcsuite/ActionLevelProp	Error: The property ActionLivePropD is not correctly defined.	0	0	refused	failed: util.Assert$TLCRuntimeException: The property ActionLivePropD is not correctly defined.
+ActionLevelPropC	tlcsuite/ActionLevelProp	Error: The property ActionLivePropC is not correctly defined.	0	0	refused	failed: util.Assert$TLCRuntimeException: The property ActionLivePropC is not correctly defined.
+ActionLevelPropE	tlcsuite/ActionLevelProp	Error: The property ActionLivePropE is not correctly defined.	0	0	refused	failed: util.Assert$TLCRuntimeException: The property ActionLivePropE is not correctly defined.
 AssertExpressionStack	tlcsuite/AssertExpressionStack	Error: The first argument of Assert evaluated to FALSE; the second argument was:	2	2	same
 AssignmentInit	tlcsuite/AssignmentInit	Model checking completed. No error has been found.	5	0	same
 AssignmentInitExpensive	tlcsuite/AssignmentInitExpensive	Model checking completed. No error has been found.	1	0	same
@@ -702,18 +702,18 @@ CodePlexBug21	tlcsuite/CodePlexBug21	Model checking completed. No error has been
 Continue	tlcsuite/Continue	Error: Invariant Inv1 is violated.	2	2	same
 DepthFirstErrorTrace	tlcsuite/DepthFirstErrorTrace	Error: Invariant Inv is violated.	8	8	same
 DepthFirstTerminate	tlcsuite/DepthFirstTerminate	Model checking completed. No error has been found.	349	0	same
-DieHardAliasSub	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+DieHardAliasSub	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
 tlcs_DieHard	tlcsuite/DieHard	Error: Invariant Inv is violated.	54	7	same
-DieHardAliasSub2	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
-DieHardAliasSup	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
-DiffTraceAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+DieHardAliasSub2	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
+DieHardAliasSup	tlcsuite/DieHardAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
+DiffTraceAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
 DiffTrace	tlcsuite/DiffTrace	Error: Invariant InvD is violated.	5	5	same
-DiffTraceAliasLasso	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused
-DiffTraceAliasSafetyProp	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused
-DiffTraceFailingAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
-DiffTraceMixedAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+DiffTraceAliasLasso	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property ALIAS specified in the configuration file
+DiffTraceAliasSafetyProp	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property ALIAS specified in the configuration file
+DiffTraceFailingAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
+DiffTraceMixedAlias	tlcsuite/DiffTraceAlias	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
 DiffTraceLasso	tlcsuite/DiffTraceAlias	Error: Temporal properties were violated.	5	6	same
-DiffTraceMixedAliasLasso	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused
+DiffTraceMixedAliasLasso	tlcsuite/DiffTraceAlias	Error: The property ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property ALIAS specified in the configuration file
 DiffTraceSafetyProp	tlcsuite/DiffTraceAlias	Error: Temporal properties were violated.	5	6	same
 DiffTraceThreeStates	tlcsuite/DiffTrace	Error: Invariant InvB is violated.	3	3	same
 DiffTraceTwoStates	tlcsuite/DiffTrace	Error: Invariant InvA is violated.	2	2	same
@@ -737,47 +737,47 @@ Github1198g	tlcsuite/Github1198	Model checking completed. No error has been foun
 Github1198h	tlcsuite/Github1198	Model checking completed. No error has been found.	2	0	same
 Github1244b	tlcsuite/Github1244	Error: No next state actions defined to generate successor states from.	0	0	same
 Github1244c	tlcsuite/Github1244	Model checking completed. No error has been found.	2	0	same
-Github1389StateGuard	tlcsuite/Github1389StateGuard	Error: TLC cannot handle the temporal formula line 20, col 9 to line 20, col 13 of module Github1389StateGuard	0	0	refused
-Github1394a	tlcsuite/Github1394	Error: The property BoxTypeOK specified in the configuration file	0	0	refused
-Github1394b	tlcsuite/Github1394	Error: The property SpecTypeOK specified in the configuration file	0	0	refused
-Github1394c	tlcsuite/Github1394	Error: The property SpecSmall specified in the configuration file	0	0	refused
-Github1394d	tlcsuite/Github1394	Error: The property SpecReachesTwo specified in the configuration file	0	0	refused
-Github1394e	tlcsuite/Github1394	Error: The property SpecReachesFive specified in the configuration file	0	0	refused
-Github1394f	tlcsuite/Github1394Ext	Error: The property SpecTypeOK specified in the configuration file	0	0	refused
-Github1394g	tlcsuite/Github1394	Error: The invariant Small specified in the configuration file	0	0	refused
-Github1394h	tlcsuite/Github1394	Error: The operator SpecTypeOK, which equals line 13, col 1 to line 13, col 38 of module Github1394,	0	0	refused
-Github1394i	tlcsuite/Github1394	Error: The property SpecTypeOK specified in the configuration file	0	0	refused
-Github1394j	tlcsuite/Github1394	Error: The invariant SpecTypeOK specified in the configuration file	0	0	refused
-Github1394k	tlcsuite/Github1394Inst	Error: The property SpecTypeOK specified in the configuration file	0	0	refused
-Github1394l	tlcsuite/Github1394Inst	Error: The property SpecSmall specified in the configuration file	0	0	refused
-Github1394m	tlcsuite/Github1394Ext	Error: The operator A!SpecSmall, which equals line 3, col 1 to line 3, col 40 of module Github1394Ext,	0	0	refused
-Github1394n	tlcsuite/Github1394	Error: The property SmallAP specified in the configuration file	0	0	refused
-Github1445b	tlcsuite/Github1445	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+Github1389StateGuard	tlcsuite/Github1389StateGuard	Error: TLC cannot handle the temporal formula line 20, col 9 to line 20, col 13 of module Github1389StateGuard	0	0	refused	refused: temporal formula TLC cannot check: TLC cannot handle the temporal formula line 20, col 9 to line 20, col 13 of module Github1389StateGuard
+Github1394a	tlcsuite/Github1394	Error: The property BoxTypeOK specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property BoxTypeOK specified in the configuration file
+Github1394b	tlcsuite/Github1394	Error: The property SpecTypeOK specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SpecTypeOK specified in the configuration file
+Github1394c	tlcsuite/Github1394	Error: The property SpecSmall specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SpecSmall specified in the configuration file
+Github1394d	tlcsuite/Github1394	Error: The property SpecReachesTwo specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SpecReachesTwo specified in the configuration file
+Github1394e	tlcsuite/Github1394	Error: The property SpecReachesFive specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SpecReachesFive specified in the configuration file
+Github1394f	tlcsuite/Github1394Ext	Error: The property SpecTypeOK specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SpecTypeOK specified in the configuration file
+Github1394g	tlcsuite/Github1394	Error: The invariant Small specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant Small specified in the configuration file
+Github1394h	tlcsuite/Github1394	Error: The operator SpecTypeOK, which equals line 13, col 1 to line 13, col 38 of module Github1394,	0	0	refused	failed: util.Assert$TLCRuntimeException: The operator SpecTypeOK, which equals line 13, col 1 to line 13, col 38 of module Github1394,
+Github1394i	tlcsuite/Github1394	Error: The property SpecTypeOK specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SpecTypeOK specified in the configuration file
+Github1394j	tlcsuite/Github1394	Error: The invariant SpecTypeOK specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant SpecTypeOK specified in the configuration file
+Github1394k	tlcsuite/Github1394Inst	Error: The property SpecTypeOK specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SpecTypeOK specified in the configuration file
+Github1394l	tlcsuite/Github1394Inst	Error: The property SpecSmall specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SpecSmall specified in the configuration file
+Github1394m	tlcsuite/Github1394Ext	Error: The operator A!SpecSmall, which equals line 3, col 1 to line 3, col 40 of module Github1394Ext,	0	0	refused	failed: util.Assert$TLCRuntimeException: The operator A!SpecSmall, which equals line 3, col 1 to line 3, col 40 of module Github1394Ext,
+Github1394n	tlcsuite/Github1394	Error: The property SmallAP specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property SmallAP specified in the configuration file
+Github1445b	tlcsuite/Github1445	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused	refused: temporal formula TLC cannot check: Temporal formulas containing actions must be of forms <>[]A or []<>A.
 Github1445c	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445d	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445f	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445g	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445e	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
-Github1445i	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused
-Github1445j	tlcsuite/Github1445	Error: Evaluating invariant AllCache failed.	10	2	refused
+Github1445i	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	refused	refused: standard operator TLCSet
+Github1445j	tlcsuite/Github1445	Error: Evaluating invariant AllCache failed.	10	2	refused	refused: standard operator TLCSet
 Github1445k	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1445l	tlcsuite/Github1445	Model checking completed. No error has been found.	16392	0	same
 Github1455	tlcsuite/Github1455	Model checking completed. No error has been found.	1	0	same
 Github1487	tlcsuite/Github1487	Model checking completed. No error has been found.	256	0	same
 Github1497	tlcsuite/Github1497	Error: Temporal properties were violated.	2	3	same
 Github1521	tlcsuite/Github1521	Model checking completed. No error has been found.	3	0	same
-Github1521A	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521B	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521C	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521D	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521E	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521F	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521G	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521H	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521I	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521J	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521K	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
-Github1521L	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused
+Github1521A	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521B	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521C	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521D	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521E	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521F	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521G	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521H	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521I	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521J	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521K	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
+Github1521L	tlcsuite/Github1521	Error: The invariant AllCorrect specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant AllCorrect specified in the configuration file
 Github1524GotoDone	tlcsuite/Github1524GotoDone	Error: Invariant Inv is violated.	3	3	same
 Github179a	tlcsuite/Github179a	Error: Evaluating assumption line 16, col 8 to line 16, col 46 of module Github179a failed.	0	0	same
 Github179b	tlcsuite/Github179b	Error: Attempted to apply the operator overridden by the Java method	0	0	same
@@ -787,25 +787,25 @@ Github391	tlcsuite/Github391	Model checking completed. No error has been found.	
 Github407	tlcsuite/Github407	Model checking completed. No error has been found.	4	0	same
 Github461	tlcsuite/Github461	Error: The first argument of Assert evaluated to FALSE; the second argument was:	5	5	same
 Github525	tlcsuite/Github525	Model checking completed. No error has been found.	5	0	same
-Github648	tlcsuite/Github648	Error: Invariant Inv is violated by the initial state:	0	0	refused
-Github687specA	tlcsuite/Github687spec	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+Github648	tlcsuite/Github648	Error: Invariant Inv is violated by the initial state:	0	0	refused	refused: non-constant override Graph
+Github687specA	tlcsuite/Github687spec	Error: The configuration file did not specify the initial state predicate.	0	0	refused	failed: util.Assert$TLCRuntimeException: The configuration file did not specify the initial state predicate.
 Github687specB	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	same
 Github687specC	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	same
-Github687specD	tlcsuite/Github687spec	Error: The spec is trivially false because ModInsanityCheck is false.	0	0	refused
+Github687specD	tlcsuite/Github687spec	Error: The spec is trivially false because ModInsanityCheck is false.	0	0	refused	failed: util.Assert$TLCRuntimeException: The spec is trivially false because ModInsanityCheck is false.
 Github687specInitNext	tlcsuite/Github687spec	Model checking completed. No error has been found.	7	0	same
 Github687specPrime	tlcsuite/Github687spec	Error: Temporal properties were violated.	7	7	same
 Github710d	tlcsuite/Github710d	Error: Temporal properties were violated.	4	5	same
 Github710dFair	tlcsuite/Github710d	Error: Temporal properties were violated.	4	5	same
 Github710e	tlcsuite/Github710e	Error: Temporal properties were violated.	3	4	same
 Github710eFair	tlcsuite/Github710e	Error: Temporal properties were violated.	3	4	same
-Github715	tlcsuite/Github715	Error: The operator x, which equals line 2, col 10 to line 2, col 10 of module Github715,	0	0	refused
-Github715b	tlcsuite/Github715	Error: The operator x, which equals line 2, col 10 to line 2, col 10 of module Github715,	0	0	refused
+Github715	tlcsuite/Github715	Error: The operator x, which equals line 2, col 10 to line 2, col 10 of module Github715,	0	0	refused	failed: util.Assert$TLCRuntimeException: The operator x, which equals line 2, col 10 to line 2, col 10 of module Github715,
+Github715b	tlcsuite/Github715	Error: The operator x, which equals line 2, col 10 to line 2, col 10 of module Github715,	0	0	refused	failed: util.Assert$TLCRuntimeException: The operator x, which equals line 2, col 10 to line 2, col 10 of module Github715,
 Github715c	tlcsuite/Github715	Model checking completed. No error has been found.	2	0	same
 Github715d	tlcsuite/Github715	Model checking completed. No error has been found.	2	0	same
 Github725b	tlcsuite/Github725b	Model checking completed. No error has been found.	4	0	same
 Github725d	tlcsuite/Github725d	Error: In evaluation, the identifier a is either undefined or not an operator.	1	0	same
 Github726	tlcsuite/Github726	Model checking completed. No error has been found.	0	0	same
-Github746	tlcsuite/Github746	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+Github746	tlcsuite/Github746	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
 Github790	tlcsuite/Github790	Model checking completed. No error has been found.	1	0	same
 Github971a	tlcsuite/Github971	Error: Temporal properties were violated.	2	6	same
 Github971b	tlcsuite/Github971	Error: Temporal properties were violated.	3	6	same
@@ -816,34 +816,34 @@ IncompleteNextMultipleActions	tlcsuite/IncompleteNextMultipleActions	Error: Succ
 InitialLivenessEvaluationErrorInvariantOnly	tlcsuite/InitialLivenessEvaluationError	Error: Invariant Inv is violated.	2	2	same
 LazySetPredDiskStateQueue	tlcsuite/LazySetPredDiskStateQueue	Model checking completed. No error has been found.	256	0	same
 LazySetPredDiskStateQueueb	tlcsuite/LazySetPredDiskStateQueue	Error: Invariant Violated is violated.	193	4	same
-LetDef1Boxedb	tlcsuite/LetDef1Boxed	Error: TLC cannot handle the temporal formula line 19, col 10 to line 19, col 22 of module LetDef1Boxed	0	0	refused
+LetDef1Boxedb	tlcsuite/LetDef1Boxed	Error: TLC cannot handle the temporal formula line 19, col 10 to line 19, col 22 of module LetDef1Boxed	0	0	refused	refused: temporal formula TLC cannot check: TLC cannot handle the temporal formula line 19, col 10 to line 19, col 22 of module LetDef1Boxed
 LazyValueDiskStateQueue	tlcsuite/LazyValueDiskStateQueue	Model checking completed. No error has been found.	256	0	same
-LetDef1Boxedc	tlcsuite/LetDef1Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
-LetDef1Boxedd	tlcsuite/LetDef1Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
-LetDef2Boxedb	tlcsuite/LetDef2Boxed	Error: TLC cannot handle the temporal formula line 20, col 10 to line 20, col 15 of module LetDef2Boxed	0	0	refused
-LetDef2Boxedc	tlcsuite/LetDef2Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
-LetDef2Boxedd	tlcsuite/LetDef2Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+LetDef1Boxedc	tlcsuite/LetDef1Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused	failed: util.Assert$TLCRuntimeException: The configuration file did not specify the initial state predicate.
+LetDef1Boxedd	tlcsuite/LetDef1Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused	failed: util.Assert$TLCRuntimeException: The configuration file did not specify the initial state predicate.
+LetDef2Boxedb	tlcsuite/LetDef2Boxed	Error: TLC cannot handle the temporal formula line 20, col 10 to line 20, col 15 of module LetDef2Boxed	0	0	refused	refused: temporal formula TLC cannot check: TLC cannot handle the temporal formula line 20, col 10 to line 20, col 15 of module LetDef2Boxed
+LetDef2Boxedc	tlcsuite/LetDef2Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused	failed: util.Assert$TLCRuntimeException: The configuration file did not specify the initial state predicate.
+LetDef2Boxedd	tlcsuite/LetDef2Boxed	Error: The configuration file did not specify the initial state predicate.	0	0	refused	failed: util.Assert$TLCRuntimeException: The configuration file did not specify the initial state predicate.
 LivenessConstraintWarning	tlcsuite/LivenessConstraintWarning	Model checking completed. No error has been found.	5	0	same
 MinimalSetOfInitStates	tlcsuite/MinimalSetOfInitStates	Model checking completed. No error has been found.	6	0	same
-MinimalSetOfNextStates	tlcsuite/MinimalSetOfNextStates	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+MinimalSetOfNextStates	tlcsuite/MinimalSetOfNextStates	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant _POSSIBLE specified in the configuration file
 MinimumDiameter	tlcsuite/MinimumDiameter	Model checking completed. No error has been found.	1	0	same
 NormalizationLiveness	tlcsuite/NormalizationLiveness	Error: Temporal properties were violated.	2	2	same
-NormalizationTLCSet	tlcsuite/NormalizationTLCSet	Model checking completed. No error has been found.	2	0	refused
-PrintTraceException	tlcsuite/PrintTraceException	Error: The invariant ALIAS specified in the configuration file	0	0	refused
-RandomElement	tlcsuite/RandomElement	Error: Invariant Inv is violated.	782	11	refused
-RandomElementXandY	tlcsuite/RandomElementXandY	Model checking completed. No error has been found.	1	0	refused
-RandomSubset	tlcsuite/RandomSubset	Error: Evaluating assumption line 33, col 8 to line 33, col 54 of module RandomSubset failed.	0	0	refused
+NormalizationTLCSet	tlcsuite/NormalizationTLCSet	Model checking completed. No error has been found.	2	0	refused	refused: standard operator TLCSet
+PrintTraceException	tlcsuite/PrintTraceException	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
+RandomElement	tlcsuite/RandomElement	Error: Invariant Inv is violated.	782	11	refused	refused: standard operator RandomElement
+RandomElementXandY	tlcsuite/RandomElementXandY	Model checking completed. No error has been found.	1	0	refused	refused: standard operator RandomElement
+RandomSubset	tlcsuite/RandomSubset	Error: Evaluating assumption line 33, col 8 to line 33, col 54 of module RandomSubset failed.	0	0	refused	refused: standard operator RandomSubset
 RandomSubsetEmpty	tlcsuite/RandomSubsetEmpty	Error: Evaluating assumption line 13, col 8 to line 13, col 35 of module RandomSubsetEmpty failed.	0	0	same
-RandomSubsetNextTuples	tlcsuite/RandomSubsetNextTuples	Error: Attempted to apply the operator overridden by the Java method	0	0	refused
-RandomSubsetSetOfFcns	tlcsuite/RandomSubsetSetOfFcns	Error: Evaluating assumption line 22, col 8 to line 22, col 54 of module RandomSubsetSetOfFcns failed.	0	0	refused
+RandomSubsetNextTuples	tlcsuite/RandomSubsetNextTuples	Error: Attempted to apply the operator overridden by the Java method	0	0	refused	refused: standard operator RandomSubset
+RandomSubsetSetOfFcns	tlcsuite/RandomSubsetSetOfFcns	Error: Evaluating assumption line 22, col 8 to line 22, col 54 of module RandomSubsetSetOfFcns failed.	0	0	refused	refused: standard operator RandomSubset
 SetPredValue	tlcsuite/SetPredValue	Model checking completed. No error has been found.	0	0	same
 StandardModules	tlcsuite/StandardModules	Model checking completed. No error has been found.	0	0	same
-SubseteqNextState	tlcsuite/SubseteqNextState	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+SubseteqNextState	tlcsuite/SubseteqNextState	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant _POSSIBLE specified in the configuration file
 SubsetEq	tlcsuite/SubsetEq	Model checking completed. No error has been found.	1	0	same
-TLCGetLevel	tlcsuite/TLCGetLevel	Error: The action constraint POSTCONDITION specified in the configuration file	0	0	refused
-TLCGetNamedUndefined	tlcsuite/TLCGetNamedUndefined	Error: The configuration file substitutes constant A with non-constant diameter	0	0	refused
-TLCGetNonDeterminism	tlcsuite/TLCGetNonDeterminism	Error: Temporal properties were violated.	4	5	refused
-TLCSet	tlcsuite/TLCSet	Error: Evaluating assumption line 4, col 8 to line 4, col 36 of module TLCSet failed.	0	0	refused
+TLCGetLevel	tlcsuite/TLCGetLevel	Error: The action constraint POSTCONDITION specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The action constraint POSTCONDITION specified in the configuration file
+TLCGetNamedUndefined	tlcsuite/TLCGetNamedUndefined	Error: The configuration file substitutes constant A with non-constant diameter	0	0	refused	failed: util.Assert$TLCRuntimeException: The configuration file substitutes constant A with non-constant diameter
+TLCGetNonDeterminism	tlcsuite/TLCGetNonDeterminism	Error: Temporal properties were violated.	4	5	refused	refused: standard operator TLCSet
+TLCSet	tlcsuite/TLCSet	Error: Evaluating assumption line 4, col 8 to line 4, col 36 of module TLCSet failed.	0	0	refused	refused: standard operator TLCGet
 TemporalDoubleNegationAlwaysDoubleNegation	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
 TemporalDoubleNegationAlwaysDual	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
 TemporalDoubleNegationEventuallyDoubleNegation	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
@@ -852,37 +852,37 @@ TemporalDoubleNegationFairLeadsToDual	tlcsuite/TemporalDoubleNegation	Error: Tem
 TemporalDoubleNegationImplicationDoubleNegation	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
 TemporalDoubleNegationImplicationTautology	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
 TemporalDoubleNegationLeadsToDual	tlcsuite/TemporalDoubleNegation	Error: Temporal properties were violated.	4	5	same
-Test2	tlcsuite/Test2	Error: The property POSTCONDITION specified in the configuration file	0	0	refused
-Test2PostCondition	tlcsuite/Test2	Error: The property POSTCONDITION specified in the configuration file	0	0	refused
+Test2	tlcsuite/Test2	Error: The property POSTCONDITION specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property POSTCONDITION specified in the configuration file
+Test2PostCondition	tlcsuite/Test2	Error: The property POSTCONDITION specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property POSTCONDITION specified in the configuration file
 Test2a	tlcsuite/Test2a	Error: Temporal properties were violated.	5	5	same
 Test4	tlcsuite/Test4	Error: Assumption line 4, col 8 to line 4, col 19 of module Test4 is false.	0	0	same
 TraceWithLargeSetOfInitialStatesTest	tlcsuite/TraceWithLargeSetOfInitialStatesTest	Error: Invariant Inv is violated.	12	2	same
 UnicodeStringDiskStateQueue	tlcsuite/UnicodeStringDiskStateQueue	Model checking completed. No error has been found.	22	0	same
-testinvalidinvariant	tlcsuite/testinvalidinvariant	Error: The invariant Invariant is not a state predicate (one with no primes or temporal operators).	0	0	refused
+testinvalidinvariant	tlcsuite/testinvalidinvariant	Error: The invariant Invariant is not a state predicate (one with no primes or temporal operators).	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant Invariant is not a state predicate (one with no primes or temporal operators).
 AS	tlcsuite/AS/AS	Error: No next state actions defined to generate successor states from.	0	0	same
-Bakery	tlcsuite/pcal/Bakery	Error: The constraint _POSSIBLE specified in the configuration file	0	0	refused
+Bakery	tlcsuite/pcal/Bakery	Error: The constraint _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The constraint _POSSIBLE specified in the configuration file
 CBakery	tlcsuite/pcal/CBakery	Model checking completed. No error has been found.	486	0	same
 CDiningPhilosophers	tlcsuite/pcal/CDiningPhilosophers	Model checking completed. No error has been found.	118	0	same
 DetlefSpec	tlcsuite/pcal/DetlefSpec	Model checking completed. No error has been found.	15	0	same
-Dijkstra1	tlcsuite/pcal/Dijkstra1	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+Dijkstra1	tlcsuite/pcal/Dijkstra1	Error: The property _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property _POSSIBLE specified in the configuration file
 tlcs_pcal_DiningPhilosophers	tlcsuite/pcal/DiningPhilosophers	Model checking completed. No error has been found.	118	0	same
-Euclid	tlcsuite/pcal/Euclid	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+Euclid	tlcsuite/pcal/Euclid	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant _POSSIBLE specified in the configuration file
 Euclid3	tlcsuite/pcal/Euclid3	Model checking completed. No error has been found.	94	0	same
-FairSeq	tlcsuite/pcal/FairSeq	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
-FastMutex	tlcsuite/pcal/FastMutex	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+FairSeq	tlcsuite/pcal/FairSeq	Error: The property _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property _POSSIBLE specified in the configuration file
+FastMutex	tlcsuite/pcal/FastMutex	Error: The property _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property _POSSIBLE specified in the configuration file
 FastMutex2	tlcsuite/pcal/FastMutex2	Model checking completed. No error has been found.	1415	0	same
 FastMutex3	tlcsuite/pcal/FastMutex3	Model checking completed. No error has been found.	1415	0	same
 FastMutexWithGoto	tlcsuite/pcal/FastMutexWithGoto	Model checking completed. No error has been found.	1415	0	same
 FastMutexWithGoto2	tlcsuite/pcal/FastMutexWithGoto2	Model checking completed. No error has been found.	15900	0	same
-Fischer	tlcsuite/pcal/Fischer	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+Fischer	tlcsuite/pcal/Fischer	Error: The property _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property _POSSIBLE specified in the configuration file
 Github136	tlcsuite/pcal/Github136	Model checking completed. No error has been found.	2	0	same
 Github1524	tlcsuite/pcal/Github1524	Error: Invariant Inv is violated.	4	4	same
 Github776	tlcsuite/pcal/Github776	Model checking completed. No error has been found.	7	0	same
 MacroQuicksort	tlcsuite/pcal/MacroQuicksort	Model checking completed. No error has been found.	31092	0	same
 MacroRealQuicksort	tlcsuite/pcal/MacroRealQuicksort	Model checking completed. No error has been found.	27336	0	same
-MergeSort	tlcsuite/pcal/MergeSort	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+MergeSort	tlcsuite/pcal/MergeSort	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant _POSSIBLE specified in the configuration file
 PcalPaxos	tlcsuite/pcal/PcalPaxos	Error: Deadlock reached.	299	5	same
-Peterson	tlcsuite/pcal/Peterson	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused
+Peterson	tlcsuite/pcal/Peterson	Error: The invariant _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant _POSSIBLE specified in the configuration file
 Quicksort	tlcsuite/pcal/Quicksort	Model checking completed. No error has been found.	933	0	same
 Quicksort2Procs	tlcsuite/pcal/Quicksort2Procs	Model checking completed. No error has been found.	361	0	same
 QuicksortMacro	tlcsuite/pcal/QuicksortMacro	Model checking completed. No error has been found.	306	0	same
@@ -891,26 +891,26 @@ RealQuicksort	tlcsuite/pcal/RealQuicksort	Model checking completed. No error has
 RealQuicksort2	tlcsuite/pcal/RealQuicksort2	Model checking completed. No error has been found.	612	0	same
 SBB	tlcsuite/pcal/SBB	Error: Invariant Immutability is violated.	1617	15	same
 Detlefs	tlcsuite/pcal/Detlefs	Model checking completed. No error has been found.	952912	0	same
-SemaphoreMutex	tlcsuite/pcal/SemaphoreMutex	Error: The property _POSSIBLE specified in the configuration file	0	0	refused
+SemaphoreMutex	tlcsuite/pcal/SemaphoreMutex	Error: The property _POSSIBLE specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property _POSSIBLE specified in the configuration file
 SyncCons	tlcsuite/pcal/SyncCons	Model checking completed. No error has been found.	8754	0	same
 TreeBarrier	tlcsuite/pcal/TreeBarrier	Model checking completed. No error has been found.	2095	0	same
 ULEuclid	tlcsuite/pcal/ULEuclid	Model checking completed. No error has been found.	6352	0	same
 ULEvenOdd	tlcsuite/pcal/ULEvenOdd	Model checking completed. No error has been found.	13	0	same
 StarkMutex	tlcsuite/pcal/StarkMutex	Model checking completed. No error has been found.	23168	0	same
 ULQuicksortMacro	tlcsuite/pcal/ULQuicksortMacro	Model checking completed. No error has been found.	258	0	same
-etest1	tlcsuite/suite/etest1	Error: Parsing or semantic analysis failed.	0	0	refused
+etest1	tlcsuite/suite/etest1	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
 etest10	tlcsuite/suite/etest10	Error: Attempted to check if the value:	0	0	same
 etest11	tlcsuite/suite/etest11	Error: Attempted to check if the value:	0	0	same
 etest12	tlcsuite/suite/etest12	Error: Evaluating assumption line 6, col 6 to line 8, col 43 of module etest12 failed.	0	0	same
 etest13	tlcsuite/suite/etest13	Error: Evaluating assumption line 6, col 6 to line 8, col 43 of module etest13 failed.	0	0	same
 etest14	tlcsuite/suite/etest14	Error: Evaluating assumption line 5, col 3 to line 5, col 56 of module etest14 failed.	0	0	same
-etest16	tlcsuite/suite/etest16	Error: Parsing or semantic analysis failed.	0	0	refused
+etest16	tlcsuite/suite/etest16	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
 etest15	tlcsuite/suite/etest15	Error: Evaluating assumption line 8, col 9 to line 8, col 59 of module etest15 failed.	0	0	same
-etest2	tlcsuite/suite/etest2	Error: Parsing or semantic analysis failed.	0	0	refused
+etest2	tlcsuite/suite/etest2	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
 etest3	tlcsuite/suite/etest3	Error: Deadlock reached.	2	2	same
 etest4	tlcsuite/suite/etest4	Error: A non-function (a model value) was applied as a function.	0	0	same
-etest5	tlcsuite/suite/etest5	Error: Parsing or semantic analysis failed.	0	0	refused
-etest7	tlcsuite/suite/etest7	Error: The configuration file substitutes constant C with non-constant Foo - specifically: In evaluation, the identifier x is either undefined or not an operator.	0	0	refused
+etest5	tlcsuite/suite/etest5	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
+etest7	tlcsuite/suite/etest7	Error: The configuration file substitutes constant C with non-constant Foo - specifically: In evaluation, the identifier x is either undefined or not an operator.	0	0	refused	failed: util.Assert$TLCRuntimeException: The configuration file substitutes constant C with non-constant Foo - specifically: In evaluation, the identifier x is either undefined or not an operator.
 etest8	tlcsuite/suite/etest8	Error: The first argument of Assert evaluated to FALSE; the second argument was:	4	3	same
 etest9	tlcsuite/suite/etest9	Error: Attempted to check if the value:	0	0	same
 test1	tlcsuite/suite/test1	Model checking completed. No error has been found.	1	0	same
@@ -925,27 +925,27 @@ test18	tlcsuite/suite/test18	Model checking completed. No error has been found.	
 test2	tlcsuite/suite/test2	Model checking completed. No error has been found.	1	0	same
 test19	tlcsuite/suite/test19	Model checking completed. No error has been found.	400000	0	same
 test20	tlcsuite/suite/test20	Model checking completed. No error has been found.	1	0	same
-test201a	tlcsuite/suite/test201a	Error: The constant parameter A is not assigned a value by the configuration file.	0	0	refused
+test201a	tlcsuite/suite/test201a	Error: The constant parameter A is not assigned a value by the configuration file.	0	0	refused	failed: util.Assert$TLCRuntimeException: The constant parameter A is not assigned a value by the configuration file.
 test201	tlcsuite/suite/test201	Model checking completed. No error has been found.	0	0	same
 test202	tlcsuite/suite/test202	Model checking completed. No error has been found.	0	0	same
-test203a	tlcsuite/suite/test203a	Error: The constant parameter A is not assigned a value by the configuration file.	0	0	refused
+test203a	tlcsuite/suite/test203a	Error: The constant parameter A is not assigned a value by the configuration file.	0	0	refused	failed: util.Assert$TLCRuntimeException: The constant parameter A is not assigned a value by the configuration file.
 test204	tlcsuite/suite/test204	Model checking completed. No error has been found.	0	0	same
 test205	tlcsuite/suite/test205	Model checking completed. No error has been found.	0	0	same
-test206a	tlcsuite/suite/test206a	Error: The constant parameter A5 is not assigned a value by the configuration file.	0	0	refused
+test206a	tlcsuite/suite/test206a	Error: The constant parameter A5 is not assigned a value by the configuration file.	0	0	refused	failed: util.Assert$TLCRuntimeException: The constant parameter A5 is not assigned a value by the configuration file.
 test207	tlcsuite/suite/test207	Model checking completed. No error has been found.	0	0	same
 test208	tlcsuite/suite/test208	Model checking completed. No error has been found.	0	0	same
 test209	tlcsuite/suite/test209	Model checking completed. No error has been found.	0	0	same
 test21	tlcsuite/suite/test21	Model checking completed. No error has been found.	2	0	same
-test210	tlcsuite/suite/test210	Error: Parsing or semantic analysis failed.	0	0	refused
-test212	tlcsuite/suite/test212	Error: Parsing or semantic analysis failed.	0	0	refused
-test213	tlcsuite/suite/test213	Error: Parsing or semantic analysis failed.	0	0	refused
-test214	tlcsuite/suite/test214	Error: Parsing or semantic analysis failed.	0	0	refused
-test215	tlcsuite/suite/test215	Error: Parsing or semantic analysis failed.	0	0	refused
-test217	tlcsuite/suite/test217	Error: Parsing or semantic analysis failed.	0	0	refused
+test210	tlcsuite/suite/test210	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
+test212	tlcsuite/suite/test212	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
+test213	tlcsuite/suite/test213	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
+test214	tlcsuite/suite/test214	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
+test215	tlcsuite/suite/test215	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
+test217	tlcsuite/suite/test217	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
 test216	tlcsuite/suite/test216	Model checking completed. No error has been found.	7	0	same
-test219a	tlcsuite/suite/test219a	Error: The constant parameter C is not assigned a value by the configuration file.	0	0	refused
+test219a	tlcsuite/suite/test219a	Error: The constant parameter C is not assigned a value by the configuration file.	0	0	refused	failed: util.Assert$TLCRuntimeException: The constant parameter C is not assigned a value by the configuration file.
 test22	tlcsuite/suite/test22	Model checking completed. No error has been found.	64	0	same
-test220	tlcsuite/suite/test220	Error: Evaluating assumption line 7, col 8 to line 7, col 40 of module test220 failed.	0	0	refused
+test220	tlcsuite/suite/test220	Error: Evaluating assumption line 7, col 8 to line 7, col 40 of module test220 failed.	0	0	refused	refused: assumption with non-constant operator
 test23	tlcsuite/suite/test23	Model checking completed. No error has been found.	1	0	same
 test24	tlcsuite/suite/test24	Model checking completed. No error has been found.	2	0	same
 test25	tlcsuite/suite/test25	Model checking completed. No error has been found.	1	0	same
@@ -953,7 +953,7 @@ test26	tlcsuite/suite/test26	Model checking completed. No error has been found.	
 test28	tlcsuite/suite/test28	Model checking completed. No error has been found.	1	0	same
 test29	tlcsuite/suite/test29	Model checking completed. No error has been found.	1	0	same
 test27	tlcsuite/suite/test27	Model checking completed. No error has been found.	63504	0	same
-test30-true	tlcsuite/suite/test30-true	Error: Parsing or semantic analysis failed.	0	0	refused
+test30-true	tlcsuite/suite/test30-true	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
 test3	tlcsuite/suite/test3	Model checking completed. No error has been found.	1	0	same
 test30	tlcsuite/suite/test30	Model checking completed. No error has been found.	1	0	same
 test31	tlcsuite/suite/test31	Model checking completed. No error has been found.	3	0	same
@@ -975,9 +975,9 @@ test46	tlcsuite/suite/test46	Model checking completed. No error has been found.	
 test47	tlcsuite/suite/test47	Model checking completed. No error has been found.	3	0	same
 test48	tlcsuite/suite/test48	Model checking completed. No error has been found.	1	0	same
 test49	tlcsuite/suite/test49	Model checking completed. No error has been found.	1	0	same
-test49b	tlcsuite/suite/test49b	Error: Parsing or semantic analysis failed.	0	0	refused
+test49b	tlcsuite/suite/test49b	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
 test49a	tlcsuite/suite/test49a	Model checking completed. No error has been found.	1	0	same
-test49c	tlcsuite/suite/test49c	Error: Parsing or semantic analysis failed.	0	0	refused
+test49c	tlcsuite/suite/test49c	Error: Parsing or semantic analysis failed.	0	0	refused	failed: util.Assert$TLCRuntimeException: Parsing or semantic analysis failed.
 test5	tlcsuite/suite/test5	Model checking completed. No error has been found.	1	0	same
 test50	tlcsuite/suite/test50	Model checking completed. No error has been found.	1	0	same
 test51	tlcsuite/suite/test51	Model checking completed. No error has been found.	0	0	same
@@ -990,7 +990,7 @@ test57	tlcsuite/suite/test57	Error: Invariant Invariant1 is violated by the init
 test58	tlcsuite/suite/test58	Model checking completed. No error has been found.	0	0	same
 test59	tlcsuite/suite/test59	Model checking completed. No error has been found.	5	0	same
 test6	tlcsuite/suite/test6	Model checking completed. No error has been found.	1	0	same
-test61	tlcsuite/suite/test61	Error: The configuration file did not specify the initial state predicate.	0	0	refused
+test61	tlcsuite/suite/test61	Error: The configuration file did not specify the initial state predicate.	0	0	refused	failed: util.Assert$TLCRuntimeException: The configuration file did not specify the initial state predicate.
 test60	tlcsuite/suite/test60	Model checking completed. No error has been found.	0	0	same
 test62	tlcsuite/suite/test62	Model checking completed. No error has been found.	0	0	same
 test63	tlcsuite/suite/test63	Model checking completed. No error has been found.	216	0	same
@@ -1037,40 +1037,40 @@ InitEvalOrder4	tlcsuite/EvalOrder/InitEvalOrder	Model checking completed. No err
 InitEvalOrderBasic	tlcsuite/EvalOrder/InitEvalOrderBasic	Model checking completed. No error has been found.	1	0	same
 MCa	tlcsuite/gh1134/MC	Error: Property Init is violated by the initial state:	0	0	same
 InitStateBug	tlcsuite/Bug279/InitStateBug	Error: Deadlock reached.	3	3	same
-MCb	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+MCb	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused	refused: temporal formula TLC cannot check: Temporal formulas containing actions must be of forms <>[]A or []<>A.
 MCc	tlcsuite/gh1134/MC	Model checking completed. No error has been found.	4	0	same
-MCd	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
-MCe	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
-MCf	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused
+MCd	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused	refused: temporal formula TLC cannot check: Temporal formulas containing actions must be of forms <>[]A or []<>A.
+MCe	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused	refused: temporal formula TLC cannot check: Temporal formulas containing actions must be of forms <>[]A or []<>A.
+MCf	tlcsuite/gh1134/MC	Error: Temporal formulas containing actions must be of forms <>[]A or []<>A.	0	0	refused	refused: temporal formula TLC cannot check: Temporal formulas containing actions must be of forms <>[]A or []<>A.
 TESpecDeadlockTest	tlcsuite/TESpecTest/TESpecDeadlockTest	Error: Deadlock reached.	5	5	same
 TESpecNoErrorTest	tlcsuite/TESpecTest/TESpecNoErrorTest	Model checking completed. No error has been found.	4	0	same
 TESpecPlusCalTest	tlcsuite/TESpecTest/TESpecPlusCalTest	Error: The first argument of Assert evaluated to FALSE; the second argument was:	4	4	same
-April20aMC	tlcsuite/symmetry/April20aMC	Error: Temporal properties were violated.	3	2	refused
-April20bMC	tlcsuite/symmetry/April20bMC	Error: Temporal properties were violated.	3	3	refused
-April21MC	tlcsuite/symmetry/April21MC	Error: Temporal properties were violated.	1	2	refused
-April22MC	tlcsuite/symmetry/April22MC	Error: Temporal properties were violated.	1	2	refused
-April25MC	tlcsuite/symmetry/April25MC	Error: Temporal properties were violated.	1	2	refused
-April29MC	tlcsuite/symmetry/April29MC	Error: Temporal properties were violated.	2	3	refused
-April29dMC	tlcsuite/symmetry/April29dMC	Error: Temporal properties were violated.	2	3	refused
-ChooseTableauSymmetryMC	tlcsuite/symmetry/ChooseTableauSymmetryMC	Error: Temporal properties were violated.	6	5	refused
-ChooseTableauSymmetryMCa	tlcsuite/symmetry/ChooseTableauSymmetryMCa	Error: Temporal properties were violated.	6	5	refused
+April20aMC	tlcsuite/symmetry/April20aMC	Error: Temporal properties were violated.	3	2	refused	refused: SYMMETRY with temporal properties
+April20bMC	tlcsuite/symmetry/April20bMC	Error: Temporal properties were violated.	3	3	refused	refused: SYMMETRY with temporal properties
+April21MC	tlcsuite/symmetry/April21MC	Error: Temporal properties were violated.	1	2	refused	refused: SYMMETRY with temporal properties
+April22MC	tlcsuite/symmetry/April22MC	Error: Temporal properties were violated.	1	2	refused	refused: SYMMETRY with temporal properties
+April25MC	tlcsuite/symmetry/April25MC	Error: Temporal properties were violated.	1	2	refused	refused: SYMMETRY with temporal properties
+April29MC	tlcsuite/symmetry/April29MC	Error: Temporal properties were violated.	2	3	refused	refused: SYMMETRY with temporal properties
+April29dMC	tlcsuite/symmetry/April29dMC	Error: Temporal properties were violated.	2	3	refused	refused: SYMMETRY with temporal properties
+ChooseTableauSymmetryMC	tlcsuite/symmetry/ChooseTableauSymmetryMC	Error: Temporal properties were violated.	6	5	refused	refused: SYMMETRY with temporal properties
+ChooseTableauSymmetryMCa	tlcsuite/symmetry/ChooseTableauSymmetryMCa	Error: Temporal properties were violated.	6	5	refused	refused: SYMMETRY with temporal properties
 ErrorTraceConstructionMC	tlcsuite/symmetry/ErrorTraceConstructionMC	Error: Temporal properties were violated.	8	8	same
-LongMC	tlcsuite/symmetry/LongMC	Error: Temporal properties were violated.	5	5	refused
-LongMCa	tlcsuite/symmetry/LongMCa	Error: Temporal properties were violated.	5	5	refused
-tlcs_symmetry_MC	tlcsuite/symmetry/MC	Error: Temporal properties were violated.	2	2	refused
-tlcs_symmetry_MCa	tlcsuite/symmetry/MCa	Error: Temporal properties were violated.	2	2	refused
-May09MC	tlcsuite/symmetry/May09MC	Error: Temporal properties were violated.	6	6	refused
-May09dMC	tlcsuite/symmetry/May09dMC	Error: Temporal properties were violated.	6	6	refused
+LongMC	tlcsuite/symmetry/LongMC	Error: Temporal properties were violated.	5	5	refused	refused: SYMMETRY with temporal properties
+LongMCa	tlcsuite/symmetry/LongMCa	Error: Temporal properties were violated.	5	5	refused	refused: SYMMETRY with temporal properties
+tlcs_symmetry_MC	tlcsuite/symmetry/MC	Error: Temporal properties were violated.	2	2	refused	refused: SYMMETRY with temporal properties
+tlcs_symmetry_MCa	tlcsuite/symmetry/MCa	Error: Temporal properties were violated.	2	2	refused	refused: SYMMETRY with temporal properties
+May09MC	tlcsuite/symmetry/May09MC	Error: Temporal properties were violated.	6	6	refused	refused: SYMMETRY with temporal properties
+May09dMC	tlcsuite/symmetry/May09dMC	Error: Temporal properties were violated.	6	6	refused	refused: SYMMETRY with temporal properties
 NoSymmetryLivenessTableauMC	tlcsuite/symmetry/NoSymmetryLivenessTableauMC	Model checking completed. No error has been found.	1272	0	same
-SymmetryLivenessTableauMC	tlcsuite/symmetry/SymmetryLivenessTableauMC	Error: Temporal properties were violated.	168	9	refused
-TableauSymmetryMC	tlcsuite/symmetry/TableauSymmetryMC	Error: Temporal properties were violated.	6	6	refused
-UnsymmetricMCA	tlcsuite/symmetry/UnsymmetricMCA	Error: Temporal properties were violated.	2	2	refused
-UnsymmetricMCB	tlcsuite/symmetry/UnsymmetricMCB	Model checking completed. No error has been found.	2	0	refused
-tlcs_symmetry_NQ_MC	tlcsuite/symmetry/NQ/MC	Error: Temporal properties were violated.	363	5	refused
-tlcs_symmetry_TwoPhaseCommit_MC	tlcsuite/symmetry/TwoPhaseCommit/MC	Model checking completed. No error has been found.	601	0	refused
-OneBitMutexMC	tlcsuite/symmetry/OneBitMutex/OneBitMutexMC	Error: Temporal properties were violated.	68	15	refused
-tlcs_symmetry_NQ_MCa	tlcsuite/symmetry/NQ/MCa	Error: Temporal properties were violated.	363	6	refused
-MC02	tlcsuite/EWD840/MC02	Error: The invariant ALIAS specified in the configuration file	0	0	refused
+SymmetryLivenessTableauMC	tlcsuite/symmetry/SymmetryLivenessTableauMC	Error: Temporal properties were violated.	168	9	refused	refused: SYMMETRY with temporal properties
+TableauSymmetryMC	tlcsuite/symmetry/TableauSymmetryMC	Error: Temporal properties were violated.	6	6	refused	refused: SYMMETRY with temporal properties
+UnsymmetricMCA	tlcsuite/symmetry/UnsymmetricMCA	Error: Temporal properties were violated.	2	2	refused	refused: SYMMETRY with temporal properties
+UnsymmetricMCB	tlcsuite/symmetry/UnsymmetricMCB	Model checking completed. No error has been found.	2	0	refused	refused: SYMMETRY with temporal properties
+tlcs_symmetry_NQ_MC	tlcsuite/symmetry/NQ/MC	Error: Temporal properties were violated.	363	5	refused	refused: SYMMETRY with temporal properties
+tlcs_symmetry_TwoPhaseCommit_MC	tlcsuite/symmetry/TwoPhaseCommit/MC	Model checking completed. No error has been found.	601	0	refused	refused: SYMMETRY with temporal properties
+OneBitMutexMC	tlcsuite/symmetry/OneBitMutex/OneBitMutexMC	Error: Temporal properties were violated.	68	15	refused	refused: SYMMETRY with temporal properties
+tlcs_symmetry_NQ_MCa	tlcsuite/symmetry/NQ/MCa	Error: Temporal properties were violated.	363	6	refused	refused: SYMMETRY with temporal properties
+MC02	tlcsuite/EWD840/MC02	Error: The invariant ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The invariant ALIAS specified in the configuration file
 MC03Sim	tlcsuite/EWD840/MC03Sim	Error: Deadlock reached.	3816	6	same
 MC06	tlcsuite/EWD840/MC06	Error: Deadlock reached.	78376	8	same
 tlcs_TSnapShot_MC	tlcsuite/TSnapShot/MC	Error: Evaluating invariant inv_1446808092494114000 failed.	10	4	same
@@ -1102,7 +1102,7 @@ product	examples/glowingRaccoon/product	Model checking completed. No error has b
 stages	examples/glowingRaccoon/stages	Model checking completed. No error has been found.	83	0	same
 CoffeeCan1000Beans	examples/CoffeeCan/CoffeeCan	Model checking completed. No error has been found.	501500	0	same
 GameOfLife	examples/GameOfLife/GameOfLife	Model checking completed. No error has been found.	65536	0	same
-TokenRing	examples/ewd426/TokenRing	Error: The property ALIAS specified in the configuration file	0	0	refused
+TokenRing	examples/ewd426/TokenRing	Error: The property ALIAS specified in the configuration file	0	0	refused	failed: util.Assert$TLCRuntimeException: The property ALIAS specified in the configuration file
 MCInnerSequential	examples/SpecifyingSystems/AdvancedExamples/MCInnerSequential	Model checking completed. No error has been found.	3528	0	same
 AsynchInterface	examples/SpecifyingSystems/AsynchronousInterface/AsynchInterface	Model checking completed. No error has been found.	12	0	same
 Channel	examples/SpecifyingSystems/AsynchronousInterface/Channel	Model checking completed. No error has been found.	12	0	same
@@ -1208,8 +1208,8 @@ vw_init	sharp/SView	Model checking completed. No error has been found.	4	0	same
 vw_inv	sharp/SView	Error: Invariant InvBad is violated.	3	3	same
 vw_act	sharp/SView	Error: Action property ActBad is violated.	3	3	same
 vw_cons	sharp/SView	Model checking completed. No error has been found.	2	0	same
-vw_live	sharp/SView	Model checking completed. No error has been found.	4	0	refused
-vw_livebad	sharp/SView	Error: Temporal properties were violated.	4	5	refused
+vw_live	sharp/SView	Model checking completed. No error has been found.	4	0	refused	refused: VIEW with temporal properties
+vw_livebad	sharp/SView	Error: Temporal properties were violated.	4	5	refused	refused: VIEW with temporal properties
 ss_ok	sharp/SSort	Model checking completed. No error has been found.	2	0	same
 ss_nonseq	sharp/SSort	Error: The first argument of SortSeq should be a natural number, but instead it is:	1	0	same
 ss_nonbool	sharp/SSort	Error: The second argument of SortSeq should be a boolean function, but instead it is:	1	0	same
@@ -1248,15 +1248,15 @@ rm_ab	sharp/SRecMut	Model checking completed. No error has been found.	6	0	same
 rm_h	sharp/SRecMut	Model checking completed. No error has been found.	5	0	same
 rm_live	sharp/SRecMut	Model checking completed. No error has been found.	3	0	same
 tstr_ok	sharp/SToStr	Model checking completed. No error has been found.	3	0	same
-tstr_iv	sharp/SToStr	Model checking completed. No error has been found.	6	0	refused
-tstr_fcn	sharp/SToStr	Model checking completed. No error has been found.	3	0	refused
+tstr_iv	sharp/SToStr	Model checking completed. No error has been found.	6	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
+tstr_fcn	sharp/SToStr	Model checking completed. No error has been found.	3	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
 sst_ok	sharp/SSortStr	Model checking completed. No error has been found.	2	0	same
 sst_lt	sharp/SSortStr	Error: The first argument of < should be an integer, but instead it is:	1	0	same
 rfi_ok	sharp/SRecFnIn	Model checking completed. No error has been found.	2	0	same
 rfi_self	sharp/SRecFnIn	Model checking completed. No error has been found.	2	0	same
 test17	tlcsuite/suite/test17	Model checking completed. No error has been found.	2	0	same
-test45	tlcsuite/suite/test45	Model checking completed. No error has been found.	1	0	refused
-Github1487Infinite	tlcsuite/Github1487Infinite	Model checking completed. No error has been found.	256	0	refused
+test45	tlcsuite/suite/test45	Model checking completed. No error has been found.	1	0	refused	refused: recursive function f building a function that refers to it
+Github1487Infinite	tlcsuite/Github1487Infinite	Model checking completed. No error has been found.	256	0	refused	refused: state variable assigned a function or set filter over an infinite set, which TLC keeps lazy
 test203	tlcsuite/suite/test203	Model checking completed. No error has been found.	0	0	same
 test206	tlcsuite/suite/test206	Model checking completed. No error has been found.	0	0	same
 test219	tlcsuite/suite/test219	Model checking completed. No error has been found.	0	0	same
@@ -1373,23 +1373,23 @@ e4_inv_replay_cnt_w1	sharp/SEdge4	Error: Evaluating invariant InvErrBig failed.	
 e4_inv_live_trunc	sharp/SEdge4	Error: Invariant InvZero is violated.	2	1	same
 cfgrank_ok	sharp/SCfgRank	Model checking completed. No error has been found.	1	0	same
 cfgrank_builtin	sharp/SCfgRank	Model checking completed. No error has been found.	1	0	same
-ce_imp_arg_tlc	sharp/SConstImpure	Error: Invariant InvArgTlc is violated by the initial state:	1	0	refused
-ce_imp_cfg_tlc	sharp/SConstImpure	Error: Invariant InvCfgTlc is violated by the initial state:	1	0	refused
-ce_imp_arg_rand	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused
-ce_imp_cfg_rand	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused
-ce_imp_cfg_time	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused
-ce_imp_arg_print	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused
-ce_imp_cfg_print	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused
-ce_imp_inst_rand	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused
-ce_imp_inst_time	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused
+ce_imp_arg_tlc	sharp/SConstImpure	Error: Invariant InvArgTlc is violated by the initial state:	1	0	refused	refused: standard operator TLCGet
+ce_imp_cfg_tlc	sharp/SConstImpure	Error: Invariant InvCfgTlc is violated by the initial state:	1	0	refused	refused: standard operator TLCGet
+ce_imp_arg_rand	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
+ce_imp_cfg_rand	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
+ce_imp_cfg_time	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
+ce_imp_arg_print	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
+ce_imp_cfg_print	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
+ce_imp_inst_rand	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
+ce_imp_inst_time	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	refused	refused: non-constant override M2!STime
 ce_imp_print_ok	sharp/SConstImpure	Model checking completed. No error has been found.	1	0	same
-ce_imp_as_tlc	sharp/SAssumeTlcGet	Model checking completed. No error has been found.	1	0	refused
+ce_imp_as_tlc	sharp/SAssumeTlcGet	Model checking completed. No error has been found.	1	0	refused	refused: assumption with non-constant operator
 ce_bigseq_live	sharp/SConstBigSeq	Model checking completed. No error has been found.	1	0	same
 ce_bigseq_dead	sharp/SConstBigSeq	Model checking completed. No error has been found.	1	0	same
-ce_bigseq_tstr	sharp/SConstBigSeq	Model checking completed. No error has been found.	1	0	refused
+ce_bigseq_tstr	sharp/SConstBigSeq	Model checking completed. No error has been found.	1	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
 tstr_inst_rec	sharp/SToStrRec	Model checking completed. No error has been found.	1	0	same
 tstr_inst_op	sharp/SToStrRecOp	Model checking completed. No error has been found.	1	0	same
-tstr_init_rec	sharp/SToStrInitRec	Model checking completed. No error has been found.	1	0	refused
+tstr_init_rec	sharp/SToStrInitRec	Model checking completed. No error has been found.	1	0	refused	refused: ToString of a value whose TLC form tlac cannot determine
 e4_fcn_sub_div0	sharp/SEdge4	Error: The second argument of \div is 0.	1	1	same
 e4_fcn_sub_assert	sharp/SEdge4	Error: The first argument of Assert evaluated to FALSE; the second argument was:	1	1	same
 e4_fcn_ifapp_div0	sharp/SEdge4	Error: The second argument of \div is 0.	1	1	same
@@ -1441,10 +1441,10 @@ lf_cforce	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
 lf_ldom	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
 lf_domf	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
 lf_domapp	sharp/SLazyFcn	Error: The second argument of \div is 0.	1	0	same
-rand_subset	sharp/SRandom	Error: Invariant InvSub is violated by the initial state:	0	0	refused
-rand_setofsubsets	sharp/SRandom	Error: Invariant InvSet is violated by the initial state:	0	0	refused
-rand_test	sharp/SRandom	Model checking completed. No error has been found.	2	0	refused
-rand_subsetset	randset/SRandSet	Error: Invariant Inv is violated by the initial state:	0	0	refused
+rand_subset	sharp/SRandom	Error: Invariant InvSub is violated by the initial state:	0	0	refused	refused: standard operator RandomSubset
+rand_setofsubsets	sharp/SRandom	Error: Invariant InvSet is violated by the initial state:	0	0	refused	refused: standard operator RandomSetOfSubsets
+rand_test	sharp/SRandom	Model checking completed. No error has been found.	2	0	refused	refused: standard operator TestRandomSetOfSubsets
+rand_subsetset	randset/SRandSet	Error: Invariant Inv is violated by the initial state:	0	0	refused	refused: standard operator RandomSubsetSet
 cp_used	sharp/SConstPrintUsed	Model checking completed. No error has been found.	2	0	same
 cp_unused	sharp/SConstPrintUnused	Model checking completed. No error has been found.	2	0	same
 cp_bad_unused	sharp/SConstPrintBadU	Model checking completed. No error has been found.	2	0	same

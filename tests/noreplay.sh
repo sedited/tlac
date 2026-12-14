@@ -26,7 +26,7 @@ sp() { case "$1" in */*) echo "$D/specs/${1%/*} ${1##*/}" ;; *) echo "$D/specs $
 outf() { local N; N=$(basename "$1"); [ "$N" = specs ] && N=$(basename "$(dirname "$1")"); echo "$TLA_OUT/tlac/$N/$2/$2.out"; }
 if [ "$1" = --one ]; then
   IDX=$2
-  IFS=$'\t' read -r C M V N R WF < <(sed -n "${IDX}p" "$W/rows")
+  IFS=$'\t' read -r C M V N R WF _ < <(sed -n "${IDX}p" "$W/rows")
   read -r SD MM <<< "$(sp "$M")"
   L=$(TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_NO_REPLAY=1 TLAC_THREADS=1 "$T" "$SD" "$MM" "$C" "$CAP" < /dev/null)
   IFS='|' read -r _ A GV GS GT _ <<< "$L"
@@ -78,7 +78,7 @@ for C in \
   WANT[$C]=1
 done
 : > "$W/rows"
-while IFS=$'\t' read -r C M V N R WF; do
+while IFS=$'\t' read -r C M V N R WF _; do
   [ -n "${WANT[$C]}" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$C" "$M" "$V" "$N" "$R" "$WF" >> "$W/rows"
 done < <(tail -n +2 "$E")
 awk -F'\t' '{print $2, $1}' "$W/rows" | while read -r M C; do echo $(sp "$M") "$C"; done | xargs -P "$J" -n 3 env TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_BUILD_ONLY=1 "$T" > /dev/null
