@@ -2744,6 +2744,79 @@ static _Noreturn void glasso_emit(const gctx_t *C, const uint8_t *acc_bits) {
   finish(13);
 }
 
+static int gscc_ok(const gctx_t *C, uint32_t cid, const uint32_t *cm, uint32_t kn,
+                   const uint64_t *aes_m, const uint64_t *wf_en_m, const uint32_t *req_a, int all_wf) {
+  const tl_glive *G = tl_spec.glive;
+  int has_aes = C->aes[0] > 0, has_aea = C->aea[0] > 0, has_eaa = C->eaa[0] > 0, EW = ES - 1;
+  if (kn == 1) {
+    uint32_t v = cm[0], s = gc_s(C, v);
+    if (!gc_self(C, gc_lt(C, v)) || (has_eaa && !eaa_ok(s, NULL, C->eaa))) return 0;
+    if (C->K > 1) for (int p = 0; p < C->np; p++) if (!C->ful[(uint64_t)gc_t(C, v) * (uint64_t)C->np + (uint64_t)p]) return 0;
+    if (has_aes && !eas_ok(s, aes_m)) return 0;
+    if (has_aea) {
+      if (all_wf) {
+        const uint64_t *sb = sbits + (uint64_t)s * (uint64_t)SW;
+        for (int sw = 0; sw < SW; sw++) if (sb[sw] & wf_en_m[sw]) return 0;
+      } else for (int i = 0; i < C->aea[0]; i++) if (!gabit(s, NULL, C->aea[1 + i])) return 0;
+    }
+    return 1;
+  }
+  if (C->K > 1) for (int p = 0; p < C->np; p++) {
+    int f = 0;
+    for (uint32_t k = 0; k < kn && !f; k++) f = C->ful[(uint64_t)gc_t(C, cm[k]) * (uint64_t)C->np + (uint64_t)p];
+    if (!f) return 0;
+  }
+  if (!has_aes && !has_aea) return 1;
+  uint64_t got_s[SW ? SW : 1], all_en[SW ? SW : 1], stut_s[SW ? SW : 1];
+  if (has_aes) memset(got_s, 0, sizeof got_s);
+  if (has_aea) { memset(all_en, 0xFF, sizeof all_en); if (!all_wf) memset(stut_s, 0, sizeof stut_s); }
+  for (uint32_t k = 0; k < kn; k++) {
+    uint32_t u = cm[k], su = gc_s(C, u);
+    const uint64_t *sb = sbits + (uint64_t)su * (uint64_t)SW;
+    if (has_aes) for (int sw = 0; sw < SW; sw++) got_s[sw] |= sb[sw];
+    if (has_aea) {
+      for (int sw = 0; sw < SW; sw++) all_en[sw] &= sb[sw];
+      if (!all_wf && (!has_eaa || eaa_ok(su, NULL, C->eaa))) {
+        int ltu = gc_lt(C, u), has_st = C->K == 1;
+        for (int ki = 0; !has_st && ki < gc_deg(C, ltu); ki++) {
+          uint32_t wu = gc_id(C, su, gc_nx(C, ltu, ki));
+          has_st = wu != NONE && C->gcomp[wu] == cid;
+        }
+        if (has_st) for (int sw = 0; sw < SW; sw++) stut_s[sw] |= sb[sw];
+      }
+    }
+  }
+  if (has_aes) for (int sw = 0; sw < SW; sw++) if ((got_s[sw] & aes_m[sw]) != aes_m[sw]) return 0;
+  if (!has_aea) return 1;
+  uint32_t got_a[EW ? EW : 1];
+  memset(got_a, 0, sizeof got_a);
+  for (int i = 0; i < C->aea[0]; i++) {
+    int a = C->aea[1 + i];
+    if (G->ap_kind[a] == 1) { int e = G->ap_en[a]; if (!((all_en[e >> 6] >> (e & 63)) & 1u)) got_a[a >> 5] |= 1u << (a & 31); }
+    else if (G->ap_kind[a] == 0) { int st = GSP + G->ap_stut[a]; if ((stut_s[st >> 6] >> (st & 63)) & 1u) got_a[a >> 5] |= 1u << (a & 31); }
+  }
+  int sat = 1;
+  for (int ew = 0; ew < EW; ew++) if ((got_a[ew] & req_a[ew]) != req_a[ew]) { sat = 0; break; }
+  for (uint32_t k = 0; k < kn && !sat; k++) {
+    uint32_t u = cm[k], su = gc_s(C, u);
+    int ltu = gc_lt(C, u), deg = gc_deg(C, ltu);
+    const uint32_t *r2 = adj(su);
+    for (uint32_t x = 0; x < r2[0]; x++) {
+      const uint32_t *ed = r2 + 1 + (uint64_t)x * ES;
+      if (has_eaa && !eaa_ok(su, ed, C->eaa)) continue;
+      int in_c = 0;
+      if (C->K == 1) in_c = C->gcomp[ed[0]] == cid;
+      else for (int ki = 0; ki < deg && !in_c; ki++) { uint32_t wu = gc_id(C, ed[0], gc_nx(C, ltu, ki)); in_c = wu != NONE && C->gcomp[wu] == cid; }
+      if (!in_c) continue;
+      for (int ew = 0; ew < EW; ew++) got_a[ew] |= ed[1 + ew];
+      sat = 1;
+      for (int ew = 0; ew < EW; ew++) if ((got_a[ew] & req_a[ew]) != req_a[ew]) { sat = 0; break; }
+      if (sat) break;
+    }
+  }
+  return sat;
+}
+
 static int gscc_sf(const gctx_t *C, uint32_t cid, const uint32_t *cm, uint32_t kn,
                    const uint64_t *aes_m, const uint64_t *wf_en_m, const uint32_t *req_a, int all_wf,
                    uint64_t *bad_e_m) {
@@ -2771,32 +2844,26 @@ static int gscc_sf(const gctx_t *C, uint32_t cid, const uint32_t *cm, uint32_t k
     for (uint32_t k = 0; k < kn && !f; k++) f = C->ful[(uint64_t)gc_t(C, cm[k]) * (uint64_t)C->np + (uint64_t)p];
     if (!f) return 0;
   }
-  if (!has_aes && !has_aea && !nsf) return 1;
   uint64_t got_s[SW ? SW : 1], all_en[SW ? SW : 1], stut_s[SW ? SW : 1];
   int need_stut = (has_aea && !all_wf) || (nsf && G->nstut);
   if (has_aes) memset(got_s, 0, sizeof got_s);
-  if (has_aea || nsf) {
-    memset(all_en, 0xFF, sizeof all_en);
-    if (need_stut) memset(stut_s, 0, sizeof stut_s);
-  }
+  memset(all_en, 0xFF, sizeof all_en);
+  if (need_stut) memset(stut_s, 0, sizeof stut_s);
   for (uint32_t k = 0; k < kn; k++) {
     uint32_t u = cm[k], su = gc_s(C, u);
     const uint64_t *sb = sbits + (uint64_t)su * (uint64_t)SW;
     if (has_aes) for (int sw = 0; sw < SW; sw++) got_s[sw] |= sb[sw];
-    if (has_aea || nsf) {
-      for (int sw = 0; sw < SW; sw++) all_en[sw] &= sb[sw];
-      if (need_stut && (!has_eaa || eaa_ok(su, NULL, C->eaa))) {
-        int ltu = gc_lt(C, u), has_st = C->K == 1;
-        for (int ki = 0; !has_st && ki < gc_deg(C, ltu); ki++) {
-          uint32_t wu = gc_id(C, su, gc_nx(C, ltu, ki));
-          has_st = wu != NONE && C->gcomp[wu] == cid;
-        }
-        if (has_st) for (int sw = 0; sw < SW; sw++) stut_s[sw] |= sb[sw];
+    for (int sw = 0; sw < SW; sw++) all_en[sw] &= sb[sw];
+    if (need_stut && (!has_eaa || eaa_ok(su, NULL, C->eaa))) {
+      int ltu = gc_lt(C, u), has_st = C->K == 1;
+      for (int ki = 0; !has_st && ki < gc_deg(C, ltu); ki++) {
+        uint32_t wu = gc_id(C, su, gc_nx(C, ltu, ki));
+        has_st = wu != NONE && C->gcomp[wu] == cid;
       }
+      if (has_st) for (int sw = 0; sw < SW; sw++) stut_s[sw] |= sb[sw];
     }
   }
   if (has_aes) for (int sw = 0; sw < SW; sw++) if ((got_s[sw] & aes_m[sw]) != aes_m[sw]) return 0;
-  if (!has_aea && !nsf) return 1;
   uint32_t got_a[EW ? EW : 1], req_tot[EW ? EW : 1];
   memset(got_a, 0, sizeof got_a);
   for (int ew = 0; ew < EW; ew++) req_tot[ew] = req_a[ew];
@@ -2832,7 +2899,6 @@ static int gscc_sf(const gctx_t *C, uint32_t cid, const uint32_t *cm, uint32_t k
     }
   }
   if (sat) return 1;
-  if (!nsf) return 0;
   for (int ew = 0; ew < EW; ew++) if ((got_a[ew] & req_a[ew]) != req_a[ew]) return 0;
   memset(bad_e_m, 0, (size_t)(SW ? SW : 1) * sizeof(uint64_t));
   for (int f = 0; f < nsf; f++) {
@@ -2841,6 +2907,119 @@ static int gscc_sf(const gctx_t *C, uint32_t cid, const uint32_t *cm, uint32_t k
       bad_e_m[e >> 6] |= 1ull << (e & 63);
   }
   return -1;
+}
+
+static __attribute__((noinline)) int gcheck_sf_run(
+    const gctx_t *C, uint32_t *gidx, uint32_t *gstk, uint32_t *gcomp, gframe_t *gcs,
+    const uint8_t *reach, const int *t_univ, int t0, int has_eas, int has_eaa, int all_wf,
+    const uint64_t *aes_m, const uint64_t *eas_m, const uint64_t *wf_en_m, const uint32_t *req_a,
+    uint8_t **acc_bits_p, uint64_t *abcap_p, uint32_t **work_p, uint32_t **outb_p, uint32_t **sb_p,
+    uint64_t *wcap_p, gseg_t **segs_p, uint64_t *segcap_p, uint32_t *max_cid_p) {
+  uint32_t nn = C->nn;
+  int K = C->K, nt = C->nt;
+  const int *eaa = C->eaa;
+  const int *const *acc_nx = C->acc_nx;
+  const uint32_t *id = C->id, *gst = C->gst, *gtn = C->gtn;
+  if ((uint64_t)nn + 1 > *wcap_p) {
+    *wcap_p = (uint64_t)nn + 1;
+    *work_p = realloc(*work_p, *wcap_p * 4);
+    *outb_p = realloc(*outb_p, *wcap_p * 4);
+    *sb_p = realloc(*sb_p, *wcap_p * 4);
+    if (!*work_p || !*outb_p || !*sb_p) { perror("realloc"); exit(75); }
+  }
+  uint32_t *work = *work_p, *outb = *outb_p, *sb = *sb_p;
+  memset(gidx, 0, (size_t)nn * 4); memset(gcomp, 0, (size_t)nn * 4);
+  uint32_t nw = 0;
+  if (K == 1) {
+    for (uint32_t r = 0; r < nn; r++) {
+      int ok = t_univ[t0] ? (parent[r] != HOLE) : ((reach[((uint64_t)r * (uint64_t)nt + (uint64_t)t0) >> 3] >> (((uint64_t)r * (uint64_t)nt + (uint64_t)t0) & 7)) & 1u);
+      if (ok && (!has_eas || eas_ok(r, eas_m))) { work[nw++] = r; gcomp[r] = 1; }
+    }
+  } else {
+    for (uint32_t r = 0; r < nn; r++) { work[nw++] = r; gcomp[r] = 1; }
+  }
+  uint32_t tagc = 1;
+  uint64_t nseg = 0;
+  int any_acc = 0;
+  if (nw) {
+    if (!*segcap_p) { *segcap_p = 64; *segs_p = malloc(*segcap_p * sizeof(gseg_t)); if (!*segs_p) { perror("malloc"); exit(75); } }
+    (*segs_p)[nseg++] = (gseg_t){0, nw, 1};
+  }
+  while (nseg) {
+    gseg_t sg = (*segs_p)[--nseg];
+    uint32_t tg = sg.tg, cnt = 0, top = 0, outn = 0, nb = 0;
+    for (uint32_t ri = 0; ri < sg.n; ri++) {
+      uint32_t r = work[sg.s + ri];
+      if (gidx[r]) continue;
+      uint32_t csp = 0;
+      gidx[r] = ++cnt; gcs[csp++] = (gframe_t){r, cnt, 0}; gstk[top++] = r;
+      while (csp) {
+        uint32_t v = gcs[csp - 1].v, w = NONE;
+        if (K == 1) {
+          const uint32_t *rec = adj(v);
+          if (gcs[csp - 1].pos < rec[0]) {
+            const uint32_t *ed = rec + 1 + gcs[csp - 1].pos++ * ES;
+            uint32_t s1 = ed[0];
+            if (gcomp[s1] != tg || (has_eaa && !eaa_ok(v, ed, eaa))) continue;
+            w = s1;
+          }
+        } else {
+          uint32_t s = gst[v];
+          int lt = (int)gtn[v], deg = acc_nx[lt][0];
+          const uint32_t *rec = adj(s);
+          if (gcs[csp - 1].pos < (uint64_t)(rec[0] + 1) * (uint64_t)deg) {
+            uint64_t pos = gcs[csp - 1].pos++;
+            int64_t x = (int64_t)(pos / (uint64_t)deg) - 1;
+            int ki = (int)(pos % (uint64_t)deg);
+            const uint32_t *ed = x < 0 ? NULL : rec + 1 + (uint64_t)x * ES;
+            if (ki == 0 && has_eaa && !eaa_ok(s, ed, eaa)) { gcs[csp - 1].pos += (uint64_t)(deg - 1); continue; }
+            w = id[(uint64_t)(x < 0 ? s : ed[0]) * (uint64_t)K + (uint64_t)acc_nx[lt][1 + ki]];
+            if (w == NONE || gcomp[w] != tg) continue;
+          }
+        }
+        if (w != NONE) {
+          if (!gidx[w]) { gidx[w] = ++cnt; gstk[top++] = w; gcs[csp++] = (gframe_t){w, cnt, 0}; }
+          else if (gidx[w] < gcs[csp - 1].low) gcs[csp - 1].low = gidx[w];
+          continue;
+        }
+        uint32_t vlow = gcs[--csp].low;
+        if (csp && vlow < gcs[csp - 1].low) gcs[csp - 1].low = vlow;
+        if (vlow != gidx[v]) continue;
+        if (tagc >= NONE - 1) tl_fail(75 | TL_LOCAL, "liveness: too many SCCs");
+        uint32_t cid = ++tagc, u;
+        sb[nb++] = outn;
+        do { u = gstk[--top]; gcomp[u] = cid; outb[outn++] = u; } while (u != v);
+      }
+    }
+    memcpy(work + sg.s, outb, (size_t)outn * 4);
+    sb[nb] = outn;
+    for (uint32_t c = 0; c < nb; c++) {
+      uint32_t *cm = work + sg.s + sb[c], kn = sb[c + 1] - sb[c], cid = gcomp[cm[0]];
+      uint64_t bad_e_m[SW ? SW : 1];
+      int res = gscc_sf(C, cid, cm, kn, aes_m, wf_en_m, req_a, all_wf, bad_e_m);
+      if (res == 1) {
+        if ((uint64_t)(cid >> 3) >= *abcap_p) {
+          uint64_t nc_ = ((uint64_t)(cid >> 3) + 1) * 2;
+          *acc_bits_p = realloc(*acc_bits_p, nc_); memset(*acc_bits_p + *abcap_p, 0, nc_ - *abcap_p); *abcap_p = nc_;
+        }
+        (*acc_bits_p)[cid >> 3] |= (uint8_t)(1u << (cid & 7));
+        any_acc = 1;
+      } else if (res < 0) {
+        uint32_t keep = 0;
+        for (uint32_t i = 0; i < kn; i++) {
+          uint32_t u = cm[i];
+          if (eas_ok(gc_s(C, u), bad_e_m)) { cm[keep++] = u; gidx[u] = 0; }
+          else gcomp[u] = 0;
+        }
+        if (keep) {
+          if (nseg == *segcap_p) { *segcap_p *= 2; *segs_p = realloc(*segs_p, *segcap_p * sizeof(gseg_t)); if (!*segs_p) { perror("realloc"); exit(75); } }
+          (*segs_p)[nseg++] = (gseg_t){sg.s + sb[c], keep, cid};
+        }
+      }
+    }
+  }
+  *max_cid_p = tagc;
+  return any_acc;
 }
 
 static void gcheck(uint64_t N) {
@@ -3009,7 +3188,7 @@ static void gcheck(uint64_t N) {
               if (vlow != gidx[v]) continue;
               uint32_t cid = ncomp++, top0 = top, u;
               do { u = gstk[--top]; gcomp[u] = cid; } while (u != v);
-              if (gscc_sf(&C, cid, gstk + top, top0 - top, aes_m, wf_en_m, req_a, all_wf, NULL) == 1) {
+              if (gscc_ok(&C, cid, gstk + top, top0 - top, aes_m, wf_en_m, req_a, all_wf)) {
                 if ((uint64_t)(cid >> 3) >= abcap) {
                   uint64_t nc_ = ((uint64_t)(cid >> 3) + 1) * 2;
                   acc_bits = realloc(acc_bits, nc_); memset(acc_bits + abcap, 0, nc_ - abcap); abcap = nc_;
@@ -3021,98 +3200,9 @@ static void gcheck(uint64_t N) {
           }
           max_cid = ncomp;
         } else {
-          if ((uint64_t)nn + 1 > wcap) {
-            wcap = (uint64_t)nn + 1;
-            work = realloc(work, wcap * 4); outb = realloc(outb, wcap * 4); sb = realloc(sb, wcap * 4);
-            if (!work || !outb || !sb) { perror("realloc"); exit(75); }
-          }
-          memset(gidx, 0, (size_t)nn * 4); memset(gcomp, 0, (size_t)nn * 4);
-          uint32_t nw = 0;
-          if (K == 1) {
-            for (uint32_t r = 0; r < nn; r++) if (IS_REACH(r, t0) && (!has_eas || eas_ok(r, eas_m))) { work[nw++] = r; gcomp[r] = 1; }
-          } else {
-            for (uint32_t r = 0; r < nn; r++) { work[nw++] = r; gcomp[r] = 1; }
-          }
-          uint32_t tagc = 1;
-          uint64_t nseg = 0;
-          if (nw) {
-            if (!segcap) { segcap = 64; segs = malloc(segcap * sizeof(gseg_t)); if (!segs) { perror("malloc"); exit(75); } }
-            segs[nseg++] = (gseg_t){0, nw, 1};
-          }
-          while (nseg) {
-            gseg_t sg = segs[--nseg];
-            uint32_t tg = sg.tg, cnt = 0, top = 0, outn = 0, nb = 0;
-            for (uint32_t ri = 0; ri < sg.n; ri++) {
-              uint32_t r = work[sg.s + ri];
-              if (gidx[r]) continue;
-              uint32_t csp = 0;
-              gidx[r] = ++cnt; gcs[csp++] = (gframe_t){r, cnt, 0}; gstk[top++] = r;
-              while (csp) {
-                uint32_t v = gcs[csp - 1].v, w = NONE;
-                if (K == 1) {
-                  const uint32_t *rec = adj(v);
-                  if (gcs[csp - 1].pos < rec[0]) {
-                    const uint32_t *ed = rec + 1 + gcs[csp - 1].pos++ * ES;
-                    uint32_t s1 = ed[0];
-                    if (gcomp[s1] != tg || (has_eaa && !eaa_ok(v, ed, eaa))) continue;
-                    w = s1;
-                  }
-                } else {
-                  uint32_t s = gst[v];
-                  int lt = (int)gtn[v], deg = acc_nx[lt][0];
-                  const uint32_t *rec = adj(s);
-                  if (gcs[csp - 1].pos < (uint64_t)(rec[0] + 1) * (uint64_t)deg) {
-                    uint64_t pos = gcs[csp - 1].pos++;
-                    int64_t x = (int64_t)(pos / (uint64_t)deg) - 1;
-                    int ki = (int)(pos % (uint64_t)deg);
-                    const uint32_t *ed = x < 0 ? NULL : rec + 1 + (uint64_t)x * ES;
-                    if (ki == 0 && has_eaa && !eaa_ok(s, ed, eaa)) { gcs[csp - 1].pos += (uint64_t)(deg - 1); continue; }
-                    w = id[(uint64_t)(x < 0 ? s : ed[0]) * (uint64_t)K + (uint64_t)acc_nx[lt][1 + ki]];
-                    if (w == NONE || gcomp[w] != tg) continue;
-                  }
-                }
-                if (w != NONE) {
-                  if (!gidx[w]) { gidx[w] = ++cnt; gstk[top++] = w; gcs[csp++] = (gframe_t){w, cnt, 0}; }
-                  else if (gidx[w] < gcs[csp - 1].low) gcs[csp - 1].low = gidx[w];
-                  continue;
-                }
-                uint32_t vlow = gcs[--csp].low;
-                if (csp && vlow < gcs[csp - 1].low) gcs[csp - 1].low = vlow;
-                if (vlow != gidx[v]) continue;
-                if (tagc >= NONE - 1) tl_fail(75 | TL_LOCAL, "liveness: too many SCCs");
-                uint32_t cid = ++tagc, u;
-                sb[nb++] = outn;
-                do { u = gstk[--top]; gcomp[u] = cid; outb[outn++] = u; } while (u != v);
-              }
-            }
-            memcpy(work + sg.s, outb, (size_t)outn * 4);
-            sb[nb] = outn;
-            for (uint32_t c = 0; c < nb; c++) {
-              uint32_t *cm = work + sg.s + sb[c], kn = sb[c + 1] - sb[c], cid = gcomp[cm[0]];
-              uint64_t bad_e_m[SW ? SW : 1];
-              int res = gscc_sf(&C, cid, cm, kn, aes_m, wf_en_m, req_a, all_wf, bad_e_m);
-              if (res == 1) {
-                if ((uint64_t)(cid >> 3) >= abcap) {
-                  uint64_t nc_ = ((uint64_t)(cid >> 3) + 1) * 2;
-                  acc_bits = realloc(acc_bits, nc_); memset(acc_bits + abcap, 0, nc_ - abcap); abcap = nc_;
-                }
-                acc_bits[cid >> 3] |= (uint8_t)(1u << (cid & 7));
-                any_acc = 1;
-              } else if (res < 0) {
-                uint32_t keep = 0;
-                for (uint32_t i = 0; i < kn; i++) {
-                  uint32_t u = cm[i];
-                  if (eas_ok(gc_s(&C, u), bad_e_m)) { cm[keep++] = u; gidx[u] = 0; }
-                  else gcomp[u] = 0;
-                }
-                if (keep) {
-                  if (nseg == segcap) { segcap *= 2; segs = realloc(segs, segcap * sizeof(gseg_t)); if (!segs) { perror("realloc"); exit(75); } }
-                  segs[nseg++] = (gseg_t){sg.s + sb[c], keep, cid};
-                }
-              }
-            }
-          }
-          max_cid = tagc;
+          any_acc = gcheck_sf_run(&C, gidx, gstk, gcomp, gcs, reach, t_univ, t0, has_eas, has_eaa, all_wf,
+                                  aes_m, eas_m, wf_en_m, req_a, &acc_bits, &abcap, &work, &outb, &sb,
+                                  &wcap, &segs, &segcap, &max_cid);
         }
         if (any_acc) {
           uint64_t need = ((uint64_t)max_cid >> 3) + 1;
