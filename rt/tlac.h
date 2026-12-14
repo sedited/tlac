@@ -444,11 +444,11 @@ static inline uint32_t *tl_fvals(V f) {
 }
 int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(int code, const char *msg, int local);
-enum { PH_NONE, PH_CONST, PH_INIT, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT, PH_ACONS, PH_INCOMP, PH_CONS, PH_VIEW, PH_INITPROP };
+enum { PH_NONE, PH_CONST, PH_INIT, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT, PH_ACONS, PH_INCOMP, PH_CONS, PH_VIEW, PH_INITPROP, PH_MAX };
 extern __thread int tl_phase, tl_aid;
 extern __thread uint32_t tl_actseq;
 extern __thread const V *tl_phstate;
 extern int tl_oskip;
-extern void (*tl_flush_hook)(void);
-extern void (*tl_nested_hook)(int code);
+extern __thread void (*tl_flush_hook)(void);
+extern __thread void (*tl_nested_hook)(int code);
 #endif

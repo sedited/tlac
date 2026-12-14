@@ -45,8 +45,8 @@ static int mv_any_typed;
 static uint32_t nmvnames;
 V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 void (*tl_error_hook)(int code, const char *msg, int local);
-void (*tl_flush_hook)(void);
-void (*tl_nested_hook)(int code);
+__thread void (*tl_flush_hook)(void);
+__thread void (*tl_nested_hook)(int code);
 static void pre_fail(void) { if (tl_flush_hook) tl_flush_hook(); }
 #define ENUM_LIMIT (1ull << 28)
 

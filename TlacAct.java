@@ -830,7 +830,7 @@ abstract class TlacAct extends TlacExpr {
       String printed = captureTlcOut(() -> {
         try {
           tool.getInitStates(st -> {
-            if (states.size() >= 2000 || System.nanoTime() - t0 > 500_000_000L) throw capEx;
+            if (states.size() >= 2000 || System.nanoTime() - t0 > 5_000_000_000L) throw capEx;
             states.add(st.copy());
             return null;
           });
@@ -839,7 +839,7 @@ abstract class TlacAct extends TlacExpr {
           else initErr[0] = ex;
         }
       });
-      if (capped[0] || (initErr[0] == null && states.isEmpty() && System.nanoTime() - t0 > 500_000_000L)) throw r;
+      if (capped[0]) throw r;
       emitPrintC(initB, printed);
       for (TLCState st : states) {
         initB.append("  {\n");

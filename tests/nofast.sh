@@ -9,7 +9,7 @@ if [ "$1" = --one ]; then
   L=$(TLA_OUT=$O TLAC_THREADS=1 "$T" "$SD" "$M" "$C" "$CAP" < /dev/null 2>&1 | tail -1)
   F=$(ls "$O"/tlac/*/"$C/$C.out" 2> /dev/null | head -1)
   E=$( [ -n "$F" ] && grep -m1 '^Error' "$F")
-  H=$( [ -n "$F" ] && awk '/^Error/{p=1} /states generated/{p=0} p' "$F" | sha256sum | cut -c1-16)
+  H=$( [ -n "$F" ] && awk '/^Error/{p=1} /states generated/{p=0} p{if(/StackOverflowError/)so=1; if(so && /^\tat /)next; if(so && /^Error: The error occurred when TLC was evaluating/){p=0;next} gsub(/@[0-9a-f]+/,"@ADDR"); print}' "$F" | sha256sum | cut -c1-16)
   IFS='|' read -r _ A V S R _ <<< "$L"
   printf '%s|%s|%s|%s|%s|%s\n' "$(echo $A)" "$(echo $V)" "$(echo $S)" "$(echo $R)" "$E" "$H" > "$W/res/$I.$MODE"
   exit 0

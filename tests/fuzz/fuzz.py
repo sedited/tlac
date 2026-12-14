@@ -521,6 +521,7 @@ def run_model(model, extra_env=None):
     r = parse(o)
     if r['cls'] == 'none':
         if 'TLAC_DISK refused' in o: r['cls'], r['msg'] = 'disk_refused', o.strip()[:200]
+        elif rc == 4 and 'refused:' in o: r['cls'], r['msg'] = 'refused', o.strip()[:200]
         else: r['cls'], r['msg'] = 'crash', 'exit %s: %s' % (rc, o[-300:])
     r['rc'] = rc
     r['out'] = o
@@ -844,7 +845,7 @@ def check(sp, work, threads=THREADS, opts=None):
                 st_k = compare(a, st_r, False, val)
                 tla_src = open(os.path.join(d, 'Fz.tla')).read()
                 union_acts = find_union_acts(tla_src)
-                if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None:
+                if st_k is None and st_r['cls'] != 'refused' and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None:
                     parsed_st = parse_tlac_stats(st_o)
                     anames = sorted(set(parsed_st['actions'] if parsed_st else ()) | {act for _, act, _ in a['dot']['edges']})
                     gt = dot_ground_truth(a['dot'], anames, obs_sub)
@@ -853,10 +854,10 @@ def check(sp, work, threads=THREADS, opts=None):
                         tdot = parse_dot(dot_out)
                         st_k = compare_dot_iso(a['dot'], tdot, union_acts=union_acts)
                 extra['stats'] = (st_r, st_k)
-                if st_k is None and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None and len(vnames) >= 1:
+                if st_k is None and st_r['cls'] != 'refused' and a['cls'] == 'pass' and (a['distinct'] or 0) > 0 and a.get('dot') is not None and len(vnames) >= 1:
                     st_r2, st_o2 = run_model(st_m, {'TLAC_THREADS': '1', 'TLAC_OBS_VARS': ','.join(vnames)})
                     st_k2 = compare(a, st_r2, True)
-                    if st_k2 is None:
+                    if st_k2 is None and st_r2['cls'] != 'refused':
                         parsed_st2 = parse_tlac_stats(st_o2)
                         anames = sorted(set(parsed_st2['actions'] if parsed_st2 else ()) | {act for _, act, _ in a['dot']['edges']})
                         gt_full = dot_ground_truth(a['dot'], anames, vnames)
@@ -865,7 +866,7 @@ def check(sp, work, threads=THREADS, opts=None):
             shutil.rmtree(os.path.join(st_work, 'tlac', os.path.basename(d)), ignore_errors=True)
 
             drv_obj = opts.get('drv_obj')
-            if drv_obj:
+            if drv_obj and not any(b['cls'] == 'refused' for b in bs):
                 fr_info, fr_k = check_fuzz_rt(d, work, a, sp, drv_obj, not opts.get('no_san', False), opts.get('seed', 1))
                 extra['fuzz_rt'] = (fr_info, fr_k)
                 shutil.rmtree(os.path.join(work, 'frt', 'tlac', os.path.basename(d)), ignore_errors=True)

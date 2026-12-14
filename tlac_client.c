@@ -13,6 +13,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 static void ensure_dir0700(const char *path) {
   const char *slash = strrchr(path, '/');
@@ -72,6 +75,15 @@ static int read_all(int fd, void *buf, size_t n) {
   return 0;
 }
 
+static void close_extra_fds(void) {
+#if defined(__linux__) && defined(SYS_close_range)
+  if (syscall(SYS_close_range, 3u, ~0u, 0u) == 0) return;
+#endif
+  long mx = sysconf(_SC_OPEN_MAX);
+  if (mx < 0 || mx > 65536) mx = 65536;
+  for (int fd = 3; fd < (int)mx; fd++) close(fd);
+}
+
 static int spawn_daemon(const char *sock, const char *stddir, const char *idle, const char *cp) {
   pid_t p = fork();
   if (p < 0) return -1;
@@ -87,11 +99,12 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
       dup2(devnull, 2);
       if (devnull > 2) close(devnull);
     }
+    close_extra_fds();
     unsetenv("TLAC_NOFAST");
     unsetenv("TLAC_MAX");
     unsetenv("TLAC_DEBUG");
     unsetenv("TLA_LIBRARY");
-    execlp("java", "java", "-Xss16m", "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
+    execlp("java", "java", "-Xmx2g", "-XX:SoftRefLRUPolicyMSPerMB=0", "-Xss16m", "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
     _exit(127);
   }
   int st = 0;
@@ -129,7 +142,7 @@ static int connect_or_spawn(const char *sock, const char *lock, const char *stdd
   ensure_dir0700(sock); ensure_dir0700(lock);
   int fd = try_connect(sock);
   if (fd >= 0) return fd;
-  int lfd = open(lock, O_CREAT | O_RDWR, 0600);
+  int lfd = open(lock, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
   if (lfd < 0) return -1;
   while (flock(lfd, LOCK_EX) < 0) if (errno != EINTR) { close(lfd); return -1; }
   fd = try_connect(sock);

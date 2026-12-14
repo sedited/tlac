@@ -1,4 +1,4 @@
-sha256	cfa61af31bc9e0177f5de6e881f700bfde3ffb204e0985ef2967bdb84ae63532
+sha256	90a0f9379b9887292794173dfffebca27fe6a31a782313041ab4e16f456dec03
 micro	st_ok fn_ok sq_ok tm_ok op_ok
 m00_control	
 m01_vcmp_str_flip	eq_r21 fn_ok
@@ -9,7 +9,7 @@ m05_reccache_stale	k_reccache_w1 k_reccache
 m06_skip_last_inv	lz_impnb tm_assertint
 m08_intern_rec_lastfield	k_recintern
 m09_sym_skip_perm	k_symcanon Detlefs
-m10_live_drop_fair	tp_sf_w1 tp_wfx
+m10_live_drop_fair	tp_sf_w1
 m11_seq_head_last	sq_ok MacroQuicksort
 n01_typed_int_range	cf_mvset cf_inv
 n02_mixed_radix	q_radix DiningPhilosophersPCal

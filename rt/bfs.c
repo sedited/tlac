@@ -1169,6 +1169,7 @@ static void oracle_start(void) {
   }
   free(ec);
   close(fd[0]);
+  fcntl(fd[1], F_SETFD, FD_CLOEXEC);
   signal(SIGPIPE, SIG_IGN);
   ofp = fdopen(fd[1], "w");
   setvbuf(ofp, NULL, _IOFBF, 1 << 16);
@@ -1260,7 +1261,7 @@ static void stats_line(void) {
 
 static void max_eval(const V *s, int64_t ix) {
   int64_t r[NMAX];
-  tl_spec.maxv((V *)s, r);
+  PHC(PH_MAX, s, (tl_spec.maxv((V *)s, r), 0));
   for (int k = 0; k < NMAX; k++) {
     uint64_t p = ((uint64_t)((uint32_t)r[k] ^ 0x80000000u) << 32) | (uint32_t)~(uint64_t)ix;
     if (p <= atomic_load_explicit(&mx[k].best, memory_order_relaxed)) continue;
@@ -1343,6 +1344,7 @@ static int invoke_replay(char *fld[10], const char *body, size_t blen, char **ou
     int dn = open("/dev/null", O_WRONLY);
     if (dn >= 0) { dup2(dn, 2); if (dn > 2) close(dn); }
     close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]);
+    if (ofp) close(fileno(ofp));
     execl(fld[0], fld[0], "--replay", fld[1], fld[2], fld[3], fld[4], fld[5], fld[6], fld[7], fld[8], fld[9], (char *)NULL);
     execlp("java", "java", "-Xss16m", "-cp", fld[5], "TlacReplay", fld[6], fld[7], fld[8], fld[3], fld[9], (char *)NULL);
     _exit(127);
@@ -1398,7 +1400,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
   atomic_store(&halt, 1);
   const char *nr = getenv("TLAC_NO_REPLAY");
   char sc_buf[8192], *fld[10];
-  if (!local && !(nr && *nr) && read_replay_sidecar(sc_buf, sizeof sc_buf, fld)) {
+  if (!local && tl_phase != PH_MAX && !(nr && *nr) && read_replay_sidecar(sc_buf, sizeof sc_buf, fld)) {
     char *body = NULL; size_t blen = 0;
     FILE *rf = open_memstream(&body, &blen);
     if (rf) {
@@ -1449,7 +1451,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
         if (in_search && tl_phase == PH_INV) {
           if (DISK) dshow += (uint64_t)extra;
           else tstat[tid].nnew = tstat[tid].nnew - rnlate + (uint64_t)extra;
-        } else if (!in_search && extra > 0) tstat[tid].nnew += (uint64_t)extra;
+        } else if (!in_search && extra >= 0) tstat[tid].nnew = (uint64_t)extra;
         if (osk) tl_oskip = 1;
         free(resp);
         finish_error(rrc, is_so);
@@ -1458,7 +1460,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
     }
   }
   printf("Error: %s\n", msg);
-  if (in_search && !is_so && tl_phase != PH_LIVE && tl_phase != PH_ACONS && tl_phase != PH_CONS && tl_phase != PH_VIEW) {
+  if (in_search && !is_so && tl_phase != PH_LIVE && tl_phase != PH_ACONS && tl_phase != PH_CONS && tl_phase != PH_VIEW && tl_phase != PH_MAX) {
     printf("Error: The behavior up to this point is:\n");
     print_trace((int64_t)head_ix, (tl_phase == PH_INV || tl_phase == PH_INCOMP || tl_phase == PH_ACT) ? tl_phstate : NULL);
   }
@@ -1471,6 +1473,7 @@ static void on_error(int code, const char *msg, int local) {
 }
 
 static _Noreturn void tl_fail_so(void) {
+  if (tl_flush_hook) tl_flush_hook();
   tl_err_lock();
   fflush(stdout);
   handle_error(75, "StackOverflowError", 0, 1);
@@ -2087,6 +2090,7 @@ static void *worker(void *arg) {
   tid = (int)(intptr_t)arg;
   if (tid) stack_guard();
   tl_thread_init();
+  tl_flush_hook = on_fail;
 #ifdef TLAC_DUMP_DOT
   dot_thread_open();
 #endif
@@ -2952,7 +2956,7 @@ static void dspill(void) {
 
 static void dmax_eval(V *st, uint64_t lvl, uint64_t g, const uint8_t *w) {
   int64_t r[NMAX];
-  tl_spec.maxv(st, r);
+  PHC(PH_MAX, st, (tl_spec.maxv(st, r), 0));
   for (int k = 0; k < NMAX; k++) {
     dmx_t *m = &dmx[k];
     if (m->set && r[k] < atomic_load_explicit(&m->v, memory_order_relaxed)) continue;
@@ -3158,7 +3162,7 @@ static _Noreturn void dreport(uint64_t E) {
       if (dperr && dpact == dvact) trunc_ix = head_ix;
       violated_inv(k, (int64_t)head_ix, st);
     }
-    if (NMAX) { int64_t r[NMAX]; tl_spec.maxv(st, r); }
+    if (NMAX) { int64_t r[NMAX]; PHC(PH_MAX, st, (tl_spec.maxv(st, r), 0)); }
   } else {
     uint64_t p = E >> 25;
     dread(flfd[dL], rb, RS, p * RS);
@@ -3326,6 +3330,7 @@ static void *dworker(void *arg) {
   if (sigsetjmp(so_jb, 1)) { so_armed = 0; tl_fail_so(); }
   so_armed = 1;
   tl_thread_init();
+  tl_flush_hook = disk_fail;
   ocap = 2;
   dbcap = dbcap0;
   dbuf = dmap(dbcap * RS);

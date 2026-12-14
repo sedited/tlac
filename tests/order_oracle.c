@@ -8,7 +8,6 @@
 #include <string.h>
 
 const tl_model tl_spec = {0};
-const char *const tl_msgs[TL_MSG_COUNT] = { [0 ... TL_MSG_COUNT - 1] = "" };
 
 static jmp_buf fail_jb;
 static volatile int fail_caught;
@@ -686,12 +685,12 @@ int main(int argc, char **argv) {
                &id, &is_dom, &mask, &has_first, &first_fp, &has_hit, &hit_fp, &has_miss, &miss_fp, &filt_fp, &vhash) != 11) return 2;
     cho_checks++;
     V target = vals_p[id];
-    V s = is_dom ? fcn_domain(target) : set_bound(target, 2);
+    V s = is_dom ? fcn_domain(target) : set_force(target);
     uint32_t n = VN(s);
     const V *els = VD(s);
 
     if (has_first) {
-      V f0 = set_first(is_dom ? fcn_domain(target) : set_bound(target, 2));
+      V f0 = set_first(is_dom ? fcn_domain(target) : set_force(target));
       if (fp_of(f0) != first_fp) {
         fprintf(stderr, "FAIL CHO %d set_first mismatch\n", id);
         failures++;
