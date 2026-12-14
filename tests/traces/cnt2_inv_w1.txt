@@ -1,0 +1,9 @@
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+x = 0
+
+State 2: <Next line 7, col 7 to line 7, col 31 of module SCnt2>
+x = 3
+
+State 3: <Next line 10, col 7 to line 10, col 21 of module SCnt2>
+x = 4

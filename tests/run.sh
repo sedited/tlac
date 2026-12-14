@@ -69,7 +69,7 @@ while IFS=$'\t' read -r C M V N R W; do
       ' "$O") > /dev/null; then NB=$((NB + 1)); else OK=; WHY="error body differs from errbody/$C.txt"; fi
     fi
     if [ -n "$OK" ] && [ -f "$D/stdout/$C.txt" ]; then
-      if ! awk 'NR==FNR{a[++n]=$0;want[$0]=1;next} ($0 in want){b[++m]=$0} END{if(m!=n)exit 1; for(k=1;k<=n;k++)if(b[k]!=a[k])exit 1}' "$D/stdout/$C.txt" "$O"; then OK=; WHY="stdout differs from stdout/$C.txt"; fi
+      if ! awk 'NR==FNR{a[++n]=$0;want[$0]=1;if($0~/^(<<|")/)pm=1;next} ($0 in want)||(pm&&$0~/^(<<|")/){b[++m]=$0} END{if(m!=n)exit 1; for(k=1;k<=n;k++)if(b[k]!=a[k])exit 1}' "$D/stdout/$C.txt" "$O"; then OK=; WHY="stdout differs from stdout/$C.txt"; fi
     fi
   fi
   if [ -n "$OK" ]; then P=$((P + 1)); echo "ok   $C"; else F=$((F + 1)); echo "FAIL $C | expected $V | $N | trace $R | $W${WHY:+ | $WHY}"; echo "     $L"; fi

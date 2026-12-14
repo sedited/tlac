@@ -1086,7 +1086,7 @@ class Gen:
         ])
         fb_txt = '[' + yv + ' \\in {1, 2} |-> ' + ebody + ']'
         fb = L(('fcn', 'i01', INT), fb_txt)
-        pat = s.r.randrange(33)
+        pat = s.r.randrange(42)
         if pat == 0:
             return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ DOMAIN ' + fn + ' = {1, 2})')], (fn, []))
         if pat == 1:
@@ -1204,6 +1204,56 @@ class Gen:
             return N('let', BOOL, [nfb, L(BOOL, '(Len(' + fn + ') = 2)')], (fn, []))
         if pat == 31:
             return L(BOOL, '((LET ' + fn + ' == ' + fb_txt + ' IN ' + fn + ')[1] = -1)')
+        if pat == 32:
+            nfb_txt = '[' + yv + ' \\in 1..2 |-> [' + zv + ' \\in {1} |-> 1 \\div (' + yv + ' - 2' + z_txt + ')]]'
+            nfb = L(('fcn', 'i12', INT), nfb_txt)
+            c = s.r.randrange(4)
+            if c == 0: return N('let', BOOL, [nfb, L(BOOL, '(' + fn + '[1][1] = -1 /\\ Len(' + fn + ') = 2)')], (fn, []))
+            if c == 1: return N('let', BOOL, [nfb, L(BOOL, '(Len(' + fn + ') = 2 /\\ ' + fn + '[1][1] = -1)')], (fn, []))
+            if c == 2: return L(BOOL, 'LzAppLen(' + nfb_txt + ')')
+            return L(BOOL, 'LzLenApp(' + nfb_txt + ')')
+        if pat == 33:
+            c = s.r.randrange(4)
+            if c == 0: return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ ' + fn + ' = ' + fn + ')')], (fn, []))
+            if c == 1: return N('let', BOOL, [fb, L(BOOL, '(' + fn + ' = ' + fn + ' /\\ ' + fn + '[1] = -1)')], (fn, []))
+            if c == 2: return L(BOOL, 'LzAppEq(' + fb_txt + ')')
+            return L(BOOL, 'LzEqApp(' + fb_txt + ')')
+        if pat == 34:
+            c = s.r.randrange(3)
+            if c == 0: return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ ' + fn + ' # ' + fn + ')')], (fn, []))
+            if c == 1: return N('let', BOOL, [fb, L(BOOL, '(' + fn + ' # [q \\in {1, 2} |-> 0])')], (fn, []))
+            return L(BOOL, '(' + fb_txt + ' # [q \\in {1, 2} |-> 0])')
+        if pat == 35:
+            c = s.r.randrange(4)
+            if c == 0: return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ ' + fn + ' \\in [{1, 2} -> Int])')], (fn, []))
+            if c == 1: return N('let', BOOL, [fb, L(BOOL, '(' + fn + ' \\in [{1, 2} -> Int] /\\ ' + fn + '[1] = -1)')], (fn, []))
+            if c == 2: return L(BOOL, '(' + fb_txt + ' \\in [{1, 2} -> (-1..1)])')
+            return L(BOOL, 'LzAppInFset(' + fb_txt + ')')
+        if pat == 36:
+            c = s.r.randrange(3)
+            if c == 0: return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ ToString(' + fn + ') # "")')], (fn, []))
+            if c == 1: return N('let', BOOL, [fb, L(BOOL, '(ToString(' + fn + ') # "" /\\ ' + fn + '[1] = -1)')], (fn, []))
+            return L(BOOL, '(ToString(' + fb_txt + ') # "")')
+        if pat == 37:
+            c = s.r.randrange(3)
+            if c == 0: return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ PrintT(<<"P", ' + fn + '>>))')], (fn, []))
+            if c == 1: return N('let', BOOL, [fb, L(BOOL, '(PrintT(<<"P", ' + fn + '>>) /\\ ' + fn + '[1] = -1)')], (fn, []))
+            return L(BOOL, 'PrintT(<<"P", ' + fb_txt + '>>)')
+        if pat == 38:
+            c = s.r.randrange(3)
+            if c == 0: return L(BOOL, '([' + fb_txt + ' EXCEPT ![2] = 0][1] = -1)')
+            if c == 1: return L(BOOL, '([' + fb_txt + ' EXCEPT ![1] = 5] = [' + fb_txt + ' EXCEPT ![1] = 5])')
+            return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ [' + fn + ' EXCEPT ![2] = 0][2] = 0)')], (fn, []))
+        if pat == 39:
+            c = s.r.randrange(3)
+            if c == 0: return L(BOOL, '(' + fb_txt + '[1] = -1)')
+            if c == 1: return L(BOOL, '(' + fb_txt + '[2] = 0)')
+            return L(BOOL, '(' + fb_txt + '[3] = 0)')
+        if pat == 40:
+            c = s.r.randrange(3)
+            if c == 0: return N('let', BOOL, [fb, L(BOOL, '(' + fn + '[1] = -1 /\\ Len(' + fn + ') = 2)')], (fn, []))
+            if c == 1: return N('let', BOOL, [fb, L(BOOL, '(Len(' + fn + ') = 2 /\\ ' + fn + '[1] = -1)')], (fn, []))
+            return L(BOOL, '(1 \\in DOMAIN ' + fb_txt + ')')
         cond = N('bin', BOOL, [N('ref', v0t, (), v0n), s.lit(v0t)], '=') if not is_init and not env['c'] else L(BOOL, 'TRUE')
         return N('let', BOOL, [fb, N('conj', BOOL, [N('if', BOOL, [cond, L(BOOL, fn + '[1] = -1'), L(BOOL, fn + '[1] < 0')]), L(BOOL, 'DOMAIN ' + fn + ' = {1, 2}')])], (fn, []))
 
@@ -1499,6 +1549,11 @@ class Gen:
                 'LzAppDom(g) == g[1] = -1 /\\ DOMAIN g = {1, 2}',
                 'LzDomApp(g) == DOMAIN g = {1, 2} /\\ g[1] = -1',
                 'LzApp1(g) == g[1] = -1',
+                'LzAppLen(g) == g[1][1] = -1 /\\ Len(g) = 2',
+                'LzLenApp(g) == Len(g) = 2 /\\ g[1][1] = -1',
+                'LzAppEq(g) == g[1] = -1 /\\ g = g',
+                'LzEqApp(g) == g = g /\\ g[1] = -1',
+                'LzAppInFset(g) == g[1] = -1 /\\ g \\in [{1, 2} -> Int]',
                 'LzMk(d) == [y \\in {1, 2} |-> 1 \\div (y - 2 + d)]',
                 'LzMkNat(d) == [y \\in Nat |-> 1 \\div (y - 2 + d)]',
                 'LzMkNested(d) == [y \\in 1..2 |-> [z \\in {1} |-> 1 \\div (y - 2 + d)]]',

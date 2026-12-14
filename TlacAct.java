@@ -827,12 +827,11 @@ abstract class TlacAct extends TlacExpr {
       RuntimeException capEx = new RuntimeException();
       boolean[] initErr = { false };
       boolean[] capped = { false };
-      long t0 = System.nanoTime();
       StringBuilder curPrint = new StringBuilder();
       captureTlcOut(curPrint, () -> {
         try {
           tool.getInitStates(st -> {
-            if (states.size() >= 2000 || System.nanoTime() - t0 > 5_000_000_000L) throw capEx;
+            if (states.size() >= 2000) throw capEx;
             prints.add(curPrint.toString());
             curPrint.setLength(0);
             states.add(st.copy());

@@ -1,0 +1,3 @@
+Error: Attempted to apply function:
+[a |-> 1]
+to argument "b", which is not in the domain of the function.

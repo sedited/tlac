@@ -10,7 +10,7 @@ run specdir module config *cap:
 test:
     tests/run.sh && tests/max.sh && tests/library.sh && python3 tests/fuzz/repro.py
 
-check: test build-cache order-oracle oracle nofast disk determinism
+check: test build-cache order-oracle oracle nofast noreplay disk determinism
     tests/fuzz_rt.sh
     python3 tests/dump_dot.py
     tests/validate_traces.sh 100 1
@@ -29,6 +29,9 @@ oracle:
 
 nofast:
     tests/nofast.sh
+
+noreplay:
+    tests/noreplay.sh
 
 disk:
     tests/disk.sh
