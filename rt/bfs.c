@@ -1044,6 +1044,13 @@ static void dot_unpack_wrap(const uint32_t *w, V *s) { unpack(w, s); }
 #endif
 
 static int pack(const V *s, uint32_t *w) {
+#if defined(TLAC_LAZY_FCN) && defined(TLAC_ASSERT_LAZY)
+  for (int i = 0; i < NS; i++) {
+    if (s[i] != VNONE && s[i] != VOOT && (!tl_spec.typed || !tl_spec.typed[i])) {
+      if ((s[i] & VT) || VHASLAZY(s[i]) || tl_v_has_lazy_walk(s[i])) { fprintf(stderr, "TLAC_ASSERT_LAZY: pack lazy slot %d\n", i); abort(); }
+    }
+  }
+#endif
   if (tl_spec.pack) return tl_spec.pack(s, w);
   memcpy(w, s, (size_t)NW * 4);
   return 1;
@@ -1416,12 +1423,21 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
           unpack(DISK ? dread_state(head_ix) : states + head_ix * NW, cur);
           fputc('0', rf); fslots(rf, cur); fputc('\n', rf);
         }
+#ifdef TLAC_LAZY_FCN
+        else { tl_keep_lazy = 0; tl_no_cache = 0; }
+#endif
       } else if (!is_so && tl_phstate && tl_phase != PH_CONST && tl_phase != PH_INIT && tl_phase != PH_NONE) {
         if (!setjmp(ser_jb)) { fputc('0', rf); fslots(rf, tl_phstate); fputc('\n', rf); }
+#ifdef TLAC_LAZY_FCN
+        else { tl_keep_lazy = 0; tl_no_cache = 0; }
+#endif
       }
       if (in_search && !is_so && tl_phstate &&
           (tl_phase == PH_INV || tl_phase == PH_ACT || tl_phase == PH_ACONS || tl_phase == PH_CONS || tl_phase == PH_VIEW)) {
         if (!setjmp(ser_jb)) { fputc('1', rf); fslots(rf, tl_phstate); fputc('\n', rf); }
+#ifdef TLAC_LAZY_FCN
+        else { tl_keep_lazy = 0; tl_no_cache = 0; }
+#endif
       }
       tl_nested_hook = sv_nh;
       fclose(rf);
@@ -1525,6 +1541,9 @@ static int act_trunc(int64_t from, const V *to) {
   tl_nested_hook = ap_nested;
   tl_flush_hook = NULL;
   int r = setjmp(rjb);
+#ifdef TLAC_LAZY_FCN
+  if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
+#endif
   if (r == 0) {
     unpack(pw, cur);
     memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
@@ -1689,6 +1708,11 @@ static void close_chunk(void) {
 void tl_emit_init(V *s0) {
   tstat[tid].gen++;
   for (int i = 0; i < NS; i++) if (s0[i] == VNONE) tl_fail(256, "current state is not a legal state");
+#ifdef TLAC_LAZY_FCN
+  int sv_ii = tl_in_init;
+  tl_in_init = 0;
+  for (int i = 0; i < NS; i++) if ((!tl_spec.typed || !tl_spec.typed[i]) && (s0[i] & VT) && s0[i] != VOOT) s0[i] = tl_persist(s0[i]);
+#endif
   int out = tl_spec.cons && !PHC(PH_CONS, s0, tl_spec.cons(s0));
   uint32_t w[NW];
   if (!pack_canon(s0, w, 0)) outside(s0, 1);
@@ -1704,7 +1728,12 @@ void tl_emit_init(V *s0) {
       ix = insert(w, 0xFFFFFFFFu, &isnew);
     }
   }
-  if (!isnew) return;
+  if (!isnew) {
+#ifdef TLAC_LAZY_FCN
+    tl_in_init = sv_ii;
+#endif
+    return;
+  }
   if (LIVE && !out) PHC(PH_LIVEINIT, s0, (live_init((uint64_t)ix, s0), 0));
   int k = PHC(PH_INV, s0, tl_spec.inv(s0));
   if (k >= 0) {
@@ -1725,6 +1754,9 @@ void tl_emit_init(V *s0) {
   if (NMAX && !out) max_eval(s0, ix);
 #ifdef TLAC_DUMP_DOT
   if (dot_fp && isnew && !out) dot_emit_init((uint64_t)ix, w);
+#endif
+#ifdef TLAC_LAZY_FCN
+  tl_in_init = sv_ii;
 #endif
 }
 
@@ -3017,7 +3049,12 @@ static void dseg_event(void) {
 }
 
 static __attribute__((noinline)) void dcheck(const uint8_t *w, uint64_t g) {
-  if (sigsetjmp(djb, 1)) { tl_phase = PH_NONE; dmerging = 0; return; }
+  if (sigsetjmp(djb, 1)) {
+#ifdef TLAC_LAZY_FCN
+    tl_keep_lazy = 0; tl_no_cache = 0;
+#endif
+    tl_phase = PH_NONE; dmerging = 0; return;
+  }
   dcur_key = g << 1;
   dcur_w = w;
   dmerging = 1;
@@ -3159,7 +3196,12 @@ static uint64_t dcount_lt(uint64_t E) {
 }
 
 static __attribute__((noinline)) void dprobe_one(uint64_t p, const uint32_t *w) {
-  if (sigsetjmp(djb, 1)) { tl_phase = PH_NONE; return; }
+  if (sigsetjmp(djb, 1)) {
+#ifdef TLAC_LAZY_FCN
+    tl_keep_lazy = 0; tl_no_cache = 0;
+#endif
+    tl_phase = PH_NONE; return;
+  }
   djon = 1;
   expand(p, w);
   djon = 0;
@@ -3265,7 +3307,12 @@ static void dvalcheck(void) {
 }
 
 static __attribute__((noinline)) void dexp_one(uint64_t i, const uint32_t *w) {
-  if (sigsetjmp(djb, 1)) { tl_phase = PH_NONE; demit = 0; return; }
+  if (sigsetjmp(djb, 1)) {
+#ifdef TLAC_LAZY_FCN
+    tl_keep_lazy = 0; tl_no_cache = 0;
+#endif
+    tl_phase = PH_NONE; demit = 0; return;
+  }
   djon = 1;
   expand(i, w);
   djon = 0;

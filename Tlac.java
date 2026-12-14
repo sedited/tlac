@@ -70,6 +70,7 @@ public class Tlac extends TlacLive {
     SemanticNode viewSpec = tool.getViewSpec();
     if (viewSpec != null && (!(viewSpec instanceof ExprNode ve) || ve.getLevel() > 1)) throw new Refuse("VIEW is not a state-level expression");
     deriveTypes();
+    scanLazyFcns();
     String sym = mc.getSymmetry();
     String symInit = "";
     if (sym != null && !sym.isEmpty()) {
@@ -240,6 +241,7 @@ public class Tlac extends TlacLive {
 
     StringBuilder out = new StringBuilder();
     if (anyUsed) out.append("#define TLAC_ANY 1\n");
+    if (specHasLazyFcn) out.append("#define TLAC_LAZY_FCN 1\n");
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })\n");
@@ -251,7 +253,11 @@ public class Tlac extends TlacLive {
     out.append(protos);
     out.append("static void tl_consts(void) {\n").append(strInit).append(tcon).append(consts).append(assumePre).append(symInit).append("}\n");
     out.append(bodies);
-    out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(initB).append("}\n");
+    if (specHasLazyFcn) {
+      out.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u}" : String.join(", ", lzfDescs)).append("};\n");
+      out.append("const tl_lzt_fn tl_lzts[] = {").append(lztFns.isEmpty() ? "NULL" : String.join(", ", lztFns)).append("};\n");
+    }
+    out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("Init")).append(");\n").append(specHasLazyFcn ? "  tl_in_init = 1;\n" : "").append(initB).append(specHasLazyFcn ? "  tl_in_init = 0;\n" : "").append("}\n");
     out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(site("Next")).append(");\n  const V *_eps = tl_ep_s0; tl_ep_s0 = s0;\n").append(nextB).append("  tl_ep_s0 = _eps;\n}\n");
     if (hasInvc) {
       out.append("static int tl_invc(V *s0, const V *p0) {\n  V *s1 = NULL; (void)s1;\n  uint64_t _d = ~0ull;\n");

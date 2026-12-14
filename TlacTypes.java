@@ -2105,7 +2105,7 @@ abstract class TlacTypes extends TlacFront {
     pre.append("static V LB").append(id).append("(const V *p);\nstatic int LU").append(id).append("(V v, V *p);\nstatic int MK").append(id).append("(const V *p);\n");
     int n = l.kind == LFCN ? l.dom.n : l.fn.size();
     StringBuilder b = new StringBuilder("static V LB" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
-    StringBuilder u = new StringBuilder("static int LU" + id + "(V v, V *p) {\n  if (VK(v) != K_FCN || VN(v) != " + n + "u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
+    StringBuilder u = new StringBuilder("static int LU" + id + "(V v, V *p) {\n" + (specHasLazyFcn ? "  if (VLAZYF(v)) v = fcn_force(v);\n" : "") + "  if (VK(v) != K_FCN || VN(v) != " + n + "u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
     StringBuilder m = new StringBuilder("static int MK" + id + "(const V *p) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n");
     if (l.kind == LFCN) {
       String d = "U" + l.dom.id + "v";
