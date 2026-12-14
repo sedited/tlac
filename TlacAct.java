@@ -1879,7 +1879,7 @@ abstract class TlacAct extends TlacExpr {
     o.append("}\n");
   }
 
-  boolean tryDirectInAgg(int vi, ExprOrOpArgNode set, Ctx x, K kk, StringBuilder o) {
+  boolean tryDirectInAgg(int vi, ExprOrOpArgNode set, Ctx x, K kk, boolean fresh, StringBuilder o) {
     if (NOFAST || boxedMode) return false;
     Lay ly = vlay[vi];
     if (ly.kind != LFCN || ly.el.kind != LLEAF || ly.el.t == null) return false;
@@ -1950,20 +1950,22 @@ abstract class TlacAct extends TlacExpr {
     String t = target(x), gv = nm("_g"), cVar = nm("_c"), rm = nm("_rm");
     int b = vbase[vi], n = ly.n;
     layIds(ly);
-    o.append("if (").append(t).append("[").append(b).append("] == VNONE) {\n");
+    if (!fresh) o.append("if (").append(t).append("[").append(b).append("] == VNONE) {\n");
     if (total > 0) {
-      o.append("V ").append(gv).append("[").append(n).append("]; uint32_t ").append(ixVar).append("[").append(n).append("] = {0};\n");
+      o.append("{ V ").append(gv).append("[").append(n).append("]; uint32_t ").append(ixVar).append("[").append(n).append("] = {0};\n");
       o.append("for (uint64_t ").append(cVar).append(" = 0; ").append(cVar).append(" < ").append(total).append("ull; ").append(cVar).append("++) {\n");
       o.append("for (uint32_t ").append(qVar).append(" = 0; ").append(qVar).append(" < ").append(n).append("u; ").append(qVar).append("++) ").append(gv).append("[").append(qVar).append("] = ").append(elemExpr).append(";\n");
       o.append("{ uint64_t ").append(rm).append(" = TL_MARK();\n");
       commitAgg(vi, t, gv, "VNONE", x, kk, o);
       o.append(rel(rm, x.live)).append("}\n");
       o.append("for (uint32_t ").append(qVar).append(" = ").append(n).append("u; ").append(qVar).append("-- > 0;) { if (++").append(ixVar).append("[").append(qVar).append("] < ").append(rcard).append("u) break; ").append(ixVar).append("[").append(qVar).append("] = 0; }\n");
+      o.append("} }\n");
+    }
+    if (!fresh) {
+      o.append("} else if (set_mem(").append(ev(set, x)).append(", BXG(").append(t).append(", ").append(b).append(", LB").append(ly.id).append("))) {\n");
+      kk.emit(o, x.assign(vi));
       o.append("}\n");
     }
-    o.append("} else if (set_mem(").append(ev(set, x)).append(", BXG(").append(t).append(", ").append(b).append(", LB").append(ly.id).append("))) {\n");
-    kk.emit(o, x.assign(vi));
-    o.append("}\n");
     return true;
   }
 
@@ -1986,22 +1988,27 @@ abstract class TlacAct extends TlacExpr {
   }
 
   void inAgg(int vi, ExprOrOpArgNode set, Ctx x, K k, StringBuilder o) {
-    K kk = lift(k, x);
-    if (x.en == null && tryDirectInAgg(vi, set, x, kk, o)) return;
+    boolean fresh = isFresh(vi, x);
+    K kk = fresh ? k : lift(k, x.assign(vi));
+    if (x.en == null && tryDirectInAgg(vi, set, x, kk, fresh, o)) return;
     String t = target(x), S = nm("_S"), g = nm("_g"), gs = g + "s", j = nm("_j");
     int b = vbase[vi], n = vlay[vi].n;
     layIds(vlay[vi]);
     o.append("{ V ").append(S).append(" = ").append(ev(set, x)).append(";\n");
-    o.append("if (").append(t).append("[").append(b).append("] == VNONE) { V _f = set_force(").append(S).append("); for (uint32_t ").append(j).append(" = 0; ").append(j).append(" < VN(_f); ").append(j).append("++) {\n");
+    if (!fresh) o.append("if (").append(t).append("[").append(b).append("] == VNONE) ");
+    o.append("{ V _f = set_force(").append(S).append("); for (uint32_t ").append(j).append(" = 0; ").append(j).append(" < VN(_f); ").append(j).append("++) {\n");
     o.append("V ").append(g).append("[").append(n).append("]; V ").append(gs).append(" = VNONE; if (!LU").append(vlay[vi].id).append("(VD(_f)[").append(j).append("], ").append(g).append(")) { ").append(gs).append(" = VD(_f)[").append(j).append("]; for (int _i = 0; _i < ").append(n).append("; _i++) ").append(g).append("[_i] = VOOT; }\n");
     String rm = nm("_rm");
     o.append("{ uint64_t ").append(rm).append(" = TL_MARK();\n");
     commitAgg(vi, t, g, gs, x, kk, o);
     o.append(rel(rm, x.live)).append("}\n");
     if (x.en != null) o.append("if (tl_en_flag) break;\n");
-    o.append("} } else if (set_mem(").append(S).append(", BXG(").append(t).append(", ").append(b).append(", LB").append(vlay[vi].id).append("))) {\n");
-    kk.emit(o, x.assign(vi));
-    o.append("} }\n");
+    if (fresh) o.append("} } }\n");
+    else {
+      o.append("} } else if (set_mem(").append(S).append(", BXG(").append(t).append(", ").append(b).append(", LB").append(vlay[vi].id).append("))) {\n");
+      kk.emit(o, x.assign(vi));
+      o.append("} }\n");
+    }
   }
 
   void unchangedAgg(int vi, Ctx x, K k, StringBuilder o) {
