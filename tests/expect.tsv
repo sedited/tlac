@@ -1482,3 +1482,5 @@ sf_prune_pass	sharp/SSfPrune	Model checking completed. No error has been found.	
 sf_prune_viol	sharp/SSfPrune	Error: Temporal properties were violated.	6	4	same
 sf_prune_tab_pass	sharp/SSfPrune	Model checking completed. No error has been found.	6	0	same
 sf_prune_tab_viol	sharp/SSfPrune	Error: Temporal properties were violated.	6	4	same
+lz_depth28	sharp/SLazyDepth	Model checking completed. No error has been found.	1	0	same
+lz_depth70	sharp/SLazyDepth	Model checking completed. No error has been found.	1	0	same

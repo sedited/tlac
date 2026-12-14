@@ -987,7 +987,8 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   int mayReturnLazyRank(SemanticNode n, Set<OpDefNode> seen, int depth) {
-    if (n == null || depth > 64) return 0;
+    if (n == null) return 0;
+    if (depth > 64) return 15;
     if (n instanceof LabelNode l) return mayReturnLazyRank(l.getBody(), seen, depth);
     if (n instanceof SubstInNode s) return mayReturnLazyRank(s.getBody(), seen, depth);
     if (n instanceof LetInNode l) return mayReturnLazyRank(l.getBody(), seen, depth);
@@ -1083,7 +1084,8 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   int mayReturnLazyField(SemanticNode n, String fld, Set<OpDefNode> seen, int depth) {
-    if (n == null || depth > 64) return 0;
+    if (n == null) return 0;
+    if (depth > 64) return 15;
     if (n instanceof LabelNode l) return mayReturnLazyField(l.getBody(), fld, seen, depth);
     if (n instanceof SubstInNode s) return mayReturnLazyField(s.getBody(), fld, seen, depth);
     if (n instanceof LetInNode l) return mayReturnLazyField(l.getBody(), fld, seen, depth);
@@ -1197,7 +1199,8 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   boolean mayBeLazyFieldInCtx(SemanticNode n, String fld, Ctx x, Set<OpDefNode> seen, int depth) {
-    if (!specHasLazyFcn || n == null || depth > 24) return false;
+    if (!specHasLazyFcn || n == null) return false;
+    if (depth > 24) return true;
     if (n instanceof LabelNode l) return mayBeLazyFieldInCtx(l.getBody(), fld, x, seen, depth);
     if (n instanceof SubstInNode s) return mayBeLazyFieldInCtx(s.getBody(), fld, pushSubst(s, x), seen, depth);
     if (n instanceof LetInNode l) {
@@ -1276,7 +1279,8 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   boolean mayBeLazyInCtx(SemanticNode n, Ctx x, Set<OpDefNode> seen, int depth) {
-    if (!specHasLazyFcn || n == null || depth > 24) return false;
+    if (!specHasLazyFcn || n == null) return false;
+    if (depth > 24) return true;
     if (n instanceof LabelNode l) return mayBeLazyInCtx(l.getBody(), x, seen, depth);
     if (n instanceof SubstInNode s) return mayBeLazyInCtx(s.getBody(), pushSubst(s, x), seen, depth);
     if (n instanceof LetInNode l) {
@@ -1388,7 +1392,8 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   boolean klSensitiveInCtx(SemanticNode n, Ctx x, Set<OpDefNode> seen, int depth) {
-    if (!specHasLazyFcn || n == null || depth > 24) return false;
+    if (!specHasLazyFcn || n == null) return false;
+    if (depth > 24) return true;
     if (n instanceof LabelNode l) return klSensitiveInCtx(l.getBody(), x, seen, depth);
     if (n instanceof SubstInNode s) return klSensitiveInCtx(s.getBody(), pushSubst(s, x), seen, depth);
     if (n instanceof LetInNode l) {
@@ -1566,25 +1571,31 @@ abstract class TlacExpr extends TlacTypes {
       for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs())
         if (od.getName().toString().equals(sym) && od.getBody() != null) roots.add(od.getBody());
     ScanSt st = new ScanSt();
-    for (int iter = 0; iter < 32; iter++) {
+    boolean conv = false;
+    for (int iter = 0; iter < 256; iter++) {
       st.resetIter();
       for (SemanticNode r : roots) scanNode(r, false, false, Set.of(), st);
-      if (!st.chg) break;
+      if (!st.chg) { conv = true; break; }
     }
+    if (!conv) throw refuse("lazy analysis did not converge", null);
     specHasLazyFcn = !lazyFcs.isEmpty();
     if (!specHasLazyFcn) return;
-    for (int iter = 0; iter < 32; iter++) {
+    conv = false;
+    for (int iter = 0; iter < 256; iter++) {
       boolean[] chg = {false};
       Set<OpDefNode> seen = new HashSet<>();
       for (SemanticNode r : roots) propLazy(r, st.symsUnderFa, st.symsUnderDom, seen, chg);
-      if (!chg[0]) break;
+      if (!chg[0]) { conv = true; break; }
     }
+    if (!conv) throw refuse("lazy analysis did not converge", null);
     ScanSt st2 = new ScanSt(true);
-    for (int iter = 0; iter < 32; iter++) {
+    conv = false;
+    for (int iter = 0; iter < 256; iter++) {
       st2.resetIter();
       for (SemanticNode r : roots) scanNode(r, false, false, Set.of(), st2);
-      if (!st2.chg) break;
+      if (!st2.chg) { conv = true; break; }
     }
+    if (!conv) throw refuse("lazy analysis did not converge", null);
     lazyThunkSyms.addAll(st2.symsUnderFa);
   }
 
@@ -1597,7 +1608,8 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   boolean exprHasLazyFcnW(SemanticNode n, Set<OpDefNode> seen, int depth) {
-    if (n == null || depth > 64) return false;
+    if (n == null) return false;
+    if (depth > 64) return true;
     if (n instanceof LabelNode l) return exprHasLazyFcnW(l.getBody(), seen, depth);
     if (n instanceof SubstInNode s) {
       for (Subst u : s.getSubsts()) if (exprHasLazyFcnW(u.getExpr(), seen, depth)) return true;
@@ -1631,7 +1643,8 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   boolean hasLazyLet(SemanticNode n, Set<OpDefNode> seen, int depth) {
-    if (n == null || depth > 64) return false;
+    if (!specHasLazyFcn || n == null) return false;
+    if (depth > 64) return true;
     if (n instanceof LabelNode l) return hasLazyLet(l.getBody(), seen, depth);
     if (n instanceof SubstInNode s) return hasLazyLet(s.getBody(), seen, depth);
     if (n instanceof LetInNode l) {
