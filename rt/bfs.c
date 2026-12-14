@@ -1396,6 +1396,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
   static int busy;
   if (busy) _exit(75);
   busy = 1;
+  tl_flush_hook = NULL;
   volatile int vcode = code;
   atomic_store(&halt, 1);
   const char *nr = getenv("TLAC_NO_REPLAY");
@@ -2003,7 +2004,7 @@ static void live_after(uint64_t i, V *s0) {
     int act[GAP], nact = 0;
     for (int a = 0; a < GAP; a++) {
       unsigned char k = G->ap_kind[a];
-      if (!k || (k == 3 ? !((sb[G->ap_en[a] >> 6] >> (G->ap_en[a] & 63)) & 1u) : ((sb[G->ap_en[a] >> 6] >> (G->ap_en[a] & 63)) & 1u))) act[nact++] = a;
+      if (!k || ((sb[G->ap_en[a] >> 6] >> (G->ap_en[a] & 63)) & 1u)) act[nact++] = a;
     }
     if (nact) for (uint32_t x = 0; x < n; x++) {
       uint32_t *e = (uint32_t *)rec + 1 + (uint64_t)x * ES;
@@ -2174,7 +2175,6 @@ static inline int gabit(uint32_t s, const uint32_t *ed, int a) {
   const tl_glive *G = tl_spec.glive;
   unsigned char k = G->ap_kind[a];
   if (k == 1) return !sbit(s, G->ap_en[a]) || (ed ? (int)((ed[1 + (a >> 5)] >> (a & 31)) & 1u) : 0);
-  if (k >= 2) return ed ? (int)((ed[1 + (a >> 5)] >> (a & 31)) & 1u) : 0;
   return ed ? (int)((ed[1 + (a >> 5)] >> (a & 31)) & 1u) : sbit(s, GSP + G->ap_stut[a]);
 }
 
@@ -2292,7 +2292,13 @@ static uint32_t gpath_greedy(const gctx_t *C, uint32_t from, int kind, int idx_,
     else for (int64_t x = -1; x < (int64_t)rec[0] && !hit; x++) {
       const uint32_t *ed = x < 0 ? NULL : rec + 1 + (uint64_t)x * ES;
       if ((C->eaa[0] && !eaa_ok(s, ed, C->eaa)) || (kind == 3 && !gabit(s, ed, idx_))) continue;
-      for (int ki = 0; ki < deg && !hit; ki++) { uint32_t w = gc_id(C, x < 0 ? s : ed[0], gc_nx(C, lt, ki)); if (w != NONE && C->gcomp[w] == cid) { hit = 1; step = w; } }
+      for (int ki = 0; ki < deg && !hit; ki++) {
+        uint32_t w = gc_id(C, x < 0 ? s : ed[0], gc_nx(C, lt, ki));
+        if (w != NONE && C->gcomp[w] == cid) {
+          hit = 1;
+          step = w;
+        }
+      }
     }
     if (hit) {
       uint64_t k = 0;
@@ -2334,7 +2340,12 @@ static uint64_t gcycle_greedy(const gctx_t *C, uint32_t ev, uint32_t cid, uint32
     for (uint64_t k = 0; k + 1 < cyc.n && !ok; k++) {
       uint32_t s0 = gc_s(C, cyc.p[k]), s1 = gc_s(C, cyc.p[k + 1]);
       if (s0 == s1) ok = (!C->eaa[0] || eaa_ok(s0, NULL, C->eaa)) && gabit(s0, NULL, a);
-      else for (uint32_t x = 0, n = adj(s0)[0]; x < n && !ok; x++) { const uint32_t *ed = adj(s0) + 1 + (uint64_t)x * ES; ok = ed[0] == s1 && (!C->eaa[0] || eaa_ok(s0, ed, C->eaa)) && gabit(s0, ed, a); }
+      else {
+        for (uint32_t x = 0, n = adj(s0)[0]; x < n && !ok; x++) {
+          const uint32_t *ed = adj(s0) + 1 + (uint64_t)x * ES;
+          ok = ed[0] == s1 && (!C->eaa[0] || eaa_ok(s0, ed, C->eaa)) && gabit(s0, ed, a);
+        }
+      }
     }
     if (!ok) cur = gpath_greedy(C, cur, 3, a, cid, mark, &mstamp, bpar, bq, &cyc);
   }
@@ -2419,10 +2430,27 @@ static _Noreturn void glasso_emit(const gctx_t *C, const uint8_t *acc_bits) {
     }
     uint32_t *cyc = NULL;
     uint64_t nc = gcycle(C, ev, cid, scc, (uint32_t)kn, cidx, &cyc);
-    if (!nc) { if (best_cyc) continue; nc = gcycle_greedy(C, ev, cid, &cyc); best_u = u; best_ev = ev; best_cyc = cyc; best_nc = nc; break; }
+    if (!nc) {
+      if (best_cyc) continue;
+      nc = gcycle_greedy(C, ev, cid, &cyc);
+      best_u = u;
+      best_ev = ev;
+      best_cyc = cyc;
+      best_nc = nc;
+      break;
+    }
     uint64_t pl = cyc_print_len(C, ev, cyc, nc);
-    if (pl < best_len) { free(best_cyc); best_u = u; best_ev = ev; best_cyc = cyc; best_nc = nc; best_len = pl; if (pl == 0) break; }
-    else free(cyc);
+    if (pl < best_len) {
+      free(best_cyc);
+      best_u = u;
+      best_ev = ev;
+      best_cyc = cyc;
+      best_nc = nc;
+      best_len = pl;
+      if (pl == 0) break;
+    } else {
+      free(cyc);
+    }
   }
   uint64_t npre = 0;
   for (uint32_t x = best_u; x != NONE; x = C->tab ? ppar[x] : parent[x]) npre++;
@@ -2433,11 +2461,24 @@ static _Noreturn void glasso_emit(const gctx_t *C, const uint8_t *acc_bits) {
   printf("Error: Temporal properties were violated.\n\nError: The following behavior constitutes a counter-example:\n\n");
   int n = 1;
   uint32_t last = NONE, es = gc_s(C, best_ev);
-  for (uint64_t i = 0; i < npre; i++) if (pre[i] != last) { last = pre[i]; print_packed(n, states + (uint64_t)last * NW, n == 1); n++; }
+  for (uint64_t i = 0; i < npre; i++) {
+    if (pre[i] != last) {
+      last = pre[i];
+      print_packed(n, states + (uint64_t)last * NW, n == 1);
+      n++;
+    }
+  }
   int np0 = n - 1;
   uint64_t ce = best_nc ? best_nc - 1 : 0;
   while (ce > 1 && gc_s(C, best_cyc[ce - 1]) == es) ce--;
-  for (uint64_t i = 1; i < ce; i++) { uint32_t s = gc_s(C, best_cyc[i]); if (s != last) { last = s; print_packed(n, states + (uint64_t)last * NW, 0); n++; } }
+  for (uint64_t i = 1; i < ce; i++) {
+    uint32_t s = gc_s(C, best_cyc[i]);
+    if (s != last) {
+      last = s;
+      print_packed(n, states + (uint64_t)last * NW, 0);
+      n++;
+    }
+  }
   if (n == np0 + 1) printf("State %d: Stuttering\n\n", n);
   else printf("Back to state %d\n\n", np0);
   finish(13);
@@ -3525,6 +3566,7 @@ static void disk_emit(V *s0, V *s1, int chk) {
 }
 
 int main(void) {
+  signal(SIGPIPE, SIG_IGN);
   clock_gettime(CLOCK_MONOTONIC, &t0);
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   const char *e = getenv("TLAC_THREADS");

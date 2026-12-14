@@ -66,8 +66,13 @@ public final class TlacReplay {
         return new RecordValue(k.toArray(new UniqueString[0]), v.toArray(new Value[0]), false).normalize();
       }
       if (at("(")) {
+        Value first = val();
+        if (at(")")) return first;
         List<Value> k = new ArrayList<>(), v = new ArrayList<>();
-        do { k.add(val()); need(" :> "); v.add(val()); } while (at(" @@ "));
+        need(" :> ");
+        k.add(first);
+        v.add(val());
+        while (at(" @@ ")) { k.add(val()); need(" :> "); v.add(val()); }
         need(")");
         return new FcnRcdValue(k.toArray(new Value[0]), v.toArray(new Value[0]), false).normalize();
       }
@@ -244,10 +249,17 @@ public final class TlacReplay {
         : MP.getError(EC.GENERAL, errMsg(r1.err));
     CallStackTool cst = new CallStackTool(tool);
     InitRun r2 = runInit(cst, oss, seen, true);
-    String p3 = ""; int ec = EC.NO_ERROR;
-    if (r2.err instanceof FingerprintException fe) { p3 = MP.getError(EC.TLC_FINGERPRINT_EXCEPTION, new String[]{fe.getTrace(), fe.getRootCause().getMessage()}); ec = EC.TLC_FINGERPRINT_EXCEPTION; }
-    else if (r2.err != null) { p3 = MP.getError(EC.TLC_NESTED_EXPRESSION, cst.toString()); ec = EC.TLC_NESTED_EXPRESSION; }
-    else if (r2.violMsg != null) { p3 = r2.violMsg; }
+    String p3 = "";
+    int ec = EC.NO_ERROR;
+    if (r2.err instanceof FingerprintException fe) {
+      p3 = MP.getError(EC.TLC_FINGERPRINT_EXCEPTION, new String[]{fe.getTrace(), fe.getRootCause().getMessage()});
+      ec = EC.TLC_FINGERPRINT_EXCEPTION;
+    } else if (r2.err != null) {
+      p3 = MP.getError(EC.TLC_NESTED_EXPRESSION, cst.toString());
+      ec = EC.TLC_NESTED_EXPRESSION;
+    } else if (r2.violMsg != null) {
+      p3 = r2.violMsg;
+    }
     return emit(out, ec, 0, 0, seen.size(), phase == PH_LIVEINIT ? 1 : 0, p1, p3);
   }
 
@@ -273,7 +285,7 @@ public final class TlacReplay {
     return false;
   }
 
-  static int replaySearch(PrintStream out, FastTool tool, OrderOfSolution[] oss, int phase, int so, TLCState s0, TLCState s1) {
+  static int replaySearch(PrintStream out, FastTool tool, OrderOfSolution[] oss, int phase, int isStackOverflow, TLCState s0, TLCState s1) {
     if (s0 == null) return 126;
     Action[] invs = tool.getInvariants(), acts = tool.getImpliedActions();
     String[] invNames = tool.getInvNames(), actNames = tool.getImpliedActNames();
@@ -287,34 +299,46 @@ public final class TlacReplay {
     if (s1 != null) try { seen.add(s1.fingerPrint()); } catch (Throwable ignored) {}
 
     if (phase == PH_LIVE) {
-      List<TLCState> succs = new ArrayList<>(); Throwable err = null;
+      List<TLCState> succs = new ArrayList<>();
+      Throwable err = null;
       try {
         for (Action a : tool.getActions()) {
           StateVec sv = tool.getNextStates(a, s0);
           for (int i = 0; i < sv.size(); i++) {
             TLCState nxt = sv.elementAt(i);
-            if (tool.isGoodState(nxt) && tool.isInModel(nxt) && tool.isInActions(s0, nxt)) { nxt.deepNormalize(); succs.add(nxt); }
+            if (tool.isGoodState(nxt) && tool.isInModel(nxt) && tool.isInActions(s0, nxt)) {
+              nxt.deepNormalize();
+              succs.add(nxt);
+            }
           }
         }
         checkLiveNext(tool, oss, s0, succs);
       } catch (Throwable t) { err = t; }
       if (err == null) return 126;
-      p1 = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", err)); ec = EC.GENERAL; oskip = 1; pass2 = false;
-    } else if (s1 != null && so == 0 && (phase == PH_INV || phase == PH_ACT || phase == PH_ACONS || phase == PH_CONS || phase == PH_VIEW)) {
-      int fk = -1; Throwable err = null;
+      p1 = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", err));
+      ec = EC.GENERAL;
+      oskip = 1;
+      pass2 = false;
+    } else if (s1 != null && isStackOverflow == 0 && (phase == PH_INV || phase == PH_ACT || phase == PH_ACONS || phase == PH_CONS || phase == PH_VIEW)) {
+      int failIdx = -1;
+      Throwable err = null;
       if (phase == PH_INV || phase == PH_ACT) {
         Action[] as = phase == PH_INV ? invs : acts;
         for (int k = 0; k < as.length; k++) {
           try { if (!(phase == PH_INV ? tool.isValid(as[k], s1) : tool.isValid(as[k], s0, s1))) break; }
-          catch (Throwable t) { fk = k; err = t; break; }
+          catch (Throwable t) { failIdx = k; err = t; break; }
         }
         if (err == null) return 126;
         isInvPass = phase == PH_INV;
         if (err instanceof Exception) {
           ec = isInvPass ? EC.TLC_INVARIANT_EVALUATION_FAILED : EC.TLC_ACTION_PROPERTY_EVALUATION_FAILED;
-          p1 = MP.getError(ec, new String[]{(isInvPass ? invNames : actNames)[fk], errMsg(err)});
-          showTrace = 1; showS1 = 1;
-        } else { p1 = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", err)); ec = EC.GENERAL; }
+          p1 = MP.getError(ec, new String[]{(isInvPass ? invNames : actNames)[failIdx], errMsg(err)});
+          showTrace = 1;
+          showS1 = 1;
+        } else {
+          p1 = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", err));
+          ec = EC.GENERAL;
+        }
       } else {
         try {
           if (phase == PH_VIEW) s1.fingerPrint();
@@ -325,7 +349,11 @@ public final class TlacReplay {
         ec = EC.GENERAL;
       }
     } else {
-      TLCState[] badS1 = {null}; Action[] badAct = {null}; int[] fk = {-1, -1}; Throwable[] eb = {null}; boolean[] wr = {false};
+      TLCState[] badS1 = {null};
+      Action[] badAct = {null};
+      int[] failIdx = {-1, -1};
+      Throwable[] errBox = {null};
+      boolean[] wrapped = {false};
       Set<Long> p1Seen = new HashSet<>();
       try { p1Seen.add(s0.fingerPrint()); } catch (Throwable ignored) {}
       try {
@@ -335,30 +363,59 @@ public final class TlacReplay {
             try {
               if (!tool.isGoodState(nxt)) { badS1[0] = nxt; badAct[0] = a; throw new Stop(); }
               boolean unseen = true;
-              if (tool.isInModel(nxt) && tool.isInActions(cur, nxt)) { nxt.deepNormalize(); unseen = p1Seen.add(nxt.fingerPrint()); }
+              if (tool.isInModel(nxt) && tool.isInActions(cur, nxt)) {
+                nxt.deepNormalize();
+                unseen = p1Seen.add(nxt.fingerPrint());
+              }
               if (unseen) for (int k = 0; k < invs.length; k++) {
                 try { if (!tool.isValid(invs[k], nxt)) return null; }
-                catch (Exception e) { fk[0] = k; badS1[0] = nxt; eb[0] = e; throw new Stop(); }
+                catch (Exception e) { failIdx[0] = k; badS1[0] = nxt; errBox[0] = e; throw new Stop(); }
               }
               for (int k = 0; k < acts.length; k++) {
                 try { if (!tool.isValid(acts[k], cur, nxt)) return null; }
-                catch (Exception e) { fk[1] = k; badS1[0] = nxt; eb[0] = e; throw new Stop(); }
+                catch (Exception e) { failIdx[1] = k; badS1[0] = nxt; errBox[0] = e; throw new Stop(); }
               }
             } catch (Stop st) { throw st; }
-            catch (Exception e) { eb[0] = new RuntimeException(e); wr[0] = true; throw new Stop(); }
+            catch (Exception e) { errBox[0] = new RuntimeException(e); wrapped[0] = true; throw new Stop(); }
             return null;
           }
         }, s0);
       } catch (Stop ignored) {}
-      catch (Throwable t) { if (eb[0] == null) eb[0] = t; }
+      catch (Throwable t) { if (errBox[0] == null) errBox[0] = t; }
+      if (phase == PH_NEXT && s1 == null && badS1[0] != null) return 126;
       if (badS1[0] != null) targetS1 = badS1[0];
-      if (badS1[0] != null && eb[0] == null) { p1 = fmtIncomp(tool, badAct[0], badS1[0]); ec = EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT; showTrace = 1; showS1 = 1; pass2 = false; }
-      else if (eb[0] == null) return 126;
-      else if (fk[0] >= 0) { isInvPass = true; seen.addAll(p1Seen); ec = EC.TLC_INVARIANT_EVALUATION_FAILED; p1 = MP.getError(ec, new String[]{invNames[fk[0]], errMsg(eb[0])}); showTrace = 1; showS1 = 1; }
-      else if (fk[1] >= 0) { ec = EC.TLC_ACTION_PROPERTY_EVALUATION_FAILED; p1 = MP.getError(ec, new String[]{actNames[fk[1]], errMsg(eb[0])}); showTrace = 1; showS1 = 1; }
-      else if (wr[0]) { p1 = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", eb[0])); ec = EC.GENERAL; }
-      else if (eb[0] instanceof EvalException || eb[0] instanceof Assert.TLCRuntimeException) { p1 = fmtDoNextErr(eb[0]); ec = eb[0] instanceof EvalException ee ? ee.getErrorCode() : EC.GENERAL; showTrace = 1; }
-      else { seen.addAll(p1Seen); p1 = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", eb[0])); ec = EC.GENERAL; }
+      if (badS1[0] != null && errBox[0] == null) {
+        p1 = fmtIncomp(tool, badAct[0], badS1[0]);
+        ec = EC.TLC_STATE_NOT_COMPLETELY_SPECIFIED_NEXT;
+        showTrace = 1;
+        showS1 = 1;
+        pass2 = false;
+      } else if (errBox[0] == null) {
+        return 126;
+      } else if (failIdx[0] >= 0) {
+        isInvPass = true;
+        seen.addAll(p1Seen);
+        ec = EC.TLC_INVARIANT_EVALUATION_FAILED;
+        p1 = MP.getError(ec, new String[]{invNames[failIdx[0]], errMsg(errBox[0])});
+        showTrace = 1;
+        showS1 = 1;
+      } else if (failIdx[1] >= 0) {
+        ec = EC.TLC_ACTION_PROPERTY_EVALUATION_FAILED;
+        p1 = MP.getError(ec, new String[]{actNames[failIdx[1]], errMsg(errBox[0])});
+        showTrace = 1;
+        showS1 = 1;
+      } else if (wrapped[0]) {
+        p1 = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", errBox[0]));
+        ec = EC.GENERAL;
+      } else if (errBox[0] instanceof EvalException || errBox[0] instanceof Assert.TLCRuntimeException) {
+        p1 = fmtDoNextErr(errBox[0]);
+        ec = errBox[0] instanceof EvalException ee ? ee.getErrorCode() : EC.GENERAL;
+        showTrace = 1;
+      } else {
+        seen.addAll(p1Seen);
+        p1 = MP.getError(EC.GENERAL, MP.ECGeneralMsg("", errBox[0]));
+        ec = EC.GENERAL;
+      }
     }
 
     if (showS1 != 0 && !canPrintS1(tool, s0, targetS1)) showS1 = 0;
@@ -367,6 +424,8 @@ public final class TlacReplay {
     if (pass2) {
       CallStackTool cst = new CallStackTool(tool);
       try {
+        String sym = tool.getModelConfig().getSymmetry();
+        boolean hasSym = sym != null && !sym.isEmpty() && s1 != null && s1.allAssigned();
         boolean pastS1 = !isInvPass || s1 == null;
         long s1Fp = s1 != null ? s1.fingerPrint() : 0L;
         for (Action a : cst.getActions()) {
@@ -376,37 +435,65 @@ public final class TlacReplay {
             if (!cst.isGoodState(nxt)) return emit(out, ec, showTrace, showS1, extra, oskip, p1, p3);
             boolean unseen = true;
             if (cst.isInModel(nxt) && cst.isInActions(s0, nxt)) {
-              nxt.deepNormalize(); long fp = nxt.fingerPrint();
-              if (!pastS1) { seen.add(fp); if (fp == s1Fp && nxt.equals(s1)) pastS1 = true; unseen = false; }
-              else { unseen = seen.add(fp); if (unseen && isInvPass) extra++; }
+              nxt.deepNormalize();
+              long fp = nxt.fingerPrint();
+              if (!pastS1) {
+                seen.add(fp);
+                if (fp == s1Fp && (hasSym || nxt.equals(s1))) pastS1 = true;
+                unseen = false;
+              } else {
+                unseen = seen.add(fp);
+                if (unseen && isInvPass) extra++;
+              }
             }
-            if (unseen) for (int k = 0; k < invs.length; k++) if (!cst.isValid(invs[k], nxt)) return emit(out, ec, showTrace, showS1, extra, oskip, p1, p3);
-            for (int k = 0; k < acts.length; k++) if (!cst.isValid(acts[k], s0, nxt)) return emit(out, ec, showTrace, showS1, extra, oskip, p1, p3);
+            if (unseen) {
+              for (int k = 0; k < invs.length; k++)
+                if (!cst.isValid(invs[k], nxt)) return emit(out, ec, showTrace, showS1, extra, oskip, p1, p3);
+            }
+            for (int k = 0; k < acts.length; k++)
+              if (!cst.isValid(acts[k], s0, nxt)) return emit(out, ec, showTrace, showS1, extra, oskip, p1, p3);
           }
         }
-      } catch (FingerprintException fe) { p3 = MP.getError(EC.TLC_FINGERPRINT_EXCEPTION, new String[]{fe.getTrace(), fe.getRootCause().getMessage()}); ec = EC.TLC_FINGERPRINT_EXCEPTION; }
-      catch (EvalException ee) { p3 = MP.getError(EC.TLC_NESTED_EXPRESSION, cst.toString()); ec = ee.getErrorCode(); }
-      catch (Throwable t) { p3 = MP.getError(EC.TLC_NESTED_EXPRESSION, cst.toString()); ec = EC.TLC_NESTED_EXPRESSION; }
+      } catch (FingerprintException fe) {
+        p3 = MP.getError(EC.TLC_FINGERPRINT_EXCEPTION, new String[]{fe.getTrace(), fe.getRootCause().getMessage()});
+        ec = EC.TLC_FINGERPRINT_EXCEPTION;
+      } catch (EvalException ee) {
+        p3 = MP.getError(EC.TLC_NESTED_EXPRESSION, cst.toString());
+        ec = ee.getErrorCode();
+      } catch (Throwable t) {
+        p3 = MP.getError(EC.TLC_NESTED_EXPRESSION, cst.toString());
+        ec = EC.TLC_NESTED_EXPRESSION;
+      }
     }
     return emit(out, ec, showTrace, showS1, extra, oskip, p1, p3);
   }
 
   public static int runDaemon(String[] a, PrintStream out, PrintStream err, Consumer<PrintStream> setOut, BooleanSupplier cancel) {
     PrintStream psNull = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
-    setOut.accept(psNull); util.ToolIO.setMode(util.ToolIO.SYSTEM); util.ToolIO.out = psNull; util.ToolIO.err = psNull;
+    setOut.accept(psNull);
+    util.ToolIO.setMode(util.ToolIO.SYSTEM);
+    util.ToolIO.out = psNull;
+    util.ToolIO.err = psNull;
     try {
       if (cancel.getAsBoolean()) return 130;
       FP64.Init(0);
       FastTool tool = new FastTool(a[0], a[1], new File(a[0], a[2]).getAbsolutePath(), Tlac.resolver(a[0], a[4], a[3]));
       UniqueString[] names = null;
-      int phase = PH_NONE, inSearch = 0, so = 0;
+      int phase = PH_NONE, inSearch = 0, isStackOverflow = 0;
       TLCState s0 = null, s1 = null;
       for (String line : a[5].split("\n")) {
         if (line.isEmpty()) continue;
         String[] f = line.split("\t", -1);
         switch (f[0]) {
-          case "H" -> { names = new UniqueString[f.length - 1]; for (int i = 1; i < f.length; i++) names[i - 1] = UniqueString.uniqueStringOf(f[i]); }
-          case "P" -> { phase = Integer.parseInt(f[1]); inSearch = Integer.parseInt(f[2]); so = Integer.parseInt(f[3]); }
+          case "H" -> {
+            names = new UniqueString[f.length - 1];
+            for (int i = 1; i < f.length; i++) names[i - 1] = UniqueString.uniqueStringOf(f[i]);
+          }
+          case "P" -> {
+            phase = Integer.parseInt(f[1]);
+            inSearch = Integer.parseInt(f[2]);
+            isStackOverflow = Integer.parseInt(f[3]);
+          }
           case "0" -> s0 = parseState(names, f);
           case "1" -> s1 = parseState(names, f);
         }
@@ -414,7 +501,7 @@ public final class TlacReplay {
       OrderOfSolution[] oss = null;
       if (tool.getImpliedTemporals().length > 0 && (phase == PH_LIVE || phase == PH_LIVEINIT || inSearch == 0))
         try { oss = Liveness.processLiveness(tool); } catch (RuntimeException ignored) {}
-      return inSearch != 0 ? replaySearch(out, tool, oss, phase, so, s0, s1) : replayInit(out, tool, oss, phase, s0);
+      return inSearch != 0 ? replaySearch(out, tool, oss, phase, isStackOverflow, s0, s1) : replayInit(out, tool, oss, phase, s0);
     } catch (Throwable t) {
       err.println("tlac: replay failed: " + t);
       return 125;

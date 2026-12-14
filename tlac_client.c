@@ -168,7 +168,7 @@ static int copy_stream(int fd, int out_fd, uint32_t len) {
 int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
   int replay = (argc == 11 && strcmp(argv[1], "--replay") == 0);
-  if (!replay && argc != 14) return 125;
+  if (!replay && argc != 13) return 125;
   int off = replay ? 1 : 0;
   const char *sock = argv[1 + off], *lock = argv[2 + off], *stddir = argv[3 + off], *idle = argv[4 + off], *cp = argv[5 + off];
   if (replay) {
@@ -180,10 +180,10 @@ int main(int argc, char **argv) {
   if (fd < 0) return replay ? exec_replay_java(cp, argv[7], argv[8], argv[9], stddir, argv[10]) : 125;
   char *body = replay ? read_stdin_all() : NULL;
   if (replay && !body) { close(fd); return 125; }
-  const char *flds[8];
-  int nf = replay ? 6 : 8;
+  const char *flds[7];
+  int nf = replay ? 6 : 7;
   if (replay) { flds[0] = "REPLAY"; flds[1] = argv[7]; flds[2] = argv[8]; flds[3] = argv[9]; flds[4] = argv[10]; flds[5] = body; }
-  else for (int i = 0; i < 8; i++) flds[i] = argv[6 + i];
+  else for (int i = 0; i < 7; i++) flds[i] = argv[6 + i];
   size_t total = 0;
   for (int i = 0; i < nf; i++) total += strlen(flds[i]) + 1;
   uint8_t *req = (uint8_t *)malloc(4 + total);

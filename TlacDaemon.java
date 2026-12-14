@@ -117,7 +117,7 @@ public final class TlacDaemon {
       }
     }
     boolean isReplay = fields.size() == 6 && "REPLAY".equals(fields.get(0));
-    if (!isReplay && fields.size() != 8) return;
+    if (!isReplay && fields.size() != 7) return;
 
     ch.configureBlocking(false);
     ByteBuffer probe = ByteBuffer.allocate(1);
@@ -142,7 +142,7 @@ public final class TlacDaemon {
       String clsName = isReplay ? "TlacReplay" : "Tlac";
       String[] reqArgs = isReplay
           ? new String[] { fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5) }
-          : new String[] { fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(5), fields.get(6), fields.get(7) };
+          : new String[] { fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5), fields.get(6) };
 
       Thread worker = new Thread(() -> {
         PrintStream psOut = new PrintStream(reqOut, true, StandardCharsets.UTF_8);

@@ -19,7 +19,7 @@ abstract class TlacExpr extends TlacTypes {
   abstract Lay emitAggTmp(Lay shape, String m, ExprOrOpArgNode rhs, Ctx c, StringBuilder o, String f);
   abstract String aggEq(ExprOrOpArgNode a, ExprOrOpArgNode b, Ctx x);
   String varRead(OpDeclNode d, Ctx x, SemanticNode where) {
-    if (x.primed && isEnAbstractVar(d, x)) return enSlotRead(d, x, where);
+    if (x.primed && isEnAbstractVar(d, x)) return enSlotRead(d, x);
     Integer i = varIndex.get(d);
     if (i == null) throw refuse((substs.containsKey(d) ? "INSTANCE substitution for variable " : "unknown variable ") + d.getName(), where);
     if (!x.primed && x.s0Known) {
@@ -29,7 +29,7 @@ abstract class TlacExpr extends TlacTypes {
       return "s0[" + vbase[i] + "]";
     }
     String s = x.primed ? "s1" : "s0";
-    if (boxedMode) return "RVB(" + s + ", " + i + ")";
+    if (boxedMode) return "RV(" + s + ", " + i + ")";
     if (agg(i)) { if (failDepth == 0) boxCount[i]++; return "BXG(" + s + ", " + vbase[i] + ", " + lb(vlay[i]) + ")"; }
     if (typed(i)) return "BXV(" + s + ", " + vbase[i] + ", " + boxRaw(i, "_v") + ")";
     return "RV(" + s + ", " + vbase[i] + ")";
@@ -501,7 +501,7 @@ abstract class TlacExpr extends TlacTypes {
     return null;
   }
 
-  String infFcnDom(InfFcn f, Ctx x) {
+  String infFcnDomBase(InfFcn f, Ctx x) {
     FormalParamNode[][] ps = f.fc().getBdedQuantSymbolLists();
     ExprNode[] bs = f.fc().getBdedQuantBounds();
     boolean[] tup = f.fc().isBdedQuantATuple();
@@ -525,34 +525,82 @@ abstract class TlacExpr extends TlacTypes {
     return o.append("}; set_prod(").append(arr).append(", ").append(total).append("); })").toString();
   }
 
-  String infFcnApply(InfFcn f, ExprOrOpArgNode ae, Ctx x) {
+  void infFcnEvalExcs(InfFcn f, Ctx x, String d, String ekArr, String evArr, String ecnt, StringBuilder o) {
     OpApplNode fc = f.fc();
-    String d = nm("_ld"), a = nm("_la");
-    StringBuilder o = new StringBuilder("({ V " + d + " = " + infFcnDom(f, x) + "; V " + a + " = " + ev(ae, x) + "; ");
-    Ctx[] cx = { x.withSubst(f.env(), f.subst()).live(a) };
-    bindInfParams(o, fc.getBdedQuantSymbolLists(), fc.isBdedQuantATuple(), d, a, cx);
-    if (f.excs().isEmpty()) return o.append(ev(fc.getArgs()[0], cx[0])).append("; })").toString();
-    String rv = nm("_rv");
-    o.append("V ").append(rv).append(" = ").append(ev(fc.getArgs()[0], cx[0])).append("; ");
+    int nExc = 0;
+    for (ExcStep es : f.excs()) nExc += es.exc().getArgs().length - 1;
+    o.append("V ").append(ekArr).append("[").append(nExc).append("], ").append(evArr).append("[").append(nExc).append("]; int ").append(ecnt).append(" = 0; ");
     for (ExcStep es : f.excs()) {
-      Ctx ex = x.withSubst(es.env(), es.subst()).live(a, rv);
+      Ctx ex = x.withSubst(es.env(), es.subst()).live(d);
       ExprOrOpArgNode[] eg = es.exc().getArgs();
       for (int i = 1; i < eg.length; i++) {
         ExprOrOpArgNode[] pa = ((OpApplNode) eg[i]).getArgs();
         ExprOrOpArgNode[] path = ((OpApplNode) pa[0]).getArgs();
-        String ek = nm("_ek"), at = nm("_at");
-        o.append("{ V ").append(ek).append(" = ").append(ev(path[0], ex)).append("; if (veq(").append(ek).append(", ").append(a).append(")) { ");
+        String ek = nm("_ek"), cur = nm("_ec"), at = nm("_at"), nv = nm("_ev"), j = nm("_j");
+        o.append("{ ");
+        String p = null;
         if (path.length == 1) {
-          o.append("V ").append(at).append(" = ").append(rv).append("; ").append(rv).append(" = ").append(ev(pa[1], ex.at(at).live(at))).append("; ");
+          o.append("V ").append(ek).append(" = ").append(ev(path[0], ex)).append("; ");
         } else {
-          String p = nm("_p");
-          o.append("V ").append(p).append("[").append(path.length - 1).append("]; ").append(list(Arrays.copyOfRange(path, 1, path.length), ex, p));
-          o.append("V ").append(at).append(" = fcn_select(").append(rv).append(", ").append(p).append(", ").append(path.length - 1).append("); ");
-          o.append("if (").append(at).append(" != VNONE) ").append(rv).append(" = fcn_update(").append(rv).append(", ").append(p).append(", ").append(path.length - 1).append(", ").append(ev(pa[1], ex.at(at).live(at))).append("); ");
+          p = nm("_p");
+          o.append("V ").append(p).append("[").append(path.length).append("]; ").append(list(path, ex, p));
+          o.append("V ").append(ek).append(" = ").append(p).append("[0]; ");
+        }
+        o.append("V ").append(cur).append(" = VNONE; ");
+        o.append("for (int ").append(j).append(" = ").append(ecnt).append(" - 1; ").append(j).append(" >= 0; ").append(j).append("--) ")
+            .append("if (veq(").append(ekArr).append("[").append(j).append("], ").append(ek).append(")) { ").append(cur).append(" = ").append(evArr).append("[").append(j).append("]; break; } ");
+        o.append("if (").append(cur).append(" == VNONE && set_mem(").append(d).append(", ").append(ek).append(")) { ");
+        Ctx[] bcx = { x.withSubst(f.env(), f.subst()).live(d, ek) };
+        bindInfParams(o, fc.getBdedQuantSymbolLists(), fc.isBdedQuantATuple(), d, ek, bcx);
+        o.append(cur).append(" = ").append(ev(fc.getArgs()[0], bcx[0])).append("; } ");
+        o.append("if (").append(cur).append(" != VNONE) { ");
+        if (path.length == 1) {
+          o.append("V ").append(at).append(" = ").append(cur).append("; ");
+          o.append("V ").append(nv).append(" = ").append(ev(pa[1], ex.at(at).live(ek, at))).append("; ");
+          o.append(ekArr).append("[").append(ecnt).append("] = ").append(ek).append("; ");
+          o.append(evArr).append("[").append(ecnt).append("] = ").append(nv).append("; ");
+          o.append(ecnt).append("++; ");
+        } else {
+          o.append("V ").append(at).append(" = fcn_select(").append(cur).append(", ").append(p).append(" + 1, ").append(path.length - 1).append("); ");
+          o.append("if (").append(at).append(" != VNONE) { ");
+          o.append("V ").append(nv).append(" = ").append(ev(pa[1], ex.at(at).live(ek, at))).append("; ");
+          o.append(ekArr).append("[").append(ecnt).append("] = ").append(ek).append("; ");
+          o.append(evArr).append("[").append(ecnt).append("] = fcn_update(").append(cur).append(", ").append(p).append(" + 1, ").append(path.length - 1).append(", ").append(nv).append("); ");
+          o.append(ecnt).append("++; } ");
         }
         o.append("} } ");
       }
     }
+  }
+
+  String infFcnDom(InfFcn f, Ctx x) {
+    if (f.excs().isEmpty()) return infFcnDomBase(f, x);
+    String d = nm("_ld"), ekArr = nm("_eks"), evArr = nm("_evs"), ecnt = nm("_en");
+    StringBuilder o = new StringBuilder("({ V " + d + " = " + infFcnDomBase(f, x) + "; ");
+    infFcnEvalExcs(f, x, d, ekArr, evArr, ecnt, o);
+    return o.append(d).append("; })").toString();
+  }
+
+  String infFcnApply(InfFcn f, ExprOrOpArgNode ae, Ctx x) {
+    OpApplNode fc = f.fc();
+    String d = nm("_ld"), a = nm("_la");
+    StringBuilder o = new StringBuilder("({ V " + d + " = " + infFcnDomBase(f, x) + "; ");
+    if (f.excs().isEmpty()) {
+      o.append("V ").append(a).append(" = ").append(ev(ae, x)).append("; ");
+      Ctx[] cx = { x.withSubst(f.env(), f.subst()).live(d, a) };
+      bindInfParams(o, fc.getBdedQuantSymbolLists(), fc.isBdedQuantATuple(), d, a, cx);
+      return o.append(ev(fc.getArgs()[0], cx[0])).append("; })").toString();
+    }
+    String ekArr = nm("_eks"), evArr = nm("_evs"), ecnt = nm("_en"), rv = nm("_rv"), j = nm("_j");
+    infFcnEvalExcs(f, x, d, ekArr, evArr, ecnt, o);
+    o.append("V ").append(a).append(" = ").append(ev(ae, x.live(d))).append("; ");
+    o.append("V ").append(rv).append(" = VNONE; ");
+    o.append("for (int ").append(j).append(" = ").append(ecnt).append(" - 1; ").append(j).append(" >= 0; ").append(j).append("--) ")
+        .append("if (veq(").append(ekArr).append("[").append(j).append("], ").append(a).append(")) { ").append(rv).append(" = ").append(evArr).append("[").append(j).append("]; break; } ");
+    o.append("if (").append(rv).append(" == VNONE) { ");
+    Ctx[] cx = { x.withSubst(f.env(), f.subst()).live(d, a) };
+    bindInfParams(o, fc.getBdedQuantSymbolLists(), fc.isBdedQuantATuple(), d, a, cx);
+    o.append(rv).append(" = ").append(ev(fc.getArgs()[0], cx[0])).append("; } ");
     return o.append(rv).append("; })").toString();
   }
 
@@ -582,8 +630,8 @@ abstract class TlacExpr extends TlacTypes {
     return b.append("set_prod(_e, ").append(ds.size()).append("); })").toString();
   }
 
-  String bindTuplePattern(StringBuilder o, FormalParamNode[] t, String e, Ctx[] cx) {
-    o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"arg mismatch\"); ");
+  void bindTuplePattern(StringBuilder o, FormalParamNode[] t, String e, String msg, Ctx[] cx) {
+    o.append("if (VK(").append(e).append(") != K_FCN || !(VSEQ(").append(e).append(") || VN(").append(e).append(") == 0) || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"").append(msg).append("\"); ");
     Ctx c = cx[0].live(e);
     for (int k = 0; k < t.length; k++) {
       String tv = nm("_t");
@@ -591,19 +639,6 @@ abstract class TlacExpr extends TlacTypes {
       c = c.bindVal(t[k], tv);
     }
     cx[0] = c;
-    return "";
-  }
-
-  String lzBindTuple(StringBuilder o, FormalParamNode[] t, String e, String domVar, Ctx[] cx) {
-    o.append("if (VK(").append(e).append(") != K_FCN || !(VSEQ(").append(e).append(") || VN(").append(e).append(") == 0) || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"domain\"); ");
-    Ctx c = cx[0].live(e);
-    for (int k = 0; k < t.length; k++) {
-      String tv = nm("_t");
-      o.append("V ").append(tv).append(" = VD(").append(e).append(")[").append(t.length + k).append("]; ");
-      c = c.bindVal(t[k], tv);
-    }
-    cx[0] = c;
-    return "";
   }
 
   void bindInfParams(StringBuilder o, FormalParamNode[][] ps, boolean[] tup, String d, String a, Ctx[] cx) {
@@ -612,7 +647,7 @@ abstract class TlacExpr extends TlacTypes {
       cx[0] = cx[0].bindVal(ps[0][0], a);
     } else if (ps.length == 1 && tup[0]) {
       o.append("if (!set_mem(").append(d).append(", ").append(a).append(")) tl_fail(75, \"domain\"); ");
-      lzBindTuple(o, ps[0], a, d, cx);
+      bindTuplePattern(o, ps[0], a, "domain", cx);
     } else {
       int total = 0;
       for (int i = 0; i < ps.length; i++) total += tup[i] ? 1 : ps[i].length;
@@ -624,7 +659,7 @@ abstract class TlacExpr extends TlacTypes {
           o.append("V ").append(cv).append(" = VD(").append(a).append(")[").append(total + ci).append("]; ");
           o.append("if (!set_mem(VD(").append(d).append(")[").append(ci).append("], ").append(cv).append(")) tl_fail(75, \"domain\"); ");
           ci++;
-          lzBindTuple(o, ps[i], cv, d, cx);
+          bindTuplePattern(o, ps[i], cv, "domain", cx);
         } else {
           for (FormalParamNode fp : ps[i]) {
             String cv = nm("_lc");
@@ -752,7 +787,7 @@ abstract class TlacExpr extends TlacTypes {
       StringBuilder o = new StringBuilder("({ V " + se + " = " + ev(e, x) + "; V " + sd + " = " + constValOf(spv.inVal, s) + "; int " + ok + " = set_mem(" + sd + ", " + se + "); if (" + ok + ") { ");
       Ctx[] cx = { x.withSubst(bsp.env(), bsp.subst()) };
       if (spv.vars instanceof FormalParamNode fp) cx[0] = cx[0].bindVal(fp, se);
-      else if (spv.vars instanceof FormalParamNode[] fps) { cx[0] = cx[0].live(se); bindTuplePattern(o, fps, se, cx); }
+      else if (spv.vars instanceof FormalParamNode[] fps) { cx[0] = cx[0].live(se); bindTuplePattern(o, fps, se, "arg mismatch", cx); }
       else throw refuse("SetPredValue bound variable kind", s);
       o.append(ok).append(" = ").append(bo(spv.pred, cx[0])).append("; } ").append(ok).append("; })");
       return o.toString();
@@ -765,7 +800,7 @@ abstract class TlacExpr extends TlacTypes {
         String se = nm("_se"), sdm = nm("_sd"), ok = nm("_ok");
         StringBuilder o = new StringBuilder("({ V " + se + " = " + ev(e, x) + "; V " + sdm + " = " + ev(bs[0], x.live(se)) + "; int " + ok + " = set_mem(" + sdm + ", " + se + "); if (" + ok + ") { ");
         Ctx[] cx = { x };
-        if (tup[0]) { cx[0] = cx[0].live(se); bindTuplePattern(o, ps[0], se, cx); }
+        if (tup[0]) { cx[0] = cx[0].live(se); bindTuplePattern(o, ps[0], se, "arg mismatch", cx); }
         else cx[0] = cx[0].bindVal(ps[0][0], se);
         o.append(ok).append(" = ").append(bo(sa.getArgs()[0], cx[0])).append("; } ").append(ok).append("; })");
         return o.toString();
@@ -2390,7 +2425,6 @@ abstract class TlacExpr extends TlacTypes {
   String std(OpDefNode d, ExprOrOpArgNode[] g, Ctx x, SemanticNode n) {
     String s = d.getName().toString();
     switch (s) {
-    case "@@": return "tl_merge(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     case "Nat": return "mk_lazy(L_NAT, NULL, 0)";
     case "Int": return "mk_lazy(L_INT, NULL, 0)";
     case "Tail":
@@ -2891,14 +2925,14 @@ abstract class TlacExpr extends TlacTypes {
     if (depth < 16 && e instanceof OpApplNode a) {
       SymbolNode op = a.getOperator();
       if (op instanceof OpDeclNode d && d.getKind() == VariableDeclKind && a.getArgs().length == 0) {
-        if (isEnAbstractVar(d, x)) return "veq(" + enSlotRead(d, x, e) + ", " + ev(e, x) + ")";
+        if (isEnAbstractVar(d, x)) return "veq(" + enSlotRead(d, x) + ", " + ev(e, x) + ")";
         Bind sb = lookupSubst(d, x);
         if (sb instanceof BSubst bs) return unchangedBo(bs.e(), x.withSubst(bs.env(), bs.subst()), depth + 1);
         if (sb != null) return "veq(" + ev(e, x.prime()) + ", " + ev(e, x) + ")";
         Integer vio = varIndex.get(d);
         if (vio != null) {
           int vi = vio;
-          if (boxedMode) return "veq(RVB(s1, " + vi + "), RVB(s0, " + vi + "))";
+          if (boxedMode) return "veq(RV(s1, " + vi + "), RV(s0, " + vi + "))";
           if (agg(vi)) return "({ (void)RV(s1, " + vbase[vi] + "); GQ" + vi + "(s1 + " + vbase[vi] + ", s1[NS + " + vbase[vi] + "], s0 + " + vbase[vi] + ", VNONE); })";
           if (typed(vi)) return "TQ" + vi + "(RV(s1, " + vbase[vi] + "), s1[NS + " + vbase[vi] + "], RV(s0, " + vbase[vi] + "), VNONE)";
           return "veq(RV(s1, " + vbase[vi] + "), RV(s0, " + vbase[vi] + "))";

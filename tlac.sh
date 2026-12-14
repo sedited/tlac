@@ -122,7 +122,7 @@ run_front() {
     if [ ${#SOCK} -le 100 ]; then
       mkdir -m 0700 -p "$DDIR" 2>/dev/null || true
       chmod 0700 "$DDIR" 2>/dev/null || true
-      "$CLIENT" "$SOCK" "$LOCK" "$STD" "$IDLE" "$JAR:$CLS" "$SPECS" "$M" "$C" "$O/model.c" "$O/tmp" "$TLA_LIBRARY" "$TLAC_MAX" "${TLAC_NOFAST:+1}" > "$O/front.log" 2>&1 &
+      "$CLIENT" "$SOCK" "$LOCK" "$STD" "$IDLE" "$JAR:$CLS" "$SPECS" "$M" "$C" "$O/model.c" "$TLA_LIBRARY" "$TLAC_MAX" "${TLAC_NOFAST:+1}" > "$O/front.log" 2>&1 &
       wait $!
       RC=$?
       [ $RC != 125 ] && return 0

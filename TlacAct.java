@@ -823,25 +823,30 @@ abstract class TlacAct extends TlacExpr {
       for (int i = 0; i < maps.size(); i++) maps.get(i).keySet().retainAll(svKeys.get(i));
       for (ExprOrOpArgNode e : ig) if (!pure(e, new HashSet<>(), NON_CONST)) throw r;
       List<TLCState> states = new ArrayList<>();
+      List<String> prints = new ArrayList<>();
       RuntimeException capEx = new RuntimeException();
-      RuntimeException[] initErr = { null };
+      boolean[] initErr = { false };
       boolean[] capped = { false };
       long t0 = System.nanoTime();
-      String printed = captureTlcOut(() -> {
+      StringBuilder curPrint = new StringBuilder();
+      captureTlcOut(curPrint, () -> {
         try {
           tool.getInitStates(st -> {
             if (states.size() >= 2000 || System.nanoTime() - t0 > 5_000_000_000L) throw capEx;
+            prints.add(curPrint.toString());
+            curPrint.setLength(0);
             states.add(st.copy());
             return null;
           });
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | StackOverflowError ex) {
           if (ex == capEx) capped[0] = true;
-          else initErr[0] = ex;
+          else initErr[0] = true;
         }
       });
       if (capped[0]) throw r;
-      emitPrintC(initB, printed);
-      for (TLCState st : states) {
+      for (int si = 0; si < states.size(); si++) {
+        emitPrintC(initB, prints.get(si));
+        TLCState st = states.get(si);
         initB.append("  {\n");
         for (int i = 0; i < vars.length; i++) {
           int b = vbase[i];
@@ -854,16 +859,29 @@ abstract class TlacAct extends TlacExpr {
           if (!(iv instanceof tlc2.value.impl.Value v)) throw r;
           String vc = valExpr(v, ig[0]);
           if (typed(i)) {
-            initB.append("    { V _iv = ").append(vc).append("; V _rs = VNONE; s0[").append(b).append("] = ").append(unboxTo(i, "_iv", "_rs")).append("; s0[NS + ").append(b).append("] = _rs; }\n");
+            initB.append("    {\n")
+                .append("      V _iv = ").append(vc).append(";\n")
+                .append("      V _rs = VNONE;\n")
+                .append("      s0[").append(b).append("] = ").append(unboxTo(i, "_iv", "_rs")).append(";\n")
+                .append("      s0[NS + ").append(b).append("] = _rs;\n")
+                .append("    }\n");
           } else if (agg(i)) {
             writes[i]++;
             layIds(vlay[i]);
-            initB.append("    { V _iv = ").append(vc).append("; s0[NS + ").append(b).append("] = VNONE; if (!LU").append(vlay[i].id).append("(_iv, s0 + ").append(b).append(")) { s0[NS + ").append(b).append("] = _iv; for (int _j = 0; _j < ").append(vlay[i].n).append("; _j++) s0[").append(b).append(" + _j] = VOOT; } }\n");
+            initB.append("    {\n")
+                .append("      V _iv = ").append(vc).append(";\n")
+                .append("      s0[NS + ").append(b).append("] = VNONE;\n")
+                .append("      if (!LU").append(vlay[i].id).append("(_iv, s0 + ").append(b).append(")) {\n")
+                .append("        s0[NS + ").append(b).append("] = _iv;\n")
+                .append("        for (int _j = 0; _j < ").append(vlay[i].n).append("; _j++) s0[").append(b).append(" + _j] = VOOT;\n")
+                .append("      }\n")
+                .append("    }\n");
           } else initB.append("    s0[").append(b).append("] = ").append(vc).append(";\n");
         }
         initB.append("    tl_emit_init(s0);\n  }\n");
       }
-      if (initErr[0] != null) initB.append("  (void)").append(deferredFail(initErr[0], null, false)).append(";\n");
+      emitPrintC(initB, curPrint.toString());
+      if (initErr[0]) initB.append("  (void)").append(deferredFail(null, false)).append(";\n");
     }
   }
 
@@ -1394,10 +1412,10 @@ abstract class TlacAct extends TlacExpr {
       if (oc == OPCODE_fc && L.kind == LFCN) {
         if (isClosedConst(a, x) && pure(a, new HashSet<>(), SIDE_EFFECTS) && probeSafe(a)) {
           EvalRes er = evalConstCap(a);
-          if (er.err() != null) { o.append("(void)").append(deferredFail(er.err(), null, false)).append(";\n"); return; }
+          if (er.err() != null) { o.append("(void)").append(deferredFail(null, false)).append(";\n"); return; }
           if (er.val() != null && smallVal(er.val(), new int[]{MAX_CONST_NODES}, false)) {
-            try { er.val().fingerPrint(0L); } catch (RuntimeException ex) {
-              o.append("(void)").append(deferredFail(ex, null, false)).append(";\n");
+            try { er.val().fingerPrint(0L); } catch (RuntimeException | StackOverflowError ex) {
+              o.append("(void)").append(deferredFail(null, false)).append(";\n");
               return;
             }
           }

@@ -63,7 +63,7 @@ public class Tlac extends TlacLive {
     checkDepthNode(tool.getViewSpec());
   }
 
-  String gen(String specName, String maxSpec) {
+  String gen(String maxSpec) {
     checkCancel();
     checkDepth();
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
@@ -84,6 +84,7 @@ public class Tlac extends TlacLive {
     boolean liveTaut = false;
     if (its.length > 0) {
       if (!symInit.isEmpty()) throw new Refuse("SYMMETRY with temporal properties");
+      if (viewSpec != null) throw new Refuse("VIEW with temporal properties");
       tlc2.tool.liveness.OrderOfSolution[] tlcOss;
       try {
         tlcOss = tlc2.tool.liveness.Liveness.processLiveness(tool);
@@ -242,8 +243,7 @@ public class Tlac extends TlacLive {
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })\n");
-    out.append("#define RVB(s, i) RV(s, i)\n");
-    out.append("V tl_merge(V f, V g);\nstatic __thread int tl_en_flag;\n");
+    out.append("static __thread int tl_en_flag;\n");
     for (String s : strVars.values()) out.append("static V ").append(s).append(";\n");
     for (String s : mvVars.values()) out.append("static V ").append(s).append(";\n");
     StringBuilder tcon = new StringBuilder();
@@ -364,7 +364,7 @@ public class Tlac extends TlacLive {
       Tlac t = new Tlac(tool);
       t.startupPrint = startupPrint;
       t.cancelled = cancel;
-      String c = t.gen(mod, tlacMax);
+      String c = t.gen(tlacMax);
       Set<Integer> dm = new HashSet<>();
       for (int i = 0; i < t.vars.length; i++)
         if (t.agg(i) && (t.boxCount[i] > 0 || (t.writes[i] == 0 && t.vlay[i].hasBox()))) dm.add(i);
@@ -374,7 +374,7 @@ public class Tlac extends TlacLive {
         t.startupPrint = startupPrint;
         t.cancelled = cancel;
         t.demoted.addAll(dm);
-        c = t.gen(mod, tlacMax);
+        c = t.gen(tlacMax);
       }
       if (cancel.getAsBoolean()) return 130;
       Path dst = Path.of(outPath);

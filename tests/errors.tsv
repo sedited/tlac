@@ -1233,3 +1233,12 @@ le_en_init_nb	0	Error: In computing ENABLED, TLC expected a boolean expression,
 le_en_srch_nb	255	Error: TLC threw an unexpected exception.
 le_wf_div0_srch	255	Error: TLC threw an unexpected exception.
 le_wf_lzdom_srch	255	Error: TLC threw an unexpected exception.
+r2_infexc_val	255	Error: The second argument of \div is 0.
+r2_infexc_at	255	Error: The second argument of \div is 0.
+r2_infexc_nest	255	Error: The second argument of \div is 0.
+r2_infexc_dom	255	Error: The second argument of \div is 0.
+r2_infexc_print	0	Model checking completed. No error has been found.
+r2_sf_sub_div0	255	Error: TLC threw an unexpected exception.
+r2_init_forall_so	75	Error: This was a Java StackOverflowError. It was probably the result
+r2_init_forall_print_inv	12	Error: Invariant InvNot1 is violated by the initial state:
+r2_sym_inv_err_w1	255	Error: Evaluating invariant Inv failed.

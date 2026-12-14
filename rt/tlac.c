@@ -2178,11 +2178,11 @@ V fcn_domain(V f) {
   return mk_set_sorted(VD(f), VN(f));
 }
 
-static _Noreturn void except_fail(V f) { (void)f; tl_fail(75, "EXCEPT"); }
+static _Noreturn void except_fail(void) { tl_fail(75, "EXCEPT"); }
 
 V fcn_select(V f, V *path, int plen) {
   for (int i = 0; i < plen; i++) {
-    if (VK(f) != K_FCN) except_fail(f);
+    if (VK(f) != K_FCN) except_fail();
     uint32_t pos;
     if (!fcn_find(f, path[i], &pos)) return VNONE;
     f = fvals(f)[pos];
@@ -2191,7 +2191,7 @@ V fcn_select(V f, V *path, int plen) {
 }
 
 V fcn_select1_pos(V f, V k, uint32_t *pos) {
-  if (VK(f) != K_FCN) except_fail(f);
+  if (VK(f) != K_FCN) except_fail();
   if (VK(k) == K_LAZY) k = v_norm(k);
   if (!fcn_find(f, k, pos)) return VNONE;
   return fvals(f)[*pos];
@@ -2492,6 +2492,7 @@ static void pstr(FILE *f, const char *s) {
     else if (*s == '\n') fputs("\\n", f);
     else if (*s == '\t') fputs("\\t", f);
     else if (*s == '\r') fputs("\\r", f);
+    else if (*s == '\f') fputs("\\f", f);
     else fputc(*s, f);
   }
   fputc('"', f);
@@ -2569,7 +2570,7 @@ static void pr(FILE *f, V v, int q) {
     }
     if (is_rec(v)) {
       int ok = 1;
-      if (q == 2) {
+      if (q != 1) {
         for (uint32_t i = 0; i < n; i++) {
           uint32_t r = k[i] & VIDX;
           if (!is_tla_name(r < nstrnames && strnames[r] ? strnames[r] : "?")) { ok = 0; break; }
@@ -2606,7 +2607,13 @@ static void pr(FILE *f, V v, int q) {
     case L_STRING: fputs("STRING", f); return;
     case L_ANY: fputs("ANY", f); return;
     case L_SEQ: fputs("Seq(", f); pr(f, a[0], q); fputc(')', f); return;
-    case L_SUBSET: fputs("SUBSET ", f); pr(f, a[0], q); return;
+    case L_SUBSET: {
+      int par = VK(a[0]) == K_LAZY && !is_fin(a[0]) && (VSUB(a[0]) == L_CUP || VSUB(a[0]) == L_CAP || VSUB(a[0]) == L_DIFF);
+      fputs(par ? "SUBSET (" : "SUBSET ", f);
+      pr(f, a[0], q);
+      if (par) fputc(')', f);
+      return;
+    }
     case L_FCNS: fputc('[', f); pr(f, a[0], q); fputs(" -> ", f); pr(f, a[1], q); fputc(']', f); return;
     case L_CUP: pr(f, a[0], q); fputs(q == 2 ? " \\\\cup " : " \\cup ", f); pr(f, a[1], q); return;
     case L_DIFF: pr(f, a[0], q); fputs(q == 2 ? " \\\\ " : " \\ ", f); pr(f, a[1], q); return;

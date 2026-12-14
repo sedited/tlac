@@ -273,9 +273,8 @@ abstract class TlacLive extends TlacAct {
   String gLive(OrderOfSolution[] oss) {
     List<String> sp = new ArrayList<>(), ap = new ArrayList<>();
     List<Integer> apEn = new ArrayList<>(), apKind = new ArrayList<>(), apStut = new ArrayList<>(), en = new ArrayList<>();
-    Map<Object, Integer> spMap = new HashMap<>(), apMap = new HashMap<>(), enSp = new HashMap<>(), negEnSp = new HashMap<>();
+    Map<Object, Integer> spMap = new HashMap<>(), apMap = new HashMap<>();
     Map<Object, String> leafFn = new HashMap<>();
-    int[] nstut = {0};
     java.util.function.Function<LiveExprNode[], Integer> addCons = ps -> {
       if (ps.length == 0) return -1;
       List<Object> k = new ArrayList<>(ps.length + 1);
@@ -287,18 +286,11 @@ abstract class TlacLive extends TlacAct {
         return gFn(b.toString(), false, sp);
       });
     };
-    java.util.function.Function<LiveExprNode, Integer> addSp = ln -> {
-      int r = spMap.computeIfAbsent(lnKey(ln), k0 -> gFn(lx(ln, leafFn), false, sp));
-      String kn = ln.getClass().getSimpleName();
-      if (kn.equals("LNStateEnabled") && !(Boolean) rf(ln, "isBox") && rf(ln, "subscript") != null) enSp.putIfAbsent(actKey(ln, "pred"), r);
-      else if (kn.equals("LNNeg")) {
-        LiveExprNode in = (LiveExprNode) rm(ln, "getBody");
-        if (in.getClass().getSimpleName().equals("LNStateEnabled") && !(Boolean) rf(in, "isBox") && rf(in, "subscript") != null) negEnSp.putIfAbsent(actKey(in, "pred"), r);
-      }
-      return r;
-    };
+    java.util.function.Function<LiveExprNode, Integer> addSp = ln ->
+        spMap.computeIfAbsent(lnKey(ln), k0 -> gFn(lx(ln, leafFn), false, sp));
     int[][] consIdx = new int[oss.length][], csiAll = new int[oss.length][], caiAll = new int[oss.length][];
     boolean[][] caIsSp = new boolean[oss.length][];
+    int nci = 0;
     for (int p = 0; p < 2; p++) {
       for (int oi = 0; oi < oss.length; oi++) {
         TBGraph tb = oss[oi].getTableau();
@@ -307,10 +299,10 @@ abstract class TlacLive extends TlacAct {
         for (int t = p == 0 ? 0 : tb.getInitCnt(), hi = p == 0 ? tb.getInitCnt() : tb.size(); t < hi; t++)
           consIdx[oi][t] = addCons.apply((LiveExprNode[]) rf(tb.getNode(t), "statePreds"));
       }
-      if (p == 0) nstut[0] = sp.size();
+      if (p == 0) nci = sp.size();
     }
-    int nci = nstut[0], nc = sp.size();
-    nstut[0] = 0;
+    int nc = sp.size();
+    int[] nstut = {0};
     for (int oi = 0; oi < oss.length; oi++) {
       LiveExprNode[] cs = oss[oi].getCheckState(), ca = oss[oi].getCheckAction();
       csiAll[oi] = new int[cs.length]; caiAll[oi] = new int[ca.length]; caIsSp[oi] = new boolean[ca.length];
@@ -329,11 +321,6 @@ abstract class TlacLive extends TlacAct {
           int kind = 0, ei = -1, stut = -1;
           LiveExprNode comp = cn, in = wfInner(cn);
           if (in != null) { ei = addSp.apply(in); kind = 1; comp = (LiveExprNode) rm(cn, "getBody", 1); }
-          else if (cn.getClass().getSimpleName().equals("LNAction") && !(Boolean) rf(cn, "isBox") && rf(cn, "subscript") != null) {
-            Object ak = actKey(cn, "body");
-            Integer v = enSp.get(ak);
-            if (v != null) { ei = v; kind = 2; } else if ((v = negEnSp.get(ak)) != null) { ei = v; kind = 3; }
-          }
           if (kind == 0) stut = nstut[0]++;
           apEn.add(ei); apKind.add(kind); apStut.add(stut);
           return gFn(lx(comp, leafFn), true, ap);

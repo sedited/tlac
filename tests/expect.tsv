@@ -1208,8 +1208,8 @@ vw_init	sharp/SView	Model checking completed. No error has been found.	4	0	same
 vw_inv	sharp/SView	Error: Invariant InvBad is violated.	3	3	same
 vw_act	sharp/SView	Error: Action property ActBad is violated.	3	3	same
 vw_cons	sharp/SView	Model checking completed. No error has been found.	2	0	same
-vw_live	sharp/SView	Model checking completed. No error has been found.	4	0	same
-vw_livebad	sharp/SView	Error: Temporal properties were violated.	4	5	same
+vw_live	sharp/SView	Model checking completed. No error has been found.	4	0	refused
+vw_livebad	sharp/SView	Error: Temporal properties were violated.	4	5	refused
 ss_ok	sharp/SSort	Model checking completed. No error has been found.	2	0	same
 ss_nonseq	sharp/SSort	Error: The first argument of SortSeq should be a natural number, but instead it is:	1	0	same
 ss_nonbool	sharp/SSort	Error: The second argument of SortSeq should be a boolean function, but instead it is:	1	0	same
@@ -1461,3 +1461,12 @@ le_en_init_nb	sharp/SLiveEnErr	Error: In computing ENABLED, TLC expected a boole
 le_en_srch_nb	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same
 le_wf_div0_srch	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	same
 le_wf_lzdom_srch	sharp/SLiveEnErr	Error: TLC threw an unexpected exception.	2	0	refused
+r2_infexc_val	sharp/SR2Fix	Error: The second argument of \div is 0.	1	1	same
+r2_infexc_at	sharp/SR2Fix	Error: The second argument of \div is 0.	1	1	same
+r2_infexc_nest	sharp/SR2Fix	Error: The second argument of \div is 0.	1	1	same
+r2_infexc_dom	sharp/SR2Fix	Error: The second argument of \div is 0.	1	1	same
+r2_infexc_print	sharp/SR2Fix	Model checking completed. No error has been found.	1	0	same
+r2_sf_sub_div0	sharp/SR2Fix	Error: TLC threw an unexpected exception.	1	0	same
+r2_init_forall_so	sharp/SR2Fix	Error: This was a Java StackOverflowError. It was probably the result	0	0	same
+r2_init_forall_print_inv	sharp/SR2Fix	Error: Invariant InvNot1 is violated by the initial state:	1	0	same
+r2_sym_inv_err_w1	sharp/SR2Sym	Error: Evaluating invariant Inv failed.	3	2	same

@@ -139,9 +139,6 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       boolean same = s == subst;
       return new Ctx(e, primed, init, at, live, mayAssign, mustAssign, scope, s0Known, same ? fcnCse : Map.of(), same ? recCse : Map.of(), s, en);
     }
-    Ctx withSubstEn(Env s, EnScope e) {
-      return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, scope, s0Known, Map.of(), Map.of(), s, e);
-    }
     Ctx prime() { return new Ctx(env, true, init, at, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse, subst, en); }
     Ctx at(String a) { return new Ctx(env, primed, init, a, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse, subst, en); }
     Ctx live(String... vs) {
@@ -156,7 +153,6 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       long b = 1L << vi;
       return new Ctx(env, primed, init, at, live, mayAssign | b, mustAssign | b, scope, s0Known, fcnCse, recCse, subst, en);
     }
-    Ctx withScope(int sc) { return new Ctx(env, primed, init, at, live, mayAssign, mustAssign, sc, s0Known, sc == scope ? fcnCse : Map.of(), sc == scope ? recCse : Map.of(), subst, en); }
     Ctx unknownAssign(int sc) { return new Ctx(env, primed, init, at, live, -1L, mustAssign, sc, s0Known, Map.of(), Map.of(), subst, en); }
     Ctx merge(Ctx y) {
       boolean same = y.scope == scope;
@@ -380,7 +376,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return isEnAbstractVar(d, x) ? "s1[2 * NS + " + x.en.slot(d) + "]" : null;
   }
 
-  String enSlotRead(OpDeclNode d, Ctx x, SemanticNode where) {
+  String enSlotRead(OpDeclNode d, Ctx x) {
     int idx = x.en.slot(d);
     return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })";
   }
@@ -400,7 +396,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
     try {
       d.setToolObject(id, tool.eval(x, Context.Empty, TLCState.Empty));
-    } catch (RuntimeException ex) {
+    } catch (RuntimeException | StackOverflowError ex) {
       badSubsts.add(d);
     }
   }
@@ -490,10 +486,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   final Map<SemanticNode, Object> constProbeMemo = new IdentityHashMap<>();
   String startupPrint = "";
 
-  record EvalRes(tlc2.value.impl.Value val, RuntimeException err, String printed) {}
+  record EvalRes(tlc2.value.impl.Value val, Throwable err, String printed) {}
 
-  static String captureTlcOut(Runnable r) {
-    StringBuilder sb = new StringBuilder();
+  static void captureTlcOut(StringBuilder sb, Runnable r) {
     PrintStream prev = util.ToolIO.out;
     util.ToolIO.out = new PrintStream(OutputStream.nullOutputStream()) {
       public void println(String s) {
@@ -502,6 +497,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       }
     };
     try { r.run(); } finally { util.ToolIO.out = prev; }
+  }
+
+  static String captureTlcOut(Runnable r) {
+    StringBuilder sb = new StringBuilder();
+    captureTlcOut(sb, r);
     return sb.toString();
   }
 
@@ -512,19 +512,19 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   EvalRes evalConstCap(SemanticNode n) {
     tlc2.value.impl.Value[] val = { null };
-    RuntimeException[] err = { null };
+    Throwable[] err = { null };
     String printed = captureTlcOut(() -> {
       try {
         Object o = tool.eval(n, Context.Empty, TLCState.Empty);
         if (o instanceof tlc2.value.impl.Value v) val[0] = v;
-      } catch (RuntimeException ex) {
+      } catch (RuntimeException | StackOverflowError ex) {
         err[0] = ex;
       }
     });
     return new EvalRes(val[0], err[0], printed);
   }
 
-  String deferredFail(RuntimeException ex, String printed, boolean isBool) {
+  String deferredFail(String printed, boolean isBool) {
     return "({ " + (printed != null && !printed.isEmpty() ? "fputs(" + cq(printed) + ", stdout); " : "")
         + "tl_fail(75, \"eval\"); " + (isBool ? "0; })" : "VNONE; })");
   }
@@ -790,12 +790,12 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       if (!isClosedConst(g[i], x) || !pure(g[i], new HashSet<>(), bad)
           || !smallAst(tool, g[i], Map.of(), new HashSet<>(), new int[]{256}, MAX_CONST_NODES, 0, !isIntvNode(tool, g[i]))) return null;
       EvalRes r = evalConstCap(g[i]);
-      if (r.err != null) return deferredFail(r.err, isTstr ? null : prePr + r.printed, isBool);
+      if (r.err != null) return deferredFail(isTstr ? null : prePr + r.printed, isBool);
       if (r.val == null || !smallVal(r.val, new int[]{MAX_CONST_NODES}, true)) return null;
       prePr.append(r.printed);
     }
     EvalRes rn = evalConstCap(n);
-    if (rn.err != null) return deferredFail(rn.err, isTstr ? null : rn.printed, isBool);
+    if (rn.err != null) return deferredFail(isTstr ? null : rn.printed, isBool);
     if (isTstr) return rn.val instanceof StringValue sv && sv.getVal().length() <= MAX_CONST_STR ? str(sv.getVal()) : null;
     if (rn.printed.length() > MAX_CONST_STR || (isPr && rn.val == null)) return null;
     String res = !isPr ? (isBool ? "1" : "VTRUE")
@@ -826,11 +826,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (!any) {
       Object m = constProbeMemo.get(n);
       if (m == PROBE_OK) return null;
-      if (m instanceof RuntimeException ex) return deferredFail(ex, null, isBool);
+      if (m instanceof Throwable) return deferredFail(null, isBool);
     }
     if (!probeSafe(n)) { if (!any) constProbeMemo.put(n, PROBE_OK); return null; }
     EvalRes r = evalConstCap(n);
-    if (r.err != null) { if (!any) constProbeMemo.put(n, r.err); return deferredFail(r.err, null, isBool); }
+    if (r.err != null) { if (!any) constProbeMemo.put(n, r.err); return deferredFail(null, isBool); }
     if (!any) { constProbeMemo.put(n, PROBE_OK); return null; }
     return r.val == null ? null : emitConstVal(r.val, n, isBool);
   }
@@ -850,8 +850,8 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       valC = value(v, where);
     } catch (Refuse r) {
       throw r;
-    } catch (RuntimeException ex) {
-      return deferredFail(ex, null, false);
+    } catch (RuntimeException | StackOverflowError ex) {
+      return deferredFail(null, false);
     }
     String name = nameFn.get();
     protos.append("static V ").append(name).append(";\n");
