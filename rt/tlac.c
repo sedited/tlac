@@ -523,6 +523,36 @@ V tl_ep_pin(V v) {
 }
 
 #ifdef TLAC_LAZY_FCN
+V tl_ep_pin_lz(V v) {
+  if (v == VNONE || !(v & VT)) return v;
+  uint64_t off = (uint64_t)(v & VIDX) << 2;
+  if (off >= TA_PIN_BASE) return v;
+  uint32_t *e = tl_ta + off;
+  if (e[3] == PERS) return e[2];
+  uint32_t w0 = e[0], kind = w0 & 0xffu, n = e[1], pl = plen_of(w0, n);
+  uint64_t words = (4 + (uint64_t)pl + 3) & ~3ull;
+  if (tl_pin_top + words > TA_WORDS) return VNONE;
+  uint64_t no = tl_pin_top;
+  tl_pin_top += words;
+  uint32_t *d = tl_ta + no;
+  d[0] = w0; d[1] = n; d[2] = 0; d[3] = 0;
+  if (kind == K_SET || kind == K_FCN || kind == K_LAZY) {
+    uint32_t st = (w0 & F_SEQ) ? n : (w0 & F_REC) ? 1u : 0u;
+    if ((w0 & F_LAZY) || (kind == K_LAZY && ((w0 >> 16) & 0xffu) == L_THUNK)) st = LZF_HDR;
+    if (st) memcpy(d + 4, e + 4, (size_t)st * 4);
+    for (uint32_t i = st; i < pl; i++) {
+      V c = e[4 + i];
+      if (c == VNONE) { d[4 + i] = VNONE; continue; }
+      V pc = tl_ep_pin_lz(c);
+      if (pc == VNONE) { tl_pin_top = no; return VNONE; }
+      d[4 + i] = pc;
+    }
+  } else if (pl) {
+    memcpy(d + 4, e + 4, (size_t)pl * 4);
+  }
+  return VT | (kind << VKSHIFT) | (V)(no >> 2);
+}
+
 static __thread uint64_t *lzm_buf;
 static __thread uint32_t lzm_cap;
 static void lzm_push(uint64_t off) {
@@ -656,7 +686,7 @@ void tl_release_slow(uint64_t m, V *const *roots, int n) {
     }
   }
 #ifdef TLAC_LAZY_FCN
-  if (__builtin_expect(tl_any_lazy, 0)) {
+  if (__builtin_expect(tl_any_lazy && (lzm_n || tl_lazy_memo_n), 0)) {
     if (tl_lazy_memo_n) tl_lazy_memo_commit();
     for (uint32_t k = 0; k < lzm_n && !need; k++) {
       uint64_t loff = lzm_buf[k];
@@ -1100,12 +1130,21 @@ V tl_lzt_force_slow(V t, int cache) {
   if (cache && e[4 + LZF_HDR] != VNONE) { V r = e[4 + LZF_HDR]; TL_CHECK_HAS_LAZY(r); return r; }
   V r = tl_lzts[e[4]](t);
   if (cache) {
-    vp(t)[4 + LZF_HDR] = r;
-    if (r != VNONE && (r & VT)) lzm_push((uint64_t)(t & VIDX) << 2);
+    uint64_t toff = (uint64_t)(t & VIDX) << 2;
+    int r_unp = r != VNONE && (r & VT) && ((uint64_t)(r & VIDX) << 2) < TA_PIN_BASE;
+    if (toff < TA_PIN_BASE || !r_unp) {
+      vp(t)[4 + LZF_HDR] = r;
+      if (r_unp) lzm_push(toff);
+    }
   }
   TL_CHECK_HAS_LAZY(r);
   return r;
 }
+
+#ifndef TLAC_NOFAST
+typedef struct { uint64_t g; V f, k0, k1, r; } lzf_ce;
+static __thread lzf_ce lzf_ac[256];
+#endif
 
 static V lzf_take_except(V f, const V *path, int plen, V nv) {
   V forced = vp(f)[4 + LZF_HDR];
@@ -1122,11 +1161,7 @@ static V lzf_take_except(V f, const V *path, int plen, V nv) {
   return id;
 }
 
-static V lzf_apply_sel(V f, V arg, int sel) {
-  if (VK(arg) == K_LAZY) arg = v_norm(arg);
-  V forced = vp(f)[4 + LZF_HDR];
-  if (forced != VNONE) return sel ? fcn_select(forced, &arg, 1) : fcn_apply_slow(forced, arg);
-  uint32_t desc = vp(f)[4], fl = vp(f)[5], nexc = fl >> 1;
+static V lzf_apply_sel_slow(V f, V arg, int sel, uint32_t desc, uint32_t fl, uint32_t nexc) {
   V res = VNONE;
   int found = 0;
   uint32_t eoff_s[16], sub_s[16];
@@ -1177,6 +1212,51 @@ static V lzf_apply_sel(V f, V arg, int sel) {
   return res;
 }
 
+static V lzf_apply_sel(V f, V arg, int sel) {
+  if (__builtin_expect(VK(arg) == K_LAZY, 0)) arg = v_norm(arg);
+  uint32_t *fe = tl_ta + ((size_t)(f & VIDX) << 2);
+  V forced = fe[4 + LZF_HDR];
+  if (__builtin_expect(forced != VNONE, 0)) return sel ? fcn_select(forced, &arg, 1) : fcn_apply_slow(forced, arg);
+  uint32_t desc = fe[4], fl = fe[5], nexc = fl >> 1;
+#ifndef TLAC_NOFAST
+  if (__builtin_expect(!nexc && tl_lzfs[desc].pure && tl_transient && tl_phase == PH_NEXT && !tl_no_cache &&
+      ((uint64_t)(f & VIDX) << 2) >= TA_PIN_BASE &&
+      (V *)(uintptr_t)((uint64_t)fe[6] | ((uint64_t)fe[7] << 32)) == tl_ep_s0, 1)) {
+    V ck0 = VNONE, ck1 = VNONE;
+    uint32_t ka = VK(arg);
+    if (!(arg & VT) && (ka <= K_STR || ka == K_MV)) {
+      ck0 = arg;
+    } else if (ka == K_FCN && !VRS(arg)) {
+      uint32_t *ae = vp(arg);
+      if ((ae[0] & F_SEQ) && ae[1] == 2u) {
+        V a0 = ae[6], a1 = ae[7];
+        uint32_t k0 = VK(a0), k1 = VK(a1);
+        if (!((a0 | a1) & VT) && (k0 <= K_STR || k0 == K_MV) && (k1 <= K_STR || k1 == K_MV)) { ck0 = a0; ck1 = a1; }
+      }
+    }
+    if (ck0 != VNONE) {
+      uint32_t h = (((uint32_t)ck0 * 31u + (uint32_t)ck1) ^ ((uint32_t)f * 2654435761u)) & 255u;
+      lzf_ce *ce = &lzf_ac[h];
+      if (ce->g == tl_ep_gen && ce->f == f && ce->k0 == ck0 && ce->k1 == ck1) return ce->r;
+      V res;
+      if (sel) {
+        int sv = tl_keep_lazy;
+        tl_keep_lazy = (int)(fl & 1u);
+        res = tl_lzfs[desc].apply(f, arg, 1);
+        tl_keep_lazy = sv;
+      } else {
+        res = tl_lzfs[desc].apply(f, arg, 0);
+      }
+      if (res != VNONE && !(res & VT) && !VHASLAZY(res)) {
+        ce->g = tl_ep_gen; ce->f = f; ce->k0 = ck0; ce->k1 = ck1; ce->r = res;
+      }
+      return res;
+    }
+  }
+#endif
+  return lzf_apply_sel_slow(f, arg, sel, desc, fl, nexc);
+}
+
 V fcn_force(V f) {
   if (!VLAZYF(f)) return f;
   V r = vp(f)[4 + LZF_HDR];
@@ -1201,8 +1281,12 @@ V fcn_force(V f) {
       p += ep + 2u;
     }
   }
-  vp(f)[4 + LZF_HDR] = r;
-  if (r != VNONE && (r & VT)) lzm_push((uint64_t)(f & VIDX) << 2);
+  uint64_t foff = (uint64_t)(f & VIDX) << 2;
+  int r_unp = r != VNONE && (r & VT) && ((uint64_t)(r & VIDX) << 2) < TA_PIN_BASE;
+  if (foff < TA_PIN_BASE || !r_unp) {
+    vp(f)[4 + LZF_HDR] = r;
+    if (r_unp) lzm_push(foff);
+  }
   TL_CHECK_HAS_LAZY(r);
   return r;
 }
@@ -2177,7 +2261,7 @@ int set_mem(V s, V x) {
   return set_mem_e(s, x);
 #endif
   uint32_t k = VK(s), kx = VK(x);
-  if ((k == K_LAZY && (VSUB(s) <= L_SUBSET || VSUB(s) == L_PROD || VSUB(s) == L_CUP)) || (k == K_SET && (kx == K_FCN || kx == K_SET))) {
+  if (!((s | x) & VT) && ((k == K_LAZY && (VSUB(s) <= L_SUBSET || VSUB(s) == L_PROD || VSUB(s) == L_CUP)) || (k == K_SET && (kx == K_FCN || kx == K_SET)))) {
     V key[2] = {s, x}, *e;
     V r = tl_memo_get(&sm_mc, 2, key, &e);
     if (r != VNONE) return (int)r;
@@ -2201,7 +2285,8 @@ int set_mem_v(V s, V x) {
 #endif
   TLC(TLC_SETMEM);
   uint32_t lo = 0, hi = VN(s), *d = VD(s), xk = x >> VKSHIFT;
-  int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL), b = 0;
+  int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL), fasti = (x >> 27) == (K_INT << 1), b = 0;
+  int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
 #ifdef TLAC_LAZY_FCN
   int xhl = VHASLAZY(x);
 #endif
@@ -2209,12 +2294,12 @@ int set_mem_v(V s, V x) {
     uint32_t mid = (lo + hi) >> 1;
     V dm = d[mid];
 #ifdef TLAC_NOFAST
-    (void)fast;
+    (void)fast; (void)fasti; (void)xi;
     int c = -vcmp(x, dm);
 #elif defined(TLAC_LAZY_FCN)
-    int c = (dm == x && !xhl) ? 0 : fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : -vcmp(x, dm);
+    int c = (dm == x && !xhl) ? 0 : fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : fasti && (dm >> 27) == (K_INT << 1) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1) : -vcmp(x, dm);
 #else
-    int c = dm == x ? 0 : fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : -vcmp(x, dm);
+    int c = dm == x ? 0 : fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : fasti && (dm >> 27) == (K_INT << 1) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1) : -vcmp(x, dm);
 #endif
     if (c == 0) { b = 1; break; }
     if (c < 0) lo = mid + 1; else hi = mid;
@@ -2245,6 +2330,8 @@ static int set_mem_e(V s, V x) {
     uint32_t *d = VD(s);
     uint32_t xk = x >> VKSHIFT;
     int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL);
+    int fasti = (x >> 27) == (K_INT << 1);
+    int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
 #ifdef TLAC_LAZY_FCN
     int xhl = VHASLAZY(x);
 #endif
@@ -2252,7 +2339,7 @@ static int set_mem_e(V s, V x) {
       uint32_t mid = (lo + hi) >> 1;
       V dm = d[mid];
 #ifdef TLAC_NOFAST
-      (void)fast;
+      (void)fast; (void)fasti; (void)xi;
       if (VK(dm) != VK(x)) mem_kind(s, x, dm);
       int c = -vcmp(x, dm);
 #else
@@ -2262,7 +2349,9 @@ static int set_mem_e(V s, V x) {
       if (dm == x) return 1;
 #endif
       if (__builtin_expect((dm >> VKSHIFT) != xk, 0)) mem_kind(s, x, dm);
-      int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1) : -vcmp(x, dm);
+      int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1)
+            : (__builtin_expect(fasti && (dm >> 27) == (K_INT << 1), 1)) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1)
+            : -vcmp(x, dm);
 #endif
       if (c == 0) return 1;
       if (c < 0) lo = mid + 1; else hi = mid;
@@ -2324,7 +2413,13 @@ static int set_mem_e(V s, V x) {
     TL_FORCE_LAZY(x);
     if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) { if (xk == K_MV) return 0; tl_fail(75, "membership"); }
     if (VN(x) != n) return 0;
-    for (uint32_t i = 0; i < n; i++) if (!set_mem(a[i], VD(x)[n + i])) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+      V ai = a[i], xi = VD(x)[n + i];
+      if (VK(ai) == K_LAZY && VSUB(ai) == L_INTV && VK(xi) == K_INT) {
+        int64_t v = ival(xi);
+        if (v < ival(VD(ai)[0]) || v > ival(VD(ai)[1])) return 0;
+      } else if (!set_mem(ai, xi)) return 0;
+    }
     return 1;
   case L_SUBSET:
     if (xk != K_SET) { if (xk == K_LAZY) return 0; tl_fail(75, "membership"); }

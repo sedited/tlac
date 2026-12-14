@@ -2001,7 +2001,11 @@ abstract class TlacExpr extends TlacTypes {
     collectLzCaps(n.getArgs()[0], x, fbound, capMap, capExprs, Collections.newSetFromMap(new IdentityHashMap<>()));
     int id = lzfDescs.size();
     String afn = "lzf_a" + id, ffn = "lzf_f" + id;
-    lzfDescs.add("{" + afn + ", " + ffn + ", " + capExprs.size() + "u}");
+    boolean lzfPure = !NOFAST && !x.primed && x.en == null && !x.init && x.subst == null &&
+        (x.env == null || (x.env.m.isEmpty() && x.env.up == null)) &&
+        levelOfNode(n) <= 1 && pure(n.getArgs()[0], new HashSet<>(), SIDE_EFFECTS) &&
+        readVars(n.getArgs()[0], new HashSet<>(), new HashSet<>()) && !mayReturnLazy(n.getArgs()[0]);
+    lzfDescs.add("{" + afn + ", " + ffn + ", " + capExprs.size() + "u, " + (lzfPure ? "1u" : "0u") + "}");
     protos.append("static V ").append(afn).append("(V _f, V _arg, int _sel);\nstatic V ").append(ffn).append("(V _f);\n");
     IdentityHashMap<Env, Env> rm = new IdentityHashMap<>();
     List<String> lms = new ArrayList<>();
@@ -3990,8 +3994,17 @@ abstract class TlacExpr extends TlacTypes {
       String eg = "eg_" + f, evv = "ev_" + f;
       protos.append("static __thread uint64_t ").append(eg).append(";\nstatic __thread V ").append(evv).append(";\n");
       boolean lzEp = specHasLazyFcn && (lazyOps.containsKey(d) || exprHasLazyFcn(d.getBody()));
+      if (lzEp) {
+        String egl = "egl_" + f, evl = "evl_" + f;
+        protos.append("#ifdef TLAC_LAZY_FCN\nstatic __thread uint64_t ").append(egl).append(";\nstatic __thread V ").append(evl).append(";\n#endif\n");
+        bodies.append("#ifdef TLAC_LAZY_FCN\n  if (tl_keep_lazy && tl_transient && tl_phase == PH_NEXT && !tl_no_cache && s0 == tl_ep_s0 && ").append(egl).append(" == tl_ep_gen) { if ((").append(evl).append(" & VT) && (tl_ta[(size_t)(").append(evl).append(" & VIDX) << 2] & F_HAS_LAZY)) { tl_any_lazy = 1; tl_lazy_min = 0; } return TL_RET(").append(evl).append("); }\n#endif\n");
+      }
       bodies.append("  if (").append(lzEp ? "!tl_keep_lazy && " : "").append("tl_transient && tl_phase == PH_NEXT && s0 == tl_ep_s0 && ").append(eg).append(" == tl_ep_gen) return TL_RET(").append(evv).append(");\n");
       bodies.append("  V _er = ").append(body).append(";\n");
+      if (lzEp) {
+        String egl = "egl_" + f, evl = "evl_" + f;
+        bodies.append("#ifdef TLAC_LAZY_FCN\n  if (tl_keep_lazy && tl_transient && tl_phase == PH_NEXT && !tl_no_cache && s0 == tl_ep_s0) { V _pe = tl_ep_pin_lz(_er); if (_pe != VNONE) { _er = _pe; if ((_er & VT) && (tl_ta[(size_t)(_er & VIDX) << 2] & F_HAS_LAZY)) { tl_any_lazy = 1; tl_lazy_min = 0; } ").append(egl).append(" = tl_ep_gen; ").append(evl).append(" = _er; } }\n#endif\n");
+      }
       bodies.append("  if (").append(lzEp ? "!tl_keep_lazy && !VHASLAZY(_er) && " : "").append("tl_transient && tl_phase == PH_NEXT && s0 == tl_ep_s0) { _er = tl_ep_pin(_er); ").append(eg).append(" = tl_ep_gen; ").append(evv).append(" = _er; }\n");
       bodies.append("  return TL_RET(_er);\n}\n");
     } else if (mk != null) {

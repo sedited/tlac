@@ -97,7 +97,7 @@ extern __thread int tl_in_init;
 extern __thread int tl_no_cache;
 extern __thread int tl_any_lazy;
 extern __thread uint64_t tl_lazy_min;
-typedef struct { V (*apply)(V f, V arg, int sel); V (*force)(V f); uint32_t ncaps; } tl_lzf_desc;
+typedef struct { V (*apply)(V f, V arg, int sel); V (*force)(V f); uint32_t ncaps; uint32_t pure; } tl_lzf_desc;
 extern const tl_lzf_desc tl_lzfs[];
 typedef V (*tl_lzt_fn)(V t);
 extern const tl_lzt_fn tl_lzts[];
@@ -109,11 +109,11 @@ static inline V *lzf_s1(V v) { uint32_t *e = vp(v); return (V *)(uintptr_t)((uin
 static inline V lzf_dom(V v) { return vp(v)[4 + LZF_HDR + 1]; }
 static inline V *lzf_caps(V v) { return vp(v) + 4 + LZF_HDR + 2; }
 static inline V *lzt_caps(V v) { return vp(v) + 4 + LZF_HDR + 1; }
+V tl_ep_pin_lz(V v);
 V mk_lzf(uint32_t desc_id, int init_kl, V *s0, V *s1, V dom, const V *caps, uint32_t ncaps);
 V fcn_force(V f);
 V mk_lzt(uint32_t fn_id, uint32_t flags, V *s0, V *s1, const V *caps, uint32_t ncaps);
 V tl_lzt_force_slow(V t, int cache);
-static inline V tl_lzt_force(V t, int cache) { return __builtin_expect(VLAZYT(t), 0) ? tl_lzt_force_slow(t, cache) : t; }
 #define TL_FORCE_LAZY(v) do { if (__builtin_expect(VLAZYF(v), 0)) (v) = fcn_force(v); } while (0)
 #ifdef TLAC_ASSERT_LAZY
 #include <stdlib.h>
@@ -124,6 +124,14 @@ int tl_v_has_lazy_walk(V v);
 #define TL_ASSERT_NOT_LAZY(v) ((void)0)
 #define TL_CHECK_HAS_LAZY(v) ((void)0)
 #endif
+static inline V tl_lzt_force(V t, int cache) {
+  if (!__builtin_expect(VLAZYT(t), 0)) return t;
+  if (cache) {
+    uint32_t *e = tl_ta + ((size_t)(t & VIDX) << 2);
+    if (!(e[5] & 1u) && e[4 + LZF_HDR] != VNONE) { V r = e[4 + LZF_HDR]; TL_CHECK_HAS_LAZY(r); return r; }
+  }
+  return tl_lzt_force_slow(t, cache);
+}
 #else
 #define TL_FORCE_LAZY(v) ((void)0)
 #define TL_ASSERT_NOT_LAZY(v) ((void)0)
@@ -375,6 +383,7 @@ static inline V tl_memo_put_eager(tl_mc *c, V *e, int n, const V *k, V r) {
   return r;
 }
 static inline __attribute__((always_inline)) V tl_memo_getp(tl_mc *c, int n, int np, V *k, V **slot) {
+  if (__builtin_expect(c->off, 0)) { *slot = NULL; return VNONE; }
 #ifdef TLAC_LAZY_FCN
   if (__builtin_expect(tl_keep_lazy | tl_any_lazy, 0)) return tl_memo_getp_lazy(c, n, np, k, slot);
 #endif
