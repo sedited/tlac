@@ -3,6 +3,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 3 ] || { echo "usage: tlac.sh <specdir|model> <Module> <config> [cap s]"; exit 2; }
 NAME=$1; M=$2; C=$(basename "${3%.cfg}"); CAP=${4:-300}
 if [ -n "$TLAC_SPECS" ]; then SPECS=$TLAC_SPECS
+elif [ -d "$HERE/../../$NAME/specs" ]; then SPECS=$HERE/../../$NAME/specs
+elif [ -d "$HERE/../../components/$NAME/specs" ]; then SPECS=$HERE/../../components/$NAME/specs
 elif [ -d "$NAME" ] && ls "$NAME"/*.tla > /dev/null 2>&1; then SPECS=$NAME; NAME=$(realpath "$NAME"); [ "$(basename "$NAME")" = specs ] && NAME=$(dirname "$NAME"); NAME=$(basename "$NAME")
 else SPECS=$HERE/../../models/$NAME/specs
 fi
@@ -132,7 +134,7 @@ daemon_paths() {
 }
 run_front() {
   classes
-  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && client_bin; then
+  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ -z "$TLAC_EAGER_FCN" ] && client_bin; then
     daemon_paths
     if [ ${#SOCK} -le 100 ]; then
       mkdir -m 0700 -p "$DDIR" 2>/dev/null || true
@@ -299,7 +301,7 @@ JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
 JH=$(sha256sum "$JAR" | cut -c1-16)
 init_lib_hashes
-K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
+K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_EAGER_FCN:+ eagerfcn}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
   TARGET="$O/libtlac_model.a"; KEYF="$O/fuzzlib.key"; RT_B=fuzz_rt.o; RT_C=fuzz_rt.c
 else

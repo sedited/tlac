@@ -121,6 +121,34 @@ INVARIANT TypeOK
 CHECK_DEADLOCK FALSE
 EOF
 
+cat > "$W/specs/FuzzLazy.tla" << 'EOF'
+---- MODULE FuzzLazy ----
+EXTENDS Naturals
+VARIABLES cnt, f, r
+vars == <<cnt, f, r>>
+Mk(n) == [k \in SUBSET (1..(n + 1)) |-> IF k = {} THEN n ELSE n + 1]
+Init ==
+  /\ cnt = 0
+  /\ f = [k \in SUBSET {1} |-> 0]
+  /\ r = [a |-> [k \in SUBSET {1} |-> 0], b |-> 0]
+Step ==
+  /\ cnt < 4
+  /\ LET g == Mk(cnt + 1)
+     IN /\ g[{}] > 0
+        /\ cnt' = cnt + 1
+        /\ f' = g
+        /\ r' = [a |-> g, b |-> g[{1}]]
+Next == Step
+Spec == Init /\ [][Next]_vars
+Inv == cnt \in 0..4 /\ f[{}] = cnt /\ r.a[{}] = cnt
+====
+EOF
+cat > "$W/specs/FuzzLazy.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+
 ta() { sed -n "s/^#define $2 \(.*\)$/\1/p" "$D/../rt/$1"; }
 [ "$(ta fuzz_rt.c FUZZ_TA_LIMIT)" = "($(ta tlac.c TA_WORDS) - $(ta tlac.c TA_PIN_WORDS))" ] || { echo "FAIL FUZZ_TA_LIMIT differs from TA_PIN_BASE in rt/tlac.c"; exit 1; }
 
@@ -130,17 +158,24 @@ run_case() {
   TLA_OUT="$outd" TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_FUZZ_LIB=1 TLAC_FUZZ_CFLAGS="$SAN" CC="$CC" "$T" "$sp" "$mod" "$cfg"
   local od
   od=$(find "$outd/tlac" -type d -name "$cfg" | head -1)
+  if [ "$mode" = lazy ]; then
+    head -4 "$od/model.c" | grep -q '^#define TLAC_LAZY_FCN' || { echo "FAIL FuzzLazy did not enable TLAC_LAZY_FCN"; exit 1; }
+  fi
   "$CC" $SAN -I"$od" "$D/fuzz_rt_test.c" "$od/libtlac_model.a" -pthread -o "$W/test_$mode"
   ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_$mode" "$mode"
 }
 
 FM=${FM:-$D/../../..}
 RUN_ADDRMAN=0
+ADDRMAN_DIR=
 if [ "$FM" = none ]; then echo "skip addrman (FM=none)"
-elif [ -f "$FM/models/addrman/cfgs.py" ]; then
-  python3 "$FM/models/addrman/cfgs.py" K_both > /dev/null
-  RUN_ADDRMAN=1
+elif [ -f "$FM/components/addrman/cfgs.py" ]; then ADDRMAN_DIR="$FM/components/addrman"
+elif [ -f "$FM/models/addrman/cfgs.py" ]; then ADDRMAN_DIR="$FM/models/addrman"
 else echo "FAIL no formal-methods checkout at $FM: set FM=<path> or FM=none"; exit 1
+fi
+if [ -n "$ADDRMAN_DIR" ]; then
+  python3 "$ADDRMAN_DIR/cfgs.py" K_both > /dev/null
+  RUN_ADDRMAN=1
 fi
 
 PIDS=()
@@ -170,8 +205,11 @@ PIDS+=($!); LOGS+=("$W/log_deadlock")
 ( run_case pack "$W/specs" FuzzPack FuzzPack ) > "$W/log_pack" 2>&1 &
 PIDS+=($!); LOGS+=("$W/log_pack")
 
+( TLAC_ASSERT_LAZY=1 run_case lazy "$W/specs" FuzzLazy FuzzLazy ) > "$W/log_lazy" 2>&1 &
+PIDS+=($!); LOGS+=("$W/log_lazy")
+
 if [ "$RUN_ADDRMAN" = 1 ]; then
-  ( run_case addrman "$FM/models/addrman/specs" MC_K_both K_both ) > "$W/log_addrman" 2>&1 &
+  ( run_case addrman "$ADDRMAN_DIR/specs" MC_K_both K_both ) > "$W/log_addrman" 2>&1 &
   PIDS+=($!); LOGS+=("$W/log_addrman")
 fi
 

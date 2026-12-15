@@ -26,8 +26,9 @@ tail -n +2 "$D/expect.tsv" | awk -F'\t' '$6 != "refused" {print $2, $1}' | while
 if [ -f "$FM/tools/check/micro.txt" ] && [ -z "$NOFAST_NO_MICRO" ]; then
   while read -r MD C; do
     [ -n "$MD" ] || continue
-    S=$FM/models/$MD/specs
-    [ -f "$S/$C.cfg" ] || python3 -I "$FM/models/$MD/cfgs.py" > /dev/null
+    if [ -d "$FM/components/$MD/specs" ]; then MDIR=$FM/components/$MD; else MDIR=$FM/models/$MD; fi
+    S=$MDIR/specs
+    [ -f "$S/$C.cfg" ] || python3 -I "$MDIR/cfgs.py" > /dev/null
     M=$(python3 -I "$FM/tools/tlcmod.py" "$S" "$S/$C.cfg")
     echo "$S $M $C"
   done < "$FM/tools/check/micro.txt" >> "$W/list"

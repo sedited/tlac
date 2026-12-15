@@ -599,6 +599,51 @@ static int run_pack(void) {
   return 0;
 }
 
+static int run_lazy(void) {
+  assert(tlac_fuzz_init_model() == TLAC_OK);
+  assert(tlac_fuzz_init_count() == 1);
+  int ix_cnt = tlac_fuzz_var_index("cnt");
+  int ix_f = tlac_fuzz_var_index("f");
+  int ix_r = tlac_fuzz_var_index("r");
+  assert(ix_cnt >= 0 && ix_f >= 0 && ix_r >= 0);
+  uint64_t heap_after_warmup = 0;
+  for (int iter = 0; iter < 500; iter++) {
+    assert(tlac_fuzz_reset(0) == TLAC_OK);
+    for (int step = 0; step < 4; step++) {
+      assert(tlac_fuzz_enumerate_next() == TLAC_OK);
+      assert(tlac_fuzz_next_count() == 1);
+      tlac_v sf = tlac_fuzz_succ_var(0, ix_f);
+      tlac_v sr = tlac_fuzz_succ_var(0, ix_r);
+      assert(tlac_v_kind(sf) == TLAC_K_FCN && tlac_v_kind(sr) == TLAC_K_FCN);
+      tlac_v ra = 0, rb = 0;
+      assert(tlac_v_rec_get(sr, "a", &ra) && tlac_v_kind(ra) == TLAC_K_FCN);
+      assert(tlac_v_rec_get(sr, "b", &rb) && tlac_v_int(rb) == step + 2);
+      assert(tlac_fuzz_select_next(0) == TLAC_OK);
+      assert(tlac_v_int(tlac_fuzz_cur_var(ix_cnt)) == step + 1);
+      tlac_v cr = tlac_fuzz_cur_var(ix_r);
+      assert(tlac_v_rec_get(cr, "b", &rb) && tlac_v_int(rb) == step + 2);
+      if (iter == 0) {
+        char buf[256];
+        assert(tlac_v_format(tlac_fuzz_cur_var(ix_f), buf, sizeof(buf)) > 0);
+      }
+    }
+    if (iter == 50) heap_after_warmup = tlac_fuzz_heap_bytes();
+  }
+  assert(tlac_fuzz_heap_bytes() == heap_after_warmup);
+  tlac_bfs_opts opts = {0, 0, 0, TLAC_BFS_ALL_EDGES, none_save, none_merge};
+  const char *jobs[2] = {"1", "4"};
+  for (int j = 0; j < 2; j++) {
+    tlac_bfs_stats st;
+    setenv("TLAC_BFS_JOBS", jobs[j], 1);
+    assert(tlac_bfs_replay(&opts, NULL, NULL, NULL, &st) == TLAC_OK);
+    unsetenv("TLAC_BFS_JOBS");
+    assert(st.states == 5 && st.edges == 4 && st.truncated == 0);
+  }
+  printf("lazy ok: 500 iters (2000 steps), bfs states=5 edges=4, heap=%llu bytes (0 growth)\n",
+         (unsigned long long)heap_after_warmup);
+  return 0;
+}
+
 static int run_inv(void) {
   assert(tlac_fuzz_init_model() == TLAC_OK);
   assert(tlac_fuzz_reset(0) == TLAC_OK);
@@ -745,6 +790,7 @@ int main(int argc, char **argv) {
 #endif
   if (strcmp(argv[1], "inv") == 0) return run_inv();
   if (strcmp(argv[1], "pack") == 0) return run_pack();
+  if (strcmp(argv[1], "lazy") == 0) return run_lazy();
   if (strcmp(argv[1], "inv_par") == 0) return run_inv_par();
   if (strcmp(argv[1], "act") == 0) return run_act();
   if (strcmp(argv[1], "deadlock") == 0) return run_deadlock();

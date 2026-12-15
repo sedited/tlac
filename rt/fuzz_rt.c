@@ -108,6 +108,10 @@ static V stage_val(V v) {
   if (off < cur_ta_end) return v;
   uint32_t *e = tl_ta + off;
   if (e[3] == FUZZ_PERS) return e[2];
+#ifdef TLAC_LAZY_FCN
+  if (e[0] & F_LAZY) return stage_val(fcn_force(v));
+  if ((e[0] & 0xffu) == K_LAZY && ((e[0] >> 16) & 0xffu) == L_THUNK) return stage_val(tl_lzt_force(v, 1));
+#endif
   uint32_t w0 = e[0], kind = w0 & 0xffu, n = e[1];
   uint32_t pl = fuzz_plen(w0, n);
   uint64_t words = (4u + (uint64_t)pl + 3u) & ~3ull;
@@ -115,13 +119,17 @@ static V stage_val(V v) {
   step_ta_need(dst_off + words);
   step_ta_top = dst_off + words;
   uint32_t *d = step_ta + dst_off;
+#ifdef TLAC_LAZY_FCN
+  d[0] = w0 & ~F_HAS_LAZY;
+#else
   d[0] = w0;
+#endif
   d[1] = n;
   d[2] = 0;
   d[3] = 0;
   if (kind == K_SET || kind == K_FCN || kind == K_LAZY) {
     for (uint32_t i = 0; i < pl; i++) {
-      V child = stage_val(e[4 + i]);
+      V child = stage_val(tl_ta[off + 4 + i]);
       d = step_ta + dst_off;
       d[4 + i] = child;
     }
@@ -430,7 +438,7 @@ int tlac_fuzz_reset(uint64_t pick) {
 
 int tlac_fuzz_enumerate_next(void) {
   ensure_thr();
-  tl_ta_top = cur_ta_end;
+  TL_REL0(cur_ta_end);
   succ_ta_end = cur_ta_end;
   reloc_base = cur_ta_end;
   step_ta_top = 0;
@@ -458,12 +466,12 @@ int tlac_fuzz_enumerate_next(void) {
   }
   in_guard = 0;
   if (rc != 0) {
-    tl_ta_top = cur_ta_end;
+    TL_REL0(cur_ta_end);
     succ_ta_end = cur_ta_end;
     succ_n = 0;
     return rc;
   }
-  tl_ta_top = cur_ta_end;
+  TL_REL0(cur_ta_end);
   if (step_ta_top > 0) {
     if (cur_ta_end + step_ta_top > FUZZ_TA_LIMIT) {
       fail_trip(TLAC_ERR_RUNTIME, -1, NULL, 75);
@@ -1218,7 +1226,7 @@ static int bfs_replay_edge_one(const bfs_edge_t *e, const uint32_t *bfs_keys, si
     uint32_t nxt = path_states[p + 1];
     const char *aname = act_to_name(path_aids[p], path_sites[p]);
     if (nxt != UINT32_MAX) {
-      tl_ta_top = 0;
+      TL_REL0(0);
       cur_ta_end = 0;
       succ_ta_end = 0;
       succ_n = 0;

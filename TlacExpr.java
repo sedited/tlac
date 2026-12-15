@@ -308,7 +308,7 @@ abstract class TlacExpr extends TlacTypes {
 
   static String rel(String m, List<String> live, String... extra) {
     LinkedHashSet<String> s = new LinkedHashSet<>();
-    for (String v : live) if (v.startsWith("_L") || v.startsWith("_A")) s.add(v);
+    for (String v : live) if (v.startsWith("_L") || v.startsWith("_A") || v.startsWith("_lm")) s.add(v);
     List<String> ex = Arrays.asList(extra);
     if (s.isEmpty() && ex.isEmpty()) return "TL_REL0(" + m + "); ";
     StringBuilder b = new StringBuilder("TL_REL(" + m + ", " + (s.size() + ex.size()));
@@ -1578,7 +1578,7 @@ abstract class TlacExpr extends TlacTypes {
       if (!st.chg) { conv = true; break; }
     }
     if (!conv) throw refuse("lazy analysis did not converge", null);
-    specHasLazyFcn = !lazyFcs.isEmpty();
+    specHasLazyFcn = !lazyFcs.isEmpty() && System.getenv("TLAC_EAGER_FCN") == null;
     if (!specHasLazyFcn) return;
     conv = false;
     for (int iter = 0; iter < 256; iter++) {
