@@ -119,8 +119,13 @@ static void oracle_check_pack(const V *s, const uint32_t *w);
 static void oracle_check_canon_pack(const V *ps, const uint32_t *w);
 #endif
 
-#if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
+#if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT) || defined(TLAC_WORK)
 __thread int tl_act_id = -1;
+#endif
+#ifdef TLAC_WORK
+static void work_init(int nt);
+static void work_record_edge(uint32_t src, uint32_t dst, V *s0, V *s1, int act_id);
+static void work_analyze(void);
 #endif
 
 #ifdef TLAC_STATS
@@ -2190,7 +2195,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   }
   V psb[NS], *ps;
   uint32_t w[NW];
-#if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT)
+#if defined(TLAC_STATS) || defined(TLAC_DUMP_DOT) || defined(TLAC_WORK)
   int use_rflt = 0;
 #else
   int use_rflt = rflt_on;
@@ -2283,6 +2288,9 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     int k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
     if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
   }
+#ifdef TLAC_WORK
+  work_record_edge((uint32_t)head_ix, (uint32_t)idx, s0, s1, tl_act_id);
+#endif
   if (LIVE && (uint64_t)idx != head_ix) {
     elog_t *l = &elogs[tid];
     elog_need(l, (uint64_t)ES);
@@ -2391,7 +2399,7 @@ static void expand(uint64_t i, const uint32_t *st) {
   }
 #ifdef TLAC_STATS
   act_stats_begin();
-#elif defined(TLAC_DUMP_DOT)
+#elif defined(TLAC_DUMP_DOT) || defined(TLAC_WORK)
   tl_act_id = -1;
 #endif
   tl_aid = -1;
@@ -4361,6 +4369,899 @@ static void oracle_disk_sample(void) {
   free(rb);
 }
 
+#ifdef TLAC_WORK
+typedef struct {
+  uint32_t src;
+  uint32_t dst;
+  int32_t w;
+  int32_t c;
+  uint16_t act_id;
+} work_edge_t;
+
+typedef struct {
+  work_edge_t *e;
+  int32_t *mw;
+  int32_t *aw;
+  size_t n;
+  size_t cap;
+} __attribute__((aligned(64))) work_elog_t;
+
+typedef struct {
+  uint32_t dst;
+  int32_t w;
+  int32_t c;
+  int32_t mw;
+  int32_t aw;
+  uint16_t act_id;
+} work_ce_t;
+
+typedef struct {
+  uint64_t N;
+  uint64_t E;
+  uint64_t *head;
+  work_ce_t *ce;
+} work_graph_t;
+
+static work_elog_t *work_elogs;
+static int64_t (*work_prim_fn)(V *s0, V *s1);
+static int work_need_mw;
+static int work_need_aw;
+
+static void work_init(int nt) {
+  work_prim_fn = tl_work_spec.has_cycle ? tl_work_spec.cycle_work
+               : tl_work_spec.has_macro ? tl_work_spec.macro_work
+               : tl_work_spec.action_work;
+  work_need_mw = tl_work_spec.has_macro && tl_work_spec.macro_work != work_prim_fn;
+  work_need_aw = tl_work_spec.has_action && tl_work_spec.action_work != work_prim_fn &&
+                 (!tl_work_spec.has_macro || tl_work_spec.action_work != tl_work_spec.macro_work);
+  work_elogs = aligned_alloc(64, (size_t)nt * sizeof(work_elog_t));
+  if (!work_elogs) { perror("aligned_alloc"); exit(75); }
+  memset(work_elogs, 0, (size_t)nt * sizeof(work_elog_t));
+}
+
+static inline int64_t work_eval64(int64_t (*fn)(V *, V *), V *s0, V *s1) {
+  int sp = tl_phase;
+  const V *ss = tl_phstate;
+  tl_phase = PH_ACT;
+  tl_phstate = s1;
+  int64_t r = fn(s0, s1);
+  tl_phase = sp;
+  tl_phstate = ss;
+  return r;
+}
+
+static void work_record_edge(uint32_t src, uint32_t dst, V *s0, V *s1, int act_id) {
+  int32_t w = work_prim_fn ? (int32_t)work_eval64(work_prim_fn, s0, s1) : 0;
+  int32_t c = (tl_work_spec.has_cycle && tl_work_spec.cycle_cost) ? (int32_t)work_eval64(tl_work_spec.cycle_cost, s0, s1) : 0;
+  int32_t mw = work_need_mw ? (int32_t)work_eval64(tl_work_spec.macro_work, s0, s1) : 0;
+  int32_t aw = work_need_aw ? (int32_t)work_eval64(tl_work_spec.action_work, s0, s1) : 0;
+  work_elog_t *l = &work_elogs[tid];
+  if (l->n == l->cap) {
+    size_t nc = l->cap ? l->cap * 2 : 1024;
+    l->e = realloc(l->e, nc * sizeof(work_edge_t));
+    if (!l->e) { perror("realloc"); exit(75); }
+    if (work_need_mw) {
+      l->mw = realloc(l->mw, nc * sizeof(int32_t));
+      if (!l->mw) { perror("realloc"); exit(75); }
+    }
+    if (work_need_aw) {
+      l->aw = realloc(l->aw, nc * sizeof(int32_t));
+      if (!l->aw) { perror("realloc"); exit(75); }
+    }
+    l->cap = nc;
+  }
+  uint16_t aid = (act_id >= 0 && act_id < 0xFFFF) ? (uint16_t)act_id : 0xFFFFu;
+  l->e[l->n] = (work_edge_t){src, dst, w, c, aid};
+  if (work_need_mw) l->mw[l->n] = mw;
+  if (work_need_aw) l->aw[l->n] = aw;
+  l->n++;
+}
+
+static int work_ce_cmp(const void *pa, const void *pb) {
+  const work_ce_t *a = (const work_ce_t *)pa;
+  const work_ce_t *b = (const work_ce_t *)pb;
+  if (a->dst != b->dst) return a->dst < b->dst ? -1 : 1;
+  if (a->act_id != b->act_id) return a->act_id < b->act_id ? -1 : 1;
+  if (a->w != b->w) return a->w < b->w ? -1 : 1;
+  if (a->c != b->c) return a->c < b->c ? -1 : 1;
+  if (a->mw != b->mw) return a->mw < b->mw ? -1 : 1;
+  if (a->aw != b->aw) return a->aw < b->aw ? -1 : 1;
+  return 0;
+}
+
+static void work_build_graph(work_graph_t *G) {
+  uint64_t N = atomic_load(&nalloc);
+  uint64_t *deg = calloc((size_t)(N + 1), sizeof(uint64_t));
+  if (!deg) { perror("calloc"); exit(75); }
+  uint64_t E = 0;
+  for (int t = 0; t < NT; t++) {
+    work_elog_t *l = &work_elogs[t];
+    E += l->n;
+    for (size_t i = 0; i < l->n; i++) deg[l->e[i].src]++;
+  }
+  uint64_t *head = malloc((size_t)(N + 1) * sizeof(uint64_t));
+  uint64_t *cur = malloc((size_t)(N + 1) * sizeof(uint64_t));
+  work_ce_t *ce = malloc((size_t)(E ? E : 1) * sizeof(work_ce_t));
+  if (!head || !cur || !ce) { perror("malloc"); exit(75); }
+  uint64_t acc = 0;
+  for (uint64_t u = 0; u < N; u++) {
+    head[u] = acc;
+    cur[u] = acc;
+    acc += deg[u];
+  }
+  head[N] = acc;
+  free(deg);
+  int aw_from_mw = tl_work_spec.has_action && tl_work_spec.has_macro &&
+                   !work_need_aw && tl_work_spec.action_work == tl_work_spec.macro_work && work_need_mw;
+  for (int t = 0; t < NT; t++) {
+    work_elog_t *l = &work_elogs[t];
+    for (size_t i = 0; i < l->n; i++) {
+      work_edge_t e = l->e[i];
+      int32_t mw = work_need_mw ? l->mw[i] : e.w;
+      int32_t aw = work_need_aw ? l->aw[i] : (aw_from_mw ? mw : e.w);
+      uint64_t pos = cur[e.src]++;
+      ce[pos] = (work_ce_t){e.dst, e.w, e.c, mw, aw, e.act_id};
+    }
+    free(l->e);
+    free(l->mw);
+    free(l->aw);
+  }
+  free(work_elogs);
+  work_elogs = NULL;
+  free(cur);
+  for (uint64_t u = 0; u < N; u++) {
+    uint64_t s = head[u], n = head[u + 1] - s;
+    if (n <= 1) continue;
+    if (n <= 32) {
+      for (uint64_t i = 1; i < n; i++) {
+        work_ce_t x = ce[s + i];
+        uint64_t j = i;
+        while (j > 0 && work_ce_cmp(&ce[s + j - 1], &x) > 0) {
+          ce[s + j] = ce[s + j - 1];
+          j--;
+        }
+        ce[s + j] = x;
+      }
+    } else {
+      qsort(ce + s, (size_t)n, sizeof(work_ce_t), work_ce_cmp);
+    }
+  }
+  G->N = N;
+  G->E = E;
+  G->head = head;
+  G->ce = ce;
+}
+
+static uint64_t work_stem_depth(uint32_t u) {
+  uint64_t d = 0;
+  for (uint32_t x = u; x != NONE; x = parent[x]) d++;
+  return d;
+}
+
+static int work_print_stem(uint32_t target) {
+  uint64_t len = work_stem_depth(target);
+  uint32_t *chain = malloc((size_t)(len + 1) * sizeof(uint32_t));
+  if (!chain) { perror("malloc"); exit(75); }
+  uint64_t p = len;
+  for (uint32_t x = target; x != NONE; x = parent[x]) chain[--p] = x;
+  for (uint64_t i = 0; i < len; i++) {
+    print_packed((int)(i + 1), states + (uint64_t)chain[i] * NW, i == 0);
+  }
+  free(chain);
+  return (int)len;
+}
+
+static void work_print_lasso(const uint32_t *cyc, size_t len) {
+  if (len == 0) return;
+  size_t best_r = 0;
+  uint64_t best_d = work_stem_depth(cyc[0]);
+  for (size_t i = 1; i < len; i++) {
+    uint64_t d = work_stem_depth(cyc[i]);
+    if (d < best_d || (d == best_d && cyc[i] < cyc[best_r])) {
+      best_d = d;
+      best_r = i;
+    }
+  }
+  int np0 = work_print_stem(cyc[best_r]);
+  for (size_t i = 1; i < len; i++) {
+    uint32_t s = cyc[(best_r + i) % len];
+    print_packed(np0 + (int)i, states + (uint64_t)s * NW, 0);
+  }
+  printf("Back to state %d\n\n", np0);
+}
+
+typedef struct {
+  uint32_t *comp;
+  uint32_t *verts;
+  uint32_t *off;
+  uint32_t nscc;
+} work_scc_t;
+
+static void work_tarjan_scc(const work_graph_t *G, const uint8_t *active, work_scc_t *S) {
+  uint64_t N = G->N;
+  uint32_t *idx = calloc((size_t)(N + 1), sizeof(uint32_t));
+  uint32_t *stk = malloc((size_t)(N + 1) * sizeof(uint32_t));
+  uint32_t *comp = malloc((size_t)(N + 1) * sizeof(uint32_t));
+  uint32_t *verts = malloc((size_t)(N + 1) * sizeof(uint32_t));
+  uint32_t *off = malloc((size_t)(N + 2) * sizeof(uint32_t));
+  gframe_t *cs = malloc((size_t)(N + 1) * sizeof(gframe_t));
+  if (!idx || !stk || !comp || !verts || !off || !cs) { perror("malloc"); exit(75); }
+  memset(comp, 0xFF, (size_t)(N + 1) * sizeof(uint32_t));
+  uint32_t cnt = 0, top = 0, ncomp = 0, vn = 0;
+  for (uint64_t r = 0; r < N; r++) {
+    if (parent[r] == HOLE) continue;
+    if (active && !active[r]) continue;
+    if (idx[r]) continue;
+    uint32_t csp = 0;
+    idx[r] = ++cnt;
+    stk[top++] = (uint32_t)r;
+    cs[csp++] = (gframe_t){(uint32_t)r, cnt, G->head[r]};
+    while (csp) {
+      uint32_t v = cs[csp - 1].v;
+      uint64_t end = G->head[v + 1];
+      if (cs[csp - 1].pos < end) {
+        uint32_t w = G->ce[cs[csp - 1].pos++].dst;
+        if (parent[w] == HOLE) continue;
+        if (active && !active[w]) continue;
+        if (!idx[w]) {
+          idx[w] = ++cnt;
+          stk[top++] = w;
+          cs[csp++] = (gframe_t){w, cnt, G->head[w]};
+        } else if (comp[w] == NONE && idx[w] < cs[csp - 1].low) {
+          cs[csp - 1].low = idx[w];
+        }
+        continue;
+      }
+      uint32_t vlow = cs[--csp].low;
+      if (csp && vlow < cs[csp - 1].low) cs[csp - 1].low = vlow;
+      if (vlow != idx[v]) continue;
+      uint32_t cid = ncomp++;
+      off[cid] = vn;
+      uint32_t u;
+      do {
+        u = stk[--top];
+        comp[u] = cid;
+        verts[vn++] = u;
+      } while (u != v);
+    }
+  }
+  off[ncomp] = vn;
+  free(idx);
+  free(stk);
+  free(cs);
+  S->comp = comp;
+  S->verts = verts;
+  S->off = off;
+  S->nscc = ncomp;
+}
+
+static int work_scc_nontrivial(const work_graph_t *G, const work_scc_t *S, uint32_t cid) {
+  uint32_t a = S->off[cid], b = S->off[cid + 1];
+  if (b - a >= 2) return 1;
+  if (b - a == 0) return 0;
+  uint32_t u = S->verts[a];
+  for (uint64_t e = G->head[u]; e < G->head[u + 1]; e++) {
+    if (G->ce[e].dst == u) return 1;
+  }
+  return 0;
+}
+
+static int64_t work_gcd64(int64_t a, int64_t b) {
+  uint64_t x = a < 0 ? (uint64_t)(-(a + 1)) + 1ull : (uint64_t)a;
+  uint64_t y = b < 0 ? (uint64_t)(-(b + 1)) + 1ull : (uint64_t)b;
+  while (y) { uint64_t t = x % y; x = y; y = t; }
+  return x ? (int64_t)x : 1;
+}
+
+static int work_spfa_pos_cycle(const work_graph_t *G, const uint32_t *verts, uint32_t n,
+                               const uint32_t *comp, uint32_t cid, const uint32_t *loc,
+                               int mode, int64_t P, int64_t Q,
+                               uint32_t **out_cyc, size_t *out_len, int64_t *out_w, int64_t *out_c) {
+  int found_self = 0;
+  __int128 best_self_wt = 0;
+  uint32_t best_self_u = 0;
+  uint64_t best_self_e = 0;
+  for (uint32_t lu = 0; lu < n; lu++) {
+    uint32_t u = verts[lu];
+    for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+      const work_ce_t *ce = &G->ce[ei];
+      if (ce->dst != u) continue;
+      if (mode == 0 && ce->c > 0) continue;
+      __int128 wt = mode == 0 ? (__int128)ce->w
+                  : mode == 1 ? ((__int128)Q * ce->w - (__int128)P * ce->c)
+                  : (__int128)ce->mw;
+      if (wt > 0 && (!found_self || wt > best_self_wt)) {
+        found_self = 1;
+        best_self_wt = wt;
+        best_self_u = u;
+        best_self_e = ei;
+      }
+    }
+  }
+  if (found_self) {
+    uint32_t *cyc = malloc(sizeof(uint32_t));
+    if (!cyc) { perror("malloc"); exit(75); }
+    cyc[0] = best_self_u;
+    *out_cyc = cyc;
+    *out_len = 1;
+    *out_w = mode == 2 ? (int64_t)G->ce[best_self_e].mw : (int64_t)G->ce[best_self_e].w;
+    *out_c = mode == 2 ? 0 : (int64_t)G->ce[best_self_e].c;
+    return 1;
+  }
+
+  __int128 *dist = calloc(n, sizeof(__int128));
+  int32_t *pred_v = malloc((size_t)n * sizeof(int32_t));
+  uint64_t *pred_e = malloc((size_t)n * sizeof(uint64_t));
+  uint32_t *plen = calloc(n, sizeof(uint32_t));
+  uint32_t *q = malloc((size_t)n * sizeof(uint32_t));
+  uint8_t *in_q = malloc(n);
+  uint32_t *seen = calloc(n, sizeof(uint32_t));
+  if (!dist || !pred_v || !pred_e || !plen || !q || !in_q || !seen) { perror("malloc"); exit(75); }
+  for (uint32_t i = 0; i < n; i++) { pred_v[i] = -1; q[i] = i; in_q[i] = 1; }
+  uint32_t qh = 0, qt = 0, qcnt = n, stamp = 0;
+  uint64_t relax_cnt = 0;
+  int found = 0;
+  uint32_t cyc_start = 0;
+
+  while (qcnt > 0 && !found) {
+    uint32_t lu = q[qh];
+    qh++;
+    if (qh == n) qh = 0;
+    qcnt--;
+    in_q[lu] = 0;
+    uint32_t u = verts[lu];
+    for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+      const work_ce_t *ce = &G->ce[ei];
+      uint32_t v = ce->dst;
+      if (comp[v] != cid) continue;
+      if (mode == 0 && ce->c > 0) continue;
+      __int128 wt = mode == 0 ? (__int128)ce->w
+                  : mode == 1 ? ((__int128)Q * ce->w - (__int128)P * ce->c)
+                  : (__int128)ce->mw;
+      uint32_t lv = loc[v];
+      __int128 nd = dist[lu] + wt;
+      if (nd > dist[lv]) {
+        dist[lv] = nd;
+        pred_v[lv] = (int32_t)lu;
+        pred_e[lv] = ei;
+        plen[lv] = plen[lu] + 1;
+        relax_cnt++;
+        if (plen[lv] >= n || (relax_cnt & 1023u) == 0) {
+          stamp++;
+          if (stamp == 0) { memset(seen, 0, (size_t)n * sizeof(uint32_t)); stamp = 1; }
+          int32_t cur = (int32_t)lv;
+          while (cur >= 0) {
+            if (seen[cur] == stamp) {
+              found = 1;
+              cyc_start = (uint32_t)cur;
+              break;
+            }
+            seen[cur] = stamp;
+            cur = pred_v[cur];
+          }
+          if (found) break;
+        }
+        if (!in_q[lv]) {
+          in_q[lv] = 1;
+          q[qt] = lv;
+          qt++;
+          if (qt == n) qt = 0;
+          qcnt++;
+        }
+      }
+    }
+  }
+
+  if (found) {
+    uint32_t *rev_v = malloc((size_t)n * sizeof(uint32_t));
+    uint64_t *rev_e = malloc((size_t)n * sizeof(uint64_t));
+    if (!rev_v || !rev_e) { perror("malloc"); exit(75); }
+    size_t len = 0;
+    uint32_t cur = cyc_start;
+    do {
+      rev_v[len] = cur;
+      rev_e[len] = pred_e[cur];
+      len++;
+      cur = (uint32_t)pred_v[cur];
+    } while (cur != cyc_start);
+    uint32_t *cyc = malloc(len * sizeof(uint32_t));
+    if (!cyc) { perror("malloc"); exit(75); }
+    int64_t sw = 0, sc = 0;
+    for (size_t i = 0; i < len; i++) {
+      cyc[i] = verts[rev_v[len - 1 - i]];
+      uint64_t ei = rev_e[(len - 2 - i + len) % len];
+      sw += mode == 2 ? (int64_t)G->ce[ei].mw : (int64_t)G->ce[ei].w;
+      sc += mode == 2 ? 0 : (int64_t)G->ce[ei].c;
+    }
+    free(rev_v);
+    free(rev_e);
+    *out_cyc = cyc;
+    *out_len = len;
+    *out_w = sw;
+    *out_c = sc;
+  }
+
+  free(dist);
+  free(pred_v);
+  free(pred_e);
+  free(plen);
+  free(q);
+  free(in_q);
+  free(seen);
+  return found;
+}
+
+static int work_find_seed_cycle(const work_graph_t *G, const uint32_t *verts, uint32_t n,
+                                const uint32_t *comp, uint32_t cid, const uint32_t *loc,
+                                int require_pos_cost,
+                                uint32_t **out_cyc, size_t *out_len, int64_t *out_w, int64_t *out_c) {
+  uint32_t seed_lu = NONE, seed_lv = NONE;
+  uint64_t seed_ei = 0;
+  for (uint32_t lu = 0; lu < n && seed_lu == NONE; lu++) {
+    uint32_t u = verts[lu];
+    for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+      const work_ce_t *ce = &G->ce[ei];
+      if (comp[ce->dst] != cid) continue;
+      if (require_pos_cost && ce->c <= 0) continue;
+      seed_lu = lu;
+      seed_lv = loc[ce->dst];
+      seed_ei = ei;
+      break;
+    }
+  }
+  if (seed_lu == NONE) return 0;
+  if (seed_lu == seed_lv) {
+    uint32_t *cyc = malloc(sizeof(uint32_t));
+    if (!cyc) { perror("malloc"); exit(75); }
+    cyc[0] = verts[seed_lu];
+    *out_cyc = cyc;
+    *out_len = 1;
+    *out_w = G->ce[seed_ei].w;
+    *out_c = G->ce[seed_ei].c;
+    return 1;
+  }
+  int32_t *pv = malloc((size_t)n * sizeof(int32_t));
+  uint64_t *pe = malloc((size_t)n * sizeof(uint64_t));
+  uint32_t *q = malloc((size_t)n * sizeof(uint32_t));
+  uint8_t *vis = calloc(n, 1);
+  if (!pv || !pe || !q || !vis) { perror("malloc"); exit(75); }
+  uint32_t qh = 0, qt = 0;
+  vis[seed_lv] = 1;
+  pv[seed_lv] = -1;
+  q[qt++] = seed_lv;
+  int hit = 0;
+  while (qh < qt && !hit) {
+    uint32_t lu = q[qh++];
+    uint32_t u = verts[lu];
+    for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+      uint32_t v = G->ce[ei].dst;
+      if (comp[v] != cid) continue;
+      uint32_t lv = loc[v];
+      if (vis[lv]) continue;
+      vis[lv] = 1;
+      pv[lv] = (int32_t)lu;
+      pe[lv] = ei;
+      if (lv == seed_lu) { hit = 1; break; }
+      q[qt++] = lv;
+    }
+  }
+  if (hit) {
+    size_t plen = 1;
+    for (uint32_t cur = seed_lu; cur != seed_lv; cur = (uint32_t)pv[cur]) plen++;
+    uint32_t *cyc = malloc(plen * sizeof(uint32_t));
+    if (!cyc) { perror("malloc"); exit(75); }
+    int64_t sw = G->ce[seed_ei].w;
+    int64_t sc = G->ce[seed_ei].c;
+    size_t p = plen;
+    cyc[--p] = verts[seed_lu];
+    for (uint32_t cur = seed_lu; cur != seed_lv; cur = (uint32_t)pv[cur]) {
+      sw += G->ce[pe[cur]].w;
+      sc += G->ce[pe[cur]].c;
+      cyc[--p] = verts[pv[cur]];
+    }
+    *out_cyc = cyc;
+    *out_len = plen;
+    *out_w = sw;
+    *out_c = sc;
+  }
+  free(pv);
+  free(pe);
+  free(q);
+  free(vis);
+  return hit;
+}
+
+static void work_run_cycle(const work_graph_t *G) {
+  work_scc_t S;
+  work_tarjan_scc(G, NULL, &S);
+  uint32_t *loc = malloc((size_t)(G->N + 1) * sizeof(uint32_t));
+  if (!loc) { perror("malloc"); exit(75); }
+  int any_cycle = 0;
+  for (uint32_t cid = 0; cid < S.nscc; cid++) {
+    if (!work_scc_nontrivial(G, &S, cid)) continue;
+    any_cycle = 1;
+    uint32_t a = S.off[cid], n = S.off[cid + 1] - a;
+    const uint32_t *verts = S.verts + a;
+    for (uint32_t i = 0; i < n; i++) loc[verts[i]] = i;
+    uint32_t *cyc = NULL;
+    size_t clen = 0;
+    int64_t cw = 0, cc = 0;
+    if (work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 0, 0, 1, &cyc, &clen, &cw, &cc)) {
+      printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)\n",
+             (long long)cw, (long long)cc, clen);
+      work_print_lasso(cyc, clen);
+      free(cyc);
+      free(loc);
+      free(S.comp);
+      free(S.verts);
+      free(S.off);
+      return;
+    }
+  }
+  if (!any_cycle) {
+    printf("TLAC_WORK_CYCLE: ACYCLIC\n");
+    free(loc);
+    free(S.comp);
+    free(S.verts);
+    free(S.off);
+    return;
+  }
+
+  int have_best = 0;
+  int64_t best_w = 0, best_c = 1;
+  uint32_t *best_cyc = NULL;
+  size_t best_len = 0;
+
+  int have_zcyc = 0;
+  int64_t z_w = 0, z_c = 0;
+  uint32_t *z_cyc = NULL;
+  size_t z_len = 0;
+
+  for (uint32_t cid = 0; cid < S.nscc; cid++) {
+    if (!work_scc_nontrivial(G, &S, cid)) continue;
+    uint32_t a = S.off[cid], n = S.off[cid + 1] - a;
+    const uint32_t *verts = S.verts + a;
+    for (uint32_t i = 0; i < n; i++) loc[verts[i]] = i;
+
+    if (!have_best) {
+      uint32_t *scyc = NULL;
+      size_t slen = 0;
+      int64_t sw = 0, sc = 0;
+      if (work_find_seed_cycle(G, verts, n, S.comp, cid, loc, 1, &scyc, &slen, &sw, &sc)) {
+        have_best = 1;
+        best_w = sw;
+        best_c = sc;
+        best_cyc = scyc;
+        best_len = slen;
+      } else if (!have_zcyc && work_find_seed_cycle(G, verts, n, S.comp, cid, loc, 0, &scyc, &slen, &sw, &sc)) {
+        have_zcyc = 1;
+        z_w = sw;
+        z_c = sc;
+        z_cyc = scyc;
+        z_len = slen;
+      }
+    }
+    if (!have_best) continue;
+
+    for (;;) {
+      int64_t g = work_gcd64(best_w, best_c);
+      int64_t P = best_w / g;
+      int64_t Q = best_c / g;
+      uint32_t *ncyc = NULL;
+      size_t nlen = 0;
+      int64_t nw = 0, nc = 0;
+      if (!work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 1, P, Q, &ncyc, &nlen, &nw, &nc)) break;
+      if (nc <= 0 && nw > 0) {
+        printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)\n",
+               (long long)nw, (long long)nc, nlen);
+        work_print_lasso(ncyc, nlen);
+        free(ncyc);
+        free(best_cyc);
+        free(z_cyc);
+        free(loc);
+        free(S.comp);
+        free(S.verts);
+        free(S.off);
+        return;
+      }
+      free(best_cyc);
+      best_w = nw;
+      best_c = nc;
+      best_cyc = ncyc;
+      best_len = nlen;
+    }
+  }
+
+  if (have_best) {
+    printf("TLAC_WORK_CYCLE: %.6f (w=%lld, c=%lld, len=%zu)\n",
+           (double)best_w / (double)best_c, (long long)best_w, (long long)best_c, best_len);
+    work_print_lasso(best_cyc, best_len);
+  } else if (have_zcyc) {
+    printf("TLAC_WORK_CYCLE: 0.000000 (w=%lld, c=%lld, len=%zu)\n",
+           (long long)z_w, (long long)z_c, z_len);
+    work_print_lasso(z_cyc, z_len);
+  } else {
+    printf("TLAC_WORK_CYCLE: ACYCLIC\n");
+  }
+
+  free(best_cyc);
+  free(z_cyc);
+  free(loc);
+  free(S.comp);
+  free(S.verts);
+  free(S.off);
+}
+
+static void work_run_macro(const work_graph_t *G) {
+  uint64_t N = G->N;
+  uint8_t *is_idle = calloc((size_t)(N + 1), 1);
+  uint8_t *non_idle = calloc((size_t)(N + 1), 1);
+  if (!is_idle || !non_idle) { perror("calloc"); exit(75); }
+  V st[2 * NS];
+  tl_transient_begin();
+  for (uint64_t u = 0; u < N; u++) {
+    if (parent[u] == HOLE) continue;
+    uint64_t m = TL_MARK();
+    memset(st, 0xFF, sizeof st);
+    unpack(states + u * NW, st);
+    int idl = tl_work_spec.macro_idle(st) ? 1 : 0;
+    TL_REL0(m);
+    is_idle[u] = (uint8_t)idl;
+    non_idle[u] = (uint8_t)(!idl);
+  }
+
+  work_scc_t S;
+  work_tarjan_scc(G, non_idle, &S);
+  uint32_t *loc = malloc((size_t)(N + 1) * sizeof(uint32_t));
+  if (!loc) { perror("malloc"); exit(75); }
+  for (uint32_t cid = 0; cid < S.nscc; cid++) {
+    if (!work_scc_nontrivial(G, &S, cid)) continue;
+    uint32_t a = S.off[cid], n = S.off[cid + 1] - a;
+    const uint32_t *verts = S.verts + a;
+    for (uint32_t i = 0; i < n; i++) loc[verts[i]] = i;
+    uint32_t *cyc = NULL;
+    size_t clen = 0;
+    int64_t cw = 0, cc = 0;
+    if (work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 2, 0, 1, &cyc, &clen, &cw, &cc)) {
+      printf("TLAC_WORK_MACRO: UNBOUNDED (non-idle positive cycle, w=%lld, len=%zu)\n",
+             (long long)cw, clen);
+      work_print_lasso(cyc, clen);
+      free(cyc);
+      free(loc);
+      free(S.comp);
+      free(S.verts);
+      free(S.off);
+      free(is_idle);
+      free(non_idle);
+      return;
+    }
+  }
+  free(loc);
+  free(S.comp);
+  free(S.verts);
+  free(S.off);
+
+  int64_t *best_w = malloc((size_t)(N + 1) * sizeof(int64_t));
+  uint32_t *best_steps = calloc((size_t)(N + 1), sizeof(uint32_t));
+  uint32_t *best_prev = malloc((size_t)(N + 1) * sizeof(uint32_t));
+  uint32_t *q = malloc((size_t)(N + 1) * sizeof(uint32_t));
+  uint8_t *in_q = calloc((size_t)(N + 1), 1);
+  if (!best_w || !best_steps || !best_prev || !q || !in_q) { perror("malloc"); exit(75); }
+  const int64_t NEG_INF = INT64_MIN / 4;
+  for (uint64_t u = 0; u < N; u++) { best_w[u] = NEG_INF; best_prev[u] = NONE; }
+
+  int found = 0;
+  int64_t ans_w = NEG_INF;
+  uint32_t ans_steps = 0, ans_u = NONE, ans_v = NONE;
+  uint64_t qh = 0, qt = 0, qcnt = 0;
+
+  for (uint64_t u = 0; u < N; u++) {
+    if (parent[u] == HOLE || !is_idle[u]) continue;
+    for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+      const work_ce_t *ce = &G->ce[ei];
+      uint32_t v = ce->dst;
+      if (parent[v] == HOLE) continue;
+      int64_t w = ce->mw;
+      if (is_idle[v]) {
+        if (!found || w > ans_w) {
+          found = 1;
+          ans_w = w;
+          ans_steps = 1;
+          ans_u = (uint32_t)u;
+          ans_v = v;
+        }
+      } else {
+        if (w > best_w[v]) {
+          best_w[v] = w;
+          best_steps[v] = 1;
+          best_prev[v] = (uint32_t)u;
+          if (!in_q[v]) {
+            in_q[v] = 1;
+            q[qt++] = v;
+            if (qt == N) qt = 0;
+            qcnt++;
+          }
+        }
+      }
+    }
+  }
+
+  while (qcnt > 0) {
+    uint32_t u = q[qh++];
+    if (qh == N) qh = 0;
+    qcnt--;
+    in_q[u] = 0;
+    for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+      const work_ce_t *ce = &G->ce[ei];
+      uint32_t v = ce->dst;
+      if (parent[v] == HOLE) continue;
+      int64_t nw = best_w[u] + (int64_t)ce->mw;
+      uint32_t ns = best_steps[u] + 1;
+      if (is_idle[v]) {
+        if (!found || nw > ans_w) {
+          found = 1;
+          ans_w = nw;
+          ans_steps = ns;
+          ans_u = u;
+          ans_v = v;
+        }
+      } else {
+        if (nw > best_w[v]) {
+          best_w[v] = nw;
+          best_steps[v] = ns;
+          best_prev[v] = u;
+          if (!in_q[v]) {
+            in_q[v] = 1;
+            q[qt++] = v;
+            if (qt == N) qt = 0;
+            qcnt++;
+          }
+        }
+      }
+    }
+  }
+
+  if (!found) {
+    printf("TLAC_WORK_MACRO: NONE\n");
+  } else {
+    uint32_t *path = malloc((size_t)(ans_steps + 2) * sizeof(uint32_t));
+    if (!path) { perror("malloc"); exit(75); }
+    size_t idx = ans_steps;
+    path[idx] = ans_v;
+    uint32_t cur = ans_u;
+    while (idx > 0) {
+      path[--idx] = cur;
+      if (idx == 0) break;
+      cur = best_prev[cur];
+    }
+    printf("TLAC_WORK_MACRO: %lld (steps=%u)\n", (long long)ans_w, ans_steps);
+    int m = work_print_stem(path[0]);
+    for (uint32_t i = 1; i <= ans_steps; i++) {
+      print_packed(m + (int)i, states + (uint64_t)path[i] * NW, 0);
+    }
+    free(path);
+  }
+
+  free(best_w);
+  free(best_steps);
+  free(best_prev);
+  free(q);
+  free(in_q);
+  free(is_idle);
+  free(non_idle);
+}
+
+static void work_run_action(const work_graph_t *G) {
+  uint64_t N = G->N;
+  uint64_t E = G->E;
+  int na = tl_spec.nactops;
+  int K = tl_work_spec.burst_k > 0 ? tl_work_spec.burst_k : 6;
+  uint64_t *acnt = calloc((size_t)(na + 1), sizeof(uint64_t));
+  __int128 *asum = calloc((size_t)(na + 1), sizeof(__int128));
+  int64_t *amax = malloc((size_t)(na + 1) * sizeof(int64_t));
+  if (!acnt || !asum || !amax) { perror("calloc"); exit(75); }
+  for (int i = 0; i <= na; i++) amax[i] = INT64_MIN;
+
+  __int128 tot_sum = 0;
+  int64_t max_w = 0;
+  int have_edge = 0;
+  uint32_t best_src = 0, best_dst = 0;
+  uint64_t best_depth = UINT64_MAX;
+
+  for (uint64_t u = 0; u < N; u++) {
+    if (parent[u] == HOLE) continue;
+    for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+      const work_ce_t *ce = &G->ce[ei];
+      int64_t w = ce->aw;
+      tot_sum += w;
+      if (!have_edge || w > max_w) {
+        have_edge = 1;
+        max_w = w;
+        best_src = (uint32_t)u;
+        best_dst = ce->dst;
+        best_depth = work_stem_depth((uint32_t)u);
+      } else if (w == max_w) {
+        uint64_t d = work_stem_depth((uint32_t)u);
+        if (d < best_depth) {
+          best_src = (uint32_t)u;
+          best_dst = ce->dst;
+          best_depth = d;
+        }
+      }
+      int a = (ce->act_id < (uint16_t)na) ? (int)ce->act_id : na;
+      acnt[a]++;
+      asum[a] += w;
+      if (w > amax[a]) amax[a] = w;
+    }
+  }
+
+  int64_t burst = 0;
+  if (E > 0) {
+    int64_t *dp0 = calloc((size_t)(N + 1), sizeof(int64_t));
+    int64_t *dp1 = calloc((size_t)(N + 1), sizeof(int64_t));
+    if (!dp0 || !dp1) { perror("calloc"); exit(75); }
+    for (int step = 1; step < K; step++) {
+      for (uint64_t u = 0; u < N; u++) {
+        if (parent[u] == HOLE) { dp1[u] = 0; continue; }
+        int64_t best = 0;
+        for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+          int64_t v = (int64_t)G->ce[ei].aw + dp0[G->ce[ei].dst];
+          if (v > best) best = v;
+        }
+        dp1[u] = best;
+      }
+      int64_t *tmp = dp0; dp0 = dp1; dp1 = tmp;
+    }
+    burst = INT64_MIN;
+    for (uint64_t u = 0; u < N; u++) {
+      if (parent[u] == HOLE) continue;
+      for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
+        int64_t v = (int64_t)G->ce[ei].aw + dp0[G->ce[ei].dst];
+        if (v > burst) burst = v;
+      }
+    }
+    free(dp0);
+    free(dp1);
+  }
+
+  double mean = E ? (double)tot_sum / (double)E : 0.0;
+  printf("TLAC_WORK_SUMMARY: max=%lld mean=%.6f burst(%d)=%lld states=%llu edges=%llu\n",
+         (long long)max_w, mean, K, (long long)burst,
+         (unsigned long long)distinct(), (unsigned long long)E);
+  for (int a = 0; a < na; a++) {
+    const char *nm = (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?";
+    if (acnt[a] > 0) {
+      printf("TLAC_WORK_ACTION %s: max=%lld mean=%.6f count=%llu\n",
+             nm, (long long)amax[a], (double)asum[a] / (double)acnt[a], (unsigned long long)acnt[a]);
+    } else {
+      printf("TLAC_WORK_ACTION %s: max=0 mean=0.000000 count=0\n", nm);
+    }
+  }
+  if (acnt[na] > 0) {
+    printf("TLAC_WORK_ACTION Next: max=%lld mean=%.6f count=%llu\n",
+           (long long)amax[na], (double)asum[na] / (double)acnt[na], (unsigned long long)acnt[na]);
+  }
+  if (have_edge) {
+    int m = work_print_stem(best_src);
+    print_packed(m + 1, states + (uint64_t)best_dst * NW, 0);
+  }
+
+  free(acnt);
+  free(asum);
+  free(amax);
+}
+
+static void work_analyze(void) {
+  work_graph_t G;
+  work_build_graph(&G);
+  if (tl_work_spec.has_cycle) work_run_cycle(&G);
+  if (tl_work_spec.has_macro) work_run_macro(&G);
+  if (tl_work_spec.has_action) work_run_action(&G);
+  free(G.head);
+  free(G.ce);
+}
+#endif
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -4372,6 +5273,9 @@ int main(void) {
   memset(tstat, 0, (size_t)NT * sizeof(tstat_t));
 #ifdef TLAC_STATS
   act_stats_init(NT);
+#endif
+#ifdef TLAC_WORK
+  work_init(NT);
 #endif
   tl_rt_init();
   {
@@ -4391,7 +5295,9 @@ int main(void) {
   if (tl_spec.view) views = reserve((size_t)1 << 34);
   tl_error_hook = on_error;
   tl_flush_hook = on_fail;
-#ifdef TLAC_DUMP_DOT
+#if defined(TLAC_WORK)
+  BATCH = 0;
+#elif defined(TLAC_DUMP_DOT)
   BATCH = !LIVE && !dot_fp && !tl_spec.view;
 #else
   BATCH = !LIVE && !tl_spec.view;
@@ -4414,6 +5320,9 @@ int main(void) {
   if (dd && *dd) {
 #ifdef TLAC_DUMP_DOT
     if (dot_fp) { printf("TLAC_DISK refused: TLAC_DUMP_DOT needs the in-memory state table\n"); fflush(stdout); _exit(4); }
+#endif
+#ifdef TLAC_WORK
+    printf("TLAC_DISK refused: TLAC_WORK needs the in-memory state table\n"); fflush(stdout); _exit(4);
 #endif
     const char *why = LIVE ? "temporal properties" : NULL;
     if (why) { printf("TLAC_DISK refused: %s need the in-memory state table\n", why); fflush(stdout); _exit(4); }
@@ -4473,6 +5382,9 @@ int main(void) {
   in_search = 0;
   bfsdone = 1;
   if (NMAX) max_print();
+#ifdef TLAC_WORK
+  work_analyze();
+#endif
   if (LIVE) live_check();
   printf("Model checking completed. No error has been found.\n");
   finish(0);

@@ -40,6 +40,12 @@ case $CJ in ''|*[!0-9]*) echo "invalid TLAC_CC_JOBS: $CJ" >&2; exit 2 ;; esac
 [ -n "$TLAC_NOFAST" ] && { CF="$CF -DTLAC_NOFAST"; MF="$MF -DTLAC_NOFAST"; }
 [ -n "$TLAC_ASSERT_LAZY" ] && { CF="$CF -DTLAC_ASSERT_LAZY"; MF="$MF -DTLAC_ASSERT_LAZY"; }
 [ -n "$TLAC_ORACLE" ] && { CF="$CF -DTLAC_ORACLE"; MF="$MF -DTLAC_ORACLE"; }
+WORK_ON=
+if [ -z "$FUZZ_LIB" ] && { [ -n "$TLAC_WORK_CYCLE" ] || [ -n "$TLAC_WORK_MACRO" ] || [ -n "$TLAC_WORK_ACTION" ]; }; then
+  WORK_ON=1
+  CF="$CF -DTLAC_WORK"
+  MF="$MF -DTLAC_WORK"
+fi
 [ -n "$FUZZ_LIB" ] && { CF="$CF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; MF="$MF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; }
 mkdir -p "$O/tmp"
 LK=$( (echo "$CC $CCV $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
@@ -134,7 +140,7 @@ daemon_paths() {
 }
 run_front() {
   classes
-  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ -z "$TLAC_EAGER_FCN" ] && client_bin; then
+  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ -z "$TLAC_EAGER_FCN" ] && [ -z "$WORK_ON" ] && client_bin; then
     daemon_paths
     if [ ${#SOCK} -le 100 ]; then
       mkdir -m 0700 -p "$DDIR" 2>/dev/null || true
@@ -301,7 +307,7 @@ JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
 JH=$(sha256sum "$JAR" | cut -c1-16)
 init_lib_hashes
-K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_NOFAST:+ nofast}${TLAC_EAGER_FCN:+ eagerfcn}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
+K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_WORK_CYCLE:+ wc $TLAC_WORK_CYCLE}${TLAC_WORK_MACRO:+ wm $TLAC_WORK_MACRO}${TLAC_WORK_ACTION:+ wa $TLAC_WORK_ACTION}${TLAC_NOFAST:+ nofast}${TLAC_EAGER_FCN:+ eagerfcn}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
   TARGET="$O/libtlac_model.a"; KEYF="$O/fuzzlib.key"; RT_B=fuzz_rt.o; RT_C=fuzz_rt.c
 else

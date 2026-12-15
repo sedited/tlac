@@ -71,7 +71,7 @@ extern __thread int tl_fuzz_act_site;
 #define TL_RET(e) (e)
 #define TLBX(e) (e)
 #endif
-#if defined(TLAC_STATS) || defined(TLAC_FUZZ) || defined(TLAC_DUMP_DOT)
+#if defined(TLAC_STATS) || defined(TLAC_FUZZ) || defined(TLAC_DUMP_DOT) || defined(TLAC_WORK)
 extern __thread int tl_act_id;
 #define TL_ACT(id) (tl_act_id = (id))
 #else
@@ -514,6 +514,25 @@ typedef struct {
 } tl_model;
 
 extern const tl_model tl_spec;
+#ifdef TLAC_WORK
+typedef struct {
+  int has_cycle;
+  int has_macro;
+  int has_action;
+  int burst_k;
+  const char *cycle_work_name;
+  const char *cycle_cost_name;
+  const char *macro_work_name;
+  const char *macro_idle_name;
+  const char *action_work_name;
+  int64_t (*cycle_work)(V *s0, V *s1);
+  int64_t (*cycle_cost)(V *s0, V *s1);
+  int64_t (*macro_work)(V *s0, V *s1);
+  int (*macro_idle)(V *s0);
+  int64_t (*action_work)(V *s0, V *s1);
+} tl_work;
+extern const tl_work tl_work_spec;
+#endif
 void tl_emit_init(V *s0);
 void tl_emit(V *s0, V *s1);
 void tl_emit_full(V *s0, V *s1);

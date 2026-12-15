@@ -8,7 +8,7 @@ run specdir module config *cap:
     ./tlac.sh {{specdir}} {{module}} {{config}} {{cap}}
 
 test:
-    tests/run.sh && tests/max.sh && tests/library.sh && python3 tests/fuzz/repro.py
+    tests/run.sh && tests/max.sh && tests/work.sh && tests/library.sh && python3 tests/fuzz/repro.py
 
 check:
     #!/usr/bin/env bash
@@ -53,6 +53,9 @@ disk:
 
 determinism:
     tests/determinism.sh
+
+work:
+    tests/work.sh
 
 fuzz n="200" seed="1" *args:
     python3 tests/fuzz/fuzz.py {{n}} {{seed}} {{args}}

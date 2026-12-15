@@ -102,6 +102,9 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
     close_extra_fds();
     unsetenv("TLAC_NOFAST");
     unsetenv("TLAC_MAX");
+    unsetenv("TLAC_WORK_CYCLE");
+    unsetenv("TLAC_WORK_MACRO");
+    unsetenv("TLAC_WORK_ACTION");
     unsetenv("TLAC_DEBUG");
     unsetenv("TLA_LIBRARY");
     execlp("java", "java", "-Xmx2g", "-XX:SoftRefLRUPolicyMSPerMB=0", "-Xss16m", "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);

@@ -63,7 +63,38 @@ public class Tlac extends TlacLive {
     checkDepthNode(tool.getViewSpec());
   }
 
-  String gen(String maxSpec) {
+  private String compileWorkInt(String nm, String flag, Map<String, String> cache, StringBuilder workB) {
+    String prev = cache.get(nm);
+    if (prev != null) return prev;
+    String fn = "tl_work_i" + cache.size();
+    OpDefNode md = rootOp(tool, nm);
+    if (md == null) {
+      if (nm.matches("-?[0-9]+")) {
+        long val;
+        try { val = Long.parseLong(nm); } catch (NumberFormatException e) { throw new Refuse(flag + " integer literal out of range: " + nm); }
+        if (val < Integer.MIN_VALUE || val > Integer.MAX_VALUE) throw new Refuse(flag + " integer literal out of range: " + nm);
+        workB.append("static int64_t ").append(fn).append("(V *s0, V *s1) {\n  (void)s0; (void)s1;\n  return ").append(val).append("ll;\n}\n");
+        cache.put(nm, fn);
+        return fn;
+      }
+      throw new Refuse(flag + " " + nm + " is not a state/action definition without arguments");
+    }
+    if (md.getArity() != 0 || md.getKind() != UserDefinedOpKind || md.getBody() == null || levelOf(md) > 2)
+      throw new Refuse(flag + " " + nm + " is not a state/action definition without arguments");
+    int lv = levelOf(md);
+    Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+    String expr = iv(md.getBody(), c);
+    workB.append("static int64_t ").append(fn).append("(V *s0, V *s1) {\n");
+    if (lv <= 1) workB.append("  s0 = s1; s1 = NULL; (void)s1;\n");
+    workB.append("  TL_SITE(").append(site("work " + nm)).append(");\n");
+    workB.append("  return ").append(expr).append(";\n}\n");
+    cache.put(nm, fn);
+    return fn;
+  }
+
+  String gen(String maxSpec) { return gen(maxSpec, null, null, null); }
+
+  String gen(String maxSpec, String workCycle, String workMacro, String workAction) {
     checkCancel();
     checkDepth();
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
@@ -173,6 +204,60 @@ public class Tlac extends TlacLive {
       maxB.append("  r[").append(maxNames.size()).append("] = ").append(iv(md.getBody(), c)).append(";\n");
       maxNames.add(nm);
     }
+    StringBuilder workB = new StringBuilder();
+    boolean hasWorkCycle = workCycle != null && !workCycle.trim().isEmpty();
+    boolean hasWorkMacro = workMacro != null && !workMacro.trim().isEmpty();
+    boolean hasWorkAction = workAction != null && !workAction.trim().isEmpty();
+    boolean hasWork = hasWorkCycle || hasWorkMacro || hasWorkAction;
+    String cwName = null, ccName = null, mwName = null, miName = null, awName = null;
+    String cwFn = "NULL", ccFn = "NULL", mwFn = "NULL", miFn = "NULL", awFn = "NULL";
+    int burstK = 6;
+    if (hasWork) {
+      Map<String, String> wIntCache = new LinkedHashMap<>();
+      if (hasWorkCycle) {
+        String s = workCycle.trim();
+        int sl = s.indexOf('/');
+        if (sl <= 0 || sl == s.length() - 1 || s.indexOf('/', sl + 1) >= 0)
+          throw new Refuse("TLAC_WORK_CYCLE must be WorkOp/CostOp");
+        cwName = s.substring(0, sl).trim();
+        ccName = s.substring(sl + 1).trim();
+        if (cwName.isEmpty() || ccName.isEmpty()) throw new Refuse("TLAC_WORK_CYCLE must be WorkOp/CostOp");
+        cwFn = compileWorkInt(cwName, "TLAC_WORK_CYCLE", wIntCache, workB);
+        ccFn = compileWorkInt(ccName, "TLAC_WORK_CYCLE", wIntCache, workB);
+      }
+      if (hasWorkMacro) {
+        String s = workMacro.trim();
+        int col = s.indexOf(':');
+        if (col <= 0 || col == s.length() - 1 || s.indexOf(':', col + 1) >= 0)
+          throw new Refuse("TLAC_WORK_MACRO must be WorkOp:IdlePred");
+        mwName = s.substring(0, col).trim();
+        miName = s.substring(col + 1).trim();
+        if (mwName.isEmpty() || miName.isEmpty()) throw new Refuse("TLAC_WORK_MACRO must be WorkOp:IdlePred");
+        mwFn = compileWorkInt(mwName, "TLAC_WORK_MACRO", wIntCache, workB);
+        OpDefNode id = rootOp(tool, miName);
+        if (id == null || id.getArity() != 0 || id.getKind() != UserDefinedOpKind || id.getBody() == null || levelOf(id) > 1)
+          throw new Refuse("TLAC_WORK_MACRO " + miName + " is not a state-level predicate without arguments");
+        Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+        miFn = "tl_work_idle";
+        workB.append("static int tl_work_idle(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(site("work idle " + miName)).append(");\n  return (").append(bo(id.getBody(), c)).append(") ? 1 : 0;\n}\n");
+      }
+      if (hasWorkAction) {
+        String s = workAction.trim();
+        int col = s.indexOf(':');
+        if (col >= 0) {
+          if (col == 0 || col == s.length() - 1 || s.indexOf(':', col + 1) >= 0)
+            throw new Refuse("TLAC_WORK_ACTION must be WorkOp or WorkOp:BurstK");
+          awName = s.substring(0, col).trim();
+          String ks = s.substring(col + 1).trim();
+          try { burstK = Integer.parseInt(ks); } catch (NumberFormatException e) { throw new Refuse("TLAC_WORK_ACTION invalid BurstK: " + ks); }
+          if (burstK < 1) throw new Refuse("TLAC_WORK_ACTION BurstK must be >= 1");
+        } else {
+          awName = s;
+        }
+        if (awName.isEmpty()) throw new Refuse("TLAC_WORK_ACTION must be WorkOp or WorkOp:BurstK");
+        awFn = compileWorkInt(awName, "TLAC_WORK_ACTION", wIntCache, workB);
+      }
+    }
     StringBuilder actB = new StringBuilder();
     Action[] acts = tool.getImpliedActions();
     String[] actNames = tool.getImpliedActNames();
@@ -275,6 +360,7 @@ public class Tlac extends TlacLive {
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
     if (cons) out.append("static int tl_cons(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(consB).append("  return 1;\n}\nstatic int tl_acons(V *s0, V *s1) {\n").append(aconsB).append("  return 1;\n}\n");
     if (!maxNames.isEmpty()) out.append("static void tl_max(V *s0, int64_t *r) {\n  V *s1 = NULL; (void)s1;\n").append(maxB).append("}\n");
+    if (hasWork) out.append("#ifdef TLAC_WORK\n").append(workB).append("#endif\n");
     if (viewSpec != null) out.append("static V tl_view(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(viewB).append("}\n");
     out.append(liveDefs);
     out.append("static const char *const tl_varnames[] = {");
@@ -304,6 +390,15 @@ public class Tlac extends TlacLive {
        .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons" : ", NULL, NULL").append(gOss != null ? ", &tl_gl" : ", NULL")
        .append(hasInvc ? ", tl_invc" : ", NULL").append(tool.getActions().length == 0 ? ", 1" : ", 0")
        .append(", ").append(actOps.size()).append(", tl_actopnames").append(viewSpec != null ? ", tl_view" : ", NULL").append("};\n");
+    if (hasWork) {
+      out.append("#ifdef TLAC_WORK\nconst tl_work tl_work_spec = {")
+         .append(hasWorkCycle ? 1 : 0).append(", ").append(hasWorkMacro ? 1 : 0).append(", ").append(hasWorkAction ? 1 : 0).append(", ").append(burstK)
+         .append(", ").append(cwName != null ? cq(cwName) : "NULL").append(", ").append(ccName != null ? cq(ccName) : "NULL")
+         .append(", ").append(mwName != null ? cq(mwName) : "NULL").append(", ").append(miName != null ? cq(miName) : "NULL")
+         .append(", ").append(awName != null ? cq(awName) : "NULL")
+         .append(", ").append(cwFn).append(", ").append(ccFn).append(", ").append(mwFn).append(", ").append(miFn).append(", ").append(awFn)
+         .append("};\n#endif\n");
+    }
     return out.toString();
   }
 
@@ -339,6 +434,9 @@ public class Tlac extends TlacLive {
       Consumer<PrintStream> setOut, BooleanSupplier cancel) {
     String specDir = a[0], mod = a[1], cfg = a[2], outPath = a[3];
     String stdDir = a[4], tlaLib = a[5], tlacMax = a[6], nofast = a[7];
+    String workCycle = a.length > 8 ? a[8] : null;
+    String workMacro = a.length > 9 ? a[9] : null;
+    String workAction = a.length > 10 ? a[10] : null;
     NOFAST = "1".equals(nofast);
     PrintStream psNull = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
     setOut.accept(psNull);
@@ -374,7 +472,7 @@ public class Tlac extends TlacLive {
       Tlac t = new Tlac(tool);
       t.startupPrint = startupPrint;
       t.cancelled = cancel;
-      String c = t.gen(tlacMax);
+      String c = t.gen(tlacMax, workCycle, workMacro, workAction);
       Set<Integer> dm = new HashSet<>();
       for (int i = 0; i < t.vars.length; i++)
         if (t.agg(i) && (t.boxCount[i] > 0 || (t.writes[i] == 0 && t.vlay[i].hasBox()))) dm.add(i);
@@ -384,7 +482,7 @@ public class Tlac extends TlacLive {
         t.startupPrint = startupPrint;
         t.cancelled = cancel;
         t.demoted.addAll(dm);
-        c = t.gen(tlacMax);
+        c = t.gen(tlacMax, workCycle, workMacro, workAction);
       }
       if (cancel.getAsBoolean()) return 130;
       Path dst = Path.of(outPath);
@@ -423,7 +521,10 @@ public class Tlac extends TlacLive {
     if (lib == null || lib.isEmpty()) lib = System.getenv("TLA_LIBRARY");
     String max = System.getProperty("tlac.max", System.getenv("TLAC_MAX"));
     String nf = System.getenv("TLAC_NOFAST") != null ? "1" : "";
-    int rc = runDaemon(new String[] {a[0], a[1], a[2], a[3], "", lib, max, nf}, System.out, System.err, System::setOut, () -> false);
+    String wc = System.getProperty("tlac.work.cycle", System.getenv("TLAC_WORK_CYCLE"));
+    String wm = System.getProperty("tlac.work.macro", System.getenv("TLAC_WORK_MACRO"));
+    String wa = System.getProperty("tlac.work.action", System.getenv("TLAC_WORK_ACTION"));
+    int rc = runDaemon(new String[] {a[0], a[1], a[2], a[3], "", lib, max, nf, wc, wm, wa}, System.out, System.err, System::setOut, () -> false);
     if (rc != 0) System.exit(rc);
   }
 }
