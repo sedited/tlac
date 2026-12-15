@@ -204,7 +204,7 @@ static int check_inv_state(V *s) {
     if (!tl_spec.pack(s, pack_buf)) oot = 1;
   } else if (tl_spec.typed) {
     for (int i = 0; i < tl_spec.nslots; i++) {
-      if (tl_spec.typed[i] && s[i] == VOOT) { oot = 1; break; }
+      if (s[i] == VOOT) { oot = 1; break; }
     }
   }
   if (oot && tl_spec.boxall && tl_spec.invb) {
@@ -224,7 +224,13 @@ void tl_emit_init(V *s0) {
 #ifdef TLAC_LAZY_FCN
   int sv_ii = tl_in_init;
   tl_in_init = 0;
-  for (int i = 0; i < ns; i++) if ((!tl_spec.typed || !tl_spec.typed[i]) && (s0[i] & VT) && s0[i] != VOOT) s0[i] = tl_persist(s0[i]);
+  for (int i = 0; i < ns; i++) {
+    if (s0[i] == VOOT) {
+      if ((s0[ns + i] & VT) && s0[ns + i] != VNONE) s0[ns + i] = tl_persist(s0[ns + i]);
+    } else if ((!tl_spec.typed || !tl_spec.typed[i]) && (s0[i] & VT)) {
+      s0[i] = tl_persist(s0[i]);
+    }
+  }
 #endif
   int skip = (tl_spec.cons && !tl_spec.cons(s0)) ? 1 : 0;
   int k = check_inv_state(s0);
@@ -254,8 +260,11 @@ void tl_emit_init(V *s0) {
   for (int i = 0; i < ns; i++) {
     V x = s0[i];
     if (tl_spec.typed && tl_spec.typed[i]) {
-      dst[i] = (x == VOOT) ? x : tl_persist(x);
+      dst[i] = x;
       dst[ns + i] = (x == VOOT) ? tl_persist(s0[ns + i]) : VNONE;
+    } else if (x == VOOT) {
+      dst[i] = VOOT;
+      dst[ns + i] = tl_persist(s0[ns + i]);
     } else {
       dst[i] = tl_persist(x);
       dst[ns + i] = VNONE;
@@ -331,8 +340,11 @@ static void fuzz_emit_impl(V *s0, V *s1, int chk) {
   for (int i = 0; i < ns; i++) {
     V x = s1[i];
     if (tl_spec.typed && tl_spec.typed[i]) {
-      dst[i] = stage_val(x);
+      dst[i] = x;
       dst[ns + i] = (x == VOOT) ? stage_val(s1[ns + i]) : VNONE;
+    } else if (x == VOOT) {
+      dst[i] = VOOT;
+      dst[ns + i] = stage_val(s1[ns + i]);
     } else {
       dst[i] = stage_val(x);
       dst[ns + i] = VNONE;
@@ -506,8 +518,9 @@ int tlac_fuzz_select_next(size_t idx) {
   int nr = 0;
   for (int i = 0; i < ns; i++) {
     if (tl_spec.typed && tl_spec.typed[i]) {
-      if (cur_slots[i] == VOOT) roots_buf[nr++] = &cur_slots[ns + i];
-      else if ((cur_slots[i] & VT) && cur_slots[i] != VNONE) roots_buf[nr++] = &cur_slots[i];
+      if (cur_slots[i] == VOOT && cur_slots[ns + i] != VNONE) roots_buf[nr++] = &cur_slots[ns + i];
+    } else if (cur_slots[i] == VOOT) {
+      if (cur_slots[ns + i] != VNONE) roots_buf[nr++] = &cur_slots[ns + i];
     } else {
       roots_buf[nr++] = &cur_slots[i];
     }
@@ -809,8 +822,11 @@ static int bfs_encode_state(const V *s, uint32_t *out, int use_pack) {
   for (int i = 0; i < ns; i++) {
     V x = s[i];
     if (tl_spec.typed && tl_spec.typed[i]) {
-      out[i] = (x == VOOT) ? x : tl_persist(x);
+      out[i] = x;
       out[ns + i] = (x == VOOT) ? tl_persist(s[ns + i]) : VNONE;
+    } else if (x == VOOT) {
+      out[i] = VOOT;
+      out[ns + i] = tl_persist(s[ns + i]);
     } else {
       out[i] = tl_persist(x);
       out[ns + i] = VNONE;

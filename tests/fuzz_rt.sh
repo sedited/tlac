@@ -149,6 +149,58 @@ INVARIANT Inv
 CHECK_DEADLOCK FALSE
 EOF
 
+cat > "$W/specs/FuzzTyped.tla" << 'EOF'
+---- MODULE FuzzTyped ----
+EXTENDS Naturals
+CONSTANT m1
+VARIABLES cnt, flag, mode, bits, pk, big, f, r
+vars == <<cnt, flag, mode, bits, pk, big, f, r>>
+Mk(n) == [k \in SUBSET (1..(n + 1)) |-> IF k = {} THEN n ELSE n + 1]
+TypeOK ==
+  /\ cnt \in 0..4
+  /\ flag \in BOOLEAN
+  /\ mode \in {"a", "b"}
+  /\ bits \in SUBSET (1..4)
+  /\ pk \in {0, 7, m1}
+  /\ big \in {0, 2147483647}
+Init ==
+  /\ cnt = 0
+  /\ flag = FALSE
+  /\ mode = "a"
+  /\ bits = {}
+  /\ pk = 0
+  /\ big = 0
+  /\ f = [k \in SUBSET {1} |-> 0]
+  /\ r = [a |-> [k \in SUBSET {1} |-> 0], b |-> 0]
+Step ==
+  /\ cnt < 4
+  /\ LET g == Mk(cnt + 1)
+     IN /\ g[{}] > 0
+        /\ cnt' = cnt + 1
+        /\ flag' = ~flag
+        /\ mode' = IF mode = "a" THEN "b" ELSE "a"
+        /\ bits' = bits \cup {cnt + 1}
+        /\ pk' = CASE cnt = 0 -> m1 [] cnt = 1 -> 7 [] OTHER -> 0
+        /\ big' = IF flag THEN 0 ELSE 2147483647
+        /\ f' = g
+        /\ r' = [a |-> g, b |-> g[{1}]]
+Flip ==
+  /\ cnt > 0
+  /\ flag' = ~flag
+  /\ mode' = IF mode = "a" THEN "b" ELSE "a"
+  /\ UNCHANGED <<cnt, bits, pk, big, f, r>>
+Next == Step \/ Flip
+Spec == Init /\ [][Next]_vars
+Inv == TypeOK /\ f[{}] = cnt /\ r.a[{}] = cnt
+====
+EOF
+cat > "$W/specs/FuzzTyped.cfg" << 'EOF'
+CONSTANT m1 = m1
+SPECIFICATION Spec
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+
 ta() { sed -n "s/^#define $2 \(.*\)$/\1/p" "$D/../rt/$1"; }
 [ "$(ta fuzz_rt.c FUZZ_TA_LIMIT)" = "($(ta tlac.c TA_WORDS) - $(ta tlac.c TA_PIN_WORDS))" ] || { echo "FAIL FUZZ_TA_LIMIT differs from TA_PIN_BASE in rt/tlac.c"; exit 1; }
 
@@ -158,8 +210,11 @@ run_case() {
   TLA_OUT="$outd" TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_FUZZ_LIB=1 TLAC_FUZZ_CFLAGS="$SAN" CC="$CC" "$T" "$sp" "$mod" "$cfg"
   local od
   od=$(find "$outd/tlac" -type d -name "$cfg" | head -1)
-  if [ "$mode" = lazy ]; then
-    head -4 "$od/model.c" | grep -q '^#define TLAC_LAZY_FCN' || { echo "FAIL FuzzLazy did not enable TLAC_LAZY_FCN"; exit 1; }
+  if [ "$mode" = lazy ] || [ "$mode" = typed ]; then
+    head -4 "$od/model.c" | grep -q '^#define TLAC_LAZY_FCN' || { echo "FAIL $mod did not enable TLAC_LAZY_FCN"; exit 1; }
+  fi
+  if [ "$mode" = typed ]; then
+    grep -q '^static const unsigned char tl_typed\[\] = {.*1,.*0,' "$od/model.c" || { echo "FAIL FuzzTyped did not emit mixed typed+boxed tl_typed[]"; exit 1; }
   fi
   "$CC" $SAN -I"$od" "$D/fuzz_rt_test.c" "$od/libtlac_model.a" -pthread -o "$W/test_$mode"
   ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$W/test_$mode" "$mode"
@@ -207,6 +262,9 @@ PIDS+=($!); LOGS+=("$W/log_pack")
 
 ( TLAC_ASSERT_LAZY=1 run_case lazy "$W/specs" FuzzLazy FuzzLazy ) > "$W/log_lazy" 2>&1 &
 PIDS+=($!); LOGS+=("$W/log_lazy")
+
+( TLAC_ASSERT_LAZY=1 run_case typed "$W/specs" FuzzTyped FuzzTyped ) > "$W/log_typed" 2>&1 &
+PIDS+=($!); LOGS+=("$W/log_typed")
 
 if [ "$RUN_ADDRMAN" = 1 ]; then
   ( run_case addrman "$ADDRMAN_DIR/specs" MC_K_both K_both ) > "$W/log_addrman" 2>&1 &

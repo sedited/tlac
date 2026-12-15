@@ -644,6 +644,69 @@ static int run_lazy(void) {
   return 0;
 }
 
+static int run_typed(void) {
+  assert(tlac_fuzz_init_model() == TLAC_OK);
+  assert(tlac_fuzz_init_count() == 1);
+  int ix_cnt = tlac_fuzz_var_index("cnt");
+  int ix_flag = tlac_fuzz_var_index("flag");
+  int ix_mode = tlac_fuzz_var_index("mode");
+  int ix_bits = tlac_fuzz_var_index("bits");
+  int ix_pk = tlac_fuzz_var_index("pk");
+  int ix_big = tlac_fuzz_var_index("big");
+  int ix_f = tlac_fuzz_var_index("f");
+  int ix_r = tlac_fuzz_var_index("r");
+  assert(ix_cnt >= 0 && ix_flag >= 0 && ix_mode >= 0 && ix_bits >= 0 &&
+         ix_pk >= 0 && ix_big >= 0 && ix_f >= 0 && ix_r >= 0);
+  int saw_m1 = 0, saw_big = 0, saw_bits4 = 0;
+  uint64_t heap_after_warmup = 0;
+  for (int iter = 0; iter < 500; iter++) {
+    assert(tlac_fuzz_reset(0) == TLAC_OK);
+    for (int step = 0; step < 12; step++) {
+      assert(tlac_fuzz_enumerate_next() == TLAC_OK);
+      size_t n = tlac_fuzz_next_count();
+      assert(n >= 1 && n <= 2);
+      size_t pick = (size_t)(next_u64() % n);
+      tlac_v sf = tlac_fuzz_succ_var(pick, ix_f);
+      tlac_v sr = tlac_fuzz_succ_var(pick, ix_r);
+      assert(tlac_v_kind(sf) == TLAC_K_FCN && tlac_v_kind(sr) == TLAC_K_FCN);
+      tlac_v ra = 0, rb = 0;
+      assert(tlac_v_rec_get(sr, "a", &ra) && tlac_v_kind(ra) == TLAC_K_FCN);
+      assert(tlac_v_rec_get(sr, "b", &rb) && tlac_v_kind(rb) == TLAC_K_INT);
+      assert(tlac_fuzz_select_next(pick) == TLAC_OK);
+      int64_t c = tlac_v_int(tlac_fuzz_cur_var(ix_cnt));
+      int fl = tlac_v_bool(tlac_fuzz_cur_var(ix_flag));
+      const char *ms = tlac_v_str(tlac_fuzz_cur_var(ix_mode));
+      assert(c >= 0 && c <= 4);
+      assert((fl && strcmp(ms, "b") == 0) || (!fl && strcmp(ms, "a") == 0));
+      size_t blen = tlac_v_len(tlac_fuzz_cur_var(ix_bits));
+      assert((int64_t)blen == c);
+      if (blen == 4) saw_bits4 = 1;
+      char pbuf[32];
+      tlac_v_format(tlac_fuzz_cur_var(ix_pk), pbuf, sizeof(pbuf));
+      assert(strcmp(pbuf, "0") == 0 || strcmp(pbuf, "7") == 0 || strcmp(pbuf, "m1") == 0);
+      if (strcmp(pbuf, "m1") == 0) saw_m1 = 1;
+      int64_t bg = tlac_v_int(tlac_fuzz_cur_var(ix_big));
+      assert(bg == 0 || bg == 2147483647ll);
+      if (bg == 2147483647ll) saw_big = 1;
+    }
+    if (iter == 50) heap_after_warmup = tlac_fuzz_heap_bytes();
+  }
+  assert(saw_m1 && saw_big && saw_bits4);
+  assert(tlac_fuzz_heap_bytes() == heap_after_warmup);
+  tlac_bfs_opts opts = {0, 0, 0, TLAC_BFS_ALL_EDGES, none_save, none_merge};
+  const char *jobs[2] = {"1", "4"};
+  for (int j = 0; j < 2; j++) {
+    tlac_bfs_stats st;
+    setenv("TLAC_BFS_JOBS", jobs[j], 1);
+    assert(tlac_bfs_replay(&opts, NULL, NULL, NULL, &st) == TLAC_OK);
+    unsetenv("TLAC_BFS_JOBS");
+    assert(st.states == 15 && st.edges == 25 && st.truncated == 0);
+  }
+  printf("typed ok: 500 iters (6000 steps), bfs states=15 edges=25, heap=%llu bytes (0 growth)\n",
+         (unsigned long long)heap_after_warmup);
+  return 0;
+}
+
 static int run_inv(void) {
   assert(tlac_fuzz_init_model() == TLAC_OK);
   assert(tlac_fuzz_reset(0) == TLAC_OK);
@@ -791,6 +854,7 @@ int main(int argc, char **argv) {
   if (strcmp(argv[1], "inv") == 0) return run_inv();
   if (strcmp(argv[1], "pack") == 0) return run_pack();
   if (strcmp(argv[1], "lazy") == 0) return run_lazy();
+  if (strcmp(argv[1], "typed") == 0) return run_typed();
   if (strcmp(argv[1], "inv_par") == 0) return run_inv_par();
   if (strcmp(argv[1], "act") == 0) return run_act();
   if (strcmp(argv[1], "deadlock") == 0) return run_deadlock();
