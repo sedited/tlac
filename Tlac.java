@@ -213,6 +213,7 @@ public class Tlac extends TlacLive {
     String cwFn = "NULL", ccFn = "NULL", mwFn = "NULL", miFn = "NULL", awFn = "NULL";
     int burstK = 6;
     if (hasWork) {
+      if (!symInit.isEmpty()) throw new Refuse("SYMMETRY with TLAC_WORK");
       Map<String, String> wIntCache = new LinkedHashMap<>();
       if (hasWorkCycle) {
         String s = workCycle.trim();

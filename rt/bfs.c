@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "tlac.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -4432,7 +4433,9 @@ static inline int64_t work_eval64(int64_t (*fn)(V *, V *), V *s0, V *s1) {
 
 static void work_record_edge(uint32_t src, uint32_t dst, V *s0, V *s1, int act_id) {
   int32_t w = work_prim_fn ? (int32_t)work_eval64(work_prim_fn, s0, s1) : 0;
-  int32_t c = (tl_work_spec.has_cycle && tl_work_spec.cycle_cost) ? (int32_t)work_eval64(tl_work_spec.cycle_cost, s0, s1) : 0;
+  int64_t c64 = (tl_work_spec.has_cycle && tl_work_spec.cycle_cost) ? work_eval64(tl_work_spec.cycle_cost, s0, s1) : 0;
+  if (tl_work_spec.has_cycle && c64 < 0) tl_fail(75 | TL_LOCAL, "negative cycle cost (%lld)", (long long)c64);
+  int32_t c = (int32_t)c64;
   int32_t mw = work_need_mw ? (int32_t)work_eval64(tl_work_spec.macro_work, s0, s1) : 0;
   int32_t aw = work_need_aw ? (int32_t)work_eval64(tl_work_spec.action_work, s0, s1) : 0;
   work_elog_t *l = &work_elogs[tid];
@@ -4551,8 +4554,8 @@ static int work_print_stem(uint32_t target) {
   return (int)len;
 }
 
-static void work_print_lasso(const uint32_t *cyc, size_t len) {
-  if (len == 0) return;
+static int work_print_lasso(const uint32_t *cyc, size_t len) {
+  if (len == 0) return 0;
   size_t best_r = 0;
   uint64_t best_d = work_stem_depth(cyc[0]);
   for (size_t i = 1; i < len; i++) {
@@ -4568,6 +4571,41 @@ static void work_print_lasso(const uint32_t *cyc, size_t len) {
     print_packed(np0 + (int)i, states + (uint64_t)s * NW, 0);
   }
   printf("Back to state %d\n\n", np0);
+  return np0 + (int)(len - 1);
+}
+
+static void work_fmt_double(char *buf, size_t cap, double v) {
+  if (!isfinite(v)) {
+    snprintf(buf, cap, "null");
+    return;
+  }
+  if (v == 0.0) {
+    snprintf(buf, cap, "0.0");
+    return;
+  }
+  int n = snprintf(buf, cap, "%.17g", v);
+  if (n > 0 && (size_t)n + 2 < cap && !strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E')) {
+    buf[n] = '.';
+    buf[n + 1] = '0';
+    buf[n + 2] = '\0';
+  }
+}
+
+static void work_emit_cycle_json(const char *verdict, int64_t w, int64_t c, int has_ratio,
+                                 double ratio, size_t cyc_len, int trace_states) {
+  char rbuf[64];
+  if (!has_ratio) snprintf(rbuf, sizeof rbuf, "null");
+  else work_fmt_double(rbuf, sizeof rbuf, ratio);
+  printf("TLAC_WORK_JSON: {\"kind\":\"cycle\",\"verdict\":\"%s\",\"work\":%lld,\"cost\":%lld,\"ratio\":%s,\"cycle_len\":%zu,\"states\":%llu,\"trace_states\":%d}\n",
+         verdict, (long long)w, (long long)c, rbuf, cyc_len,
+         (unsigned long long)distinct(), trace_states);
+}
+
+static void work_emit_macro_json(const char *verdict, int64_t w, uint32_t steps,
+                                 size_t cyc_len, int trace_states) {
+  printf("TLAC_WORK_JSON: {\"kind\":\"macro\",\"verdict\":\"%s\",\"work\":%lld,\"steps\":%u,\"cycle_len\":%zu,\"states\":%llu,\"trace_states\":%d}\n",
+         verdict, (long long)w, steps, cyc_len,
+         (unsigned long long)distinct(), trace_states);
 }
 
 typedef struct {
@@ -4666,9 +4704,10 @@ static int work_spfa_pos_cycle(const work_graph_t *G, const uint32_t *verts, uin
     for (uint64_t ei = G->head[u]; ei < G->head[u + 1]; ei++) {
       const work_ce_t *ce = &G->ce[ei];
       if (ce->dst != u) continue;
-      if (mode == 0 && ce->c > 0) continue;
+      if ((mode == 0 || mode == 3) && ce->c > 0) continue;
       __int128 wt = mode == 0 ? (__int128)ce->w
                   : mode == 1 ? ((__int128)Q * ce->w - (__int128)P * ce->c)
+                  : mode == 3 ? ((__int128)Q * ce->w - (__int128)P)
                   : (__int128)ce->mw;
       if (wt > 0 && (!found_self || wt > best_self_wt)) {
         found_self = 1;
@@ -4714,9 +4753,10 @@ static int work_spfa_pos_cycle(const work_graph_t *G, const uint32_t *verts, uin
       const work_ce_t *ce = &G->ce[ei];
       uint32_t v = ce->dst;
       if (comp[v] != cid) continue;
-      if (mode == 0 && ce->c > 0) continue;
+      if ((mode == 0 || mode == 3) && ce->c > 0) continue;
       __int128 wt = mode == 0 ? (__int128)ce->w
                   : mode == 1 ? ((__int128)Q * ce->w - (__int128)P * ce->c)
+                  : mode == 3 ? ((__int128)Q * ce->w - (__int128)P)
                   : (__int128)ce->mw;
       uint32_t lv = loc[v];
       __int128 nd = dist[lu] + wt;
@@ -4877,29 +4917,57 @@ static void work_run_cycle(const work_graph_t *G) {
   uint32_t *loc = malloc((size_t)(G->N + 1) * sizeof(uint32_t));
   if (!loc) { perror("malloc"); exit(75); }
   int any_cycle = 0;
+  int have_unbounded = 0;
+  int64_t ub_w = 0, ub_c = 0;
+  uint32_t *ub_cyc = NULL;
+  size_t ub_len = 0;
   for (uint32_t cid = 0; cid < S.nscc; cid++) {
     if (!work_scc_nontrivial(G, &S, cid)) continue;
     any_cycle = 1;
     uint32_t a = S.off[cid], n = S.off[cid + 1] - a;
     const uint32_t *verts = S.verts + a;
     for (uint32_t i = 0; i < n; i++) loc[verts[i]] = i;
-    uint32_t *cyc = NULL;
-    size_t clen = 0;
-    int64_t cw = 0, cc = 0;
-    if (work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 0, 0, 1, &cyc, &clen, &cw, &cc)) {
-      printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)\n",
-             (long long)cw, (long long)cc, clen);
-      work_print_lasso(cyc, clen);
-      free(cyc);
-      free(loc);
-      free(S.comp);
-      free(S.verts);
-      free(S.off);
-      return;
+    if (!have_unbounded) {
+      uint32_t *cyc = NULL;
+      size_t clen = 0;
+      int64_t cw = 0, cc = 0;
+      if (!work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 0, 0, 1, &cyc, &clen, &cw, &cc)) continue;
+      have_unbounded = 1;
+      ub_w = cw;
+      ub_c = cc;
+      ub_cyc = cyc;
+      ub_len = clen;
     }
+    for (;;) {
+      int64_t g = work_gcd64(ub_w, (int64_t)ub_len);
+      int64_t P = ub_w / g;
+      int64_t Q = (int64_t)ub_len / g;
+      uint32_t *ncyc = NULL;
+      size_t nlen = 0;
+      int64_t nw = 0, nc = 0;
+      if (!work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 3, P, Q, &ncyc, &nlen, &nw, &nc)) break;
+      free(ub_cyc);
+      ub_w = nw;
+      ub_c = nc;
+      ub_cyc = ncyc;
+      ub_len = nlen;
+    }
+  }
+  if (have_unbounded) {
+    printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)\n",
+           (long long)ub_w, (long long)ub_c, ub_len);
+    int ts = work_print_lasso(ub_cyc, ub_len);
+    work_emit_cycle_json("UNBOUNDED", ub_w, ub_c, 0, 0.0, ub_len, ts);
+    free(ub_cyc);
+    free(loc);
+    free(S.comp);
+    free(S.verts);
+    free(S.off);
+    return;
   }
   if (!any_cycle) {
     printf("TLAC_WORK_CYCLE: ACYCLIC\n");
+    work_emit_cycle_json("ZERO", 0, 0, 1, 0.0, 0, 0);
     free(loc);
     free(S.comp);
     free(S.verts);
@@ -4954,7 +5022,8 @@ static void work_run_cycle(const work_graph_t *G) {
       if (nc <= 0 && nw > 0) {
         printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)\n",
                (long long)nw, (long long)nc, nlen);
-        work_print_lasso(ncyc, nlen);
+        int ts = work_print_lasso(ncyc, nlen);
+        work_emit_cycle_json("UNBOUNDED", nw, nc, 0, 0.0, nlen, ts);
         free(ncyc);
         free(best_cyc);
         free(z_cyc);
@@ -4973,15 +5042,23 @@ static void work_run_cycle(const work_graph_t *G) {
   }
 
   if (have_best) {
+    double ratio = (double)best_w / (double)best_c;
     printf("TLAC_WORK_CYCLE: %.6f (w=%lld, c=%lld, len=%zu)\n",
-           (double)best_w / (double)best_c, (long long)best_w, (long long)best_c, best_len);
-    work_print_lasso(best_cyc, best_len);
+           ratio, (long long)best_w, (long long)best_c, best_len);
+    int ts = work_print_lasso(best_cyc, best_len);
+    if (best_w == 0 || ratio == 0.0) {
+      work_emit_cycle_json("ZERO", best_w, best_c, 1, 0.0, best_len, ts);
+    } else {
+      work_emit_cycle_json("BOUNDED", best_w, best_c, 1, ratio, best_len, ts);
+    }
   } else if (have_zcyc) {
     printf("TLAC_WORK_CYCLE: 0.000000 (w=%lld, c=%lld, len=%zu)\n",
            (long long)z_w, (long long)z_c, z_len);
-    work_print_lasso(z_cyc, z_len);
+    int ts = work_print_lasso(z_cyc, z_len);
+    work_emit_cycle_json("ZERO", z_w, z_c, 1, 0.0, z_len, ts);
   } else {
     printf("TLAC_WORK_CYCLE: ACYCLIC\n");
+    work_emit_cycle_json("ZERO", 0, 0, 1, 0.0, 0, 0);
   }
 
   free(best_cyc);
@@ -5025,7 +5102,8 @@ static void work_run_macro(const work_graph_t *G) {
     if (work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 2, 0, 1, &cyc, &clen, &cw, &cc)) {
       printf("TLAC_WORK_MACRO: UNBOUNDED (non-idle positive cycle, w=%lld, len=%zu)\n",
              (long long)cw, clen);
-      work_print_lasso(cyc, clen);
+      int ts = work_print_lasso(cyc, clen);
+      work_emit_macro_json("UNBOUNDED", cw, 0, clen, ts);
       free(cyc);
       free(loc);
       free(S.comp);
@@ -5123,6 +5201,7 @@ static void work_run_macro(const work_graph_t *G) {
 
   if (!found) {
     printf("TLAC_WORK_MACRO: NONE\n");
+    work_emit_macro_json("NONE", 0, 0, 0, 0);
   } else {
     uint32_t *path = malloc((size_t)(ans_steps + 2) * sizeof(uint32_t));
     if (!path) { perror("malloc"); exit(75); }
@@ -5139,6 +5218,7 @@ static void work_run_macro(const work_graph_t *G) {
     for (uint32_t i = 1; i <= ans_steps; i++) {
       print_packed(m + (int)i, states + (uint64_t)path[i] * NW, 0);
     }
+    work_emit_macro_json(ans_w == 0 ? "ZERO" : "BOUNDED", ans_w, ans_steps, 0, m + (int)ans_steps);
     free(path);
   }
 
@@ -5245,6 +5325,11 @@ static void work_run_action(const work_graph_t *G) {
     int m = work_print_stem(best_src);
     print_packed(m + 1, states + (uint64_t)best_dst * NW, 0);
   }
+  char mbuf[64];
+  work_fmt_double(mbuf, sizeof mbuf, mean);
+  printf("TLAC_WORK_JSON: {\"kind\":\"action\",\"max\":%lld,\"mean\":%s,\"burst_k\":%d,\"burst\":%lld,\"states\":%llu,\"edges\":%llu}\n",
+         (long long)max_w, mbuf, K, (long long)burst,
+         (unsigned long long)distinct(), (unsigned long long)E);
 
   free(acnt);
   free(asum);

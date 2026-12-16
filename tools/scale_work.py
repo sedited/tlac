@@ -262,13 +262,32 @@ def prepare_run_dir(spec_dir, cfg_name, param, val_str, tmp_root, n):
     return run_dir, out_cfg_base
 
 
+def find_tlac_out(out_dir, spec_dir, cfg):
+    cfg_base = os.path.basename(cfg[:-4] if cfg.endswith('.cfg') else cfg)
+    candidates = []
+    if os.path.isdir(spec_dir):
+        resolved = os.path.realpath(spec_dir)
+        name = os.path.basename(os.path.dirname(resolved) if os.path.basename(resolved) == 'specs' else resolved)
+        candidates.append(os.path.join(out_dir, 'tlac', name, cfg_base, cfg_base + '.out'))
+    candidates.append(os.path.join(out_dir, 'tlac', spec_dir, cfg_base, cfg_base + '.out'))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def run_single(tlac_sh, spec_dir, module, cfg, cap, env_extra, out_dir):
     env = os.environ.copy()
     env['TLA_OUT'] = out_dir
     env.update(env_extra)
     cmd = [tlac_sh, spec_dir, module, cfg, str(cap)]
     proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    return proc.returncode, proc.stdout
+    out = proc.stdout
+    out_path = find_tlac_out(out_dir, spec_dir, cfg)
+    if out_path is not None:
+        with open(out_path, 'r', encoding='utf-8') as f:
+            out = out + '\n' + f.read()
+    return proc.returncode, out
 
 
 def extract_series(rows):
@@ -454,14 +473,16 @@ def main(argv=None):
         env_extra['TLAC_WORK_MACRO'] = args.work_macro
     if args.work_cycle is not None:
         env_extra['TLAC_WORK_CYCLE'] = args.work_cycle
-    if args.work_burst is not None:
-        env_extra['TLAC_WORK_BURST'] = args.work_burst
     for item in args.env:
         if '=' not in item:
             sys.stderr.write(f'error: invalid --env entry: {item}\n')
             return 2
         k, v = item.split('=', 1)
         env_extra[k] = v
+    if args.work_burst is not None:
+        wa = env_extra.get('TLAC_WORK_ACTION', os.environ.get('TLAC_WORK_ACTION'))
+        if wa and ':' not in wa:
+            env_extra['TLAC_WORK_ACTION'] = f'{wa}:{args.work_burst}'
     rows = []
     with tempfile.TemporaryDirectory(prefix='tlac_scale_work_') as tmp_root:
         out_dir = os.path.join(tmp_root, 'out')

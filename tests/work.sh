@@ -339,5 +339,80 @@ else
   ok "normal build zero work code"
 fi
 
+cat > "$W/specs/WorkNegCost.tla" << 'EOF'
+---- MODULE WorkNegCost ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Step == x' = 1 - x
+Next == Step
+Spec == Init /\ [][Next]_x
+WorkOp == 1
+CostOp == IF x = 0 THEN -1 ELSE 1
+====
+EOF
+cat > "$W/specs/WorkNegCost.cfg" << 'EOF'
+SPECIFICATION Spec
+CHECK_DEADLOCK FALSE
+EOF
+RC=0
+TLA_OUT="$W/out_negc" TLAC_THREADS=1 TLAC_CC_JOBS=1 TLAC_WORK_CYCLE="WorkOp/CostOp" "$T" "$W/specs" WorkNegCost WorkNegCost 60 > /dev/null 2>&1 || RC=$?
+if [ "$RC" -ne 0 ]; then ok "negative cycle cost fails closed (rc=$RC)"
+else fail "negative cycle cost fails closed" "expected non-zero rc, got 0"
+fi
+
+cat > "$W/specs/WorkSym.tla" << 'EOF'
+---- MODULE WorkSym ----
+EXTENDS Naturals
+CONSTANT P
+VARIABLE x
+Sym == Permutations(P)
+Init == x \in P
+Next == x' \in P
+Spec == Init /\ [][Next]_x
+WorkOp == 1
+====
+EOF
+cat > "$W/specs/WorkSym.cfg" << 'EOF'
+SPECIFICATION Spec
+CONSTANT P = {p1, p2}
+SYMMETRY Sym
+CHECK_DEADLOCK FALSE
+EOF
+RC=0
+TLA_OUT="$W/out_sym" TLAC_CC_JOBS=1 TLAC_WORK_ACTION="WorkOp" "$T" "$W/specs" WorkSym WorkSym 60 > /dev/null 2>&1 || RC=$?
+check_eq "symmetry + work refused exit 4" "$RC" "4"
+
+cat > "$W/specs/WorkTwoZeroScc.tla" << 'EOF'
+---- MODULE WorkTwoZeroScc ----
+EXTENDS Naturals
+VARIABLE s
+Init == s = 0
+ToA == s = 0 /\ s' = 1
+LoopA == s = 1 /\ s' = 1
+ToB == s = 0 /\ s' = 2
+LoopB == s = 2 /\ s' = 2
+Next == ToA \/ LoopA \/ ToB \/ LoopB
+Spec == Init /\ [][Next]_s
+TypeOK == s \in 0..2
+WorkOp == CASE s = 1 /\ s' = 1 -> 1 [] s = 2 /\ s' = 2 -> 10 [] OTHER -> 0
+CostOp == 0
+====
+EOF
+cat > "$W/specs/WorkTwoZeroScc.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+EOF
+OUT=$(run_work twoz WorkTwoZeroScc WorkTwoZeroScc TLAC_WORK_CYCLE="WorkOp/CostOp")
+check_eq "multi-scc max-mean zero-cost cycle" "$(grep '^TLAC_WORK_CYCLE:' <<< "$OUT")" "TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=10, c=0, len=1)"
+
+JLINES=$(grep '^TLAC_WORK_JSON:' <<< "$OUT1" | sed 's/^TLAC_WORK_JSON: //')
+if python3 -c 'import json, sys; by = {o["kind"]: o for o in (json.loads(l) for l in sys.argv[1].splitlines() if l.strip())}; assert by["cycle"]["verdict"] == "BOUNDED" and by["cycle"]["work"] == 4 and by["macro"]["work"] == 10 and by["action"]["max"] == 5 and by["action"]["burst"] == 16' "$JLINES"; then
+  ok "TLAC_WORK_JSON valid schema"
+else
+  fail "TLAC_WORK_JSON valid schema" "got [$JLINES]"
+fi
+
 echo "$P passed, $F failed"
 [ "$F" = 0 ]

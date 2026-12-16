@@ -52,7 +52,8 @@ LK=$( (echo "$CC $CCV $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
 CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
 mkdir -p "$CACHE" 2> /dev/null && [ -w "$CACHE" ] || CACHE=$OUTD/tlac
 LIB=$CACHE/rt-$LK
-CLS=$CACHE/classes-$( (echo "$JV"; for f in "$HERE"/*.java; do printf '%s\n' "${f##*/}"; cat "$f"; done) | sha256sum | cut -c1-16)
+JH=$(sha256sum "$JAR" | cut -c1-16)
+CLS=$CACHE/classes-$( (echo "$JV $JH"; for f in "$HERE"/*.java; do printf '%s\n' "${f##*/}"; cat "$f"; done) | sha256sum | cut -c1-16)
 CLIENT=$CACHE/client-$( (echo "$CC $CCV"; cat "$HERE/tlac_client.c") | sha256sum | cut -c1-16)
 ORACLE_CLS=
 BIN_CACHE=
@@ -115,7 +116,7 @@ classes() {
 }
 oracle_classes() {
   local src="$HERE/tests/Oracle.java"
-  ORACLE_CLS=$CACHE/oracle-$( (echo "$JV"; cat "$src") | sha256sum | cut -c1-16)
+  ORACLE_CLS=$CACHE/oracle-$( (echo "$JV $JH"; cat "$src") | sha256sum | cut -c1-16)
   [ -f "$ORACLE_CLS/Oracle.class" ] && return
   mkdir -p "$ORACLE_CLS.tmp$$"
   javac_cmd
@@ -305,7 +306,6 @@ single_mf() {
 }
 JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
-JH=$(sha256sum "$JAR" | cut -c1-16)
 init_lib_hashes
 K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_WORK_CYCLE:+ wc $TLAC_WORK_CYCLE}${TLAC_WORK_MACRO:+ wm $TLAC_WORK_MACRO}${TLAC_WORK_ACTION:+ wa $TLAC_WORK_ACTION}${TLAC_NOFAST:+ nofast}${TLAC_EAGER_FCN:+ eagerfcn}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
