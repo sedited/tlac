@@ -25,7 +25,7 @@ if [ "$1" = --one ]; then
     exit 0
   fi
   case "$m" in
-    n*) N=$(TLAC_NO_DAEMON=1 TLAC_BUILD_JOBS=${TLAC_MUT_BUILD_JOBS:-3} TLAC_CC_JOBS=1 TLAC_THREADS=1 TLAC_CACHE_GRACE_SEC=${TLAC_CACHE_GRACE_SEC:-3600} NOFAST_NO_MICRO=1 "$W/$m/t/tests/nofast.sh" 2>&1 | grep -c '^DIFF') ;;
+    n*) N=$(TLAC_NO_DAEMON=1 TLAC_BUILD_JOBS=${TLAC_MUT_BUILD_JOBS:-3} TLAC_CC_JOBS=1 TLAC_THREADS=1 TLAC_CACHE_GRACE_SEC=${TLAC_CACHE_GRACE_SEC:-3600} "$W/$m/t/tests/nofast.sh" 2>&1 | grep -c '^DIFF') ;;
     *) N=$(TLAC_NO_DAEMON=1 TLAC_BUILD_JOBS=${TLAC_MUT_BUILD_JOBS:-3} TLAC_CC_JOBS=1 TLAC_THREADS=${TLAC_THREADS:-1} TLAC_CACHE_GRACE_SEC=${TLAC_CACHE_GRACE_SEC:-3600} TLA_OUT="$W/$m/out" "$W/$m/t/tests/run.sh" 2>&1 | grep -c '^FAIL') ;;
   esac
   if [ "$m" = m00_control ]; then

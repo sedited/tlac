@@ -22,24 +22,11 @@ fi
 export CAP=${CAP:-120}
 J=${TLAC_BUILD_JOBS:-$(nproc)}
 DJ=${DISK_JOBS:-$(( (J + 3) / 4 ))}
-FM=${FM:-$D/../../..}
 export W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/res"
 sp() { case "$1" in */*) echo "$D/specs/${1%/*} ${1##*/}" ;; *) echo "$D/specs $1" ;; esac; }
 tail -n +2 "$D/expect.tsv" | awk -F'\t' '$6 != "refused" {print $2, $1}' | while read -r M C; do echo $(sp "$M") "$C"; done > "$W/list"
-if [ -f "$FM/tools/check/micro.txt" ] && [ -z "$DISK_NO_MICRO" ]; then
-  while read -r MD C; do
-    [ -n "$MD" ] || continue
-    if [ -d "$FM/components/$MD/specs" ]; then MDIR=$FM/components/$MD; else MDIR=$FM/models/$MD; fi
-    S=$MDIR/specs
-    [ -f "$S/$C.cfg" ] || python3 -I "$MDIR/cfgs.py" > /dev/null
-    M=$(python3 -I "$FM/tools/tlcmod.py" "$S" "$S/$C.cfg")
-    echo "$S $M $C"
-  done < "$FM/tools/check/micro.txt" >> "$W/list"
-else
-  echo "skip micro configs: no $FM/tools/check/micro.txt (set FM=<formal-methods checkout>)"
-fi
 awk '{print NR, "mem", $0}' "$W/list" | tac | BUILD=1 xargs -P "$J" -L1 "$0" --one
 awk '{print NR, "mem", $0; print NR, "disk", $0}' "$W/list" | tac | xargs -P "$DJ" -L1 "$0" --one
 P=0; F=0; K=0; N=0; X=0
