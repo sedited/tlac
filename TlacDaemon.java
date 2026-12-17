@@ -140,9 +140,21 @@ public final class TlacDaemon {
       ByteArrayOutputStream reqOut = new ByteArrayOutputStream();
       ByteArrayOutputStream reqErr = new ByteArrayOutputStream();
       String clsName = isReplay ? "TlacReplay" : "Tlac";
-      String[] reqArgs = isReplay
-          ? new String[] { fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5) }
-          : new String[] { fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5), fields.get(6) };
+      String[] reqArgs;
+      if (isReplay) {
+        reqArgs = new String[] { fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5) };
+      } else {
+        String f6 = fields.get(6);
+        if (f6.indexOf('\u001f') >= 0) {
+          String[] wp = f6.split("\u001f", -1);
+          reqArgs = new String[] {
+            fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5),
+            wp[0], wp.length > 1 ? wp[1] : "", wp.length > 2 ? wp[2] : "", wp.length > 3 ? wp[3] : ""
+          };
+        } else {
+          reqArgs = new String[] { fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5), f6 };
+        }
+      }
 
       Thread worker = new Thread(() -> {
         PrintStream psOut = new PrintStream(reqOut, true, StandardCharsets.UTF_8);
