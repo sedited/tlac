@@ -14,7 +14,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-DEFAULT_WORK = os.path.join('/home/dev/.work-tmp', 'tlac-trace-validator')
+DEFAULT_WORK = os.path.join(tempfile.gettempdir(), 'tlac-trace-validator')
 
 JAVA_LINES = [
     'import java.io.*;',
