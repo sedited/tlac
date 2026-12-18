@@ -13,18 +13,18 @@ TLAC_SH = os.path.join(TLAC_DIR, 'tlac.sh')
 FM = os.environ.get('FM') or os.path.dirname(os.path.dirname(TLAC_DIR))
 
 CASES = [
-    ('addrman', 'MC_K_both', 'K_both', 'dot,actionlabels'),
-    ('txrelay', 'MC_K_line', 'K_line', 'dot,actionlabels'),
-    ('mempool', 'MCMempoolLink', 'LK_basic', 'dot,actionlabels'),
-    ('reorgmempool', 'MC_K_reorg', 'K_reorg', 'dot,actionlabels'),
-    ('netevict', 'MC_K_out_all', 'K_out_all', 'dot,actionlabels'),
-    ('miningmempool', 'MC_K_seam', 'K_seam', 'dot,actionlabels'),
-    ('cmpctreorg', 'MC_K_cmpctreorg', 'K_cmpctreorg', 'dot,actionlabels'),
-    ('coinscache', 'CoinsCache', 'LK1_o2', 'dot,actionlabels'),
-    ('banman', 'MC_K_basic', 'K_basic', 'dot,actionlabels'),
-    ('banman', 'MC_K_basic', 'K_basic', 'dot'),
-    ('v2transport', 'V2Handshake', 'D_v2', 'dot,actionlabels'),
-    ('assumeutxoprune', 'MC_K_seam', 'K_seam', 'dot,actionlabels'),
+    ('addrman', 'MC_shared_buckets_core', 'shared_buckets_core', 'dot,actionlabels'),
+    ('txrelay', 'MC_line_core', 'line_core', 'dot,actionlabels'),
+    ('mempool', 'MCMempoolLink', 'six_reorg_core', 'dot,actionlabels'),
+    ('reorgmempool', 'MC_reorg_reinsert_core', 'reorg_reinsert_core', 'dot,actionlabels'),
+    ('netevict', 'MC_outbound_all_core', 'outbound_all_core', 'dot,actionlabels'),
+    ('miningmempool', 'MC_template_short_run', 'template_short_run', 'dot,actionlabels'),
+    ('cmpctreorg', 'MC_cmpct_reorg_core', 'cmpct_reorg_core', 'dot,actionlabels'),
+    ('coinscache', 'CoinsCache', 'all_c1_o2', 'dot,actionlabels'),
+    ('banman', 'MC_ip_expiry_core', 'ip_expiry_core', 'dot,actionlabels'),
+    ('banman', 'MC_ip_expiry_core', 'ip_expiry_core', 'dot'),
+    ('v2transport', 'V2Handshake', 'v2_responder_reset', 'dot,actionlabels'),
+    ('assumeutxoprune', 'MC_snapshot_prune_restart', 'snapshot_prune_restart', 'dot,actionlabels'),
 ]
 
 TOK_RE = re.compile(

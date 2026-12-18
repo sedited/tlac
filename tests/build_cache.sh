@@ -302,13 +302,13 @@ for cr in cfgrank_ok cfgrank_builtin; do
 done
 FM_DIR=${FM:-}
 [ -n "$FM_DIR" ] || [ ! -d "$R/../bitcoin-core-formal-methods/models" ] || FM_DIR="$R/../bitcoin-core-formal-methods/models"
-if [ -n "$FM_DIR" ] && [ "$FM_DIR" != none ] && [ -f "$FM_DIR/connectpipe/specs/CP_basic_f2c0.cfg" ] && [ -f "$FM_DIR/txdownload/specs/TxDownloadLink_cpfp_WParentIn.cfg" ]; then
-  run_one cold fm_cp "$FM_DIR/connectpipe/specs" ConnectPipe CP_basic_f2c0 - - -
-  run_one wseq fm_cp "$FM_DIR/connectpipe/specs" ConnectPipe CP_basic_f2c0 - - -
-  compare_pair "fm-warm" cold wseq fm_cp CP_basic_f2c0
-  run_one cold fm_tx "$FM_DIR/txdownload/specs" TxDownloadLink TxDownloadLink_cpfp_WParentIn - - -
-  run_one wseq fm_tx "$FM_DIR/txdownload/specs" TxDownloadLink TxDownloadLink_cpfp_WParentIn - - -
-  compare_pair "fm-warm" cold wseq fm_tx TxDownloadLink_cpfp_WParentIn
+if [ -n "$FM_DIR" ] && [ "$FM_DIR" != none ] && [ -f "$FM_DIR/connectpipe/specs/basic_f2c0.cfg" ] && [ -f "$FM_DIR/txdownload/specs/cpfp_parent_core.cfg" ]; then
+  run_one cold fm_cp "$FM_DIR/connectpipe/specs" ConnectPipe basic_f2c0 - - -
+  run_one wseq fm_cp "$FM_DIR/connectpipe/specs" ConnectPipe basic_f2c0 - - -
+  compare_pair "fm-warm" cold wseq fm_cp basic_f2c0
+  run_one cold fm_tx "$FM_DIR/txdownload/specs" TxDownloadLink cpfp_parent_core - - -
+  run_one wseq fm_tx "$FM_DIR/txdownload/specs" TxDownloadLink cpfp_parent_core - - -
+  compare_pair "fm-warm" cold wseq fm_tx cpfp_parent_core
 fi
 echo "ok   daemon_seq ($NSEQ configs byte-identical, pid=$DPID)"
 

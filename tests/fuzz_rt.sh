@@ -229,7 +229,7 @@ elif [ -f "$FM/models/addrman/cfgs.py" ]; then ADDRMAN_DIR="$FM/models/addrman"
 else echo "FAIL no formal-methods checkout at $FM: set FM=<path> or FM=none"; exit 1
 fi
 if [ -n "$ADDRMAN_DIR" ]; then
-  python3 "$ADDRMAN_DIR/cfgs.py" K_both > /dev/null
+  python3 "$ADDRMAN_DIR/cfgs.py" shared_buckets_core > /dev/null
   RUN_ADDRMAN=1
 fi
 
@@ -267,7 +267,7 @@ PIDS+=($!); LOGS+=("$W/log_lazy")
 PIDS+=($!); LOGS+=("$W/log_typed")
 
 if [ "$RUN_ADDRMAN" = 1 ]; then
-  ( run_case addrman "$ADDRMAN_DIR/specs" MC_K_both K_both ) > "$W/log_addrman" 2>&1 &
+  ( run_case addrman "$ADDRMAN_DIR/specs" MC_shared_buckets_core shared_buckets_core ) > "$W/log_addrman" 2>&1 &
   PIDS+=($!); LOGS+=("$W/log_addrman")
 fi
 
