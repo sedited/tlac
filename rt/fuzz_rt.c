@@ -25,6 +25,29 @@ static void bfs_arm_pdeathsig(pid_t parent_pid) {
 }
 #endif
 
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+extern int __llvm_profile_write_file(void) __attribute__((weak));
+extern void __llvm_profile_set_filename(const char *) __attribute__((weak));
+#endif
+
+static void bfs_flush_llvm_profile(void) {
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+  if (!__llvm_profile_write_file) return;
+  const char *pat = getenv("LLVM_PROFILE_FILE");
+  if (__llvm_profile_set_filename && pat && pat[0]) {
+    char buf[4096];
+    const char *p = strstr(pat, "%p");
+    if (p) {
+      size_t pre = (size_t)(p - pat);
+      if (snprintf(buf, sizeof(buf), "%.*s%ld%s", (int)pre, pat, (long)getpid(), p + 2) < (int)sizeof(buf)) {
+        __llvm_profile_set_filename(buf);
+      }
+    }
+  }
+  (void)__llvm_profile_write_file();
+#endif
+}
+
 #define FUZZ_TA_LIMIT ((1ull << 30) - (1ull << 16))
 #define FUZZ_PERS 0xFFFFFFFEu
 #define FUZZ_STR_RING 16
@@ -1387,6 +1410,7 @@ static int bfs_replay_parallel(size_t jobs, const bfs_behav_t *behavs, size_t n_
                                path_aids_p, path_cap_p, on_reset, on_step, ctx,
                                &wr.behaviours, &wr.skipped_behaviours, &wr.steps);
       bfs_send_result(rp[1], &wr, opts, ctx);
+      bfs_flush_llvm_profile();
       _exit(0);
     }
     bfs_free_child_env(child_env);
@@ -1818,6 +1842,7 @@ retry_bfs:;
         }
         if (target) {
           bfs_send_result(bfs_child_fd, &wr, opts, ctx);
+          bfs_flush_llvm_profile();
           _exit(0);
         }
         st.behaviours = wr.behaviours;
