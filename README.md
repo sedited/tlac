@@ -4,7 +4,7 @@
 distinct state counts, and counterexample traces, typically 30x-60x faster — or emits a static C library for
 differential checking and fuzzing a real implementation against the spec.
 
-Where `tlac` cannot faithfully match TLC, it refuses (exit 4) rather than guess, so callers can fall back to TLC.
+Where `tlac` cannot faithfully match TLC, it terminates (exit 4) rather than guess, so callers can fall back to TLC.
 Runtime errors in a spec are replayed through TLC to produce identical error messages.
 
     nix develop
