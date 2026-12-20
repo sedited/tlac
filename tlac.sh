@@ -1,21 +1,92 @@
 #!/usr/bin/env bash
-HERE=$(cd "$(dirname "$0")" && pwd)
+_d=${0%/*}; [ "$_d" = "$0" ] && _d=.; [ -z "$_d" ] && _d=/
+HERE=$(cd "$_d" && pwd)
 [ $# -ge 3 ] || { echo "usage: tlac.sh <specdir|model> <Module> <config> [cap s]"; exit 2; }
-NAME=$1; M=$2; C=$(basename "${3%.cfg}"); CAP=${4:-300}
+NAME=$1; M=$2; _c=${3%.cfg}; _c=${_c%/}; C=${_c##*/}; CAP=${4:-300}
 if [ -n "$TLAC_SPECS" ]; then SPECS=$TLAC_SPECS
 elif [ -d "$HERE/../../$NAME/specs" ]; then SPECS=$HERE/../../$NAME/specs
 elif [ -d "$HERE/../../components/$NAME/specs" ]; then SPECS=$HERE/../../components/$NAME/specs
 elif [ -d "$NAME" ] && ls "$NAME"/*.tla > /dev/null 2>&1; then SPECS=$NAME; NAME=$(realpath "$NAME"); [ "$(basename "$NAME")" = specs ] && NAME=$(dirname "$NAME"); NAME=$(basename "$NAME")
 else SPECS=$HERE/../../models/$NAME/specs
 fi
-SPECS=$(realpath -m "$SPECS")
-[ -d "$SPECS" ] || { echo "no spec directory $SPECS"; exit 2; }
 if [ -d "$HERE/../../models" ]; then OUTD=$HERE/../../out; else OUTD=$PWD/out; fi
-OUTD=$(realpath -m "${TLA_OUT:-$OUTD}")
+{ IFS= read -r SPECS; IFS= read -r OUTD; } < <(realpath -m "$SPECS" "${TLA_OUT:-$OUTD}")
+[ -d "$SPECS" ] || { echo "no spec directory $SPECS"; exit 2; }
+O=$OUTD/tlac/$NAME/$C
+LIB=
+CLS=
+CLIENT=
+CACHE=
+ORACLE_CLS=
+TARGET=
+BIN_CACHE=
+SNAP=
+SNAP_LIB=
+SNAP_LIBS=()
+SNAP_LIB_TMP=
+LIBH_FILE=
+LIBH_TMP=
+kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
+stop() {
+  trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
+  for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
+  wait
+  [ -n "$LIB" ] && rm -rf "$LIB.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$LIB"/lto.tmp$$
+  [ -n "$CACHE" ] && rm -rf "$CACHE/jv.cache.tmp.$$" "$CACHE/jh.cache.tmp.$$" "$CACHE/cls.cache.tmp.$$"
+  local -a _rm=()
+  [ -n "$CLS" ] && _rm+=("$CLS.tmp$$")
+  [ -n "$CLIENT" ] && _rm+=("$CLIENT.tmp$$")
+  [ -n "$ORACLE_CLS" ] && _rm+=("$ORACLE_CLS.tmp$$")
+  [ -n "$TARGET" ] && _rm+=("$TARGET.tmp.$$")
+  [ -n "$BIN_CACHE" ] && _rm+=("$BIN_CACHE.tmp.$$")
+  [ -n "$SNAP" ] && _rm+=("$SNAP.tmp$$")
+  [ -n "$SNAP_LIB_TMP" ] && _rm+=("$SNAP_LIB_TMP")
+  [ -n "$LIBH_TMP" ] && _rm+=("$LIBH_TMP")
+  [ ${#_rm[@]} -gt 0 ] && rm -rf "${_rm[@]}"
+  echo "$C | interrupted"
+  exit "$1"
+}
+trap 'stop 130' INT
+trap 'stop 143' TERM HUP
+run_model() {
+  [ -n "${TLAC_DISK_MEM:-}" ] && [ -z "${TLAC_DISK:-}" ] && { mkdir -p "$O/tmp"; export TLAC_DISK="$O/tmp"; }
+  [ -n "${TLAC_DUMP_DOT:-}" ] && mkdir -p "$(dirname "$TLAC_DUMP_DOT")"
+  timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1 &
+  wait $!
+  RC=$?
+  if [ $RC = 4 ]; then
+    echo "$C | refused | $(grep -m1 -oE 'refused: .*|TLAC_DISK refused: .*' "$O/$C.out" | head -c 300) | ? | trace 0 states"
+    exit 4
+  fi
+  V= S= T=0 F=
+  { IFS= read -r V; IFS= read -r S; IFS= read -r T; IFS= read -r F; } < <(awk '
+    !v && match($0, /Model checking completed\. No error has been found\.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*/) {
+      v = substr($0, RSTART, RLENGTH)
+    }
+    match($0, /[0-9,]+ distinct states found/) {
+      s = substr($0, RSTART, RLENGTH)
+    }
+    /^State [0-9]+:/ { t++ }
+    match($0, /Finished in [0-9.]+s/) {
+      f = substr($0, RSTART + 12, RLENGTH - 13)
+    }
+    END { printf "%s\n%s\n%d\n%s\n", v, s, t + 0, f }
+  ' "$O/$C.out")
+  [ $RC = 124 ] && V="capped at ${CAP}s${V:+, $V}"
+  echo "$C | exit $RC | ${V:-?} | ${S:-?} | trace $T states | build ${BT}s search ${F:-?}s"
+  exit $RC
+}
+if [ -n "${TLAC_RUN_ONLY:-}" ] && [ -z "${TLAC_BUILD_ONLY:-}" ] && [ -z "${TLAC_ORACLE:-}" ] && [ -z "${TLAC_FUZZ_LIB:-}" ] && [ -z "${TLAC_LIB_ONLY:-}" ] && [ -x "$O/model" ]; then
+  BT=0.0
+  if [ -r "$O/model.key" ]; then
+    read -r _ _bt < "$O/model.key" 2>/dev/null || true
+    [ -n "${_bt:-}" ] && BT=$_bt
+  fi
+  run_model
+fi
 JAR=$TLA2TOOLS
 [ -n "$JAR" ] || for J in "$HERE/tla2tools.jar" "$HERE/../tla2tools.jar"; do [ -f "$J" ] && { JAR=$J; break; }; done
 [ -f "$JAR" ] || { echo "no tla2tools.jar: run $HERE/fetch-tlc.sh or set TLA2TOOLS"; exit 2; }
-O=$OUTD/tlac/$NAME/$C
 RT=$HERE/rt
 CC=${CC:-cc}
 CCV=$($CC --version 2>&1 | head -n 1)
@@ -136,26 +207,8 @@ if [ -z "$_clsh" ] && [ -n "$_clskey" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; t
   printf '%s\n%s\n' "$_clskey" "${CLS##*-}" > "$CACHE/cls.cache.tmp.$$" 2>/dev/null && mv -f "$CACHE/cls.cache.tmp.$$" "$CACHE/cls.cache" 2>/dev/null || rm -f "$CACHE/cls.cache.tmp.$$"
 fi
 CLIENT=$CACHE/client-$( (echo "$CC $CCV"; cat "$HERE/tlac_client.c") | sha256sum | cut -c1-16)
-ORACLE_CLS=
-BIN_CACHE=
-SNAP=
-SNAP_LIB=
-SNAP_LIBS=()
-SNAP_LIB_TMP=
-LIBH_FILE=
-LIBH_TMP=
-kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
-stop() {
-  trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
-  for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
-  wait
-  rm -rf "$LIB.tmp$$" "$CLS.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$LIB"/lto.tmp$$ "$CLIENT.tmp$$" "$CACHE/jv.cache.tmp.$$" "$CACHE/jh.cache.tmp.$$" "$CACHE/cls.cache.tmp.$$" ${ORACLE_CLS:+"$ORACLE_CLS.tmp$$"} ${TARGET:+"$TARGET.tmp.$$"} ${BIN_CACHE:+"$BIN_CACHE.tmp.$$"} ${SNAP:+"$SNAP.tmp$$"} ${SNAP_LIB_TMP:+"$SNAP_LIB_TMP"} ${LIBH_TMP:+"$LIBH_TMP"}
-  echo "$C | interrupted"
-  exit "$1"
-}
-trap 'stop 130' INT
-trap 'stop 143' TERM HUP
 gc_cache() {
+  [ -n "${TLAC_SKIP_GC:-}" ] && return 0
   local grace=${TLAC_CACHE_GRACE_SEC:-300}
   local max_bin=${TLAC_CACHE_MAX_BIN:-128}
   (
@@ -593,19 +646,4 @@ fi
 [ -n "$FUZZ_LIB" ] && { echo "$C | fuzz-lib | $TARGET | build ${BT}s"; exit 0; }
 [ -n "$TLAC_BUILD_ONLY" ] && { echo "$C | built | $O/model | ? | trace 0 states | build ${BT}s"; exit 0; }
 [ -n "$TLAC_ORACLE" ] && { oracle_classes; export TLAC_ORACLE_CMD="$(printf '%q ' java -XX:+UseSerialGC -Xmx2g "${JOPTS[@]}" -cp "$JAR:$ORACLE_CLS" Oracle "$SPECS" "$M" "$C")"; }
-[ -n "$TLAC_DISK_MEM" ] && [ -z "$TLAC_DISK" ] && export TLAC_DISK="$O/tmp"
-[ -n "$TLAC_DUMP_DOT" ] && mkdir -p "$(dirname "$TLAC_DUMP_DOT")"
-timeout "$CAP" "$O/model" > "$O/$C.out" 2>&1 &
-wait $!
-RC=$?
-if [ $RC = 4 ]; then
-  echo "$C | refused | $(grep -m1 -oE 'refused: .*|TLAC_DISK refused: .*' "$O/$C.out" | head -c 300) | ? | trace 0 states"
-  exit 4
-fi
-V=$(grep -m1 -oE "Model checking completed. No error has been found.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*" "$O/$C.out")
-S=$(grep -oE "[0-9,]+ distinct states found" "$O/$C.out" | tail -1)
-T=$(grep -cE "^State [0-9]+:" "$O/$C.out")
-F=$(grep -oE "Finished in [0-9.]+s" "$O/$C.out" | grep -oE "[0-9.]+")
-[ $RC = 124 ] && V="capped at ${CAP}s${V:+, $V}"
-echo "$C | exit $RC | ${V:-?} | ${S:-?} | trace $T states | build ${BT}s search ${F:-?}s"
-exit $RC
+run_model

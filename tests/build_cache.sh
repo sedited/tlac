@@ -794,6 +794,78 @@ SL_NC_L=$(sed -n '10p' "$SL_NC_DS/model.replay")
 [ "$SL_NC_L" = "$SL_NC_DS/snap/lib-0:$SL_NC_DS/snap/lib-1" ] && [ -f "$SL_NC_DS/snap/lib-0/LibA.tla" ] && [ -f "$SL_NC_DS/snap/lib-1/LibB.tla" ] || fail "TLAC_NO_CACHE snap lib layout wrong ($SL_NC_L)"
 echo "ok   snaplib_cache_reuse_eviction_nocache (reuse, eviction rebuild, gc_cache, TLAC_NO_CACHE verified)"
 
+mkdir -p "$W/run_only_spec" "$W/o/run_only" "$W/o/run_only_fb" "$W/c_run_only"
+seed_cache "$W/c_run_only"
+cat > "$W/run_only_spec/RunOnly.tla" <<'EOF'
+---- MODULE RunOnly ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Next == x < 4 /\ x' = x + 1
+InvPass == x <= 4
+InvFail == x < 3
+====
+EOF
+cat > "$W/run_only_spec/RunPass.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT InvPass
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/run_only_spec/RunFail.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT InvFail
+CHECK_DEADLOCK FALSE
+EOF
+norm_sum() { sed -E 's/search [0-9.]+s$/search Xs/'; }
+
+TLA_OUT="$W/o/run_only" TLAC_CACHE="$W/c_run_only" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/run_only_spec" RunOnly RunPass >/dev/null 2>&1 || fail "run_only pass build failed"
+RO_PASS_DS=$(out_dir "$W/o/run_only" RunPass)
+RC_PN=0
+SUM_PN=$(TLA_OUT="$W/o/run_only" TLAC_CACHE="$W/c_run_only" TLAC_NO_DAEMON=1 "$T" "$W/run_only_spec" RunOnly RunPass 30) || RC_PN=$?
+[ "$RC_PN" = 0 ] || fail "run_only pass normal run expected rc=0, got $RC_PN ($SUM_PN)"
+norm_out "$RO_PASS_DS/RunPass.out" > "$W/o/run_only/pass_norm.out"
+RC_PR=0
+SUM_PR=$(CC="$W/vcc/countcc" COUNTCC_FAIL=1 TLA2TOOLS="/nonexistent/tla2tools.jar" TLA_OUT="$W/o/run_only" TLAC_CACHE="$W/c_run_only" TLAC_RUN_ONLY=1 "$T" "$W/run_only_spec" RunOnly RunPass 30) || RC_PR=$?
+[ "$RC_PR" = "$RC_PN" ] || fail "run_only pass exit code mismatch: norm=$RC_PN fast=$RC_PR ($SUM_PR)"
+[ "$(printf '%s\n' "$SUM_PN" | norm_sum)" = "$(printf '%s\n' "$SUM_PR" | norm_sum)" ] || fail "run_only pass summary mismatch: norm=[$SUM_PN] fast=[$SUM_PR]"
+norm_out "$RO_PASS_DS/RunPass.out" > "$W/o/run_only/pass_fast.out"
+cmp -s "$W/o/run_only/pass_norm.out" "$W/o/run_only/pass_fast.out" || fail "run_only pass .out differed"
+
+TLA_OUT="$W/o/run_only" TLAC_CACHE="$W/c_run_only" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/run_only_spec" RunOnly RunFail >/dev/null 2>&1 || fail "run_only fail build failed"
+RO_FAIL_DS=$(out_dir "$W/o/run_only" RunFail)
+RC_FN=0
+SUM_FN=$(TLA_OUT="$W/o/run_only" TLAC_CACHE="$W/c_run_only" TLAC_NO_DAEMON=1 "$T" "$W/run_only_spec" RunOnly RunFail 30) || RC_FN=$?
+[ "$RC_FN" -ne 0 ] || fail "run_only fail normal run expected non-zero rc ($SUM_FN)"
+printf '%s\n' "$SUM_FN" | grep -q "Invariant InvFail is violated" || fail "run_only fail normal verdict wrong ($SUM_FN)"
+norm_out "$RO_FAIL_DS/RunFail.out" > "$W/o/run_only/fail_norm.out"
+RC_FR=0
+SUM_FR=$(CC="$W/vcc/countcc" COUNTCC_FAIL=1 TLA2TOOLS="/nonexistent/tla2tools.jar" TLA_OUT="$W/o/run_only" TLAC_CACHE="$W/c_run_only" TLAC_RUN_ONLY=1 "$T" "$W/run_only_spec" RunOnly RunFail 30) || RC_FR=$?
+[ "$RC_FR" = "$RC_FN" ] || fail "run_only fail exit code mismatch: norm=$RC_FN fast=$RC_FR ($SUM_FR)"
+[ "$(printf '%s\n' "$SUM_FN" | norm_sum)" = "$(printf '%s\n' "$SUM_FR" | norm_sum)" ] || fail "run_only fail summary mismatch: norm=[$SUM_FN] fast=[$SUM_FR]"
+norm_out "$RO_FAIL_DS/RunFail.out" > "$W/o/run_only/fail_fast.out"
+cmp -s "$W/o/run_only/fail_norm.out" "$W/o/run_only/fail_fast.out" || fail "run_only fail .out differed"
+
+RC_FB=0
+SUM_FB=$(TLA_OUT="$W/o/run_only_fb" TLAC_CACHE="$W/c_run_only" TLAC_NO_DAEMON=1 TLAC_RUN_ONLY=1 "$T" "$W/run_only_spec" RunOnly RunPass 30) || RC_FB=$?
+[ "$RC_FB" = 0 ] || fail "run_only fallback when model missing failed (rc=$RC_FB: $SUM_FB)"
+echo "ok   run_only_fast_path (passing & failing configs match output/.out/rc without CC/JAR; missing model falls back)"
+
+seed_cache "$W/c_skip_gc"
+mkdir -p "$W/o/skip_gc1" "$W/o/skip_gc2"
+for k in 1 2 3 4 5 6; do
+  printf 'x' > "$W/c_skip_gc/bin-000000000000000000000000000000000000000000000000000000000000000$k"
+  touch -d "$((10 + k)) minutes ago" "$W/c_skip_gc/bin-000000000000000000000000000000000000000000000000000000000000000$k"
+done
+TLA_OUT="$W/o/skip_gc1" TLAC_CACHE="$W/c_skip_gc" TLAC_SKIP_GC=1 TLAC_CACHE_MAX_BIN=2 TLAC_CACHE_GRACE_SEC=300 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null 2>&1 || fail "TLAC_SKIP_GC build failed"
+for k in 1 2 3 4 5 6; do
+  [ -e "$W/c_skip_gc/bin-000000000000000000000000000000000000000000000000000000000000000$k" ] || fail "TLAC_SKIP_GC=1 evicted old bin-* $k"
+done
+TLA_OUT="$W/o/skip_gc2" TLAC_CACHE="$W/c_skip_gc" TLAC_CACHE_MAX_BIN=2 TLAC_CACHE_GRACE_SEC=300 TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$W/bin_mut" BinMut BinMut >/dev/null 2>&1 || fail "non-skip gc build failed"
+[ "$(ls "$W/c_skip_gc"/bin-* | wc -l)" -le 2 ] || fail "gc_cache without TLAC_SKIP_GC did not prune old bin-* entries (count=$(ls "$W/c_skip_gc"/bin-* | wc -l))"
+echo "ok   skip_gc (TLAC_SKIP_GC=1 preserves old cache entries; unset prunes normally)"
+
 wait "$P_FZ"
 echo "ok   fuzz_lib"
 
