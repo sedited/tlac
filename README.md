@@ -1,6 +1,6 @@
 # tlac
 
-`tlac` compiles a TLA+ specs and TLC configs to C. It runs as a standalone model checker that matches TLC's verdicts,
+`tlac` compiles TLA+ specs and TLC configs to C. It runs as a standalone model checker that matches TLC's verdicts,
 distinct state counts, and counterexample traces. It compiles a static C library for
 differential checking and fuzzing a real implementation against the models. Typically runs 30x-60x faster than TLC.
 
