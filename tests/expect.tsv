@@ -137,7 +137,7 @@ r_invinst	r_invinst	Error: Invariant Inv is violated	4	4	same
 t_err	t_eflush	Error: Invariant Inv is violated	2	1	same
 t_assert	t_eflush	Error: Invariant Inv is violated	2	1	same
 t_act	t_eflush	Error: Invariant Inv is violated	2	2	same
-t_out	t_eflush	Error: Invariant Inv is violated	2	2	same
+t_out	t_eflush	Error: Invariant TypeOK is violated	3	2	same
 t_two	t_eflush	Error: Invariant Inv is violated	2	2	same
 t_cross_w1	t_eflush	Error: Invariant Inv is violated	3	2	same
 t_dead_w1	t_eflush	Error: Invariant Inv is violated	3	2	same
@@ -161,7 +161,7 @@ p_prime_param	p_prime	Model checking completed. No error has been found.	4	0	sam
 p_prime_let	p_prime	Model checking completed. No error has been found.	4	0	same
 p_prime_op	p_prime	Model checking completed. No error has been found.	4	0	same
 p_prime_alias	p_prime	Model checking completed. No error has been found.	4	0	same
-t_act_w1	t_eflush	Error: Invariant Inv is violated	2	2	same
+t_act_w1	t_eflush	Error: Invariant Inv is violated	3	2	same
 q_tailapp	q_tailapp	Model checking completed. No error has been found.	9	0	same
 q_radix	q_radix	Model checking completed. No error has been found.	126	0	same
 q_sympfx	q_sympfx	Model checking completed. No error has been found.	20	0	same
@@ -445,7 +445,7 @@ ac_dead	sharp/SAct	Error: Deadlock reached.	6	4	same
 ac_nodead	sharp/SAct	Model checking completed. No error has been found.	6	0	same
 ac_initpartial	sharp/SAct	Error: current state is not a legal state	0	0	same
 ac_partial_w1	sharp/SAct	Error: Successor state is not completely specified by the next-state action. The following variable is not assigned: y.	1	2	same
-ac_propbad_w1	sharp/SAct	Error: Action property ActBad is violated.	2	2	same
+ac_propbad_w1	sharp/SAct	Error: Action property ActBad is violated.	3	2	same
 ac_dead_w1	sharp/SAct	Error: Deadlock reached.	6	4	same
 ac_inv_w1	sharp/SAct	Model checking completed. No error has been found.	6	0	same
 tp_nofair	sharp/STemp	Error: Temporal properties were violated.	6	4	same
@@ -471,7 +471,7 @@ tp_wfa_y_w1	sharp/STemp	Error: Temporal properties were violated.	6	4	same
 tp_sf_w1	sharp/STemp	Error: Temporal properties were violated.	6	3	same
 in_ok	sharp/SInst	Model checking completed. No error has been found.	8	0	same
 in_spec	sharp/SInst	Model checking completed. No error has been found.	8	0	same
-in_inv_w1	sharp/SInst	Error: Invariant InvI is violated.	4	3	same
+in_inv_w1	sharp/SInst	Error: Invariant InvI is violated.	5	3	same
 in_dead_w1	sharp/SInst	Error: Deadlock reached.	8	5	same
 in_param	sharp/SInst2	Error: Invariant InvJ is violated.	4	4	same
 in_twosubst	sharp/SInst2	Model checking completed. No error has been found.	8	0	same
@@ -503,7 +503,7 @@ cf_mvset	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
 cf_view	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
 cf_intset	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
 cf_strset	sharp/SCfg	Model checking completed. No error has been found.	8	0	same
-cf_inv1_w1	sharp/SCfg	Error: Invariant Inv1 is violated.	8	4	same
+cf_inv1_w1	sharp/SCfg	Error: Invariant Inv1 is violated.	10	4	same
 cf_symcount	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
 cf_comments	sharp/SCfg	Model checking completed. No error has been found.	12	0	same
 cf_nodead	sharp/SCfg	Model checking completed. No error has been found.	4	0	same
@@ -1279,8 +1279,8 @@ acx_AcDiv	sharp/SAcErr	Error: TLC threw an unexpected exception.	1	0	same
 acx_AcEq	sharp/SAcErr	Error: TLC threw an unexpected exception.	1	0	same
 fz_acerr	sharp/SFz	Error: TLC threw an unexpected exception.	1	0	same
 fz_enrec	sharp/SFz	Error: Deadlock reached.	1	1	same
-fz_exinit	sharp/SFz	Error: Invariant InvX is violated by the initial state:	0	0	same
-fz_exnext	sharp/SFz	Error: Invariant InvX is violated.	3	2	same
+fz_exinit	sharp/SFz	Error: Invariant InvY is violated by the initial state:	4	0	same
+fz_exnext	sharp/SFz	Error: Invariant InvY is violated.	5	2	same
 qo_E	sharp/SQOrd	Model checking completed. No error has been found.	2	0	same
 qo_A	sharp/SQOrd	Error: Invariant InvA is violated by the initial state:	0	0	same
 qo_G	sharp/SQOrd	Model checking completed. No error has been found.	2	0	same
@@ -1352,7 +1352,7 @@ e2_incomp_ty	sharp/SE2Fuzz	Error: Successor state is not completely specified by
 e2_incomp_agg	sharp/SE2Fuzz	Error: Successor state is not completely specified by action AggAct1 of the next-state relation. The following variables are not assigned: x1, x3.	1	2	same
 e2_incomp_rec	sharp/SE2Fuzz	Error: Successor state is not completely specified by action RecAct of the next-state relation. The following variables are not assigned: x2, x3.	2	2	same
 e2_batch_inv_w1	sharp/SE2Fuzz	Error: Evaluating invariant InvBatch failed.	6	2	same
-e2_act_sa	sharp/SE2Fuzz	Error: Action property ActPropFalse is violated.	3	2	same
+e2_act_sa	sharp/SE2Fuzz	Error: Action property ActPropFalse is violated.	6	2	same
 e2_act_err	sharp/SE2Fuzz	Error: Evaluating action property ActPropMod0 failed.	1	1	same
 e2_fp_any	sharp/SE2Fuzz	Error: Attempted to compare ANY with the value	1	1	same
 e2_fp_div0	sharp/SE2Fuzz	Error: The second argument of \div is 0.	1	1	same
@@ -1468,7 +1468,7 @@ r2_infexc_dom	sharp/SR2Fix	Error: The second argument of \div is 0.	1	1	same
 r2_infexc_print	sharp/SR2Fix	Model checking completed. No error has been found.	1	0	same
 r2_sf_sub_div0	sharp/SR2Fix	Error: TLC threw an unexpected exception.	1	0	same
 r2_init_forall_so	sharp/SR2Fix	Error: This was a Java StackOverflowError. It was probably the result	0	0	same
-r2_init_forall_print_inv	sharp/SR2Fix	Error: Invariant InvNot1 is violated by the initial state:	1	0	same
+r2_init_forall_print_inv	sharp/SR2Fix	Error: Invariant InvNot1 is violated by the initial state:	2	0	same
 r2_sym_inv_err_w1	sharp/SR2Sym	Error: Evaluating invariant Inv failed.	3	2	same
 kl_inva	sharp/SKL	Model checking completed. No error has been found.	1	0	same
 kl_invb	sharp/SKL	Error: The second argument of \div is 0.	1	0	same

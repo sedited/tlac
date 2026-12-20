@@ -158,6 +158,7 @@ _Noreturn void tl_fail(int code, const char *fmt, ...);
 void tl_print(FILE *f, V v);
 void tl_oprint(FILE *f, V v);
 void tl_print_dot(FILE *f, V v);
+void tl_vhash(V v, uint64_t *h0, uint64_t *h1);
 
 extern V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 #define VINT_HEAP 0x08000000u

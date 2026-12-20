@@ -211,8 +211,8 @@ for idx, is_b, est, mx, sd, mod, cfg, mbin in configs:
                 bad += f'; t{th}: {gstr}'
             elif ga != 'exit 0' and (
                 gtr != btr
-                or (gn != bn and not (gn and re.search(r'\b' + re.escape(gn) + r'\b', cfg_txt)))
-                or (gn == bn and gv != bv)
+                or gn != bn
+                or gv != bv
                 or gm != bm
             ):
                 bad += f'; t{th}: {gstr}'

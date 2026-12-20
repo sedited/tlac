@@ -93,20 +93,22 @@ static int DISK, dtl;
 static uint64_t dshow, dqueue;
 static __thread int dimm, dprobe;
 static void dprint_trace(int64_t last, const V *extra);
+static void dprint_trace_vars(int64_t last, const V *extra_vars);
 static void dmax_print(void);
 static void disk_emit(V *s0, V *s1, int chk);
-static void ddead(void);
 static void dfinish(void);
 static __thread const uint64_t *rlate;
 static __thread uint32_t rnlate;
 static __thread unsigned char rseen[BK];
 static __thread int init_replaying;
 static int act_trunc(int64_t from, const V *to);
+static int act_trunc_vars(int64_t from, const V *want_vars);
 static __thread jmp_buf rjb;
 static __thread uint8_t *dun;
 static __thread uint64_t dunn, dk;
 static const uint32_t *dreplay_prep(uint64_t p);
 static const uint32_t *dread_state(uint64_t p);
+static void dread_parent(uint64_t p, V *s);
 static void dseg_event(void);
 static void replay_emit(V *s0, V *s1, int chk);
 static void ap_emit(V *s1, int chk);
@@ -1356,6 +1358,19 @@ static void print_trace(int64_t last, const V *extra) {
   free(chain);
 }
 
+static void print_trace_vars(int64_t last, const V *extra_vars) {
+  if (DISK) { dprint_trace_vars(last, extra_vars); return; }
+  uint64_t len = 0;
+  for (int64_t i = last; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
+  int64_t *chain = malloc(sizeof(int64_t) * (len + 1));
+  uint64_t c = 0;
+  for (int64_t i = last; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) chain[c++] = i;
+  int k = 1;
+  for (uint64_t i = c; i-- > 0;) { print_packed(k, states + (uint64_t)chain[i] * NW, k == 1); k++; }
+  if (extra_vars) print_vars(k, extra_vars, 0);
+  free(chain);
+}
+
 static void mem_stats(void) {
   tl_mem m;
   tl_mem_stats(&m);
@@ -1821,11 +1836,9 @@ static void ap_emit(V *s1, int chk) {
   if (!ap_match_act) ap_match_act = tl_actseq;
 }
 
-static int act_trunc(int64_t from, const V *to) {
-  V want[NV], cur[2 * NS], s1[2 * NS];
-  if (tl_spec.boxall) tl_spec.boxall(to, want);
-  else memcpy(want, to, (size_t)NV * sizeof(V));
-  for (int i = 0; i < NV; i++) want[i] = tl_persist(v_norm(want[i]));
+static int act_trunc_vars(int64_t from, const V *want_vars) {
+  V want[NV ? NV : 1], cur[2 * NS + 1], s1[2 * NS + 1];
+  for (int i = 0; i < NV; i++) want[i] = tl_persist(v_norm(want_vars[i]));
   const uint32_t *pw = DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW;
   uint64_t m = TL_MARK();
   int sv_ocap = ocap, sv_ph = tl_phase;
@@ -1859,6 +1872,13 @@ static int act_trunc(int64_t from, const V *to) {
   return r == 2 ? 0 : r;
 }
 
+static int act_trunc(int64_t from, const V *to) {
+  V want[NV ? NV : 1];
+  if (tl_spec.boxall) tl_spec.boxall(to, want);
+  else if (NV) memcpy(want, to, (size_t)NV * sizeof(V));
+  return act_trunc_vars(from, want);
+}
+
 static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   tl_err_lock();
   int tr = act_trunc(from, to);
@@ -1867,6 +1887,141 @@ static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   print_trace(from, tr ? NULL : to);
   if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
   finish(13);
+}
+
+enum { LV_NONE = 0, LV_INV = 1, LV_ACT = 2, LV_DEAD = 3, LV_INITPROP = 4 };
+typedef struct {
+  int kind;
+  int prop;
+  int is_outside;
+  uint64_t fp0, fp1;
+  uint64_t pfp0, pfp1;
+  int64_t from;
+  V *vals;
+} lvl_viol_t;
+static _Atomic uint64_t lvl_best_pri = UINT64_MAX;
+static atomic_int lvl_viol_lk;
+static lvl_viol_t lvl_viol;
+
+static void state_fp_vars(const V *b, uint64_t *fp0, uint64_t *fp1) {
+  uint64_t h0 = 0x84222325cbf29ce4ull, h1 = 0x9e3779b97f4a7c15ull;
+  for (int i = 0; i < NV; i++) tl_vhash(b[i], &h0, &h1);
+  *fp0 = h0;
+  *fp1 = h1;
+}
+
+static void state_fp_parent(int64_t from, uint64_t *pfp0, uint64_t *pfp1) {
+  if (from < 0) { *pfp0 = 0; *pfp1 = 0; return; }
+  uint64_t m = TL_MARK();
+  V ps[NS ? NS : 1];
+  if (DISK) dread_parent((uint64_t)from, ps);
+  else unpack(states + (uint64_t)from * NW, ps);
+  if (tl_spec.boxall) {
+    V pb[NV ? NV : 1];
+    tl_spec.boxall(ps, pb);
+    state_fp_vars(pb, pfp0, pfp1);
+  } else {
+    state_fp_vars(ps, pfp0, pfp1);
+  }
+  TL_REL0(m);
+}
+
+static inline int lvl_viol_better(uint64_t pri, uint64_t fp0, uint64_t fp1, uint64_t pfp0, uint64_t pfp1) {
+  if (!lvl_viol.kind) return 1;
+  uint64_t cur_pri = ((uint64_t)lvl_viol.kind << 32) | (uint32_t)lvl_viol.prop;
+  if (pri != cur_pri) return pri < cur_pri;
+  if (fp0 != lvl_viol.fp0) return fp0 < lvl_viol.fp0;
+  if (fp1 != lvl_viol.fp1) return fp1 < lvl_viol.fp1;
+  if (pfp0 != lvl_viol.pfp0) return pfp0 < lvl_viol.pfp0;
+  return pfp1 < lvl_viol.pfp1;
+}
+
+static __attribute__((noinline)) void lvl_viol_record_vars(int kind, int prop, int is_outside, int64_t from, const V *b) {
+  uint64_t pri = ((uint64_t)kind << 32) | (uint32_t)prop;
+  if (pri > atomic_load_explicit(&lvl_best_pri, memory_order_relaxed)) return;
+  uint64_t fp0 = 0, fp1 = 0, pfp0 = 0, pfp1 = 0;
+  state_fp_vars(b, &fp0, &fp1);
+  if (kind != LV_DEAD && from >= 0) state_fp_parent(from, &pfp0, &pfp1);
+  lock(&lvl_viol_lk);
+  int win = lvl_viol_better(pri, fp0, fp1, pfp0, pfp1);
+  unlock(&lvl_viol_lk);
+  if (!win) return;
+  V pb[NV ? NV : 1];
+  if (kind != LV_DEAD) {
+    for (int i = 0; i < NV; i++) pb[i] = tl_persist(b[i]);
+  }
+  lock(&lvl_viol_lk);
+  if (lvl_viol_better(pri, fp0, fp1, pfp0, pfp1)) {
+    lvl_viol.kind = kind;
+    lvl_viol.prop = prop;
+    lvl_viol.is_outside = is_outside;
+    lvl_viol.fp0 = fp0;
+    lvl_viol.fp1 = fp1;
+    lvl_viol.pfp0 = pfp0;
+    lvl_viol.pfp1 = pfp1;
+    lvl_viol.from = from;
+    if (kind != LV_DEAD && NV) memcpy(lvl_viol.vals, pb, (size_t)NV * sizeof(V));
+    atomic_store_explicit(&lvl_best_pri, pri, memory_order_relaxed);
+  }
+  unlock(&lvl_viol_lk);
+}
+
+static __attribute__((noinline)) void lvl_viol_record_slots(int kind, int prop, int is_outside, int64_t from, const V *s) {
+  uint64_t pri = ((uint64_t)kind << 32) | (uint32_t)prop;
+  if (pri > atomic_load_explicit(&lvl_best_pri, memory_order_relaxed)) return;
+  uint64_t m = TL_MARK();
+  if (tl_spec.boxall) {
+    V b[NV ? NV : 1];
+    tl_spec.boxall(s, b);
+    lvl_viol_record_vars(kind, prop, is_outside, from, b);
+  } else {
+    lvl_viol_record_vars(kind, prop, is_outside, from, s);
+  }
+  TL_REL0(m);
+}
+
+static _Noreturn void lvl_viol_report(void) {
+  tl_err_lock();
+  static int reported;
+  if (reported) for (;;) pause();
+  reported = 1;
+  tl_flush_hook = NULL;
+  atomic_store(&halt, 1);
+  lvl_viol_t v = lvl_viol;
+  if (v.from < 0) {
+    if (v.kind == LV_INV) {
+      printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[v.prop]);
+      print_vars(0, v.vals, 1);
+      if (ofp && !odone) { fprintf(ofp, "V\t%d", v.prop); ovals(v.vals); fputc('\n', ofp); }
+      finish(12);
+    }
+    printf("Error: Property %s is violated by the initial state:\n", tl_spec.initnames[v.prop]);
+    print_vars(0, v.vals, 1);
+    if (ofp && !odone) { fprintf(ofp, "P\t%d", v.prop); ovals(v.vals); fputc('\n', ofp); }
+    finish(13);
+  }
+  tl_transient_begin();
+  if (v.kind == LV_INV) {
+    int tr = !v.is_outside && act_trunc_vars(v.from, v.vals);
+    printf("Error: Invariant %s is violated.\n", tl_spec.invnames[v.prop]);
+    printf("Error: The behavior up to this point is:\n");
+    print_trace_vars(v.from, tr ? NULL : v.vals);
+    if (ofp && !odone) { fprintf(ofp, "V\t%d", v.prop); ovals(v.vals); fputc('\n', ofp); }
+    finish(12);
+  }
+  if (v.kind == LV_ACT) {
+    int tr = act_trunc_vars(v.from, v.vals);
+    printf("Error: Action property %s is violated.\n", tl_spec.actnames[v.prop]);
+    printf("Error: The behavior up to this point is:\n");
+    print_trace_vars(v.from, tr ? NULL : v.vals);
+    if (ofp && !odone) { fprintf(ofp, "A\t%d", v.prop); opacked(DISK ? dread_state((uint64_t)v.from) : states + (uint64_t)v.from * NW); ovals(v.vals); fputc('\n', ofp); }
+    finish(13);
+  }
+  printf("Error: Deadlock reached.\n");
+  printf("Error: The behavior up to this point is:\n");
+  print_trace_vars(v.from, NULL);
+  if (ofp && !odone) { fputc('D', ofp); opacked(DISK ? dread_state((uint64_t)v.from) : states + (uint64_t)v.from * NW); fputc('\n', ofp); }
+  finish(11);
 }
 
 static inline uint64_t calc_chunk(uint64_t n) {
@@ -1878,9 +2033,10 @@ static inline uint64_t calc_chunk(uint64_t n) {
 
 static void eflush(int trunc);
 
-static _Noreturn void outside(const V *s, int init, int out) {
-  if (!init) eflush(0);
-  V b[NV];
+static void outside(const V *s, int init, int out) {
+  if (!init && !DISK) eflush(0);
+  uint64_t m = TL_MARK();
+  V b[NV ? NV : 1];
   tl_spec.boxall(s, b);
   if (!out) {
     if (tl_spec.view) {
@@ -1894,20 +2050,22 @@ static _Noreturn void outside(const V *s, int init, int out) {
   rnlate = 0;
   int k = PHC(PH_INV, s, tl_spec.invb(b));
   if (k < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
-  tl_err_lock();
-  if (ofp && !odone) { fprintf(ofp, "V\t%d", k); ovals(b); fputc('\n', ofp); }
-  if (init) {
-    printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
-    print_vars(0, b, 1);
+  if (DISK && dimm) {
+    tl_err_lock();
+    if (ofp && !odone) { fprintf(ofp, "V\t%d", k); ovals(b); fputc('\n', ofp); }
+    if (init) {
+      printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
+      print_vars(0, b, 1);
+      finish(12);
+    }
+    printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
+    printf("Error: The behavior up to this point is:\n");
+    print_trace((int64_t)head_ix, NULL);
+    print_vars(dtl + 2, b, 0);
     finish(12);
   }
-  printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
-  printf("Error: The behavior up to this point is:\n");
-  print_trace((int64_t)head_ix, NULL);
-  uint64_t len = DISK ? (uint64_t)dtl + 1 : 0;
-  if (!DISK) for (int64_t i = (int64_t)head_ix; i >= 0; i = parent[i] == 0xFFFFFFFFu ? -1 : (int64_t)parent[i]) len++;
-  print_vars((int)len + 1, b, 0);
-  finish(12);
+  lvl_viol_record_vars(LV_INV, k, 1, init ? -1 : (int64_t)head_ix, b);
+  TL_REL0(m);
 }
 
 static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const uint32_t *nact, uint32_t nn, int nw) {
@@ -1935,8 +2093,8 @@ static __attribute__((noinline)) void bflush_invc(const uint64_t *nw_ix, const u
     } else {
       k = PHC(PH_INV, st, tl_spec.inv(st));
     }
-    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)par, st); }
-    if (NMAX) max_eval(st, (int64_t)ix);
+    if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_INV, k, 0, (int64_t)par, st);
+    else if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
 #ifdef TLAC_LAZY_FCN
@@ -1993,8 +2151,8 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
     vact = nact[i];
     uint64_t m = TL_MARK();
     int k = PHC(PH_INV, st, tl_spec.inv(st));
-    if (k >= 0) { tstat[tid].nnew -= nn - 1 - i; violated_inv(k, (int64_t)parent[ix], st); }
-    if (NMAX) max_eval(st, (int64_t)ix);
+    if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_INV, k, 0, (int64_t)parent[ix], st);
+    else if (NMAX) max_eval(st, (int64_t)ix);
     TL_REL0(m);
   }
   head_ix = hx;
@@ -2017,7 +2175,10 @@ static void eflush(int trunc) {
   head_ix = hx;
 }
 
-static void on_fail(void) { eflush(1); }
+static void on_fail(void) {
+  eflush(1);
+  if (atomic_load_explicit(&lvl_best_pri, memory_order_relaxed) != UINT64_MAX) lvl_viol_report();
+}
 
 static void close_chunk(void) {
   for (uint64_t i = ch_cur; i < ch_end; i++) parent[i] = HOLE;
@@ -2037,6 +2198,10 @@ void tl_emit_init(V *s0) {
   if (!pack_canon(s0, w, 0)) {
     if (init_replaying) longjmp(rjb, 1);
     outside(s0, 1, out);
+#ifdef TLAC_LAZY_FCN
+    tl_in_init = sv_ii;
+#endif
+    return;
   }
   int isnew = 1;
   int64_t ix = 0;
@@ -2064,20 +2229,20 @@ void tl_emit_init(V *s0) {
   int k = PHC(PH_INV, s0, tl_spec.inv(s0));
   if (k >= 0) {
     if (init_replaying) longjmp(rjb, 1);
-    tl_err_lock();
-    printf("Error: Invariant %s is violated by the initial state:\n", tl_spec.invnames[k]);
-    print_state(0, s0, 1);
-    if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(s0); fputc('\n', ofp); }
-    finish(12);
+    lvl_viol_record_slots(LV_INV, k, 0, -1, s0);
+#ifdef TLAC_LAZY_FCN
+    tl_in_init = sv_ii;
+#endif
+    return;
   }
   k = PHC(PH_INITPROP, s0, tl_spec.initprop(s0));
   if (k >= 0) {
     if (init_replaying) longjmp(rjb, 1);
-    tl_err_lock();
-    printf("Error: Property %s is violated by the initial state:\n", tl_spec.initnames[k]);
-    print_state(0, s0, 1);
-    if (ofp && !odone) { fprintf(ofp, "P\t%d", k); oslots(s0); fputc('\n', ofp); }
-    finish(13);
+    lvl_viol_record_slots(LV_INITPROP, k, 0, -1, s0);
+#ifdef TLAC_LAZY_FCN
+    tl_in_init = sv_ii;
+#endif
+    return;
   }
   if (init_replaying) {
 #ifdef TLAC_LAZY_FCN
@@ -2181,11 +2346,18 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     uint64_t m = TL_MARK();
     no_trunc = 1;
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
-      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) outside(s1, 0, 1);
-      int k = PHC(PH_INV, s1, tl_spec.inv(s1));
-      if (k >= 0) { eflush(0); violated_inv(k, (int64_t)head_ix, s1); }
-      k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
-      if (k >= 0) { eflush(0); violated_act(k, (int64_t)head_ix, s1); }
+      int oot = 0;
+      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { oot = 1; break; }
+      if (oot) {
+        outside(s1, 0, 1);
+      } else {
+        int k = PHC(PH_INV, s1, tl_spec.inv(s1));
+        if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_INV, k, 0, (int64_t)head_ix, s1);
+        else if (tl_spec.nact) {
+          k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
+          if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_ACT, k, 0, (int64_t)head_ix, s1);
+        }
+      }
       no_trunc = 0;
       TL_REL0(m);
       TL_LEAVE();
@@ -2202,7 +2374,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   int use_rflt = rflt_on;
 #endif
   int pr = persist_and_pack(s1, psb, &ps, w, 1, use_rflt);
-  if (!pr) outside(s1, 0, 0);
+  if (!pr) { outside(s1, 0, 0); TL_LEAVE(); return; }
   if (pr < 0) goto dup;
 #ifdef TLAC_STATS
   if (!tl_spec.view) act_stats_record(tl_act_id, w, shash(w));
@@ -2255,10 +2427,7 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
       no_trunc = 1;
       int k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
       no_trunc = 0;
-      if (k >= 0) {
-        eflush(0);
-        violated_act(k, (int64_t)head_ix, s1);
-      }
+      if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_ACT, k, 0, (int64_t)head_ix, s1);
       TL_REL0(m);
     }
     TL_LEAVE();
@@ -2282,12 +2451,14 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   if (isnew && tl_spec.ninv) {
     rnlate = 0;
     int k = PHC(PH_INV, ps, tl_spec.inv(ps));
-    if (k >= 0) violated_inv(k, (int64_t)head_ix, ps);
+    if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_INV, k, 0, (int64_t)head_ix, ps);
+    else if (NMAX) max_eval(ps, idx);
+  } else if (isnew && NMAX) {
+    max_eval(ps, idx);
   }
-  if (isnew && NMAX) max_eval(ps, idx);
   if (tl_spec.nact) {
     int k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
-    if (k >= 0) violated_act(k, (int64_t)head_ix, s1);
+    if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_ACT, k, 0, (int64_t)head_ix, s1);
   }
 #ifdef TLAC_WORK
   work_record_edge((uint32_t)head_ix, (uint32_t)idx, s0, s1, tl_act_id);
@@ -2412,14 +2583,16 @@ static void expand(uint64_t i, const uint32_t *st) {
   act_stats_end(tid, cur);
 #endif
   if (cur_succ == 0 && tl_spec.deadlock) {
-    if (ocap == 2 && !dimm) { ddead(); return; }
-    eflush(0);
-    tl_err_lock();
-    printf("Error: Deadlock reached.\n");
-    printf("Error: The behavior up to this point is:\n");
-    print_trace((int64_t)i, NULL);
-    if (ofp && !odone) { fputc('D', ofp); opacked(st); fputc('\n', ofp); }
-    finish(11);
+    if (ocap == 2 && !dimm) { if (!dprobe) lvl_viol_record_slots(LV_DEAD, 0, 0, (int64_t)i, cur); return; }
+    if (DISK && dimm) {
+      tl_err_lock();
+      printf("Error: Deadlock reached.\n");
+      printf("Error: The behavior up to this point is:\n");
+      print_trace((int64_t)i, NULL);
+      if (ofp && !odone) { fputc('D', ofp); opacked(st); fputc('\n', ofp); }
+      finish(11);
+    }
+    lvl_viol_record_slots(LV_DEAD, 0, 0, (int64_t)i, cur);
   }
   if (LIVE) live_after(i, cur);
 }
@@ -2509,6 +2682,7 @@ static void *worker(void *arg) {
       tl_offline();
       int r = pthread_barrier_wait(&bar);
       if (r == PTHREAD_BARRIER_SERIAL_THREAD) {
+        if (lvl_viol.kind) lvl_viol_report();
         lvl_lo = lvl_hi;
         lvl_hi = atomic_load(&nalloc);
         lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
@@ -3392,7 +3566,7 @@ static _Atomic uint64_t *dblk;
 static uint64_t *drb, *droff;
 static int dP, *drfd;
 static _Atomic uint64_t *drlen;
-static _Atomic uint64_t dnext, dbk, drk, dnew_n, ev_key = UINT64_MAX, dwr, drd, dlive, dpeak;
+static _Atomic uint64_t dnext, dbk, drk, dnew_n, dout_n, ev_key = UINT64_MAX, dwr, drd, dlive, dpeak;
 static int ev_type;
 static uint8_t *ev_rec;
 static atomic_int evlk, dtermed;
@@ -3572,10 +3746,6 @@ static void disk_fail(void) {
   siglongjmp(djb, 1);
 }
 
-static void ddead(void) {
-  if (!dprobe) dev_record(((uint64_t)head_ix << 24 | DKMAX) << 1, 0, NULL);
-}
-
 static void dspill(void) {
   uint64_t n = dbn;
   if (!n) return;
@@ -3653,8 +3823,13 @@ static __attribute__((noinline)) void dcheck(const uint8_t *w, uint64_t g) {
   unpack((const uint32_t *)w, st);
   head_ix = g >> 24;
   int k = tl_spec.ninv ? PHC(PH_INV, st, tl_spec.inv(st)) : -1;
-  if (k >= 0) dev_record(dcur_key, 1, w);
-  else if (NMAX) dmax_eval(st, (uint64_t)dL + 1, g, w);
+  if (k >= 0) {
+    djon = 0;
+    dmerging = 0;
+    lvl_viol_record_slots(LV_INV, k, 0, (int64_t)head_ix, st);
+    return;
+  }
+  if (NMAX) dmax_eval(st, (uint64_t)dL + 1, g, w);
   djon = 0;
   dmerging = 0;
 }
@@ -3821,6 +3996,12 @@ static const uint32_t *dread_state(uint64_t p) {
   return (const uint32_t *)((const uint8_t *)pb + DWO);
 }
 
+static void dread_parent(uint64_t p, V *s) {
+  uint64_t rb[(RS + 7) / 8];
+  dread(flfd[dL], rb, RS, p * RS);
+  unpack((const uint32_t *)((const uint8_t *)rb + DWO), s);
+}
+
 static const uint32_t *dreplay_prep(uint64_t p) {
   static __thread uint64_t *pb;
   free(pb);
@@ -3946,6 +4127,19 @@ static void dprint_trace(int64_t last, const V *extra) {
   free(ws);
 }
 
+static void dprint_trace_vars(int64_t last, const V *extra_vars) {
+  uint32_t *ws = dalloc((size_t)(dtl + 1) * DWS);
+  uint64_t pos = (uint64_t)last, rb[(RS + 7) / 8];
+  for (int l = dtl; l >= 0; l--) {
+    dread(flfd[l], rb, RS, pos * RS);
+    memcpy(ws + (size_t)l * DW, (const uint8_t *)rb + DWO, DWS);
+    pos = dgen((const uint8_t *)rb) >> 24;
+  }
+  for (int l = 0; l <= dtl; l++) print_packed(l + 1, ws + (size_t)l * DW, l == 0);
+  if (extra_vars) print_vars(dtl + 2, extra_vars, 0);
+  free(ws);
+}
+
 static void dmax_print(void) {
   for (int k = 0; k < NMAX; k++) {
     dmx_t *m = &dmx[k];
@@ -4051,6 +4245,12 @@ static void dsetup_ranges(void) {
 
 static void dlevel_end(void) {
   uint64_t E = atomic_load(&ev_key), nn = atomic_load(&dnew_n);
+  if (lvl_viol.kind) {
+    dshow = dprev + nn + atomic_load(&dout_n);
+    in_search = 1;
+    dtl = dL;
+    lvl_viol_report();
+  }
   if (E != UINT64_MAX) dreport(E);
   uint64_t tot = 0;
   for (int r = 0; r < dP; r++) { droff[r] = tot; tot += atomic_load(&drlen[r]) / RS; dlive_add((int64_t)atomic_load(&drlen[r])); }
@@ -4072,6 +4272,7 @@ static void dlevel_next(void) {
   dlevel_alloc(fln[dL]);
   dset_blim();
   atomic_store(&dnext, 0);
+  atomic_store(&dout_n, 0);
   double t = elapsed();
   if (t - last_progress >= 60) {
     last_progress = t;
@@ -4250,11 +4451,28 @@ static void disk_emit(V *s0, V *s1, int chk) {
     uint64_t m = TL_MARK();
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
       if (dcollect) goto rel;
-      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { if (dimm) outside(s1, 0, 1); dev_record(key, 0, NULL); goto rel; }
+      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) {
+        if (dimm) outside(s1, 0, 1);
+        else {
+          V b[NV ? NV : 1];
+          tl_spec.boxall(s1, b);
+          int kk = PHC(PH_INV, s1, tl_spec.invb(b));
+          if (kk < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
+          lvl_viol_record_vars(LV_INV, kk, 1, (int64_t)head_ix, b);
+        }
+        goto rel;
+      }
       int kk = PHC(PH_INV, s1, tl_spec.inv(s1));
-      if (kk >= 0) { if (dimm) violated_inv(kk, (int64_t)head_ix, s1); dev_record(key, 0, NULL); goto rel; }
+      if (kk >= 0) {
+        if (dimm) violated_inv(kk, (int64_t)head_ix, s1);
+        else lvl_viol_record_slots(LV_INV, kk, 0, (int64_t)head_ix, s1);
+        goto rel;
+      }
       kk = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
-      if (kk >= 0) { if (dimm) violated_act(kk, (int64_t)head_ix, s1); dev_record(key | 1, 0, NULL); }
+      if (kk >= 0) {
+        if (dimm) violated_act(kk, (int64_t)head_ix, s1);
+        else lvl_viol_record_slots(LV_ACT, kk, 0, (int64_t)head_ix, s1);
+      }
     rel:
       TL_REL0(m);
       demit = 0;
@@ -4269,7 +4487,19 @@ static void disk_emit(V *s0, V *s1, int chk) {
   if (!ok) {
     if (dcollect) { demit = 0; return; }
     if (dimm) outside(s1, 0, 0);
-    dev_record(key, 0, NULL);
+    if (tl_spec.view) {
+      uint64_t vm = TL_MARK();
+      (void)tl_persist(v_norm(PHC(PH_VIEW, s1, tl_spec.view(s1))));
+      TL_REL0(vm);
+    }
+    atomic_fetch_add_explicit(&dout_n, 1, memory_order_relaxed);
+    uint64_t m = TL_MARK();
+    V b[NV ? NV : 1];
+    tl_spec.boxall(s1, b);
+    int kk = PHC(PH_INV, s1, tl_spec.invb(b));
+    if (kk < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
+    lvl_viol_record_vars(LV_INV, kk, 1, (int64_t)head_ix, b);
+    TL_REL0(m);
     demit = 0;
     return;
   }
@@ -4299,7 +4529,10 @@ static void disk_emit(V *s0, V *s1, int chk) {
   if (tl_spec.nact) {
     uint64_t m = TL_MARK();
     int kk = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
-    if (kk >= 0) { if (dimm) violated_act(kk, (int64_t)head_ix, s1); dev_record(key | 1, 0, NULL); }
+    if (kk >= 0) {
+      if (dimm) violated_act(kk, (int64_t)head_ix, s1);
+      else lvl_viol_record_slots(LV_ACT, kk, 0, (int64_t)head_ix, s1);
+    }
     TL_REL0(m);
   }
   demit = 0;
@@ -5431,12 +5664,15 @@ int main(void) {
     for (int i = 0; i < NS; i++) if (!tl_spec.typed[i]) untyped_ix[n_untyped++] = i;
     ALL_TYPED = (n_untyped == 0);
   }
+  lvl_viol.vals = calloc((size_t)(NV ? NV : 1), sizeof(V));
+  if (!lvl_viol.vals) { perror("calloc"); exit(75); }
   V s0[2 * NS];
   tl_unassigned(s0, NS);
   tl_phase = PH_INIT;
   tl_spec.init(s0);
   tl_phase = PH_NONE;
   close_chunk();
+  if (lvl_viol.kind) lvl_viol_report();
   ninit = atomic_load(&nalloc);
   printf("Finished computing initial states: %llu distinct states generated.\n", (unsigned long long)distinct());
   if (tl_spec.noact && ninit) tl_oskip = 1, tl_fail(75 | TL_LOCAL, "No next state actions defined to generate successor states from.");

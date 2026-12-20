@@ -3472,6 +3472,107 @@ void tl_oprint(FILE *f, V v) { pr(f, v, 1); }
 
 void tl_print_dot(FILE *f, V v) { pr(f, v, 2); }
 
+static inline void vhash_mix(uint64_t *h0, uint64_t *h1, uint64_t x) {
+  uint64_t a = (*h0 ^ x) * 0x9e3779b97f4a7c15ull;
+  a ^= a >> 31;
+  uint64_t b = (*h1 ^ (x + 0x517cc1b727220a95ull)) * 0xff51afd7ed558ccdull;
+  b ^= b >> 33;
+  *h0 = a ^ (b >> 17);
+  *h1 = b ^ (a >> 19);
+}
+
+static void vhash_str(uint64_t *h0, uint64_t *h1, const char *s) {
+  size_t n = s ? strlen(s) : 0;
+  vhash_mix(h0, h1, (uint64_t)n);
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    uint64_t w;
+    memcpy(&w, s + i, 8);
+    vhash_mix(h0, h1, w);
+  }
+  if (i < n) {
+    uint64_t w = 0;
+    memcpy(&w, s + i, n - i);
+    vhash_mix(h0, h1, w);
+  }
+}
+
+void tl_vhash(V v, uint64_t *h0, uint64_t *h1) {
+  if (v == VNONE) { vhash_mix(h0, h1, 0x100u); return; }
+  if (v == VOOT) { vhash_mix(h0, h1, 0x101u); return; }
+  switch (VK(v)) {
+  case K_BOOL:
+    vhash_mix(h0, h1, 1u);
+    vhash_mix(h0, h1, v == VTRUE ? 1u : 0u);
+    return;
+  case K_INT:
+    vhash_mix(h0, h1, 2u);
+    vhash_mix(h0, h1, (uint64_t)ival(v));
+    return;
+  case K_STR: {
+    vhash_mix(h0, h1, 3u);
+    uint32_t r = v & VIDX;
+    vhash_str(h0, h1, r < nstrnames && strnames[r] ? strnames[r] : "");
+    return;
+  }
+  case K_MV: {
+    vhash_mix(h0, h1, 4u);
+    uint32_t r = v & VIDX;
+    vhash_str(h0, h1, r < nmvnames && mvnames[r] ? mvnames[r] : "");
+    return;
+  }
+  case K_SET: {
+    uint32_t n = VN(v), *d = VD(v);
+    vhash_mix(h0, h1, 5u);
+    vhash_mix(h0, h1, n);
+    for (uint32_t i = 0; i < n; i++) tl_vhash(d[i], h0, h1);
+    return;
+  }
+  case K_FCN: {
+#ifdef TLAC_LAZY_FCN
+    if (VLAZYF(v)) {
+      V forced = vp(v)[4 + LZF_HDR];
+      if (forced != VNONE) { tl_vhash(forced, h0, h1); return; }
+      vhash_mix(h0, h1, 8u);
+      tl_vhash(lzf_dom(v), h0, h1);
+      return;
+    }
+#endif
+    uint32_t n = VN(v), *k = fkeys(v), *x = fvals(v);
+    vhash_mix(h0, h1, 6u);
+    vhash_mix(h0, h1, n);
+    for (uint32_t i = 0; i < n; i++) {
+      tl_vhash(k[i], h0, h1);
+      tl_vhash(x[i], h0, h1);
+    }
+    return;
+  }
+  case K_LAZY: {
+    uint32_t sub = VSUB(v), n = VN(v), *a = VD(v);
+    vhash_mix(h0, h1, 7u);
+    vhash_mix(h0, h1, sub);
+    vhash_mix(h0, h1, n);
+    if (sub == L_ENUM) {
+      uint64_t s0 = 0, s1 = 0;
+      for (uint32_t i = 0; i < n; i++) {
+        uint64_t e0 = 0x243f6a8885a308d3ull, e1 = 0x13198a2e03707344ull;
+        tl_vhash(a[i], &e0, &e1);
+        s0 += e0;
+        s1 += e1;
+      }
+      vhash_mix(h0, h1, s0);
+      vhash_mix(h0, h1, s1);
+    } else {
+#ifdef TLAC_LAZY_FCN
+      if (sub == L_THUNK) return;
+#endif
+      for (uint32_t i = 0; i < n; i++) tl_vhash(a[i], h0, h1);
+    }
+    return;
+  }
+  }
+}
+
 void tl_unassigned(V *s, int nvars) {
   memset(s, 0xFF, (size_t)(2 * nvars) * sizeof(V));
 }

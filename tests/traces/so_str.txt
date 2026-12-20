@@ -1,4 +1,4 @@
 Error: Invariant Inv is violated by the initial state:
-/\ f = <<{}, {"c"}>>
+/\ f = <<{"a", "b", "c"}, {"c"}>>
 /\ g = <<{}, {}>>
 

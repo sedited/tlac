@@ -137,7 +137,7 @@ r_invinst	12	Error: Invariant Inv is violated.
 t_err	12	Error: Invariant Inv is violated.
 t_assert	12	Error: Invariant Inv is violated.
 t_act	12	Error: Invariant Inv is violated.
-t_out	12	Error: Invariant Inv is violated.
+t_out	12	Error: Invariant TypeOK is violated.
 t_two	12	Error: Invariant Inv is violated.
 t_cross_w1	12	Error: Invariant Inv is violated.
 t_dead_w1	12	Error: Invariant Inv is violated.
@@ -1072,8 +1072,8 @@ acx_AcDiv	255	Error: TLC threw an unexpected exception.
 acx_AcEq	75	Error: TLC threw an unexpected exception.
 fz_acerr	75	Error: TLC threw an unexpected exception.
 fz_enrec	11	Error: Deadlock reached.
-fz_exinit	12	Error: Invariant InvX is violated by the initial state:
-fz_exnext	12	Error: Invariant InvX is violated.
+fz_exinit	12	Error: Invariant InvY is violated by the initial state:
+fz_exnext	12	Error: Invariant InvY is violated.
 qo_A	12	Error: Invariant InvA is violated by the initial state:
 ce_mixed	75	Error: Attempted to compare string "a" with non-string:
 mp_consinit	75	Error: TLC expected a boolean value, but did not find one. line 7, col 13 to line 7, col 17 of module SMpErr
