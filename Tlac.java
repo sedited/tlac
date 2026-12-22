@@ -72,8 +72,8 @@ public class Tlac extends TlacLive {
       if (nm.matches("-?[0-9]+")) {
         long val;
         try { val = Long.parseLong(nm); } catch (NumberFormatException e) { throw new Refuse(flag + " integer literal out of range: " + nm); }
-        if (val < Integer.MIN_VALUE || val > Integer.MAX_VALUE) throw new Refuse(flag + " integer literal out of range: " + nm);
-        workB.append("static int64_t ").append(fn).append("(V *s0, V *s1) {\n  (void)s0; (void)s1;\n  return ").append(val).append("ll;\n}\n");
+        String lit = val == Long.MIN_VALUE ? "(-9223372036854775807ll - 1)" : val + "ll";
+        workB.append("static int64_t ").append(fn).append("(V *s0, V *s1) {\n  (void)s0; (void)s1;\n  return ").append(lit).append(";\n}\n");
         cache.put(nm, fn);
         return fn;
       }
@@ -83,7 +83,13 @@ public class Tlac extends TlacLive {
       throw new Refuse(flag + " " + nm + " is not a state/action definition without arguments");
     int lv = levelOf(md);
     Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
-    String expr = iv(md.getBody(), c);
+    inWork = true;
+    String expr;
+    try {
+      expr = iv(md.getBody(), c);
+    } finally {
+      inWork = false;
+    }
     workB.append("static int64_t ").append(fn).append("(V *s0, V *s1) {\n");
     if (lv <= 1) workB.append("  s0 = s1; s1 = NULL; (void)s1;\n");
     workB.append("  TL_SITE(").append(site("work " + nm)).append(");\n");

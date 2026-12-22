@@ -22,7 +22,9 @@ Run `just` for the rest (`check`, `fuzz`, `oracle`, `disk`, `determinism`, `muta
 - Library and differential mode: `TLAC_FUZZ_LIB=1` (build `libtlac_model.a` and `fuzz_rt.h`), `TLAC_FUZZ_CFLAGS`
   (extra C flags, e.g. sanitizers), `TLAC_BFS_JOBS` (worker processes for `tlac_bfs_replay`).
 - Maximization and work bounds: `TLAC_MAX=<Op1,Op2,...>`, `TLAC_WORK_CYCLE=<WorkOp/CostOp>`,
-  `TLAC_WORK_MACRO=<WorkOp:IdlePred>`, `TLAC_WORK_ACTION=<WorkOp[:BurstK]>`.
+  `TLAC_WORK_MACRO=<WorkOp:IdlePred>`, `TLAC_WORK_ACTION=<WorkOp[:BurstK]>`, `TLAC_WORK64=1`,
+  `TLAC_WORK_ACTION_TRACES=1`.
+- Search caps: `TLAC_MAX_STATES=<N>`, `TLAC_MAX_DEPTH=<D>`, `TLAC_TIMEOUT_SEC=<S>`.
 - Diagnostics: `TLAC_STATS=1`, `TLAC_DUMP_DOT=<path>`, `TLAC_MEMSTATS=1`.
 - Paths, cache, and replay: `TLA2TOOLS`, `TLA_LIBRARY`, `TLA_OUT`, `TLAC_CACHE`, `TLAC_NO_CACHE=1`, `TLAC_NO_DAEMON=1`,
   `TLAC_NO_REPLAY=1`, `TLAC_REPLAY_TIMEOUT` / `TLAC_REPLAY_TIMEOUT_MS` (default 30s).

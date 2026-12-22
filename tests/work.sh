@@ -408,10 +408,197 @@ OUT=$(run_work twoz WorkTwoZeroScc WorkTwoZeroScc TLAC_WORK_CYCLE="WorkOp/CostOp
 check_eq "multi-scc max-mean zero-cost cycle" "$(grep '^TLAC_WORK_CYCLE:' <<< "$OUT")" "TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=10, c=0, len=1)"
 
 JLINES=$(grep '^TLAC_WORK_JSON:' <<< "$OUT1" | sed 's/^TLAC_WORK_JSON: //')
-if python3 -c 'import json, sys; by = {o["kind"]: o for o in (json.loads(l) for l in sys.argv[1].splitlines() if l.strip())}; assert by["cycle"]["verdict"] == "BOUNDED" and by["cycle"]["work"] == 4 and by["macro"]["work"] == 10 and by["action"]["max"] == 5 and by["action"]["burst"] == 16' "$JLINES"; then
+if python3 -c 'import json, sys; by = {o["kind"]: o for o in (json.loads(l) for l in sys.argv[1].splitlines() if l.strip())}; assert by["cycle"]["verdict"] == "BOUNDED" and by["cycle"]["work"] == 4 and by["cycle"]["lower_bound"] is False and by["macro"]["work"] == 10 and by["macro"]["lower_bound"] is False and by["action"]["max"] == 5 and by["action"]["burst"] == 16 and by["action"]["lower_bound"] is False' "$JLINES"; then
   ok "TLAC_WORK_JSON valid schema"
 else
   fail "TLAC_WORK_JSON valid schema" "got [$JLINES]"
+fi
+
+cat > "$W/specs/WorkBig.tla" << 'EOF'
+---- MODULE WorkBig ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Step1 == x = 0 /\ x' = 1
+Step2 == x = 1 /\ x' = 2
+Back  == x = 2 /\ x' = 0
+Next == Step1 \/ Step2 \/ Back
+Spec == Init /\ [][Next]_x
+TypeOK == x \in 0..2
+Idle == x = 0
+WorkOp == CASE x = 0 /\ x' = 1 -> (1000000000 * 3) [] x = 1 /\ x' = 2 -> (x' * 2000000000) [] OTHER -> 0
+CostOp == CASE x = 0 /\ x' = 1 -> (250000 * 10000) [] x = 1 /\ x' = 2 -> 1000000000 [] OTHER -> 0
+NegBig == IF x = 0 /\ x' = 1 THEN 0 - (1000000000 * 3) ELSE 0
+====
+EOF
+cat > "$W/specs/WorkBig.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+EOF
+
+RC=0
+TLA_OUT="$W/out_ovf" TLAC_THREADS=1 TLAC_CC_JOBS=1 TLAC_WORK_ACTION="WorkOp" "$T" "$W/specs" WorkBig WorkBig 60 > /dev/null 2>&1 || RC=$?
+check_eq "work32 overflow exit 75" "$RC" "75"
+OVF_OUT=$(cat "$W/out_ovf"/tlac/*/WorkBig/WorkBig.out)
+check_re "work32 overflow msg" "$OVF_OUT" "work weight overflow \(3000000000\); recompile with TLAC_WORK64=1"
+
+RC=0
+TLA_OUT="$W/out_novf" TLAC_THREADS=1 TLAC_CC_JOBS=1 TLAC_WORK_ACTION="NegBig" "$T" "$W/specs" WorkBig WorkBig 60 > /dev/null 2>&1 || RC=$?
+check_eq "work32 neg overflow exit 75" "$RC" "75"
+NOVF_OUT=$(cat "$W/out_novf"/tlac/*/WorkBig/WorkBig.out)
+check_re "work32 neg overflow msg" "$NOVF_OUT" "work weight overflow \(-3000000000\); recompile with TLAC_WORK64=1"
+
+OUT64=$(run_work w64 WorkBig WorkBig TLAC_WORK64=1 TLAC_WORK_CYCLE="WorkOp/CostOp" TLAC_WORK_MACRO="WorkOp:Idle" TLAC_WORK_ACTION="WorkOp:3")
+check_eq "work64 cycle" "$(grep '^TLAC_WORK_CYCLE:' <<< "$OUT64")" "TLAC_WORK_CYCLE: 2.000000 (w=7000000000, c=3500000000, len=3)"
+check_eq "work64 macro" "$(grep '^TLAC_WORK_MACRO:' <<< "$OUT64")" "TLAC_WORK_MACRO: 7000000000 (steps=3)"
+check_eq "work64 action summary" "$(grep '^TLAC_WORK_SUMMARY:' <<< "$OUT64")" "TLAC_WORK_SUMMARY: max=4000000000 mean=2333333333.333333 burst(3)=7000000000 states=3 edges=3"
+J64=$(grep '^TLAC_WORK_JSON:' <<< "$OUT64" | sed 's/^TLAC_WORK_JSON: //')
+if python3 -c 'import json, sys; by = {o["kind"]: o for o in (json.loads(l) for l in sys.argv[1].splitlines() if l.strip())}; assert by["cycle"]["work"] == 7000000000 and by["cycle"]["cost"] == 3500000000 and by["macro"]["work"] == 7000000000 and by["action"]["max"] == 4000000000 and by["action"]["burst"] == 7000000000' "$J64"; then
+  ok "work64 json exact 64-bit"
+else
+  fail "work64 json exact 64-bit" "got [$J64]"
+fi
+
+TLA_OUT="$W/out_w64ck" TLAC_THREADS=1 TLAC_CC_JOBS=1 TLAC_WORK64=1 TLAC_WORK_ACTION="WorkOp" "$T" "$W/specs" WorkBig WorkBig 60 > /dev/null
+RC=0
+TLA_OUT="$W/out_w64ck" TLAC_THREADS=1 TLAC_CC_JOBS=1 TLAC_WORK_ACTION="WorkOp" "$T" "$W/specs" WorkBig WorkBig 60 > /dev/null 2>&1 || RC=$?
+check_eq "work64 cache key isolation" "$RC" "75"
+
+cat > "$W/specs/WorkActMulti.tla" << 'EOF'
+---- MODULE WorkActMulti ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Light == (x = 0 /\ x' = 1) \/ (x = 1 /\ x' = 2)
+Heavy == (x = 1 /\ x' = 3) \/ (x = 2 /\ x' = 3)
+Reset == x = 3 /\ x' = 0
+Unused == x = 99 /\ x' = 0
+Next == Light \/ Heavy \/ Reset \/ Unused
+Spec == Init /\ [][Next]_x
+TypeOK == x \in 0..3
+WorkOp == CASE x = 0 /\ x' = 1 -> 2 [] x = 1 /\ x' = 2 -> 5 [] x = 1 /\ x' = 3 -> 10 [] x = 2 /\ x' = 3 -> 20 [] OTHER -> 0
+====
+EOF
+cat > "$W/specs/WorkActMulti.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+EOF
+
+TLA_OUT="$W/out_at" TLAC_THREADS=1 TLAC_CC_JOBS=1 TLAC_WORK_ACTION="WorkOp" "$T" "$W/specs" WorkActMulti WorkActMulti 60 > /dev/null
+AT_DEF=$(cat "$W/out_at"/tlac/*/WorkActMulti/WorkActMulti.out)
+if grep -q 'TLAC_WORK_ACTION_TRACE_BEGIN' <<< "$AT_DEF"; then
+  fail "action traces off by default" "unexpected TLAC_WORK_ACTION_TRACE_BEGIN"
+else
+  ok "action traces off by default"
+fi
+TLA_OUT="$W/out_at" TLAC_THREADS=1 TLAC_CC_JOBS=1 TLAC_RUN_ONLY=1 TLAC_WORK_ACTION="WorkOp" TLAC_WORK_ACTION_TRACES=1 "$T" "$W/specs" WorkActMulti WorkActMulti 60 > /dev/null
+AT_ON=$(cat "$W/out_at"/tlac/*/WorkActMulti/WorkActMulti.out)
+if python3 -c '
+import re, sys
+txt = sys.argv[1]
+matches = re.findall(r"^TLAC_WORK_ACTION_TRACE_BEGIN (\S+) max=(-?\d+)\n(.*?)^TLAC_WORK_ACTION_TRACE_END \1$", txt, re.M | re.S)
+blocks = {k: body for k, _, body in matches}
+maxes = {k: v for k, v, _ in matches}
+assert "Unused" not in blocks, blocks.keys()
+assert set(blocks.keys()) == {"Light", "Heavy", "Reset"}, blocks.keys()
+assert maxes == {"Light": "5", "Heavy": "20", "Reset": "0"}, maxes
+assert "State 1: <Initial predicate>\nx = 0" in blocks["Light"] and "State 3:\nx = 2" in blocks["Light"], blocks["Light"]
+assert "State 1: <Initial predicate>\nx = 0" in blocks["Heavy"] and "State 4:\nx = 3" in blocks["Heavy"], blocks["Heavy"]
+assert "State 1: <Initial predicate>\nx = 0" in blocks["Reset"] and "State 4:\nx = 0" in blocks["Reset"], blocks["Reset"]
+' "$AT_ON"; then
+  ok "action traces per-action winners"
+else
+  fail "action traces per-action winners" "got [$AT_ON]"
+fi
+
+cat > "$W/specs/WorkGrow.tla" << 'EOF'
+---- MODULE WorkGrow ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Inc == x < 5000 /\ x' = x + 1
+Loop == x = 2 /\ x' = 0
+Next == Inc \/ Loop
+Spec == Init /\ [][Next]_x
+Idle == x = 0
+WorkOp == IF x' > x THEN x' ELSE 1
+CostOp == 1
+====
+EOF
+cat > "$W/specs/WorkGrow.cfg" << 'EOF'
+SPECIFICATION Spec
+CHECK_DEADLOCK FALSE
+EOF
+
+OUT_MS=$(run_work cap_s WorkGrow WorkGrow TLAC_MAX_STATES=20 TLAC_WORK_CYCLE="WorkOp/CostOp" TLAC_WORK_MACRO="WorkOp:Idle" TLAC_WORK_ACTION="WorkOp:3")
+check_re "max_states stopped msg" "$OUT_MS" "^Stopped at state limit "
+check_re "max_states cycle lower bound" "$OUT_MS" "^TLAC_WORK_CYCLE: .* \(lower bound\)$"
+check_re "max_states macro lower bound" "$OUT_MS" "^TLAC_WORK_MACRO: .* \(lower bound\)$"
+check_re "max_states summary lower bound" "$OUT_MS" "^TLAC_WORK_SUMMARY: .* \(lower bound\)$"
+check_re "max_states action lower bound" "$OUT_MS" "^TLAC_WORK_ACTION Inc: .* \(lower bound\)$"
+JMS=$(grep '^TLAC_WORK_JSON:' <<< "$OUT_MS" | sed 's/^TLAC_WORK_JSON: //')
+if python3 -c 'import json, sys; objs = [json.loads(l) for l in sys.argv[1].splitlines() if l.strip()]; assert len(objs) == 3 and all(o["lower_bound"] is True for o in objs)' "$JMS"; then
+  ok "max_states json lower_bound true"
+else
+  fail "max_states json lower_bound true" "got [$JMS]"
+fi
+
+OUT_MD=$(run_work cap_d WorkGrow WorkGrow TLAC_MAX_DEPTH=5 TLAC_WORK_ACTION="WorkOp:3")
+check_re "max_depth stopped msg" "$OUT_MD" "^Stopped at depth limit \(5\)\.$"
+check_re "max_depth summary lower bound" "$OUT_MD" "^TLAC_WORK_SUMMARY: max=5 .* \(lower bound\)$"
+JMD=$(grep '^TLAC_WORK_JSON:' <<< "$OUT_MD" | sed 's/^TLAC_WORK_JSON: //')
+if python3 -c 'import json, sys; o = json.loads(sys.argv[1]); assert o["max"] == 5 and o["lower_bound"] is True' "$JMD"; then
+  ok "max_depth json lower_bound true"
+else
+  fail "max_depth json lower_bound true" "got [$JMD]"
+fi
+
+cat > "$W/specs/WorkSlow.tla" << 'EOF'
+---- MODULE WorkSlow ----
+EXTENDS Naturals
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+StepX == x < 4000 /\ x' = x + 1 /\ y' = y
+StepY == y < 4000 /\ y' = y + 1 /\ x' = x
+Next == StepX \/ StepY
+Spec == Init /\ [][Next]_vars
+WorkOp == x' + y'
+====
+EOF
+cat > "$W/specs/WorkSlow.cfg" << 'EOF'
+SPECIFICATION Spec
+CHECK_DEADLOCK FALSE
+EOF
+
+OUT_TO=$(run_work cap_to WorkSlow WorkSlow TLAC_TIMEOUT_SEC=0.05 TLAC_WORK_ACTION="WorkOp:3")
+check_re "timeout stopped msg" "$OUT_TO" "^Stopped at timeout "
+check_re "timeout summary lower bound" "$OUT_TO" "^TLAC_WORK_SUMMARY: .* \(lower bound\)$"
+JTO=$(grep '^TLAC_WORK_JSON:' <<< "$OUT_TO" | sed 's/^TLAC_WORK_JSON: //')
+if python3 -c 'import json, sys; o = json.loads(sys.argv[1]); assert o["kind"] == "action" and o["lower_bound"] is True and o["max"] > 0' "$JTO"; then
+  ok "timeout json lower_bound true"
+else
+  fail "timeout json lower_bound true" "got [$JTO]"
+fi
+
+TLA_OUT="$W/out_sig" TLAC_THREADS=1 TLAC_CC_JOBS=1 TLAC_BUILD_ONLY=1 TLAC_WORK_ACTION="WorkOp:3" "$T" "$W/specs" WorkSlow WorkSlow 60 > /dev/null
+MOD_SIG=$(echo "$W/out_sig"/tlac/*/WorkSlow/model)
+RC=0
+TLAC_THREADS=1 "$MOD_SIG" > "$W/sig.out" 2>&1 &
+SPID=$!
+sleep 0.05
+kill -TERM "$SPID" 2>/dev/null || true
+wait "$SPID" || RC=$?
+SIG_OUT=$(cat "$W/sig.out")
+check_eq "sigterm exit 143" "$RC" "143"
+check_re "sigterm summary lower bound" "$SIG_OUT" "^TLAC_WORK_SUMMARY: .* \(lower bound\)$"
+JSIG=$(grep '^TLAC_WORK_JSON:' <<< "$SIG_OUT" | sed 's/^TLAC_WORK_JSON: //')
+if python3 -c 'import json, sys; o = json.loads(sys.argv[1]); assert o["kind"] == "action" and o["lower_bound"] is True' "$JSIG"; then
+  ok "sigterm json lower_bound true"
+else
+  fail "sigterm json lower_bound true" "got [$JSIG]"
 fi
 
 echo "$P passed, $F failed"

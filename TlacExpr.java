@@ -41,7 +41,18 @@ abstract class TlacExpr extends TlacTypes {
     switch (n.getKind()) {
     case NumeralKind: {
       NumeralNode nn = (NumeralNode) n;
-      if (nn.bigVal() != null) throw refuse("big integer literal", n);
+      if (nn.bigVal() != null) {
+        if (inWork) {
+          try {
+            long v = nn.bigVal().longValueExact();
+            String lit = v == Long.MIN_VALUE ? "(-9223372036854775807ll - 1)" : v + "ll";
+            return "v_int(" + lit + ")";
+          } catch (ArithmeticException e) {
+            throw refuse("big integer literal", n);
+          }
+        }
+        throw refuse("big integer literal", n);
+      }
       return "v_int(" + nn.val() + ")";
     }
     case StringKind: return str(((StringNode) n).getRep());
@@ -226,7 +237,18 @@ abstract class TlacExpr extends TlacTypes {
       SubstInNode s = (SubstInNode) n;
       return iv(s.getBody(), pushSubst(s, x));
     }
-    if (n.getKind() == NumeralKind && ((NumeralNode) n).bigVal() == null) return Integer.toString(((NumeralNode) n).val());
+    if (n.getKind() == NumeralKind) {
+      NumeralNode nn = (NumeralNode) n;
+      if (nn.bigVal() == null) return Integer.toString(nn.val());
+      if (inWork) {
+        try {
+          long v = nn.bigVal().longValueExact();
+          return v == Long.MIN_VALUE ? "(-9223372036854775807ll - 1)" : v + "ll";
+        } catch (ArithmeticException e) {
+          throw refuse("big integer literal", n);
+        }
+      }
+    }
     if (n.getKind() == LetInKind) return letIn((LetInNode) n, x, true);
     if (n.getKind() != OpApplKind) return "int_of(" + ev(n, x) + ")";
     ExprOrOpArgNode[] g = ((OpApplNode) n).getArgs();
@@ -3921,7 +3943,7 @@ abstract class TlacExpr extends TlacTypes {
   boolean inHoist;
 
   String hoist(OpApplNode n, Ctx x) {
-    if (NOFAST || inHoist || x.subst != null || n.getLevel() != 0 || (specHasLazyFcn && exprHasLazyFcn(n))) return null;
+    if (inWork || NOFAST || inHoist || x.subst != null || n.getLevel() != 0 || (specHasLazyFcn && exprHasLazyFcn(n))) return null;
     SymbolNode op = n.getOperator();
     if (!(op instanceof OpDefNode d)) return null;
     ExprOrOpArgNode[] g = n.getArgs();

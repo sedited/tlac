@@ -60,7 +60,7 @@ run_model() {
   fi
   V= S= T=0 F=
   { IFS= read -r V; IFS= read -r S; IFS= read -r T; IFS= read -r F; } < <(awk '
-    !v && match($0, /Model checking completed\. No error has been found\.|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*/) {
+    !v && match($0, /Model checking completed\. No error has been found\.|Stopped at [^.]*|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*/) {
       v = substr($0, RSTART, RLENGTH)
     }
     match($0, /[0-9,]+ distinct states found/) {
@@ -111,10 +111,16 @@ case $CJ in ''|*[!0-9]*) echo "invalid TLAC_CC_JOBS: $CJ" >&2; exit 2 ;; esac
 [ -n "$TLAC_ASSERT_LAZY" ] && { CF="$CF -DTLAC_ASSERT_LAZY"; MF="$MF -DTLAC_ASSERT_LAZY"; }
 [ -n "$TLAC_ORACLE" ] && { CF="$CF -DTLAC_ORACLE"; MF="$MF -DTLAC_ORACLE"; }
 WORK_ON=
+WORK64_ON=
 if [ -z "$FUZZ_LIB" ] && { [ -n "$TLAC_WORK_CYCLE" ] || [ -n "$TLAC_WORK_MACRO" ] || [ -n "$TLAC_WORK_ACTION" ]; }; then
   WORK_ON=1
   CF="$CF -DTLAC_WORK"
   MF="$MF -DTLAC_WORK"
+  if [ -n "${TLAC_WORK64:-}" ] && [ "$TLAC_WORK64" != 0 ]; then
+    WORK64_ON=1
+    CF="$CF -DTLAC_WORK64"
+    MF="$MF -DTLAC_WORK64"
+  fi
 fi
 [ -n "$FUZZ_LIB" ] && { CF="$CF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; MF="$MF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; }
 mkdir -p "$O/tmp"
@@ -532,7 +538,7 @@ single_mf() {
 JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
 init_lib_hashes
-K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_WORK_CYCLE:+ wc $TLAC_WORK_CYCLE}${TLAC_WORK_MACRO:+ wm $TLAC_WORK_MACRO}${TLAC_WORK_ACTION:+ wa $TLAC_WORK_ACTION}${TLAC_NOFAST:+ nofast}${TLAC_EAGER_FCN:+ eagerfcn}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
+K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_WORK_CYCLE:+ wc $TLAC_WORK_CYCLE}${TLAC_WORK_MACRO:+ wm $TLAC_WORK_MACRO}${TLAC_WORK_ACTION:+ wa $TLAC_WORK_ACTION}${WORK64_ON:+ w64}${TLAC_NOFAST:+ nofast}${TLAC_EAGER_FCN:+ eagerfcn}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
 if [ -n "$FUZZ_LIB" ]; then
   TARGET="$O/libtlac_model.a"; KEYF="$O/fuzzlib.key"; RT_B=fuzz_rt.o; RT_C=fuzz_rt.c
 else
@@ -605,10 +611,11 @@ else
     BIN_CACHE=
     if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ]; then
       BK=$( (
-        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\ncls=%s\nck=%s\njh=%s\n' \
+        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\nw64=%s\ncls=%s\nck=%s\njh=%s\n' \
           "$CC" "$CCV" "$CF" "$MF" "$SMF" "$LK" "$TO" "$BO" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
           "${TLAC_DISK:+1}" "${TLAC_DISK_MEM:+1}" "${TLAC_NOFAST:+1}" "${TLAC_STATS:+1}" \
           "${TLAC_DUMP_DOT:+1}" "${TLAC_COUNT:+1}" "${TLAC_ASSERT_LAZY:+1}" "${TLAC_ORACLE:+1}" \
+          "${WORK64_ON:+1}" \
           "$(basename "$CLS")" "$(cat "$CLS/cls.key" 2>/dev/null)" "$JH"
         cat "$O/model.c"
       ) | sha256sum | cut -d' ' -f1 )

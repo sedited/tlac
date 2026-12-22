@@ -31,6 +31,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   static final class Cancelled extends RuntimeException {}
 
   BooleanSupplier cancelled;
+  boolean inWork;
 
   void checkCancel() {
     if (cancelled != null && cancelled.getAsBoolean()) throw new Cancelled();
@@ -811,6 +812,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String narrowConst(OpApplNode n, Ctx x, boolean isBool) {
+    if (inWork) return null;
     SymbolNode op = n.getOperator();
     ExprOrOpArgNode[] g = n.getArgs();
     if (op instanceof OpDefNode d && x.env.get(d) == null) {

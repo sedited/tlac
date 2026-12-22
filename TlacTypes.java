@@ -548,7 +548,16 @@ abstract class TlacTypes extends TlacFront {
     switch (n.getKind()) {
     case NumeralKind: {
       NumeralNode nn = (NumeralNode) n;
-      if (nn.bigVal() != null) return null;
+      if (nn.bigVal() != null) {
+        if (!inWork) return null;
+        try {
+          long v = nn.bigVal().longValueExact();
+          String lit = v == Long.MIN_VALUE ? "(-9223372036854775807ll - 1)" : v + "ll";
+          return txInt("((int64_t)" + lit + ")", v, v);
+        } catch (ArithmeticException e) {
+          return null;
+        }
+      }
       return txInt("((int64_t)" + nn.val() + ")", nn.val(), nn.val());
     }
     case StringKind: return constTx(new StringValue(((StringNode) n).getRep()));

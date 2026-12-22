@@ -31,6 +31,14 @@ static uint64_t lvl_lo, lvl_hi;
 static _Atomic uint64_t next_ix __attribute__((aligned(64)));
 static int done;
 static volatile sig_atomic_t term;
+static volatile sig_atomic_t analyzing;
+enum { STOP_NONE, STOP_TERM, STOP_STATES, STOP_DEPTH, STOP_TIMEOUT };
+static atomic_int early_stop;
+static uint64_t max_states;
+static uint64_t max_depth;
+static uint64_t lvl_depth;
+static double timeout_sec;
+static int has_limits;
 static pthread_barrier_t bar;
 static struct timespec t0;
 static double last_progress;
@@ -128,7 +136,7 @@ __thread int tl_act_id = -1;
 #ifdef TLAC_WORK
 static void work_init(int nt);
 static void work_record_edge(uint32_t src, uint32_t dst, V *s0, V *s1, int act_id);
-static void work_analyze(void);
+static void work_analyze(int truncated);
 #endif
 
 #ifdef TLAC_STATS
@@ -1691,11 +1699,11 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
   if (in_search && !is_so && tl_phase == PH_INV && tl_phstate)
     inv_tr = ((uint64_t)head_ix == trunc_ix && vact == trunc_act) || (!BATCH && !DISK && act_trunc((int64_t)head_ix, tl_phstate));
   int c_show_tr = in_search && !is_so && tl_phase != PH_LIVE && tl_phase != PH_ACONS && tl_phase != PH_CONS && tl_phase != PH_VIEW && tl_phase != PH_MAX;
-  int c_show_s1 = c_show_tr && tl_phstate && (tl_phase == PH_INCOMP || (tl_phase == PH_INV && !inv_tr) || (tl_phase == PH_ACT && !act_tr));
+  int c_show_s1 = c_show_tr && tl_phstate && (tl_phase == PH_INCOMP || (tl_phase == PH_INV && !inv_tr) || (tl_phase == PH_ACT && !act_tr) || tl_phase == PH_WORK);
   int timed_out = 0;
   const char *nr = getenv("TLAC_NO_REPLAY");
   char sc_buf[8192], *fld[10];
-  if (!local && !(nr && *nr) && read_replay_sidecar(sc_buf, sizeof sc_buf, fld)) {
+  if (!local && tl_phase != PH_WORK && !(nr && *nr) && read_replay_sidecar(sc_buf, sizeof sc_buf, fld)) {
     char *body = NULL; size_t blen = 0;
     FILE *rf = open_memstream(&body, &blen);
     if (rf) {
@@ -1780,7 +1788,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
       free(resp);
     }
   }
-  if (local) printf("Error: %s\n", msg);
+  if (local || tl_phase == PH_WORK) printf("Error: %s\n", msg);
   else if (timed_out) printf("Error: %s (replay timed out)\n", msg);
   else printf("Error: %s (replay unavailable)\n", msg);
   if (c_show_tr) {
@@ -1794,7 +1802,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
     init_live_replay();
   }
   int c = vcode;
-  finish_error(local ? (c > 0 && c != 175 && c != 256 ? c : 75) : (c == 14 ? 14 : 75), is_so);
+  finish_error((local || tl_phase == PH_WORK) ? (c > 0 && c != 175 && c != 256 ? c : 75) : (c == 14 ? 14 : 75), is_so);
 }
 
 static void on_error(int code, const char *msg, int local) {
@@ -2659,15 +2667,37 @@ static void *worker(void *arg) {
   for (;;) {
     uint64_t ch = lvl_chunk;
     for (;;) {
+      if (__builtin_expect(term || atomic_load_explicit(&early_stop, memory_order_relaxed), 0)) {
+        if (term) atomic_store_explicit(&early_stop, STOP_TERM, memory_order_relaxed);
+        break;
+      }
       uint64_t c = atomic_fetch_add_explicit(&next_ix, ch, memory_order_relaxed);
       if (c >= lvl_hi) break;
       tl_qs();
       if (atomic_load_explicit(&halt, memory_order_relaxed)) { tl_offline(); for (;;) pause(); }
       uint64_t e = c + ch < lvl_hi ? c + ch : lvl_hi;
-      for (uint64_t i = c; i < e; i++) if (parent[i] != HOLE) expand(i, states + i * NW);
+      for (uint64_t i = c; i < e; i++) {
+        if (parent[i] != HOLE) expand(i, states + i * NW);
+        if (__builtin_expect(has_limits, 0)) {
+          if (term) { atomic_store_explicit(&early_stop, STOP_TERM, memory_order_relaxed); break; }
+          if (atomic_load_explicit(&early_stop, memory_order_relaxed)) break;
+          if (max_states && atomic_load_explicit(&nalloc, memory_order_relaxed) >= max_states && distinct() >= max_states) {
+            atomic_store_explicit(&early_stop, STOP_STATES, memory_order_relaxed);
+            break;
+          }
+          if (timeout_sec > 0.0 && (i & 63u) == 0 && elapsed() >= timeout_sec) {
+            atomic_store_explicit(&early_stop, STOP_TIMEOUT, memory_order_relaxed);
+            break;
+          }
+        }
+      }
       if (tid == 0) {
-        if (term) { printf("Terminated.\n"); finish(143); }
+        if (term) { atomic_store_explicit(&early_stop, STOP_TERM, memory_order_relaxed); break; }
         double t = elapsed();
+        if (timeout_sec > 0.0 && t >= timeout_sec) {
+          atomic_store_explicit(&early_stop, STOP_TIMEOUT, memory_order_relaxed);
+          break;
+        }
         if (t - last_progress >= 60) {
           last_progress = t;
           printf("Progress: ");
@@ -2683,11 +2713,32 @@ static void *worker(void *arg) {
       int r = pthread_barrier_wait(&bar);
       if (r == PTHREAD_BARRIER_SERIAL_THREAD) {
         if (lvl_viol.kind) lvl_viol_report();
-        lvl_lo = lvl_hi;
-        lvl_hi = atomic_load(&nalloc);
-        lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
-        atomic_store(&next_ix, lvl_lo);
-        done = lvl_lo == lvl_hi;
+        int es = atomic_load_explicit(&early_stop, memory_order_relaxed);
+        if (!es && term) {
+          es = STOP_TERM;
+          atomic_store_explicit(&early_stop, STOP_TERM, memory_order_relaxed);
+        }
+        if (es) {
+          done = 1;
+        } else {
+          lvl_depth++;
+          lvl_lo = lvl_hi;
+          lvl_hi = atomic_load(&nalloc);
+          lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
+          atomic_store(&next_ix, lvl_lo);
+          if (lvl_lo == lvl_hi) {
+            done = 1;
+          } else if (max_states && distinct() >= max_states) {
+            atomic_store_explicit(&early_stop, STOP_STATES, memory_order_relaxed);
+            done = 1;
+          } else if (max_depth && lvl_depth >= max_depth) {
+            atomic_store_explicit(&early_stop, STOP_DEPTH, memory_order_relaxed);
+            done = 1;
+          } else if (timeout_sec > 0.0 && elapsed() >= timeout_sec) {
+            atomic_store_explicit(&early_stop, STOP_TIMEOUT, memory_order_relaxed);
+            done = 1;
+          }
+        }
       }
       pthread_barrier_wait(&bar);
       if (done) break;
@@ -2700,7 +2751,7 @@ static void *worker(void *arg) {
 }
 
 
-static void on_term(int sig) { (void)sig; if (bfsdone) _exit(143); term = 1; }
+static void on_term(int sig) { (void)sig; if (bfsdone || analyzing) _exit(143); term = 1; }
 
 typedef struct { uint32_t v, low; uint64_t pos; } gframe_t;
 typedef struct { uint32_t s, n, tg; } gseg_t;
@@ -4604,30 +4655,42 @@ static void oracle_disk_sample(void) {
 }
 
 #ifdef TLAC_WORK
+#ifdef TLAC_WORK64
+typedef int64_t work_w_t;
+#else
+typedef int32_t work_w_t;
+#endif
+
 typedef struct {
+  work_w_t w;
+  work_w_t c;
   uint32_t src;
   uint32_t dst;
-  int32_t w;
-  int32_t c;
   uint16_t act_id;
 } work_edge_t;
 
 typedef struct {
   work_edge_t *e;
-  int32_t *mw;
-  int32_t *aw;
+  work_w_t *mw;
+  work_w_t *aw;
   size_t n;
   size_t cap;
 } __attribute__((aligned(64))) work_elog_t;
 
 typedef struct {
+  work_w_t w;
+  work_w_t c;
+  work_w_t mw;
+  work_w_t aw;
   uint32_t dst;
-  int32_t w;
-  int32_t c;
-  int32_t mw;
-  int32_t aw;
   uint16_t act_id;
 } work_ce_t;
+
+#ifdef TLAC_WORK64
+_Static_assert(sizeof(work_ce_t) == 40, "work_ce_t 64-bit size");
+#else
+_Static_assert(sizeof(work_ce_t) == 24, "work_ce_t 32-bit size");
+#endif
 
 typedef struct {
   uint64_t N;
@@ -4656,7 +4719,7 @@ static void work_init(int nt) {
 static inline int64_t work_eval64(int64_t (*fn)(V *, V *), V *s0, V *s1) {
   int sp = tl_phase;
   const V *ss = tl_phstate;
-  tl_phase = PH_ACT;
+  tl_phase = PH_WORK;
   tl_phstate = s1;
   int64_t r = fn(s0, s1);
   tl_phase = sp;
@@ -4664,30 +4727,40 @@ static inline int64_t work_eval64(int64_t (*fn)(V *, V *), V *s0, V *s1) {
   return r;
 }
 
+static inline work_w_t work_narrow(int64_t v) {
+#ifdef TLAC_WORK64
+  return v;
+#else
+  if (__builtin_expect(v < INT32_MIN || v > INT32_MAX, 0))
+    tl_fail(75 | TL_LOCAL, "work weight overflow (%lld); recompile with TLAC_WORK64=1", (long long)v);
+  return (int32_t)v;
+#endif
+}
+
 static void work_record_edge(uint32_t src, uint32_t dst, V *s0, V *s1, int act_id) {
-  int32_t w = work_prim_fn ? (int32_t)work_eval64(work_prim_fn, s0, s1) : 0;
+  work_w_t w = work_prim_fn ? work_narrow(work_eval64(work_prim_fn, s0, s1)) : 0;
   int64_t c64 = (tl_work_spec.has_cycle && tl_work_spec.cycle_cost) ? work_eval64(tl_work_spec.cycle_cost, s0, s1) : 0;
   if (tl_work_spec.has_cycle && c64 < 0) tl_fail(75 | TL_LOCAL, "negative cycle cost (%lld)", (long long)c64);
-  int32_t c = (int32_t)c64;
-  int32_t mw = work_need_mw ? (int32_t)work_eval64(tl_work_spec.macro_work, s0, s1) : 0;
-  int32_t aw = work_need_aw ? (int32_t)work_eval64(tl_work_spec.action_work, s0, s1) : 0;
+  work_w_t c = (tl_work_spec.has_cycle && tl_work_spec.cycle_cost) ? work_narrow(c64) : 0;
+  work_w_t mw = work_need_mw ? work_narrow(work_eval64(tl_work_spec.macro_work, s0, s1)) : 0;
+  work_w_t aw = work_need_aw ? work_narrow(work_eval64(tl_work_spec.action_work, s0, s1)) : 0;
   work_elog_t *l = &work_elogs[tid];
   if (l->n == l->cap) {
     size_t nc = l->cap ? l->cap * 2 : 1024;
     l->e = realloc(l->e, nc * sizeof(work_edge_t));
     if (!l->e) { perror("realloc"); exit(75); }
     if (work_need_mw) {
-      l->mw = realloc(l->mw, nc * sizeof(int32_t));
+      l->mw = realloc(l->mw, nc * sizeof(work_w_t));
       if (!l->mw) { perror("realloc"); exit(75); }
     }
     if (work_need_aw) {
-      l->aw = realloc(l->aw, nc * sizeof(int32_t));
+      l->aw = realloc(l->aw, nc * sizeof(work_w_t));
       if (!l->aw) { perror("realloc"); exit(75); }
     }
     l->cap = nc;
   }
   uint16_t aid = (act_id >= 0 && act_id < 0xFFFF) ? (uint16_t)act_id : 0xFFFFu;
-  l->e[l->n] = (work_edge_t){src, dst, w, c, aid};
+  l->e[l->n] = (work_edge_t){.w = w, .c = c, .src = src, .dst = dst, .act_id = aid};
   if (work_need_mw) l->mw[l->n] = mw;
   if (work_need_aw) l->aw[l->n] = aw;
   l->n++;
@@ -4733,10 +4806,10 @@ static void work_build_graph(work_graph_t *G) {
     work_elog_t *l = &work_elogs[t];
     for (size_t i = 0; i < l->n; i++) {
       work_edge_t e = l->e[i];
-      int32_t mw = work_need_mw ? l->mw[i] : e.w;
-      int32_t aw = work_need_aw ? l->aw[i] : (aw_from_mw ? mw : e.w);
+      work_w_t mw = work_need_mw ? l->mw[i] : e.w;
+      work_w_t aw = work_need_aw ? l->aw[i] : (aw_from_mw ? mw : e.w);
       uint64_t pos = cur[e.src]++;
-      ce[pos] = (work_ce_t){e.dst, e.w, e.c, mw, aw, e.act_id};
+      ce[pos] = (work_ce_t){.w = e.w, .c = e.c, .mw = mw, .aw = aw, .dst = e.dst, .act_id = e.act_id};
     }
     free(l->e);
     free(l->mw);
@@ -4825,20 +4898,20 @@ static void work_fmt_double(char *buf, size_t cap, double v) {
 }
 
 static void work_emit_cycle_json(const char *verdict, int64_t w, int64_t c, int has_ratio,
-                                 double ratio, size_t cyc_len, int trace_states) {
+                                 double ratio, size_t cyc_len, int trace_states, int truncated) {
   char rbuf[64];
   if (!has_ratio) snprintf(rbuf, sizeof rbuf, "null");
   else work_fmt_double(rbuf, sizeof rbuf, ratio);
-  printf("TLAC_WORK_JSON: {\"kind\":\"cycle\",\"verdict\":\"%s\",\"work\":%lld,\"cost\":%lld,\"ratio\":%s,\"cycle_len\":%zu,\"states\":%llu,\"trace_states\":%d}\n",
+  printf("TLAC_WORK_JSON: {\"kind\":\"cycle\",\"verdict\":\"%s\",\"work\":%lld,\"cost\":%lld,\"ratio\":%s,\"cycle_len\":%zu,\"states\":%llu,\"trace_states\":%d,\"lower_bound\":%s}\n",
          verdict, (long long)w, (long long)c, rbuf, cyc_len,
-         (unsigned long long)distinct(), trace_states);
+         (unsigned long long)distinct(), trace_states, truncated ? "true" : "false");
 }
 
 static void work_emit_macro_json(const char *verdict, int64_t w, uint32_t steps,
-                                 size_t cyc_len, int trace_states) {
-  printf("TLAC_WORK_JSON: {\"kind\":\"macro\",\"verdict\":\"%s\",\"work\":%lld,\"steps\":%u,\"cycle_len\":%zu,\"states\":%llu,\"trace_states\":%d}\n",
+                                 size_t cyc_len, int trace_states, int truncated) {
+  printf("TLAC_WORK_JSON: {\"kind\":\"macro\",\"verdict\":\"%s\",\"work\":%lld,\"steps\":%u,\"cycle_len\":%zu,\"states\":%llu,\"trace_states\":%d,\"lower_bound\":%s}\n",
          verdict, (long long)w, steps, cyc_len,
-         (unsigned long long)distinct(), trace_states);
+         (unsigned long long)distinct(), trace_states, truncated ? "true" : "false");
 }
 
 typedef struct {
@@ -5144,7 +5217,8 @@ static int work_find_seed_cycle(const work_graph_t *G, const uint32_t *verts, ui
   return hit;
 }
 
-static void work_run_cycle(const work_graph_t *G) {
+static void work_run_cycle(const work_graph_t *G, int truncated) {
+  const char *lb = truncated ? " (lower bound)" : "";
   work_scc_t S;
   work_tarjan_scc(G, NULL, &S);
   uint32_t *loc = malloc((size_t)(G->N + 1) * sizeof(uint32_t));
@@ -5187,10 +5261,10 @@ static void work_run_cycle(const work_graph_t *G) {
     }
   }
   if (have_unbounded) {
-    printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)\n",
-           (long long)ub_w, (long long)ub_c, ub_len);
+    printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)%s\n",
+           (long long)ub_w, (long long)ub_c, ub_len, lb);
     int ts = work_print_lasso(ub_cyc, ub_len);
-    work_emit_cycle_json("UNBOUNDED", ub_w, ub_c, 0, 0.0, ub_len, ts);
+    work_emit_cycle_json("UNBOUNDED", ub_w, ub_c, 0, 0.0, ub_len, ts, truncated);
     free(ub_cyc);
     free(loc);
     free(S.comp);
@@ -5199,8 +5273,8 @@ static void work_run_cycle(const work_graph_t *G) {
     return;
   }
   if (!any_cycle) {
-    printf("TLAC_WORK_CYCLE: ACYCLIC\n");
-    work_emit_cycle_json("ZERO", 0, 0, 1, 0.0, 0, 0);
+    printf("TLAC_WORK_CYCLE: ACYCLIC%s\n", lb);
+    work_emit_cycle_json("ZERO", 0, 0, 1, 0.0, 0, 0, truncated);
     free(loc);
     free(S.comp);
     free(S.verts);
@@ -5253,10 +5327,10 @@ static void work_run_cycle(const work_graph_t *G) {
       int64_t nw = 0, nc = 0;
       if (!work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 1, P, Q, &ncyc, &nlen, &nw, &nc)) break;
       if (nc <= 0 && nw > 0) {
-        printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)\n",
-               (long long)nw, (long long)nc, nlen);
+        printf("TLAC_WORK_CYCLE: UNBOUNDED (zero-cost positive cycle, w=%lld, c=%lld, len=%zu)%s\n",
+               (long long)nw, (long long)nc, nlen, lb);
         int ts = work_print_lasso(ncyc, nlen);
-        work_emit_cycle_json("UNBOUNDED", nw, nc, 0, 0.0, nlen, ts);
+        work_emit_cycle_json("UNBOUNDED", nw, nc, 0, 0.0, nlen, ts, truncated);
         free(ncyc);
         free(best_cyc);
         free(z_cyc);
@@ -5276,22 +5350,22 @@ static void work_run_cycle(const work_graph_t *G) {
 
   if (have_best) {
     double ratio = (double)best_w / (double)best_c;
-    printf("TLAC_WORK_CYCLE: %.6f (w=%lld, c=%lld, len=%zu)\n",
-           ratio, (long long)best_w, (long long)best_c, best_len);
+    printf("TLAC_WORK_CYCLE: %.6f (w=%lld, c=%lld, len=%zu)%s\n",
+           ratio, (long long)best_w, (long long)best_c, best_len, lb);
     int ts = work_print_lasso(best_cyc, best_len);
     if (best_w == 0 || ratio == 0.0) {
-      work_emit_cycle_json("ZERO", best_w, best_c, 1, 0.0, best_len, ts);
+      work_emit_cycle_json("ZERO", best_w, best_c, 1, 0.0, best_len, ts, truncated);
     } else {
-      work_emit_cycle_json("BOUNDED", best_w, best_c, 1, ratio, best_len, ts);
+      work_emit_cycle_json("BOUNDED", best_w, best_c, 1, ratio, best_len, ts, truncated);
     }
   } else if (have_zcyc) {
-    printf("TLAC_WORK_CYCLE: 0.000000 (w=%lld, c=%lld, len=%zu)\n",
-           (long long)z_w, (long long)z_c, z_len);
+    printf("TLAC_WORK_CYCLE: 0.000000 (w=%lld, c=%lld, len=%zu)%s\n",
+           (long long)z_w, (long long)z_c, z_len, lb);
     int ts = work_print_lasso(z_cyc, z_len);
-    work_emit_cycle_json("ZERO", z_w, z_c, 1, 0.0, z_len, ts);
+    work_emit_cycle_json("ZERO", z_w, z_c, 1, 0.0, z_len, ts, truncated);
   } else {
-    printf("TLAC_WORK_CYCLE: ACYCLIC\n");
-    work_emit_cycle_json("ZERO", 0, 0, 1, 0.0, 0, 0);
+    printf("TLAC_WORK_CYCLE: ACYCLIC%s\n", lb);
+    work_emit_cycle_json("ZERO", 0, 0, 1, 0.0, 0, 0, truncated);
   }
 
   free(best_cyc);
@@ -5302,7 +5376,8 @@ static void work_run_cycle(const work_graph_t *G) {
   free(S.off);
 }
 
-static void work_run_macro(const work_graph_t *G) {
+static void work_run_macro(const work_graph_t *G, int truncated) {
+  const char *lb = truncated ? " (lower bound)" : "";
   uint64_t N = G->N;
   uint8_t *is_idle = calloc((size_t)(N + 1), 1);
   uint8_t *non_idle = calloc((size_t)(N + 1), 1);
@@ -5333,10 +5408,10 @@ static void work_run_macro(const work_graph_t *G) {
     size_t clen = 0;
     int64_t cw = 0, cc = 0;
     if (work_spfa_pos_cycle(G, verts, n, S.comp, cid, loc, 2, 0, 1, &cyc, &clen, &cw, &cc)) {
-      printf("TLAC_WORK_MACRO: UNBOUNDED (non-idle positive cycle, w=%lld, len=%zu)\n",
-             (long long)cw, clen);
+      printf("TLAC_WORK_MACRO: UNBOUNDED (non-idle positive cycle, w=%lld, len=%zu)%s\n",
+             (long long)cw, clen, lb);
       int ts = work_print_lasso(cyc, clen);
-      work_emit_macro_json("UNBOUNDED", cw, 0, clen, ts);
+      work_emit_macro_json("UNBOUNDED", cw, 0, clen, ts, truncated);
       free(cyc);
       free(loc);
       free(S.comp);
@@ -5433,8 +5508,8 @@ static void work_run_macro(const work_graph_t *G) {
   }
 
   if (!found) {
-    printf("TLAC_WORK_MACRO: NONE\n");
-    work_emit_macro_json("NONE", 0, 0, 0, 0);
+    printf("TLAC_WORK_MACRO: NONE%s\n", lb);
+    work_emit_macro_json("NONE", 0, 0, 0, 0, truncated);
   } else {
     uint32_t *path = malloc((size_t)(ans_steps + 2) * sizeof(uint32_t));
     if (!path) { perror("malloc"); exit(75); }
@@ -5446,12 +5521,12 @@ static void work_run_macro(const work_graph_t *G) {
       if (idx == 0) break;
       cur = best_prev[cur];
     }
-    printf("TLAC_WORK_MACRO: %lld (steps=%u)\n", (long long)ans_w, ans_steps);
+    printf("TLAC_WORK_MACRO: %lld (steps=%u)%s\n", (long long)ans_w, ans_steps, lb);
     int m = work_print_stem(path[0]);
     for (uint32_t i = 1; i <= ans_steps; i++) {
       print_packed(m + (int)i, states + (uint64_t)path[i] * NW, 0);
     }
-    work_emit_macro_json(ans_w == 0 ? "ZERO" : "BOUNDED", ans_w, ans_steps, 0, m + (int)ans_steps);
+    work_emit_macro_json(ans_w == 0 ? "ZERO" : "BOUNDED", ans_w, ans_steps, 0, m + (int)ans_steps, truncated);
     free(path);
   }
 
@@ -5464,7 +5539,10 @@ static void work_run_macro(const work_graph_t *G) {
   free(non_idle);
 }
 
-static void work_run_action(const work_graph_t *G) {
+static void work_run_action(const work_graph_t *G, int truncated) {
+  const char *lb = truncated ? " (lower bound)" : "";
+  const char *at = getenv("TLAC_WORK_ACTION_TRACES");
+  int want_traces = at && *at && strcmp(at, "0") != 0;
   uint64_t N = G->N;
   uint64_t E = G->E;
   int na = tl_spec.nactops;
@@ -5472,8 +5550,12 @@ static void work_run_action(const work_graph_t *G) {
   uint64_t *acnt = calloc((size_t)(na + 1), sizeof(uint64_t));
   __int128 *asum = calloc((size_t)(na + 1), sizeof(__int128));
   int64_t *amax = malloc((size_t)(na + 1) * sizeof(int64_t));
-  if (!acnt || !asum || !amax) { perror("calloc"); exit(75); }
-  for (int i = 0; i <= na; i++) amax[i] = INT64_MIN;
+  uint32_t *abest_src = calloc((size_t)(na + 1), sizeof(uint32_t));
+  uint32_t *abest_dst = calloc((size_t)(na + 1), sizeof(uint32_t));
+  uint64_t *abest_depth = malloc((size_t)(na + 1) * sizeof(uint64_t));
+  uint8_t *ahave = calloc((size_t)(na + 1), 1);
+  if (!acnt || !asum || !amax || !abest_src || !abest_dst || !abest_depth || !ahave) { perror("calloc"); exit(75); }
+  for (int i = 0; i <= na; i++) { amax[i] = INT64_MIN; abest_depth[i] = UINT64_MAX; }
 
   __int128 tot_sum = 0;
   int64_t max_w = 0;
@@ -5493,7 +5575,7 @@ static void work_run_action(const work_graph_t *G) {
         best_src = (uint32_t)u;
         best_dst = ce->dst;
         best_depth = work_stem_depth((uint32_t)u);
-      } else if (w == max_w) {
+      } else if (w == max_w && best_depth > 1) {
         uint64_t d = work_stem_depth((uint32_t)u);
         if (d < best_depth) {
           best_src = (uint32_t)u;
@@ -5504,7 +5586,20 @@ static void work_run_action(const work_graph_t *G) {
       int a = (ce->act_id < (uint16_t)na) ? (int)ce->act_id : na;
       acnt[a]++;
       asum[a] += w;
-      if (w > amax[a]) amax[a] = w;
+      if (!ahave[a] || w > amax[a]) {
+        ahave[a] = 1;
+        amax[a] = w;
+        abest_src[a] = (uint32_t)u;
+        abest_dst[a] = ce->dst;
+        abest_depth[a] = want_traces ? work_stem_depth((uint32_t)u) : UINT64_MAX;
+      } else if (want_traces && w == amax[a] && abest_depth[a] > 1) {
+        uint64_t d = work_stem_depth((uint32_t)u);
+        if (d < abest_depth[a]) {
+          abest_src[a] = (uint32_t)u;
+          abest_dst[a] = ce->dst;
+          abest_depth[a] = d;
+        }
+      }
     }
   }
 
@@ -5538,43 +5633,57 @@ static void work_run_action(const work_graph_t *G) {
   }
 
   double mean = E ? (double)tot_sum / (double)E : 0.0;
-  printf("TLAC_WORK_SUMMARY: max=%lld mean=%.6f burst(%d)=%lld states=%llu edges=%llu\n",
+  printf("TLAC_WORK_SUMMARY: max=%lld mean=%.6f burst(%d)=%lld states=%llu edges=%llu%s\n",
          (long long)max_w, mean, K, (long long)burst,
-         (unsigned long long)distinct(), (unsigned long long)E);
+         (unsigned long long)distinct(), (unsigned long long)E, lb);
   for (int a = 0; a < na; a++) {
     const char *nm = (tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?";
     if (acnt[a] > 0) {
-      printf("TLAC_WORK_ACTION %s: max=%lld mean=%.6f count=%llu\n",
-             nm, (long long)amax[a], (double)asum[a] / (double)acnt[a], (unsigned long long)acnt[a]);
+      printf("TLAC_WORK_ACTION %s: max=%lld mean=%.6f count=%llu%s\n",
+             nm, (long long)amax[a], (double)asum[a] / (double)acnt[a], (unsigned long long)acnt[a], lb);
     } else {
-      printf("TLAC_WORK_ACTION %s: max=0 mean=0.000000 count=0\n", nm);
+      printf("TLAC_WORK_ACTION %s: max=0 mean=0.000000 count=0%s\n", nm, lb);
     }
   }
   if (acnt[na] > 0) {
-    printf("TLAC_WORK_ACTION Next: max=%lld mean=%.6f count=%llu\n",
-           (long long)amax[na], (double)asum[na] / (double)acnt[na], (unsigned long long)acnt[na]);
+    printf("TLAC_WORK_ACTION Next: max=%lld mean=%.6f count=%llu%s\n",
+           (long long)amax[na], (double)asum[na] / (double)acnt[na], (unsigned long long)acnt[na], lb);
   }
   if (have_edge) {
     int m = work_print_stem(best_src);
     print_packed(m + 1, states + (uint64_t)best_dst * NW, 0);
   }
+  if (want_traces) {
+    for (int a = 0; a <= na; a++) {
+      if (!ahave[a]) continue;
+      const char *nm = a < na ? ((tl_spec.actopnames && tl_spec.actopnames[a]) ? tl_spec.actopnames[a] : "?") : "Next";
+      printf("TLAC_WORK_ACTION_TRACE_BEGIN %s max=%lld\n", nm, (long long)amax[a]);
+      int m = work_print_stem(abest_src[a]);
+      print_packed(m + 1, states + (uint64_t)abest_dst[a] * NW, 0);
+      printf("TLAC_WORK_ACTION_TRACE_END %s\n", nm);
+    }
+  }
   char mbuf[64];
   work_fmt_double(mbuf, sizeof mbuf, mean);
-  printf("TLAC_WORK_JSON: {\"kind\":\"action\",\"max\":%lld,\"mean\":%s,\"burst_k\":%d,\"burst\":%lld,\"states\":%llu,\"edges\":%llu}\n",
+  printf("TLAC_WORK_JSON: {\"kind\":\"action\",\"max\":%lld,\"mean\":%s,\"burst_k\":%d,\"burst\":%lld,\"states\":%llu,\"edges\":%llu,\"lower_bound\":%s}\n",
          (long long)max_w, mbuf, K, (long long)burst,
-         (unsigned long long)distinct(), (unsigned long long)E);
+         (unsigned long long)distinct(), (unsigned long long)E, truncated ? "true" : "false");
 
   free(acnt);
   free(asum);
   free(amax);
+  free(abest_src);
+  free(abest_dst);
+  free(abest_depth);
+  free(ahave);
 }
 
-static void work_analyze(void) {
+static void work_analyze(int truncated) {
   work_graph_t G;
   work_build_graph(&G);
-  if (tl_work_spec.has_cycle) work_run_cycle(&G);
-  if (tl_work_spec.has_macro) work_run_macro(&G);
-  if (tl_work_spec.has_action) work_run_action(&G);
+  if (tl_work_spec.has_cycle) work_run_cycle(&G, truncated);
+  if (tl_work_spec.has_macro) work_run_macro(&G, truncated);
+  if (tl_work_spec.has_action) work_run_action(&G, truncated);
   free(G.head);
   free(G.ce);
 }
@@ -5680,8 +5789,28 @@ int main(void) {
   lvl_hi = ninit;
   lvl_chunk = calc_chunk(lvl_hi - lvl_lo);
   atomic_store(&next_ix, 0);
+  const char *ms = getenv("TLAC_MAX_STATES");
+  if (ms && *ms) {
+    unsigned long long v = strtoull(ms, NULL, 10);
+    if (v > 0) max_states = (uint64_t)v;
+  }
+  const char *md = getenv("TLAC_MAX_DEPTH");
+  if (md && *md) {
+    unsigned long long v = strtoull(md, NULL, 10);
+    if (v > 0) max_depth = (uint64_t)v;
+  }
+  const char *to = getenv("TLAC_TIMEOUT_SEC");
+  if (to && *to) {
+    double v = atof(to);
+    if (v > 0.0) timeout_sec = v;
+  }
+  has_limits = (max_states != 0 || timeout_sec > 0.0);
   pthread_barrier_init(&bar, NULL, (unsigned)NT);
+#ifdef TLAC_WORK
+  signal(SIGTERM, on_term); signal(SIGINT, on_term);
+#else
   if (NMAX || ddir || getenv("TLAC_MEMSTATS")) { signal(SIGTERM, on_term); signal(SIGINT, on_term); }
+#endif
   pthread_t *th = calloc((size_t)NT, sizeof(pthread_t));
   if (ddir) {
     dinit();
@@ -5693,19 +5822,35 @@ int main(void) {
     printf("Model checking completed. No error has been found.\n");
     finish(0);
   }
-  for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
-  worker((void *)(intptr_t)0);
-  for (int i = 1; i < NT; i++) pthread_join(th[i], NULL);
+  if (max_states && distinct() >= max_states) atomic_store(&early_stop, STOP_STATES);
+  else if (timeout_sec > 0.0 && elapsed() >= timeout_sec) atomic_store(&early_stop, STOP_TIMEOUT);
+  if (!atomic_load(&early_stop)) {
+    for (int i = 1; i < NT; i++) pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
+    worker((void *)(intptr_t)0);
+    for (int i = 1; i < NT; i++) pthread_join(th[i], NULL);
+  }
+  int truncated = atomic_load(&early_stop);
 #ifdef TLAC_DUMP_DOT
-  dot_close(1);
+  dot_close(truncated == 0);
 #endif
   tl_qs();
   in_search = 0;
-  bfsdone = 1;
+  if (!truncated) bfsdone = 1;
   if (NMAX) max_print();
 #ifdef TLAC_WORK
-  work_analyze();
+  analyzing = 1;
+  work_analyze(truncated != 0);
 #endif
+  if (truncated) {
+    if (truncated == STOP_TERM) {
+      printf("Terminated.\n");
+      finish(143);
+    }
+    if (truncated == STOP_STATES) printf("Stopped at state limit (%llu distinct states).\n", (unsigned long long)distinct());
+    else if (truncated == STOP_DEPTH) printf("Stopped at depth limit (%llu).\n", (unsigned long long)lvl_depth);
+    else if (truncated == STOP_TIMEOUT) printf("Stopped at timeout (%.2fs).\n", timeout_sec);
+    finish(0);
+  }
   if (LIVE) live_check();
   printf("Model checking completed. No error has been found.\n");
   finish(0);

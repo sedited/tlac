@@ -939,7 +939,11 @@ void tl_rt_init(void) {
 static int is_seqv(V v);
 
 V v_int_slow(int64_t x) {
+#ifdef TLAC_WORK
+  if (tl_phase != PH_WORK && (x > 2147483647ll || x < -2147483648ll)) tl_fail(255, "overflow");
+#else
   if (x > 2147483647ll || x < -2147483648ll) tl_fail(255, "overflow");
+#endif
   uint32_t p[2] = {(uint32_t)x, (uint32_t)((uint64_t)x >> 32)};
   return intern(K_INT, 0, p);
 }

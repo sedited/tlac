@@ -429,16 +429,65 @@ V seq_tail_append(V s, V x);
 V seq_concat(V a, V b);
 V seq_subseq(V s, int64_t m, int64_t n);
 
+enum { PH_NONE, PH_CONST, PH_INIT, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT, PH_ACONS, PH_INCOMP, PH_CONS, PH_VIEW, PH_INITPROP, PH_MAX, PH_WORK };
+extern __thread int tl_phase, tl_aid;
+
 static inline int64_t i_chk(int64_t x) {
+#ifdef TLAC_WORK
+  if (__builtin_expect(tl_phase == PH_WORK, 0)) return x;
+#endif
   if (__builtin_expect(x > 2147483647ll || x < -2147483648ll, 0)) tl_fail(255, "overflow");
   return x;
 }
-static inline int64_t i_add(int64_t a, int64_t b) { return i_chk(a + b); }
-static inline int64_t i_sub(int64_t a, int64_t b) { return i_chk(a - b); }
-static inline int64_t i_mul(int64_t a, int64_t b) { return i_chk(a * b); }
-static inline int64_t i_neg(int64_t a) { return i_chk(-a); }
+static inline int64_t i_add(int64_t a, int64_t b) {
+#ifdef TLAC_WORK
+  if (__builtin_expect(tl_phase == PH_WORK, 0)) {
+    int64_t r;
+    if (__builtin_add_overflow(a, b, &r)) tl_fail(75 | TL_LOCAL, "work integer overflow");
+    return r;
+  }
+#endif
+  return i_chk(a + b);
+}
+static inline int64_t i_sub(int64_t a, int64_t b) {
+#ifdef TLAC_WORK
+  if (__builtin_expect(tl_phase == PH_WORK, 0)) {
+    int64_t r;
+    if (__builtin_sub_overflow(a, b, &r)) tl_fail(75 | TL_LOCAL, "work integer overflow");
+    return r;
+  }
+#endif
+  return i_chk(a - b);
+}
+static inline int64_t i_mul(int64_t a, int64_t b) {
+#ifdef TLAC_WORK
+  if (__builtin_expect(tl_phase == PH_WORK, 0)) {
+    int64_t r;
+    if (__builtin_mul_overflow(a, b, &r)) tl_fail(75 | TL_LOCAL, "work integer overflow");
+    return r;
+  }
+#endif
+  return i_chk(a * b);
+}
+static inline int64_t i_neg(int64_t a) {
+#ifdef TLAC_WORK
+  if (__builtin_expect(tl_phase == PH_WORK, 0)) {
+    if (a == INT64_MIN) tl_fail(75 | TL_LOCAL, "work integer overflow");
+    return -a;
+  }
+#endif
+  return i_chk(-a);
+}
 static inline int64_t i_div(int64_t x, int64_t y) {
   if (y == 0) tl_fail(255, "div by 0");
+#ifdef TLAC_WORK
+  if (__builtin_expect(tl_phase == PH_WORK, 0)) {
+    if (x == INT64_MIN && y == -1) tl_fail(75 | TL_LOCAL, "work integer overflow");
+    int64_t q = x / y;
+    if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
+    return q;
+  }
+#endif
   int64_t q = x / y;
   if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
   return i_chk(q);
@@ -452,6 +501,12 @@ static inline int64_t i_mod(int64_t x, int64_t y) {
 static inline int64_t i_pow(int64_t x, int64_t y) {
   int64_t r = 1;
   if (y < 0 || (y == 0 && x == 0)) tl_fail(255, "pow");
+#ifdef TLAC_WORK
+  if (__builtin_expect(tl_phase == PH_WORK, 0)) {
+    for (int64_t i = 0; i < y; i++) if (__builtin_mul_overflow(r, x, &r)) tl_fail(75 | TL_LOCAL, "work integer overflow");
+    return r;
+  }
+#endif
   for (int64_t i = 0; i < y; i++) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_fail(255, "overflow"); }
   return r;
 }
@@ -557,8 +612,6 @@ static inline uint32_t *tl_fvals(V f) {
 }
 int tl_lpos(V k, const V *u, uint32_t n);
 extern void (*tl_error_hook)(int code, const char *msg, int local);
-enum { PH_NONE, PH_CONST, PH_INIT, PH_NEXT, PH_INV, PH_ACT, PH_LIVE, PH_LIVEINIT, PH_ACONS, PH_INCOMP, PH_CONS, PH_VIEW, PH_INITPROP, PH_MAX };
-extern __thread int tl_phase, tl_aid;
 extern __thread uint32_t tl_actseq;
 extern __thread const V *tl_phstate;
 extern int tl_oskip;
