@@ -158,7 +158,7 @@ abstract class TlacAct extends TlacExpr {
       if (g[i] == null) continue;
       if (recParamPrimed(g[i], p, self, pr, depth + 1)) return true;
       if (dd != null && dd != self && refers(g[i], p, 0)) {
-        if (dd.getBody() != null && dd.getBody().getLevel() < 2 && !opHasEnabled(dd)) continue;
+        if (dd.getBody() != null && levelOf(dd) < 2 && !opHasEnabled(dd)) continue;
         if (dd.getInRecursive() && dd.getBody() != null && i < dd.getParams().length && dd.getParams()[i].getArity() == 0 && !pr) {
           if (!rpStack.add(dd)) continue;
           try {
@@ -425,7 +425,7 @@ abstract class TlacAct extends TlacExpr {
         return;
       }
       if (cd.getKind() == ConstantDeclKind && g.length > 0 && tool.lookup(cd, Context.Empty, false) instanceof OpDefNode od
-          && od.getArity() == g.length && od.getKind() == UserDefinedOpKind && !od.getInRecursive() && Math.max(levelOf(od), a.getLevel()) >= (x.init ? 1 : 2)) {
+          && od.getArity() == g.length && od.getKind() == UserDefinedOpKind && !od.getInRecursive() && Math.max(levelOf(od), levelOfNode(a)) >= (x.init ? 1 : 2)) {
         inlineAct(od, new Env(null), x.subst, g, x, k, o, n);
         return;
       }
@@ -445,12 +445,12 @@ abstract class TlacAct extends TlacExpr {
         emitRecActCall(ra.fn(), ra.capLive(), ra.valIdx(), g, x, k, o, curSite);
         return;
       }
-      if (lb instanceof BLetFn lf && (!lf.def().getInRecursive() || Math.max(levelOf(lf.def()), a.getLevel()) >= (x.init ? 1 : 2))) {
+      if (lb instanceof BLetFn lf && (!lf.def().getInRecursive() || Math.max(levelOf(lf.def()), levelOfNode(a)) >= (x.init ? 1 : 2))) {
         if (lf.def().getInRecursive()) { callRecAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, n); return; }
         inlineAct(lf.def(), lf.env(), lf.subst(), g, x, k, o, n);
         return;
       }
-      if (lb instanceof BSubstOpDef bsd && bsd.def().getArity() == g.length && (!bsd.def().getInRecursive() || Math.max(levelOf(bsd.def()), a.getLevel()) >= (x.init ? 1 : 2))) {
+      if (lb instanceof BSubstOpDef bsd && bsd.def().getArity() == g.length && (!bsd.def().getInRecursive() || Math.max(levelOf(bsd.def()), levelOfNode(a)) >= (x.init ? 1 : 2))) {
         if (bsd.def().getInRecursive()) { callRecAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, n); return; }
         inlineAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, n);
         return;
@@ -458,7 +458,7 @@ abstract class TlacAct extends TlacExpr {
       if (lb != null || isStd(d)) { guard(n, x, k, o); return; }
       Object look = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = look instanceof OpDefNode od ? od : d;
-      if ((Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2) || look instanceof OpDefNode && !dd.getInRecursive()) && dd.getKind() == UserDefinedOpKind) {
+      if ((Math.max(levelOf(dd), levelOfNode(a)) >= (x.init ? 1 : 2) || look instanceof OpDefNode && !dd.getInRecursive()) && dd.getKind() == UserDefinedOpKind) {
         if (dd.getInRecursive()) {
           BRecAct ra = topRecActs.get(dd);
           if (ra != null && topRecActSubst.get(dd) == x.subst) {
@@ -491,13 +491,13 @@ abstract class TlacAct extends TlacExpr {
     else if (!isStd(d)) {
       Object lo = tool.lookup(d, Context.Empty, false);
       OpDefNode dd = lo instanceof OpDefNode ood ? ood : d;
-      if (dd.getKind() == UserDefinedOpKind && dd.getArity() == g.length && Math.max(levelOf(dd), a.getLevel()) >= (x.init ? 1 : 2)) {
+      if (dd.getKind() == UserDefinedOpKind && dd.getArity() == g.length && Math.max(levelOf(dd), levelOfNode(a)) >= (x.init ? 1 : 2)) {
         tgt = dd; te = new Env(null); ts = r.subst();
       }
     }
     if (tgt != null) {
       if (tgt.getInRecursive()) {
-        if (Math.max(levelOf(tgt), a.getLevel()) >= (x.init ? 1 : 2)) callRecAct(tgt, te, ts, g, x, k, o, a);
+        if (Math.max(levelOf(tgt), levelOfNode(a)) >= (x.init ? 1 : 2)) callRecAct(tgt, te, ts, g, x, k, o, a);
         else guard(a, x, k, o);
       } else inlineAct(tgt, te, ts, g, x, k, o, a);
       return;

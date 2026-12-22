@@ -2838,14 +2838,6 @@ abstract class TlacExpr extends TlacTypes {
     return true;
   }
 
-  static ExprNode thmBody(ThmOrAssumpDefNode td) {
-    LevelNode b = td.getBody();
-    if (b instanceof ExprNode e) return e;
-    if (b instanceof TheoremNode tn && tn.getTheorem() instanceof ExprNode e) return e;
-    if (b instanceof AssumeNode an && an.getAssume() instanceof ExprNode e) return e;
-    return null;
-  }
-
   static boolean usesEnv(SemanticNode n, Env env) {
     if (n == null || isEnvEmpty(env)) return false;
     switch (n.getKind()) {
@@ -3389,23 +3381,14 @@ abstract class TlacExpr extends TlacTypes {
     return r;
   }
 
-  static int bodyLevel(SemanticNode n) {
-    int lv = n instanceof LevelNode l ? l.getLevel() : 0;
-    while (n instanceof SubstInNode || n instanceof LabelNode) {
-      n = n instanceof SubstInNode s ? s.getBody() : ((LabelNode) n).getBody();
-      if (n instanceof LevelNode l) lv = Math.max(lv, l.getLevel());
-    }
-    return lv;
-  }
-
   boolean paramPrimed(OpDefNode d, int i) {
     FormalParamNode p = d.getParams()[i];
     List<Object> key = List.of(d, p);
     Boolean r = primedParams.get(key);
     if (r != null) return r;
-    if (!rpStack.isEmpty()) return d.getBody() != null && (bodyLevel(d.getBody()) >= 2 || opHasEnabled(d)) && primedUse(d.getBody(), p, false, 0);
+    if (!rpStack.isEmpty()) return d.getBody() != null && (levelOf(d) >= 2 || opHasEnabled(d)) && primedUse(d.getBody(), p, false, 0);
     primedParams.put(key, false);
-    r = d.getBody() != null && (bodyLevel(d.getBody()) >= 2 || opHasEnabled(d)) && primedUse(d.getBody(), p, false, 0);
+    r = d.getBody() != null && (levelOf(d) >= 2 || opHasEnabled(d)) && primedUse(d.getBody(), p, false, 0);
     primedParams.put(key, r);
     return r;
   }
@@ -3499,7 +3482,7 @@ abstract class TlacExpr extends TlacTypes {
       if (g[i] == null) continue;
       if (primedUse(g[i], p, pr, depth + 1)) return true;
       if ((op instanceof FormalParamNode || dd != null) && refers(g[i], p, 0)) {
-        if (dd != null && dd.getBody() != null && dd.getBody().getLevel() < 2 && !opHasEnabled(dd)) continue;
+        if (dd != null && dd.getBody() != null && levelOf(dd) < 2 && !opHasEnabled(dd)) continue;
         if (dd != null && dd.getInRecursive() && dd.getBody() != null && i < dd.getParams().length && dd.getParams()[i].getArity() == 0 && !pr) {
           if (!rpStack.add(dd)) continue;
           try {
@@ -3517,7 +3500,7 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   boolean letPrimed(LetInNode l, OpDefNode d) {
-    return (l.getLevel() >= 2 || hasEnabled(l, 0)) && primedUse(l, d, false, 0);
+    return (levelOfNode(l) >= 2 || hasEnabled(l, 0)) && primedUse(l, d, false, 0);
   }
 
   OpDeclNode aliasVar(ExprOrOpArgNode e, Ctx x, int depth) {
@@ -3943,7 +3926,7 @@ abstract class TlacExpr extends TlacTypes {
   boolean inHoist;
 
   String hoist(OpApplNode n, Ctx x) {
-    if (inWork || NOFAST || inHoist || x.subst != null || n.getLevel() != 0 || (specHasLazyFcn && exprHasLazyFcn(n))) return null;
+    if (inWork || NOFAST || inHoist || x.subst != null || levelOfNode(n) != 0 || (specHasLazyFcn && exprHasLazyFcn(n))) return null;
     SymbolNode op = n.getOperator();
     if (!(op instanceof OpDefNode d)) return null;
     ExprOrOpArgNode[] g = n.getArgs();
@@ -4276,7 +4259,7 @@ abstract class TlacExpr extends TlacTypes {
       return o.append("tl_tostring_rec(").append(k).append(", ").append(v).append(", ").append(g.length).append("); })").toString();
     }
     if (oc == 0 && g.length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && d.getBody() != null && !d.getInRecursive()
-        && d.getLevel() > 0 && x.env.get(d) == null && cfgOverrideName(tool, d) == null) {
+        && levelOf(d) > 0 && x.env.get(d) == null && cfgOverrideName(tool, d) == null) {
       Object lo = tool.lookup(d, Context.Empty, false);
       if (!(lo instanceof OpDefNode od && od != d))
         return toStrRec(d.getBody(), new Ctx(new Env(null), x.primed, x.init, x.at, x.live, -1L, 0L, x.scope, false, Map.of(), Map.of(), x.subst, x.en), depth + 1);

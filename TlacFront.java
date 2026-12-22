@@ -1017,7 +1017,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   final Map<OpDefNode, Boolean> constDefs = new HashMap<>();
 
   boolean constDef(OpDefNode d) {
-    return constDefs.computeIfAbsent(d, k -> k.getLevel() == 0 && (k.getBody() == null || stateFree(k.getBody(), new HashSet<>())));
+    return constDefs.computeIfAbsent(d, k -> levelOf(k) == 0 && (k.getBody() == null || stateFree(k.getBody(), new HashSet<>())));
   }
 
   String cdef(OpDefNode d) {
@@ -1304,8 +1304,204 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   int recActDepth = 0, nra = 0;
   final Set<OpDefNode> rpStack = new HashSet<>();
-  static int levelOf(OpDefNode d) { return d.getBody() == null ? 0 : d.getBody().getLevel(); }
-  static int levelOfNode(ExprOrOpArgNode e) { return e instanceof LevelNode l ? l.getLevel() : 0; }
+  record LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets) {}
+  final Map<OpDefNode, Integer> opLevelMemo = new HashMap<>();
+  final Map<OpDefNode, Integer> opLevelMemoPrime = new HashMap<>();
+
+  static ExprNode thmBody(ThmOrAssumpDefNode td) {
+    LevelNode b = td.getBody();
+    if (b instanceof ExprNode e) return e;
+    if (b instanceof TheoremNode tn && tn.getTheorem() instanceof ExprNode e) return e;
+    if (b instanceof AssumeNode an && an.getAssume() instanceof ExprNode e) return e;
+    return null;
+  }
+
+  static int sanyLevel(SemanticNode n) {
+    if (!(n instanceof LevelNode l)) return 0;
+    try {
+      return l.getLevel();
+    } catch (RuntimeException e) {
+      return 0;
+    }
+  }
+
+  private OpDefNode resolveLevelOp(OpDefNode d, Set<OpDefNode> lets) {
+    if (lets != null && lets.contains(d)) return d;
+    Object lo = tool.lookup(d, Context.Empty, false);
+    if (lo instanceof OpDefNode od) return od;
+    OpDefNode ov = cfgOverrideOp(d);
+    return ov != null ? ov : d;
+  }
+
+  private int calcOpDefLevel(OpDefNode d, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets,
+      boolean inPrime, Set<OpDefNode> active, Set<OpDefNode> cycles) {
+    if (d == null) return 0;
+    OpDefNode dd = resolveLevelOp(d, lets);
+    if (isStd(dd)) return sanyLevel(dd);
+    Map<SymbolNode, LevelSubst> dSubst = dd == d ? subst : null;
+    Set<OpDefNode> dLets = dd == d ? lets : null;
+    boolean canMemo = dSubst == null && (dLets == null || !dLets.contains(dd));
+    Map<OpDefNode, Integer> memo = inPrime ? opLevelMemoPrime : opLevelMemo;
+    if (canMemo) {
+      Integer m = memo.get(dd);
+      if (m != null) return m;
+    }
+    int lv = sanyLevel(dd);
+    if (dd.getKind() == UserDefinedOpKind && dd.getBody() != null) {
+      if (!active.add(dd)) {
+        cycles.add(dd);
+        return lv;
+      }
+      try {
+        lv = Math.max(lv, calcLevel(dd.getBody(), dSubst, dLets, inPrime, active, cycles));
+      } finally {
+        active.remove(dd);
+      }
+      cycles.remove(dd);
+      if (canMemo && cycles.isEmpty()) memo.put(dd, lv);
+    } else if (dd.getKind() == UserDefinedOpKind) {
+      OpDefNode src = dd.getSource();
+      if (src != null && src != dd) {
+        if (!active.add(dd)) {
+          cycles.add(dd);
+          return lv;
+        }
+        try {
+          lv = Math.max(lv, calcOpDefLevel(src, dSubst, dLets, inPrime, active, cycles));
+        } finally {
+          active.remove(dd);
+        }
+        cycles.remove(dd);
+        if (canMemo && cycles.isEmpty()) memo.put(dd, lv);
+      } else if (canMemo && cycles.isEmpty()) {
+        memo.put(dd, lv);
+      }
+    }
+    return lv;
+  }
+
+  private int calcOpSymLevel(SymbolNode op, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets,
+      boolean inPrime, Set<OpDefNode> active, Set<OpDefNode> cycles) {
+    if (op == null) return 0;
+    if (subst != null && subst.containsKey(op)) {
+      LevelSubst sb = subst.get(op);
+      return calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles);
+    }
+    if (op instanceof OpDeclNode d) {
+      if (d.getKind() == VariableDeclKind) return 1;
+      if (d.getKind() == ConstantDeclKind) {
+        Object lo = tool.lookup(d, Context.Empty, false);
+        if (lo instanceof OpDefNode od) return calcOpDefLevel(od, null, null, inPrime, active, cycles);
+        OpDefNode ov = cfgOverrideOp(d);
+        if (ov != null) return calcOpDefLevel(ov, null, null, inPrime, active, cycles);
+      }
+      return 0;
+    }
+    if (op instanceof FormalParamNode) return inPrime ? 1 : 0;
+    if (op instanceof ThmOrAssumpDefNode td) {
+      ExprNode tb = thmBody(td);
+      return tb != null ? calcLevel(tb, subst, lets, inPrime, active, cycles) : sanyLevel(td);
+    }
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d))
+        return calcOpDefLevel(d, subst, lets, inPrime, active, cycles);
+      return sanyLevel(d);
+    }
+    return 0;
+  }
+
+  private int calcLevel(SemanticNode n, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets,
+      boolean inPrime, Set<OpDefNode> active, Set<OpDefNode> cycles) {
+    if (n == null) return 0;
+    int sany = sanyLevel(n);
+    if (n instanceof LabelNode l)
+      return Math.max(sany, calcLevel(l.getBody(), subst, lets, inPrime, active, cycles));
+    if (n instanceof SubstInNode s) {
+      Map<SymbolNode, LevelSubst> ns = subst == null ? new HashMap<>() : new HashMap<>(subst);
+      for (Subst u : s.getSubsts()) ns.put(u.getOp(), new LevelSubst(u.getExpr(), subst, lets));
+      return Math.max(sany, calcLevel(s.getBody(), ns, lets, inPrime, active, cycles));
+    }
+    if (n instanceof LetInNode l) {
+      Set<OpDefNode> nl = lets == null ? new HashSet<>() : new HashSet<>(lets);
+      for (OpDefNode d : l.getLets()) nl.add(d);
+      return Math.max(sany, calcLevel(l.getBody(), subst, nl, inPrime, active, cycles));
+    }
+    if (n instanceof OpArgNode oa)
+      return Math.max(sany, calcOpSymLevel(oa.getOp(), subst, lets, inPrime, active, cycles));
+    if (!(n instanceof OpApplNode a)) return sany;
+
+    int lv = sany;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs)
+      if (b != null) lv = Math.max(lv, calcLevel(b, subst, lets, inPrime, active, cycles));
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+
+    if (subst != null && subst.containsKey(op)) {
+      LevelSubst sb = subst.get(op);
+      lv = Math.max(lv, calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles));
+      for (ExprOrOpArgNode arg : g) if (arg != null) lv = Math.max(lv, calcLevel(arg, subst, lets, inPrime, active, cycles));
+      return lv;
+    }
+
+    if (op instanceof OpDeclNode d) {
+      if (d.getKind() == VariableDeclKind) lv = Math.max(lv, 1);
+      else if (d.getKind() == ConstantDeclKind) {
+        Object lo = tool.lookup(d, Context.Empty, false);
+        if (lo instanceof OpDefNode od) lv = Math.max(lv, calcOpDefLevel(od, null, null, inPrime, active, cycles));
+        else {
+          OpDefNode ov = cfgOverrideOp(d);
+          if (ov != null) lv = Math.max(lv, calcOpDefLevel(ov, null, null, inPrime, active, cycles));
+        }
+      }
+      for (ExprOrOpArgNode arg : g) if (arg != null) lv = Math.max(lv, calcLevel(arg, subst, lets, inPrime, active, cycles));
+      return lv;
+    }
+
+    if (op instanceof FormalParamNode) {
+      if (inPrime) lv = Math.max(lv, 1);
+      for (ExprOrOpArgNode arg : g) if (arg != null) lv = Math.max(lv, calcLevel(arg, subst, lets, inPrime, active, cycles));
+      return lv;
+    }
+
+    if (op instanceof ThmOrAssumpDefNode td) {
+      ExprNode tb = thmBody(td);
+      if (tb != null) lv = Math.max(lv, calcLevel(tb, subst, lets, inPrime, active, cycles));
+      for (ExprOrOpArgNode arg : g) if (arg != null) lv = Math.max(lv, calcLevel(arg, subst, lets, inPrime, active, cycles));
+      return lv;
+    }
+
+    if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_prime || oc == OPCODE_unchanged) {
+        int inner = g.length > 0 && g[0] != null ? calcLevel(g[0], subst, lets, true, active, cycles) : 0;
+        int prLv = inner >= 3 ? 3 : inner >= 1 ? 2 : inner;
+        return Math.max(lv, prLv);
+      }
+      if (oc == OPCODE_enabled) {
+        int inner = g.length > 0 && g[0] != null ? calcLevel(g[0], subst, lets, false, active, cycles) : 0;
+        int enLv = inner >= 3 ? 3 : Math.min(1, inner);
+        return Math.max(lv, enLv);
+      }
+      if (oc == OPCODE_sa || oc == OPCODE_aa) {
+        int aLv = g.length > 0 && g[0] != null ? calcLevel(g[0], subst, lets, inPrime, active, cycles) : 0;
+        int vLv = g.length > 1 && g[1] != null ? calcLevel(g[1], subst, lets, true, active, cycles) : 0;
+        if (vLv == 1) vLv = 2;
+        return Math.max(lv, Math.max(aLv, vLv));
+      }
+      for (ExprOrOpArgNode arg : g) if (arg != null) lv = Math.max(lv, calcLevel(arg, subst, lets, inPrime, active, cycles));
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d))
+        lv = Math.max(lv, calcOpDefLevel(d, subst, lets, inPrime, active, cycles));
+      return lv;
+    }
+
+    for (ExprOrOpArgNode arg : g) if (arg != null) lv = Math.max(lv, calcLevel(arg, subst, lets, inPrime, active, cycles));
+    return lv;
+  }
+
+  int levelOf(OpDefNode d) { return d == null ? 0 : calcOpDefLevel(d, null, null, false, new HashSet<>(), new HashSet<>()); }
+  int levelOfNode(SemanticNode e) { return e == null ? 0 : calcLevel(e, null, null, false, new HashSet<>(), new HashSet<>()); }
   static final int TB = 0, TI = 1, TE = 2, TS = 3;
   tlc2.value.impl.Value constEval(SemanticNode e) {
     if (!pure(e, new HashSet<>(), SIDE_EFFECTS)) return null;

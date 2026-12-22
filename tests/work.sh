@@ -601,5 +601,72 @@ else
   fail "sigterm json lower_bound true" "got [$JSIG]"
 fi
 
+# Aliased action-level work/cost expressions (direct, 2-hop, Naturals * level-0 masking, cfg override, 32-bit + 64-bit)
+cat > "$W/specs/WorkAlias.tla" << 'EOF'
+---- MODULE WorkAlias ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Up   == x = 0 /\ x' = 2
+Mid  == x = 2 /\ x' = 5
+Back == x = 5 /\ x' = 0
+Next == Up \/ Mid \/ Back
+Spec == Init /\ [][Next]_x
+TypeOK == x \in {0, 2, 5}
+Idle == x = 0
+C == x' - x
+B == C
+A == B
+WUp  == IF x' > x THEN x' - x ELSE 0
+WRes == IF x' = 0 THEN 1 ELSE 0
+StepRaw == WUp * 10 + WRes * 4
+CostCycle1 == StepRaw
+CostCycle2 == CostCycle1
+CostDenom == WRes * 2 + WUp * 0
+StepBig == WUp * 1000000000 + WRes * 500000000
+AliasBig1 == StepBig
+AliasBig2 == AliasBig1
+CostBig == WRes * 1000000000 + WUp * 0
+StepOv == 0
+AliasOv == StepOv
+BadIdle == (x' * 2) = 0
+====
+EOF
+cat > "$W/specs/WorkAlias.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT TypeOK
+CONSTANT StepOv <- StepRaw
+CHECK_DEADLOCK FALSE
+EOF
+
+OUT_AL1=$(run_work al_32 WorkAlias WorkAlias TLAC_WORK_CYCLE="B/1" TLAC_WORK_MACRO="A:Idle" TLAC_WORK_ACTION="A:2")
+check_eq "alias 1-hop/2-hop 32-bit cycle" "$(grep '^TLAC_WORK_CYCLE:' <<< "$OUT_AL1")" "TLAC_WORK_CYCLE: 0.000000 (w=0, c=3, len=3)"
+check_eq "alias 2-hop 32-bit macro" "$(grep '^TLAC_WORK_MACRO:' <<< "$OUT_AL1")" "TLAC_WORK_MACRO: 0 (steps=3)"
+check_eq "alias 2-hop 32-bit action" "$(grep '^TLAC_WORK_SUMMARY:' <<< "$OUT_AL1")" "TLAC_WORK_SUMMARY: max=3 mean=0.000000 burst(2)=5 states=3 edges=3"
+
+OUT_AL1_64=$(run_work al_64 WorkAlias WorkAlias TLAC_WORK64=1 TLAC_WORK_CYCLE="B/1" TLAC_WORK_MACRO="A:Idle" TLAC_WORK_ACTION="A:2")
+check_eq "alias 1-hop/2-hop 64-bit cycle" "$(grep '^TLAC_WORK_CYCLE:' <<< "$OUT_AL1_64")" "TLAC_WORK_CYCLE: 0.000000 (w=0, c=3, len=3)"
+check_eq "alias 2-hop 64-bit macro" "$(grep '^TLAC_WORK_MACRO:' <<< "$OUT_AL1_64")" "TLAC_WORK_MACRO: 0 (steps=3)"
+check_eq "alias 2-hop 64-bit action" "$(grep '^TLAC_WORK_SUMMARY:' <<< "$OUT_AL1_64")" "TLAC_WORK_SUMMARY: max=3 mean=0.000000 burst(2)=5 states=3 edges=3"
+
+OUT_AL2=$(run_work al_mul32 WorkAlias WorkAlias TLAC_WORK_CYCLE="CostCycle1/CostDenom" TLAC_WORK_MACRO="CostCycle2:Idle" TLAC_WORK_ACTION="CostCycle2:3")
+check_eq "alias mul 1-hop 32-bit cycle" "$(grep '^TLAC_WORK_CYCLE:' <<< "$OUT_AL2")" "TLAC_WORK_CYCLE: 27.000000 (w=54, c=2, len=3)"
+check_eq "alias mul 2-hop 32-bit macro" "$(grep '^TLAC_WORK_MACRO:' <<< "$OUT_AL2")" "TLAC_WORK_MACRO: 54 (steps=3)"
+check_eq "alias mul 2-hop 32-bit action" "$(grep '^TLAC_WORK_SUMMARY:' <<< "$OUT_AL2")" "TLAC_WORK_SUMMARY: max=30 mean=18.000000 burst(3)=54 states=3 edges=3"
+
+OUT_AL2_64=$(run_work al_mul64 WorkAlias WorkAlias TLAC_WORK64=1 TLAC_WORK_CYCLE="AliasBig1/CostBig" TLAC_WORK_MACRO="AliasBig2:Idle" TLAC_WORK_ACTION="AliasBig2:3")
+check_eq "alias mul 1-hop 64-bit cycle" "$(grep '^TLAC_WORK_CYCLE:' <<< "$OUT_AL2_64")" "TLAC_WORK_CYCLE: 5.500000 (w=5500000000, c=1000000000, len=3)"
+check_eq "alias mul 2-hop 64-bit macro" "$(grep '^TLAC_WORK_MACRO:' <<< "$OUT_AL2_64")" "TLAC_WORK_MACRO: 5500000000 (steps=3)"
+check_eq "alias mul 2-hop 64-bit action" "$(grep '^TLAC_WORK_SUMMARY:' <<< "$OUT_AL2_64")" "TLAC_WORK_SUMMARY: max=3000000000 mean=1833333333.333333 burst(3)=5500000000 states=3 edges=3"
+
+OUT_ALOV=$(run_work al_ov WorkAlias WorkAlias TLAC_WORK_CYCLE="AliasOv/CostDenom" TLAC_WORK_MACRO="AliasOv:Idle" TLAC_WORK_ACTION="AliasOv:3")
+check_eq "alias cfg override cycle" "$(grep '^TLAC_WORK_CYCLE:' <<< "$OUT_ALOV")" "TLAC_WORK_CYCLE: 27.000000 (w=54, c=2, len=3)"
+check_eq "alias cfg override macro" "$(grep '^TLAC_WORK_MACRO:' <<< "$OUT_ALOV")" "TLAC_WORK_MACRO: 54 (steps=3)"
+check_eq "alias cfg override action" "$(grep '^TLAC_WORK_SUMMARY:' <<< "$OUT_ALOV")" "TLAC_WORK_SUMMARY: max=30 mean=18.000000 burst(3)=54 states=3 edges=3"
+
+RC=0
+TLA_OUT="$W/out_badidle" TLAC_CC_JOBS=1 TLAC_WORK_MACRO="CostCycle1:BadIdle" "$T" "$W/specs" WorkAlias WorkAlias 60 > /dev/null 2>&1 || RC=$?
+check_eq "action-level mul idle refused exit 4" "$RC" "4"
+
 echo "$P passed, $F failed"
 [ "$F" = 0 ]

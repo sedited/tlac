@@ -79,9 +79,12 @@ public class Tlac extends TlacLive {
       }
       throw new Refuse(flag + " " + nm + " is not a state/action definition without arguments");
     }
-    if (md.getArity() != 0 || md.getKind() != UserDefinedOpKind || md.getBody() == null || levelOf(md) > 2)
+    if (tool.lookup(md, Context.Empty, false) instanceof OpDefNode ov) md = ov;
+    if (md.getArity() != 0 || md.getKind() != UserDefinedOpKind || md.getBody() == null)
       throw new Refuse(flag + " " + nm + " is not a state/action definition without arguments");
     int lv = levelOf(md);
+    if (lv > 2)
+      throw new Refuse(flag + " " + nm + " is not a state/action definition without arguments");
     Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
     inWork = true;
     String expr;
@@ -105,7 +108,7 @@ public class Tlac extends TlacLive {
     checkDepth();
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
     SemanticNode viewSpec = tool.getViewSpec();
-    if (viewSpec != null && (!(viewSpec instanceof ExprNode ve) || ve.getLevel() > 1)) throw new Refuse("VIEW is not a state-level expression");
+    if (viewSpec != null && (!(viewSpec instanceof ExprNode ve) || levelOfNode(ve) > 1)) throw new Refuse("VIEW is not a state-level expression");
     deriveTypes();
     scanLazyFcns();
     String sym = mc.getSymmetry();
@@ -202,6 +205,7 @@ public class Tlac extends TlacLive {
       nm = nm.trim();
       if (nm.isEmpty()) continue;
       OpDefNode md = rootOp(tool, nm);
+      if (md != null && tool.lookup(md, Context.Empty, false) instanceof OpDefNode ov) md = ov;
       if (md == null || md.getArity() != 0 || md.getKind() != UserDefinedOpKind || md.getBody() == null || levelOf(md) > 1)
         throw new Refuse("TLAC_MAX " + nm + " is not a state-level definition without arguments");
       if (!symInit.isEmpty()) throw new Refuse("SYMMETRY with TLAC_MAX");
@@ -242,6 +246,7 @@ public class Tlac extends TlacLive {
         if (mwName.isEmpty() || miName.isEmpty()) throw new Refuse("TLAC_WORK_MACRO must be WorkOp:IdlePred");
         mwFn = compileWorkInt(mwName, "TLAC_WORK_MACRO", wIntCache, workB);
         OpDefNode id = rootOp(tool, miName);
+        if (id != null && tool.lookup(id, Context.Empty, false) instanceof OpDefNode ov) id = ov;
         if (id == null || id.getArity() != 0 || id.getKind() != UserDefinedOpKind || id.getBody() == null || levelOf(id) > 1)
           throw new Refuse("TLAC_WORK_MACRO " + miName + " is not a state-level predicate without arguments");
         Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
