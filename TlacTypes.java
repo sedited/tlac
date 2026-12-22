@@ -21,8 +21,8 @@ abstract class TlacTypes extends TlacFront {
     return false;
   }
 
-  Univ exactConstUniv(ExprNode b) {
-    if (boxedMode || !hasAnyTyped() || levelOfNode(b) != 0 || !stateFree(b, new HashSet<>()) || !pure(b, new HashSet<>())) return null;
+  Univ exactConstUniv(ExprNode b, Ctx x) {
+    if (x.subst != null || boxedMode || !hasAnyTyped() || levelOfNode(b) != 0 || !stateFree(b, new HashSet<>()) || !pure(b, new HashSet<>())) return null;
     tlc2.value.impl.Value v = constEval(b);
     if (v == null) return null;
     Univ u = setUniv(v, 64);
@@ -790,7 +790,7 @@ abstract class TlacTypes extends TlacFront {
       boolean[] tup = n.isBdedQuantATuple();
       if (ps == null || ps.length != 1 || tup[0] || ps[0].length != 1) return null;
       TX base = tv(bs[0], x);
-      Univ u = base != null && base.t.k == TS ? (base.t.fixed != null ? base.t.fixed : base.t.el) : exactConstUniv(bs[0]);
+      Univ u = base != null && base.t.k == TS ? (base.t.fixed != null ? base.t.fixed : base.t.el) : exactConstUniv(bs[0], x);
       if (u == null || u.n == 0 || u.n > 64) return null;
       String bm = base != null && base.t.k == TS ? base.r.apply(u) : "((uint64_t)" + Long.toUnsignedString(u.n == 64 ? -1L : (1L << u.n) - 1L) + "ull)";
       if (bm == null) return null;
@@ -800,7 +800,7 @@ abstract class TlacTypes extends TlacFront {
         if (w != u) return null;
         String tm = nm("_sm"), om = nm("_om"), iv = nm("_si"), xv = nm("_sx");
         BVal kbv = new BVal(xv, et, null, null, false, null, null, null, false, null, null, -1, u, iv, x.scope);
-        Ctx kx = new Ctx(x.env.with(ps[0][0], kbv), x.primed, x.init, x.at, x.live, x.mayAssign, x.mustAssign, x.scope, x.s0Known, x.fcnCse, x.recCse).live(xv);
+        Ctx kx = x.env(x.env.with(ps[0][0], kbv)).live(xv);
         String pr = bo(g[0], kx);
         return "({ uint64_t " + om + " = 0; for (uint64_t " + tm + " = " + bm + "; " + tm + "; " + tm + " &= " + tm + " - 1) { uint32_t " + iv + " = (uint32_t)__builtin_ctzll(" + tm + "); V " + xv + " = U" + u.id + "v[" + iv + "]; if (" + pr + ") " + om + " |= 1ull << " + iv + "; } " + om + "; })";
       });
@@ -837,7 +837,7 @@ abstract class TlacTypes extends TlacFront {
     case OPCODE_subseteq: {
       TX a = tv(g[0], x);
       if (a == null || a.t.k != TS) return null;
-      if (a.t.fixed != null && (a.t.fixed.vals != null || a.t.fixed.comps != null) && levelOfNode(g[1]) == 0 && stateFree(g[1], new HashSet<>())) {
+      if (x.subst == null && a.t.fixed != null && (a.t.fixed.vals != null || a.t.fixed.comps != null) && levelOfNode(g[1]) == 0 && stateFree(g[1], new HashSet<>())) {
         Univ gu = setUnivTS(constEval(g[1]), MAXVU);
         if (gu == a.t.fixed) {
           String ma = a.r.apply(gu);
@@ -1833,7 +1833,7 @@ abstract class TlacTypes extends TlacFront {
       }
       return "tl_lpos(" + ev(e, x) + ", U" + u.id + "v, " + u.n + ")";
     }
-    if (levelOfNode(e) == 0 && stateFree(e, new HashSet<>()) && pure(e, new HashSet<>())) {
+    if (x.subst == null && levelOfNode(e) == 0 && stateFree(e, new HashSet<>()) && pure(e, new HashSet<>())) {
       tlc2.value.impl.Value cv = constEval(e);
       if (cv != null && valueSupported(cv)) {
         boolean found = false;
@@ -1864,7 +1864,7 @@ abstract class TlacTypes extends TlacFront {
         ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
         if (!(pa[0] instanceof StringNode sn)) { ok = false; break; }
         fnames[i] = sn.getRep().toString();
-        tlc2.value.impl.Value cv = levelOfNode(pa[1]) == 0 && stateFree(pa[1], new HashSet<>()) && pure(pa[1], new HashSet<>()) ? constEval(pa[1]) : null;
+        tlc2.value.impl.Value cv = x.subst == null && levelOfNode(pa[1]) == 0 && stateFree(pa[1], new HashSet<>()) && pure(pa[1], new HashSet<>()) ? constEval(pa[1]) : null;
         if (cv != null) {
           cvals[i] = cv;
           if (!valueSupported(cv)) ok = false;

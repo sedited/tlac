@@ -1485,13 +1485,13 @@ abstract class TlacAct extends TlacExpr {
         FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
         ExprNode[] bs = a.getBdedQuantBounds();
         boolean[] tup = a.isBdedQuantATuple();
-        tlc2.value.impl.Value dv = levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>()) ? constEval(bs[0]) : null;
+        tlc2.value.impl.Value dv = x.subst == null && levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>()) ? constEval(bs[0]) : null;
         if (ps.length == 1 && !tup[0] && ps[0].length == 1 && dv != null && domUniv(dv) == L.dom) {
           String k = nm("_k"), xv = nm("_x");
           Ty et = L.dom.comps != null ? null : L.dom.ints ? tInt(L.dom.lo, L.dom.lo + L.dom.n - 1) : new Ty(TE, 0, 0, L.dom, null);
           o.append("for (uint32_t ").append(k).append(" = 0; ").append(k).append(" < ").append(L.dom.n).append("u; ").append(k).append("++) { V ").append(xv).append(" = U").append(L.dom.id).append("v[").append(k).append("];\n");
           BVal kbv = new BVal(xv, et, null, null, false, null, null, null, false, null, null, -1, L.dom, k, x.scope);
-          Ctx kx = new Ctx(x.env.with(ps[0][0], kbv), x.primed, x.init, x.at, x.live, x.mayAssign, x.mustAssign, x.scope, x.s0Known, x.fcnCse, x.recCse).live(xv);
+          Ctx kx = x.env(x.env.with(ps[0][0], kbv)).live(xv);
           assignInto(L.el, "(" + p + " + " + k + " * " + L.el.n + ")", g[0], kx, o, f);
           o.append("}\n");
           return;
@@ -1650,7 +1650,7 @@ abstract class TlacAct extends TlacExpr {
       FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
       ExprNode[] bs = a.getBdedQuantBounds();
       boolean[] tup = a.isBdedQuantATuple();
-      if (ps.length == 1 && !tup[0] && ps[0].length == 1 && levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>())) {
+      if (x.subst == null && ps.length == 1 && !tup[0] && ps[0].length == 1 && levelOfNode(bs[0]) == 0 && stateFree(bs[0], new HashSet<>())) {
         Univ du = domUniv(constEval(bs[0]));
         if (du != null) {
           Lay el = shapeOf(g[0], x.bindVal(ps[0][0], "0"), depth + 1);
@@ -1880,7 +1880,7 @@ abstract class TlacAct extends TlacExpr {
   }
 
   boolean tryDirectInAgg(int vi, ExprOrOpArgNode set, Ctx x, K kk, boolean fresh, StringBuilder o) {
-    if (NOFAST || boxedMode) return false;
+    if (NOFAST || boxedMode || x.subst != null) return false;
     Lay ly = vlay[vi];
     if (ly.kind != LFCN || ly.el.kind != LLEAF || ly.el.t == null) return false;
     if (!(set instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d) || BuiltInOPs.getOpCode(d.getName()) != OPCODE_sof) return false;
