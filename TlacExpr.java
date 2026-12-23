@@ -1025,6 +1025,7 @@ abstract class TlacExpr extends TlacTypes {
     if (n instanceof LabelNode l) return mayReturnLazyRank(l.getBody(), seen, depth, inSubst);
     if (n instanceof SubstInNode s) return mayReturnLazyRank(s.getBody(), seen, depth, inSubst || !isSimpleSubst(s, null));
     if (n instanceof LetInNode l) return mayReturnLazyRank(l.getBody(), seen, depth, inSubst);
+    if (n instanceof AtNode at) return atLazyRank(at, seen, depth + 1);
     if (!(n instanceof OpApplNode a)) return 0;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
@@ -1116,12 +1117,27 @@ abstract class TlacExpr extends TlacTypes {
     }
   }
 
+  int atLazyRank(AtNode at, Set<OpDefNode> seen, int depth) {
+    ExprOrOpArgNode[] g = at.getExceptRef().getArgs();
+    OpApplNode me = at.getExceptComponentRef();
+    ExprOrOpArgNode[] path = ((OpApplNode) me.getArgs()[0]).getArgs();
+    boolean fld = path[0] instanceof StringNode;
+    int r = fld ? mayReturnLazyField(g[0], ((StringNode) path[0]).getRep().toString(), seen, depth) : mlIndex(mayReturnLazyRank(g[0], seen, depth));
+    for (int i = 1; i < g.length && g[i] != me; i++) {
+      ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
+      r = mlJoin(r, mlWrapN(mayReturnLazyRank(pa[1], seen, depth), ((OpApplNode) pa[0]).getArgs().length - 1));
+    }
+    for (int i = 1; i < path.length; i++) r = mlIndex(r);
+    return r;
+  }
+
   int mayReturnLazyField(SemanticNode n, String fld, Set<OpDefNode> seen, int depth) {
     if (n == null) return 0;
     if (depth > 64) return 15;
     if (n instanceof LabelNode l) return mayReturnLazyField(l.getBody(), fld, seen, depth);
     if (n instanceof SubstInNode s) return mayReturnLazyField(s.getBody(), fld, seen, depth);
     if (n instanceof LetInNode l) return mayReturnLazyField(l.getBody(), fld, seen, depth);
+    if (n instanceof AtNode at) return mlIndex(atLazyRank(at, seen, depth + 1));
     if (!(n instanceof OpApplNode a)) return 0;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
@@ -1251,6 +1267,7 @@ abstract class TlacExpr extends TlacTypes {
       return mayBeLazyFieldInCtx(l.getBody(), fld, c, seen, depth + 1);
     }
     if (loc(n, x) != null) return false;
+    if (n instanceof AtNode at) return mlIndex(atLazyRank(at, new HashSet<>(), 0)) != 0;
     if (!(n instanceof OpApplNode a)) return false;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
@@ -1331,6 +1348,7 @@ abstract class TlacExpr extends TlacTypes {
       return mayBeLazyInCtx(l.getBody(), c, seen, depth + 1);
     }
     if (loc(n, x) != null) return false;
+    if (n instanceof AtNode at) return atLazyRank(at, new HashSet<>(), 0) != 0;
     if (!(n instanceof OpApplNode a)) return false;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
