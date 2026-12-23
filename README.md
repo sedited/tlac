@@ -14,6 +14,9 @@ Runtime errors in a spec are replayed through TLC to produce identical error mes
 
 Run `just` for the rest (`check`, `fuzz`, `oracle`, `disk`, `determinism`, `mutation`, `bench`).
 
+TLAC_MAX and TLAC_WORK_ACTION can be used to find transitions that translate to using peak memory, or maximum runtime
+in the modeled code.
+
 ## Options
 
 - Checking and build: `TLAC_THREADS` (worker threads, default: online CPUs), `TLAC_DISK=<dir>` and
