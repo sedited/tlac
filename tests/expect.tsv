@@ -1489,3 +1489,6 @@ init_agg_fa_part	sharp/SInitAggForall	Model checking completed. No error has bee
 init_agg_fa_disj	sharp/SInitAggForall	Model checking completed. No error has been found.	2450	0	same
 lz_memo_rel	sharp/SLazyMemoRel	Model checking completed. No error has been found.	3	0	same
 s_inst_const	s_inst_const	Model checking completed. No error has been found.	128	0	same
+lz_at	lz_at	Model checking completed. No error has been found.	2	0	same
+lz_at_int	lz_at	Model checking completed. No error has been found.	2	0	same
+lz_at_mv	lz_at	Model checking completed. No error has been found.	2	0	same
