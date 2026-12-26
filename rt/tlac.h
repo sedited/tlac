@@ -211,6 +211,18 @@ static inline V v_norm(V v) {
 #else
 #define EL_NORM(v) v_norm(v)
 #endif
+V tl_norm_state_slow(V v);
+static inline V tl_norm_state(V v) {
+  if (__builtin_expect(VK(v) == K_LAZY, 0)) return tl_norm_state_slow(v);
+  return v;
+}
+V tl_force_fin_lazy(V v);
+V tl_force_fin_deep(V v);
+#ifdef TLAC_LAZY_FCN
+V tl_lazy_dom_set(V v, uint32_t n);
+V tl_lazy_dom_force(V v, uint32_t n);
+#endif
+int veq_safe(V a, V b);
 int veq_slow(V a, V b);
 int veq_fr(V a, V b);
 #if defined(TLAC_NOFAST) || defined(TLAC_ANY)
@@ -567,6 +579,7 @@ typedef struct {
   int nactops;
   const char *const *actopnames;
   V (*view)(V *s0);
+  int (*reunbox)(V *s);
 } tl_model;
 
 extern const tl_model tl_spec;

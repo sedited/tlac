@@ -367,10 +367,45 @@ abstract class TlacExpr extends TlacTypes {
     return "({ V " + o1 + " = " + ev(a, x) + "; V " + o2 + " = " + ev(b, x) + "; " + fn + "(" + o1 + ", " + o2 + "); })";
   }
 
-  String boundCard(ExprNode b, Ctx x) {
-    ExprOrOpArgNode da = domArg(b, x);
-    if (da != null) return "({ V _df = " + ev(da, x) + "; if (VK(_df) != K_FCN) fcn_domain(_df); VN(_df); })";
-    return "VN(set_force(" + ev(b, x) + "))";
+  record PreBounds(String[] vars, boolean[] isDom, ExprOrOpArgNode[] domArgs, Ctx ctx) {
+    PreBounds reverse() {
+      int n = vars.length;
+      String[] rv = new String[n];
+      boolean[] rd = new boolean[n];
+      ExprOrOpArgNode[] ra = new ExprOrOpArgNode[n];
+      for (int i = 0; i < n; i++) {
+        int j = n - 1 - i;
+        rv[i] = vars[j];
+        rd[i] = isDom[j];
+        ra[i] = domArgs[j];
+      }
+      return new PreBounds(rv, rd, ra, ctx);
+    }
+  }
+
+  PreBounds evalBounds(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, Ctx x, String cap) {
+    String[] vs = new String[bs.length];
+    boolean[] isDom = new boolean[bs.length];
+    ExprOrOpArgNode[] das = new ExprOrOpArgNode[bs.length];
+    Ctx cx = x;
+    for (int i = 0; i < bs.length; i++) {
+      String v = nm("_sb");
+      vs[i] = v;
+      ExprOrOpArgNode da = domArg(bs[i], x);
+      if (da != null) {
+        isDom[i] = true;
+        das[i] = da;
+        o.append("V ").append(v).append(" = ").append(ev(da, cx)).append("; if (VK(").append(v).append(") != K_FCN) fcn_domain(").append(v).append("); ");
+      } else {
+        o.append("V ").append(v).append(" = set_force(").append(ev(bs[i], cx)).append("); ");
+      }
+      cx = cx.live(v);
+      if (cap != null) {
+        int reps = tup[i] ? 1 : ps[i].length;
+        for (int k = 0; k < reps; k++) o.append(cap).append(" *= VN(").append(v).append("); ");
+      }
+    }
+    return new PreBounds(vs, isDom, das, cx);
   }
 
   boolean sameExpr(ExprOrOpArgNode a, ExprOrOpArgNode b, Env ea, Env eb) {
@@ -2555,7 +2590,7 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   String smallAtomIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
-    List<String> atoms = NOFAST || x.subst != null ? null : smallAtomElems(s, x.env, 0);
+    List<String> atoms = NOFAST || x.subst != null || hasTypedMv() ? null : smallAtomElems(s, x.env, 0);
     if (atoms == null) return null;
     Set<String> ks = new HashSet<>();
     for (String t : atoms) if (!t.startsWith("M")) ks.add(t.startsWith("S") ? "K_STR" : "K_BOOL");
@@ -2668,13 +2703,17 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   void tlcLoops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, Ctx[] cx, String[] slots, Body body) {
-    tlcLoops(o, ps, bs, tup, cx, slots, false, body);
+    tlcLoops(o, ps, bs, tup, cx, slots, false, null, body);
   }
 
   void tlcLoops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, Ctx[] cx, String[] slots, boolean enBreak, Body body) {
+    tlcLoops(o, ps, bs, tup, cx, slots, enBreak, null, body);
+  }
+
+  void tlcLoops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, Ctx[] cx, String[] slots, boolean enBreak, PreBounds pb, Body body) {
     int n = 0;
     for (int i = 0; i < ps.length; i++) n += tup[i] ? 1 : ps[i].length;
-    if (n <= 1) { loops(o, ps, bs, tup, 0, 0, cx, slots, enBreak, body); return; }
+    if (n <= 1) { loops(o, ps, bs, tup, 0, 0, cx, slots, enBreak, null, pb, null, false, null, body); return; }
     FormalParamNode[][] rp = new FormalParamNode[ps.length][];
     ExprNode[] rb = new ExprNode[ps.length];
     boolean[] rt = new boolean[ps.length];
@@ -2685,21 +2724,25 @@ abstract class TlacExpr extends TlacTypes {
       rp[i] = ps[j].clone();
       if (!tup[j]) java.util.Collections.reverse(Arrays.asList(rp[i]));
     }
-    loops(o, rp, rb, rt, 0, 0, cx, slots, enBreak, body);
+    loops(o, rp, rb, rt, 0, 0, cx, slots, enBreak, null, pb == null ? null : pb.reverse(), null, false, null, body);
   }
 
   void loops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, int gi, int pi, Ctx[] cx, String[] slots, Body body) {
-    loops(o, ps, bs, tup, gi, pi, cx, slots, false, null, body);
+    loops(o, ps, bs, tup, gi, pi, cx, slots, false, null, null, null, false, null, body);
   }
 
   void loops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, int gi, int pi, Ctx[] cx, String[] slots, boolean enBreak, Body body) {
-    loops(o, ps, bs, tup, gi, pi, cx, slots, enBreak, null, body);
+    loops(o, ps, bs, tup, gi, pi, cx, slots, enBreak, null, null, null, false, null, body);
   }
 
   void loops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, int gi, int pi, Ctx[] cx, String[] slots, boolean enBreak, String[] elemVar, Body body) {
+    loops(o, ps, bs, tup, gi, pi, cx, slots, enBreak, elemVar, null, null, false, null, body);
+  }
+
+  void loops(StringBuilder o, FormalParamNode[][] ps, ExprNode[] bs, boolean[] tup, int gi, int pi, Ctx[] cx, String[] slots, boolean enBreak, String[] elemVar, PreBounds pb, String curBound, boolean curDom, ExprOrOpArgNode curDa, Body body) {
     if (gi == ps.length) { o.append(body.get()); return; }
-    if (pi == (tup[gi] ? 1 : ps[gi].length)) { loops(o, ps, bs, tup, gi + 1, 0, cx, slots, enBreak, elemVar, body); return; }
-    if (!enBreak && slots == null && !tup[gi] && ps[gi].length == 1) {
+    if (pi == (tup[gi] ? 1 : ps[gi].length)) { loops(o, ps, bs, tup, gi + 1, 0, cx, slots, enBreak, elemVar, pb, null, false, null, body); return; }
+    if (pb == null && curBound == null && !enBreak && slots == null && !tup[gi] && ps[gi].length == 1) {
       FilterSpec fs = unwrapFilter(bs[gi], cx[0]);
       StringBuilder sc = new StringBuilder();
       if (fs != null && filterScan(sc, fs)) {
@@ -2708,7 +2751,7 @@ abstract class TlacExpr extends TlacTypes {
         filterLoop(o, fs, fc -> {
           StringBuilder t = new StringBuilder("if (" + bo(fs.pred(), fc) + ") { ");
           cx[0] = saved.env(saved.env.with(ps[gi][0], fc.env.get(fs.param()))).merge(fc);
-          loops(t, ps, bs, tup, gi + 1, 0, cx, null, body);
+          loops(t, ps, bs, tup, gi + 1, 0, cx, null, false, null, null, null, false, null, body);
           cx[0] = saved;
           return t.append("} ").toString();
         });
@@ -2717,10 +2760,36 @@ abstract class TlacExpr extends TlacTypes {
       }
     }
     String s = nm("_s"), i = nm("_i"), e = nm("_x");
-    ExprOrOpArgNode da = domArg(bs[gi], cx[0]);
+    ExprOrOpArgNode da = null;
     String dv = null;
     Univ lu = null, tu = null;
-    if (da != null) {
+    String nextCurBound = curBound;
+    boolean nextCurDom = curDom;
+    ExprOrOpArgNode nextCurDa = curDa;
+    String boundVar = pb != null ? pb.vars()[gi] : curBound;
+    boolean boundIsDom = pb != null ? pb.isDom()[gi] : curDom;
+    ExprOrOpArgNode boundDa = pb != null ? pb.domArgs()[gi] : curDa;
+    if (boundVar != null) {
+      s = boundVar;
+      if (boundIsDom) {
+        da = boundDa;
+        String dk = nm("_dk");
+        o.append("{ const V *").append(dk).append(" = tl_fkeys(").append(s).append(")");
+        if (!tup[gi] && pure(da, new HashSet<>(), SIDE_EFFECTS)) {
+          String dva = nm("_dv");
+          dv = nm("_v");
+          o.append(", *").append(dva).append(" = tl_fvals(").append(s).append("); for (uint32_t ").append(i).append(" = 0; ")
+           .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = ").append(dk).append("[").append(i).append("], ")
+           .append(dv).append(" = ").append(dva).append("[").append(i).append("]; ");
+        } else {
+          o.append("; for (uint32_t ").append(i).append(" = 0; ")
+           .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = ").append(dk).append("[").append(i).append("]; ");
+        }
+      } else {
+        o.append("{ for (uint32_t ").append(i).append(" = 0; ")
+         .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = VD(").append(s).append(")[").append(i).append("]; ");
+      }
+    } else if ((da = domArg(bs[gi], cx[0])) != null) {
       String dk = nm("_dk");
       o.append("{ V ").append(s).append(" = ").append(ev(da, cx[0])).append("; if (VK(").append(s).append(") != K_FCN) fcn_domain(").append(s).append("); const V *").append(dk).append(" = tl_fkeys(").append(s).append(")");
       if (!tup[gi] && pure(da, new HashSet<>(), SIDE_EFFECTS)) {
@@ -2733,6 +2802,7 @@ abstract class TlacExpr extends TlacTypes {
         o.append("; for (uint32_t ").append(i).append(" = 0; ")
          .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = ").append(dk).append("[").append(i).append("]; ");
       }
+      if (!tup[gi] && ps[gi].length > 1) { nextCurBound = s; nextCurDom = true; nextCurDa = da; }
     } else if (elemVar == null && (lu = exactConstUniv(bs[gi], cx[0])) != null) {
       o.append("{ for (uint32_t ").append(i).append(" = 0; ").append(i).append(" < ").append(lu.n).append("u; ").append(i).append("++) { V ").append(e).append(" = U").append(lu.id).append("v[").append(i).append("]; ");
     } else {
@@ -2747,6 +2817,7 @@ abstract class TlacExpr extends TlacTypes {
         String bound = ev(bs[gi], cx[0]);
         o.append("{ V ").append(s).append(" = set_force(").append(bound).append("); for (uint32_t ").append(i).append(" = 0; ")
          .append(i).append(" < VN(").append(s).append("); ").append(i).append("++) { V ").append(e).append(" = VD(").append(s).append(")[").append(i).append("]; ");
+        if (!tup[gi] && ps[gi].length > 1) { nextCurBound = s; nextCurDom = false; nextCurDa = null; }
       }
     }
     Ctx saved = cx[0];
@@ -2777,13 +2848,14 @@ abstract class TlacExpr extends TlacTypes {
     } else {
       cx[0] = cx[0].bindValT(ps[gi][pi], e, elemTy(bs[gi], saved));
     }
+    if (nextCurBound != null && boundVar == null) cx[0] = cx[0].live(nextCurBound);
     if (elemVar != null) elemVar[0] = e;
     boolean last = gi == ps.length - 1 && pi + 1 == (tup[gi] ? 1 : ps[gi].length);
     boolean region = slots == null || last;
     String rm = nm("_rm");
     List<String> here = cx[0].live;
     if (region) o.append("uint64_t ").append(rm).append(" = TL_MARK(); ");
-    loops(o, ps, bs, tup, gi, pi + 1, cx, slots, enBreak, elemVar, body);
+    loops(o, ps, bs, tup, gi, pi + 1, cx, slots, enBreak, elemVar, pb, nextCurBound, nextCurDom, nextCurDa, body);
     if (region) o.append(rel(rm, here, slots == null ? new String[0] : slots));
     if (enBreak) o.append("if (tl_en_flag) break; ");
     cx[0] = saved;
@@ -4486,14 +4558,11 @@ abstract class TlacExpr extends TlacTypes {
       ExprNode[] bs = n.getBdedQuantBounds();
       boolean[] tup = n.isBdedQuantATuple();
       String buf = nm("_b"), w = nm("_w"), mk = nm("_m"), cap = nm("_n");
-      StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); size_t " + cap + " = 1; ");
-      for (int i = 0; i < bs.length; i++) {
-        int reps = tup[i] ? 1 : ps[i].length;
-        for (int k = 0; k < reps; k++) o.append(cap).append(" *= ").append(boundCard(bs[i], x)).append("; ");
-      }
-      o.append("V *").append(buf).append(" = tmp_alloc(").append(cap).append(" + 1); size_t ").append(w).append(" = 0; ");
-      Ctx[] cx = {x};
-      tlcLoops(o, ps, bs, tup, cx, new String[] {buf + "[" + w + " - 1]"}, () -> buf + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
+      StringBuilder o = new StringBuilder("({ size_t " + cap + " = 1; ");
+      PreBounds pb = evalBounds(o, ps, bs, tup, x, cap);
+      o.append("size_t ").append(mk).append(" = tmp_mark(); V *").append(buf).append(" = tmp_alloc(").append(cap).append(" + 1); size_t ").append(w).append(" = 0; ");
+      Ctx[] cx = {pb.ctx()};
+      tlcLoops(o, ps, bs, tup, cx, new String[] {buf + "[" + w + " - 1]"}, false, pb, () -> buf + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
       o.append("V ").append(buf).append("_r = mk_set(").append(buf).append(", ").append(w).append("); tmp_release(").append(mk).append("); ").append(buf).append("_r; })");
       return o.toString();
     }
@@ -4503,10 +4572,12 @@ abstract class TlacExpr extends TlacTypes {
       boolean[] tup = n.isBdedQuantATuple();
       if (ps.length != 1 || (!tup[0] && ps[0].length != 1)) throw refuse("set filter with several bound variables", n);
       String buf = nm("_b"), w = nm("_w"), mk = nm("_m");
-      StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); V *" + buf + " = tmp_alloc(" + boundCard(bs[0], x) + " + 1); size_t " + w + " = 0; ");
-      Ctx[] cx = {x};
+      StringBuilder o = new StringBuilder("({ ");
+      PreBounds pb = evalBounds(o, ps, bs, tup, x, null);
+      o.append("size_t ").append(mk).append(" = tmp_mark(); V *").append(buf).append(" = tmp_alloc(VN(").append(pb.vars()[0]).append(") + 1); size_t ").append(w).append(" = 0; ");
+      Ctx[] cx = {pb.ctx()};
       String[] elemVar = new String[1];
-      loops(o, ps, bs, tup, 0, 0, cx, new String[0], false, elemVar, () -> "if (" + bo(g[0], cx[0]) + ") " + buf + "[" + w + "++] = " + elemVar[0] + "; ");
+      loops(o, ps, bs, tup, 0, 0, cx, new String[0], false, elemVar, pb, null, false, null, () -> "if (" + bo(g[0], cx[0]) + ") " + buf + "[" + w + "++] = " + elemVar[0] + "; ");
       o.append("V ").append(buf).append("_r = mk_set_sorted(").append(buf).append(", ").append(w).append("); tmp_release(").append(mk).append("); ").append(buf).append("_r; })");
       return o.toString();
     }
@@ -4630,18 +4701,15 @@ abstract class TlacExpr extends TlacTypes {
       boolean[] tup = n.isBdedQuantATuple();
       boolean single = ps.length == 1 && !tup[0] && ps[0].length == 1;
       String kb = nm("_k"), vb = nm("_v"), w = nm("_w"), mk = nm("_m"), cap = nm("_n");
-      StringBuilder o = new StringBuilder("({ size_t " + mk + " = tmp_mark(); size_t " + cap + " = 1; ");
-      for (int i = 0; i < bs.length; i++) {
-        int reps = tup[i] ? 1 : ps[i].length;
-        for (int k = 0; k < reps; k++) o.append(cap).append(" *= ").append(boundCard(bs[i], x)).append("; ");
-      }
-      o.append("V *").append(kb).append(" = tmp_alloc(").append(cap).append(" + 1), *").append(vb).append(" = tmp_alloc(").append(cap).append(" + 1); size_t ").append(w).append(" = 0; ");
-      Ctx[] cx = {x};
+      StringBuilder o = new StringBuilder("({ size_t " + cap + " = 1; ");
+      PreBounds pb = evalBounds(o, ps, bs, tup, x, cap);
+      o.append("size_t ").append(mk).append(" = tmp_mark(); V *").append(kb).append(" = tmp_alloc(").append(cap).append(" + 1), *").append(vb).append(" = tmp_alloc(").append(cap).append(" + 1); size_t ").append(w).append(" = 0; ");
+      Ctx[] cx = {pb.ctx()};
       if (single) {
         String[] elemVar = new String[1];
-        loops(o, ps, bs, tup, 0, 0, cx, new String[] {vb + "[" + w + " - 1]"}, false, elemVar, () -> kb + "[" + w + "] = " + elemVar[0] + "; " + vb + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
+        loops(o, ps, bs, tup, 0, 0, cx, new String[] {vb + "[" + w + " - 1]"}, false, elemVar, pb, null, false, null, () -> kb + "[" + w + "] = " + elemVar[0] + "; " + vb + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
       } else if (ps.length == 1 && tup[0]) {
-        loops(o, ps, bs, tup, 0, 0, cx, new String[] {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"}, () -> {
+        loops(o, ps, bs, tup, 0, 0, cx, new String[] {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"}, false, null, pb, null, false, null, () -> {
           StringBuilder t = new StringBuilder("{ V _kt[" + ps[0].length + "]; ");
           for (int i = 0; i < ps[0].length; i++) t.append("_kt[").append(i).append("] = ").append(((BVal) cx[0].env.get(ps[0][i])).c()).append("; ");
           t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(ps[0].length).append("); ").append(vb).append("[").append(w).append("++] = ").append(ev(g[0], cx[0])).append("; } ");
@@ -4668,8 +4736,8 @@ abstract class TlacExpr extends TlacTypes {
           return t.toString();
         };
         String[] fsl = {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"};
-        if (pure(g[0], new HashSet<>())) loops(o, ps, bs, tup, 0, 0, cx, fsl, fb);
-        else tlcLoops(o, ps, bs, tup, cx, fsl, fb);
+        if (pure(g[0], new HashSet<>())) loops(o, ps, bs, tup, 0, 0, cx, fsl, false, null, pb, null, false, null, fb);
+        else tlcLoops(o, ps, bs, tup, cx, fsl, false, pb, fb);
       }
       o.append("V ").append(kb).append("_r = mk_fcn(").append(kb).append(", ").append(vb).append(", ").append(w).append("); tmp_release(").append(mk).append("); ").append(kb).append("_r; })");
       return o.toString();

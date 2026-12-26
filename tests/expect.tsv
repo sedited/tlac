@@ -1514,3 +1514,33 @@ tcb_exc_subst	sharp/SExcAgg	Error: Invariant InvInt is violated.	2	2	same
 tcb_exc_oot	sharp/SExcAgg	Error: Invariant InvEnum is violated.	2	2	same
 tcb_en_inst_disj	sharp/SEnInst	Model checking completed. No error has been found.	2	0	same
 tcb_en_inst_conj	sharp/SEnInst	Model checking completed. No error has been found.	2	0	same
+tcb_notin_nat	sharp/SDeadForce	Model checking completed. No error has been found.	1	0	same
+tcb_lu_lazy_dom	sharp/SDeadForce	Model checking completed. No error has been found.	1	0	same
+tcb_lu_comp_type	sharp/SDeadForce	Model checking completed. No error has been found.	1	0	same
+tcb_munbox_dead	sharp/SDeadForce	Model checking completed. No error has been found.	1	0	same
+tcb_lazy_subset_cup	sharp/SLazyState	Model checking completed. No error has been found.	1	0	same
+tcb_lazy_fcns_cup	sharp/SLazyState	Model checking completed. No error has been found.	1	0	same
+tcb_lazy_prod_diff	sharp/SLazyState	Model checking completed. No error has been found.	1	0	same
+tcb_tvin_intv_err	sharp/SEdgeOps	Error: The second argument of \div is 0.	1	0	same
+tcb_tvin_set_err	sharp/SEdgeOps	Error: The second argument of \div is 0.	1	0	same
+tcb_lintv_str_err	sharp/SEdgeOps	Error: Attempted to check if the value:	0	0	same
+tcb_lintv_mv_ok	sharp/SEdgeOps	Model checking completed. No error has been found.	1	0	same
+tcb_lintv_tmv_err	sharp/SEdgeOps	Error: Attempted to check if the value:	0	0	same
+tcb_lsubset_mv_err	sharp/SEdgeOps	Error: Attempted to check if the non-enumerable value	0	0	same
+tcb_smallatom_tmv_err	sharp/SEdgeOps	Error: Attempted to check equality of the differently-typed model values u_1 and t_1	0	0	same
+tcb_smallatom_tmv_str_err	sharp/SEdgeOps	Error: Attempted to check equality of the typed model value t_1 and the non-model value	0	0	same
+tcb_setinter_nat_dead	sharp/SEdgeOps	Model checking completed. No error has been found.	1	0	same
+tcb_setdiff_empty_ok	sharp/SEdgeOps	Model checking completed. No error has been found.	1	0	same
+tcb_double_bound_soa	sharp/SEdgeOps	Model checking completed. No error has been found.	1	0	same
+tcb_double_bound_sso	sharp/SEdgeOps	Model checking completed. No error has been found.	1	0	same
+tcb_double_bound_fc	sharp/SEdgeOps	Model checking completed. No error has been found.	1	0	same
+tcb_munbox_ldiff_err	sharp/SDeadForce	Error: TLC threw an unexpected exception.	1	1	same
+tcb_munbox_lcap_ok	sharp/SDeadForce	Model checking completed. No error has been found.	2	0	same
+tcb_munbox_ldiff_lazy_ok	sharp/SDeadForce	Model checking completed. No error has been found.	2	0	same
+tcb_lu_lcap_dom_ok	sharp/SDeadForce	Model checking completed. No error has been found.	1	0	same
+tcb_munbox_mixed_err	sharp/SDeadForce	Error: TLC threw an unexpected exception.	1	1	same
+tcb_cons_replay_inf_w1	sharp/SConsReplayInf	Error: Invariant Inv is violated.	3	3	same
+tcb_reunbox_lu_part	sharp/SDeadForce	Error: Invariant TypeSubFcn is violated.	2	2	same
+tcb_reunbox_rec_nested	sharp/SDeadForce	Model checking completed. No error has been found.	2	0	same
+tcb_reunbox_rec_lzf	sharp/SDeadForce	Model checking completed. No error has been found.	1	0	same
+tcb_reunbox_cons_uaf	sharp/SConsReplayInf	Model checking completed. No error has been found.	2	0	same

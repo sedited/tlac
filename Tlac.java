@@ -352,7 +352,7 @@ public class Tlac extends TlacLive {
     if (emitLazy) out.append("#define TLAC_LAZY_FCN 1\n");
     out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
     if (specHasLazyFcn && !emitLazy) {
-      out.append("static __thread int tl_keep_lazy;\n#define tl_lzt_force(t, c) (t)\n#define VLAZYF(v) 0\n#define VHASLAZY(v) 0\n#define fcn_force(v) (v)\n");
+      out.append("static __thread int tl_keep_lazy;\n#define tl_lzt_force(t, c) (t)\n#define VLAZYF(v) 0\n#define VHASLAZY(v) 0\n#define fcn_force(v) (v)\n#define tl_lazy_dom_set(v, n) VNONE\n#define tl_lazy_dom_force(v, n) VNONE\n");
     }
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })\n");
@@ -419,7 +419,7 @@ public class Tlac extends TlacLive {
        .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
        .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons" : ", NULL, NULL").append(gOss != null ? ", &tl_gl" : ", NULL")
        .append(hasInvc ? ", tl_invc" : ", NULL").append(tool.getActions().length == 0 ? ", 1" : ", 0")
-       .append(", ").append(actOps.size()).append(", tl_actopnames").append(viewSpec != null ? ", tl_view" : ", NULL").append("};\n");
+       .append(", ").append(actOps.size()).append(", tl_actopnames").append(viewSpec != null ? ", tl_view" : ", NULL").append(layout != null ? ", tl_reunbox" : ", NULL").append("};\n");
     if (hasWork) {
       out.append("#ifdef TLAC_WORK\nconst tl_work tl_work_spec = {")
          .append(hasWorkCycle ? 1 : 0).append(", ").append(hasWorkMacro ? 1 : 0).append(", ").append(hasWorkAction ? 1 : 0).append(", ").append(burstK)

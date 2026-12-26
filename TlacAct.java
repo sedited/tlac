@@ -673,7 +673,7 @@ abstract class TlacAct extends TlacExpr {
       String es = enSlotExpr(v, x);
       if (es != null) {
         String r = nm("_r"), as = nm("_as");
-        o.append("{ V ").append(r).append(" = ").append(ev(g[1], x)).append("; if (VK(").append(r).append(") == K_LAZY) ").append(r).append(" = v_norm(").append(r).append(");\n");
+        o.append("{ V ").append(r).append(" = ").append(ev(g[1], x)).append(";\n");
         o.append("int ").append(as).append(" = ").append(es).append(" == VNONE;\n");
         o.append("if (").append(as).append(" || veq(").append(es).append(", ").append(r).append(")) {\n");
         o.append("if (").append(as).append(") ").append(es).append(" = ").append(r).append(";\n");
@@ -707,7 +707,7 @@ abstract class TlacAct extends TlacExpr {
         o.append("if (").append(as).append(") ").append(ti).append(" = VNONE;\n} }\n");
         return;
       }
-      o.append("{ V ").append(r).append(" = ").append(ev(g[1], x)).append("; if (VK(").append(r).append(") == K_LAZY) ").append(r).append(" = v_norm(").append(r).append(");\n");
+      o.append("{ V ").append(r).append(" = ").append(ev(g[1], x)).append(";\n");
       if (isFresh(vi, x)) {
         o.append(t).append("[").append(i).append("] = ").append(r).append(";\n");
         k.emit(o, x.live(r).assign(vi));
@@ -956,21 +956,22 @@ abstract class TlacAct extends TlacExpr {
         || BuiltInOPs.getOpCode(dc.getName()) != OPCODE_cup) return false;
     ExprOrOpArgNode elem = a0.getArgs()[0], setE = a0.getArgs()[1];
     ExprOrOpArgNode c0 = cup.getArgs()[0], c1 = cup.getArgs()[1];
-    boolean match = false;
+    boolean match = false, rev = false;
     if (sameExpr(c0, setE, x.env, x.env) && c1 instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd
         && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1
         && sameExpr(se.getArgs()[0], elem, x.env, x.env)) match = true;
     else if (sameExpr(c1, setE, x.env, x.env) && c0 instanceof OpApplNode se && se.getOperator() instanceof OpDefNode sd
         && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1
-        && sameExpr(se.getArgs()[0], elem, x.env, x.env)) match = true;
+        && sameExpr(se.getArgs()[0], elem, x.env, x.env)) { match = true; rev = true; }
     if (!match || levelOfNode(setE) > 1 || levelOfNode(elem) > 1) return false;
     if (!pure(setE, new HashSet<>(), SIDE_EFFECTS) || !pure(elem, new HashSet<>(), SIDE_EFFECTS)) return false;
     writes[vi]++;
     int idx = vbase[vi];
-    String sv = nm("_fs"), rv = nm("_fr");
-    o.append("{ V ").append(sv).append(" = set_force(").append(ev(setE, x)).append("); V ").append(rv)
-     .append(" = set_add_in(").append(sv).append(", ").append(ev(elem, x)).append(");\n");
-    o.append("if (").append(rv).append(" != ").append(sv).append(") { s1[").append(idx).append("] = ").append(rv).append(";\n");
+    String evv = nm("_fe"), sv = nm("_fs"), rv = nm("_fr");
+    o.append("{ V ").append(evv).append(" = ").append(ev(elem, x)).append("; V ").append(sv).append(" = ").append(ev(setE, x.live(evv))).append("; V ").append(rv).append(" = VNONE;\n");
+    o.append("if (__builtin_expect(VK(").append(sv).append(") == K_SET, 1)) { ").append(rv).append(" = set_add_in(").append(sv).append(", ").append(evv).append("); if (").append(rv).append(" == ").append(sv).append(") ").append(rv).append(" = VNONE; }\n");
+    o.append("else if (!set_mem(").append(sv).append(", ").append(evv).append(")) ").append(rv).append(" = ").append(rev ? "set_add_rev(" + evv + ", " + sv + ")" : "set_add(" + sv + ", " + evv + ")").append(";\n");
+    o.append("if (").append(rv).append(" != VNONE) { s1[").append(idx).append("] = ").append(rv).append(";\n");
     k.emit(o, x.live(rv).assign(vi));
     o.append("s1[").append(idx).append("] = VNONE; } }\n");
     return true;
@@ -1166,7 +1167,7 @@ abstract class TlacAct extends TlacExpr {
         if (es != null) {
           if (x.init) throw refuse("UNCHANGED in initial predicate", e);
           String r = nm("_r"), as = nm("_as");
-          o.append("{ V ").append(r).append(" = ").append(ev(e, x)).append("; if (VK(").append(r).append(") == K_LAZY) ").append(r).append(" = v_norm(").append(r).append(");\n");
+          o.append("{ V ").append(r).append(" = ").append(ev(e, x)).append(";\n");
           o.append("int ").append(as).append(" = ").append(es).append(" == VNONE;\n");
           o.append("if (").append(as).append(" || veq(").append(es).append(", ").append(r).append(")) {\n");
           o.append("if (").append(as).append(") ").append(es).append(" = ").append(r).append(";\n");

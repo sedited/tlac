@@ -1190,12 +1190,12 @@ static inline V *persist_slots(V *s1, V *psb, int sites) {
     for (int k = 0; k < n_untyped; k++) {
       int i = untyped_ix[k];
       if (sites) TL_SITE(tl_spec.nsites + i);
-      if (psb[i] != VOOT) psb[i] = tl_persist(psb[i]);
+      if (psb[i] != VOOT) psb[i] = tl_persist(tl_norm_state(psb[i]));
     }
   } else {
     for (int i = 0; i < NS; i++) {
       if (sites) TL_SITE(tl_spec.nsites + i);
-      psb[i] = tl_persist(s1[i]);
+      psb[i] = tl_persist(tl_norm_state(s1[i]));
     }
   }
   if (sites) TL_SITE(0);
@@ -1236,7 +1236,22 @@ static inline int pack_canon(const V *ps, uint32_t *w, int use_rflt) {
 static inline int persist_and_pack(V *s1, V *psb, V **ps_out, uint32_t *w, int sites, int use_rflt) {
   V *ps = persist_slots(s1, psb, sites);
   if (ps_out) *ps_out = ps;
-  return pack_canon(ps, w, use_rflt);
+  int ok = pack_canon(ps, w, use_rflt);
+  if (__builtin_expect(ok == 0 && tl_spec.reunbox != NULL, 0)) {
+    V rs[2 * NS];
+    memcpy(rs, s1, 2 * (size_t)NS * sizeof(V));
+    if (tl_spec.reunbox(rs)) {
+      if (ALL_TYPED) {
+        memcpy(psb, rs, (size_t)NS * sizeof(V));
+        ps = psb;
+      } else {
+        ps = persist_slots(rs, psb, sites);
+      }
+      if (ps_out) *ps_out = ps;
+      ok = pack_canon(ps, w, use_rflt);
+    }
+  }
+  return ok;
 }
 
 static void oemit(V *s1) {
@@ -1595,31 +1610,41 @@ static void replay_emit(V *s0, V *s1, int chk) {
   tstat[tid].gen++;
   uint64_t rk = cur_succ++;
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) longjmp(rjb, 75);
-  int unseen = 1;
-  V psb[NS];
-  V *ps = persist_slots(s1, psb, 0);
-  if (!tl_spec.cons || (cons_ph(s1) && acons_ph(s0, s1))) {
-    uint32_t w[NW ? NW : 1];
-    w[0] = 0;
-    if (!pack_canon(ps, w, 0)) longjmp(rjb, 1);
-    if (DISK) { unseen = rk >= dunn || dun[rk]; if (unseen && rk > dk) dshow++; }
-    else {
-      int isnew;
-      int64_t idx;
-      if (tl_spec.view) {
-        uint64_t vm = TL_MARK();
-        V vw = tl_persist(v_norm(PHC(PH_VIEW, ps, tl_spec.view(ps))));
-        TL_REL0(vm);
-        idx = insert_view(w, vw, (uint32_t)head_ix, &isnew);
-      } else {
-        idx = insert(w, (uint32_t)head_ix, &isnew);
-      }
-      unseen = isnew;
-      for (uint32_t i = 0; i < rnlate && !unseen; i++)
-        if (rlate[i] == (uint64_t)idx && !rseen[i]) { rseen[i] = 1; tstat[tid].nnew++; unseen = 1; }
+  int in_cons = !tl_spec.cons || (cons_ph(s1) && acons_ph(s0, s1));
+  if (!in_cons) {
+    uint32_t w_c[NW ? NW : 1];
+    V rs[2 * NS], *cs = s1;
+    int pk_ok = !tl_spec.pack || tl_spec.pack(s1, w_c);
+    if (!pk_ok && tl_spec.reunbox) {
+      memcpy(rs, s1, 2 * (size_t)NS * sizeof(V));
+      if (tl_spec.reunbox(rs) && tl_spec.pack(rs, w_c)) { cs = rs; pk_ok = 1; }
     }
+    if (!pk_ok) longjmp(rjb, 1);
+    if (tl_spec.ninv && PHC(PH_INV, cs, tl_spec.inv(cs)) >= 0) longjmp(rjb, 1);
+    if (tl_spec.nact && PHC(PH_ACT, cs, tl_spec.act(s0, cs)) >= 0) longjmp(rjb, 1);
+    return;
   }
-  if (unseen && tl_spec.pack) { uint32_t w_c[NW ? NW : 1]; if (!tl_spec.pack(ps, w_c)) longjmp(rjb, 1); }
+  int unseen = 1;
+  V psb[NS], *ps;
+  uint32_t w[NW ? NW : 1];
+  w[0] = 0;
+  if (!persist_and_pack(s1, psb, &ps, w, 0, 0)) longjmp(rjb, 1);
+  if (DISK) { unseen = rk >= dunn || dun[rk]; if (unseen && rk > dk) dshow++; }
+  else {
+    int isnew;
+    int64_t idx;
+    if (tl_spec.view) {
+      uint64_t vm = TL_MARK();
+      V vw = tl_persist(v_norm(PHC(PH_VIEW, ps, tl_spec.view(ps))));
+      TL_REL0(vm);
+      idx = insert_view(w, vw, (uint32_t)head_ix, &isnew);
+    } else {
+      idx = insert(w, (uint32_t)head_ix, &isnew);
+    }
+    unseen = isnew;
+    for (uint32_t i = 0; i < rnlate && !unseen; i++)
+      if (rlate[i] == (uint64_t)idx && !rseen[i]) { rseen[i] = 1; tstat[tid].nnew++; unseen = 1; }
+  }
   if (unseen && tl_spec.ninv && PHC(PH_INV, ps, tl_spec.inv(ps)) >= 0) longjmp(rjb, 1);
   if (tl_spec.nact && PHC(PH_ACT, s1, tl_spec.act(s0, s1)) >= 0) longjmp(rjb, 1);
 }
@@ -2203,8 +2228,20 @@ void tl_emit_init(V *s0) {
   for (int i = 0; i < NS; i++) if ((!tl_spec.typed || !tl_spec.typed[i]) && (s0[i] & VT) && s0[i] != VOOT) s0[i] = tl_persist(s0[i]);
 #endif
   int out = tl_spec.cons && !PHC(PH_CONS, s0, tl_spec.cons(s0));
+  if (!out && !ALL_TYPED) {
+    for (int i = 0; i < NS; i++)
+      if ((!tl_spec.typed || !tl_spec.typed[i]) && s0[i] != VOOT) s0[i] = tl_persist(tl_norm_state(s0[i]));
+  }
   uint32_t w[NW];
-  if (!pack_canon(s0, w, 0)) {
+  int pk = pack_canon(s0, w, 0);
+  if (!pk && tl_spec.reunbox && tl_spec.reunbox(s0)) {
+    if (!out && !ALL_TYPED) {
+      for (int i = 0; i < NS; i++)
+        if ((!tl_spec.typed || !tl_spec.typed[i]) && s0[i] != VOOT) s0[i] = tl_persist(tl_norm_state(s0[i]));
+    }
+    pk = pack_canon(s0, w, 0);
+  }
+  if (!pk) {
     if (init_replaying) longjmp(rjb, 1);
     outside(s0, 1, out);
 #ifdef TLAC_LAZY_FCN
@@ -2356,14 +2393,20 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     no_trunc = 1;
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
       uint32_t w_c[NW ? NW : 1];
-      if (tl_spec.pack && !tl_spec.pack(s1, w_c)) {
+      V rs[2 * NS], *cs = s1;
+      int pk_ok = !tl_spec.pack || tl_spec.pack(s1, w_c);
+      if (!pk_ok && tl_spec.reunbox) {
+        memcpy(rs, s1, 2 * (size_t)NS * sizeof(V));
+        if (tl_spec.reunbox(rs) && tl_spec.pack(rs, w_c)) { cs = rs; pk_ok = 1; }
+      }
+      if (!pk_ok) {
         outside(s1, 0, 1);
       } else {
-        int k = PHC(PH_INV, s1, tl_spec.inv(s1));
-        if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_INV, k, 0, (int64_t)head_ix, s1);
+        int k = PHC(PH_INV, cs, tl_spec.inv(cs));
+        if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_INV, k, 0, (int64_t)head_ix, cs);
         else if (tl_spec.nact) {
-          k = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
-          if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_ACT, k, 0, (int64_t)head_ix, s1);
+          k = PHC(PH_ACT, cs, tl_spec.act(s0, cs));
+          if (__builtin_expect(k >= 0, 0)) lvl_viol_record_slots(LV_ACT, k, 0, (int64_t)head_ix, cs);
         }
       }
       no_trunc = 0;
@@ -2548,11 +2591,11 @@ static void live_after(uint64_t i, V *s0) {
   }
   for (int w = 0; w < SW; w++) sset_w(i, w, loc[w]);
   if (GAP && n) {
-    const uint64_t *sb = sbits + i * (uint64_t)SW;
+    const _Atomic uint64_t *sb = (const _Atomic uint64_t *)(sbits + i * (uint64_t)SW);
     int act[GAP], nact = 0;
     for (int a = 0; a < GAP; a++) {
       unsigned char k = G->ap_kind[a];
-      if (!k || ((sb[G->ap_en[a] >> 6] >> (G->ap_en[a] & 63)) & 1u)) act[nact++] = a;
+      if (!k || ((atomic_load_explicit(&sb[G->ap_en[a] >> 6], memory_order_relaxed) >> (G->ap_en[a] & 63)) & 1u)) act[nact++] = a;
     }
     if (nact) for (uint32_t x = 0; x < n; x++) {
       uint32_t *e = (uint32_t *)rec + 1 + (uint64_t)x * ES;
@@ -4502,30 +4545,38 @@ static void disk_emit(V *s0, V *s1, int chk) {
     uint64_t m = TL_MARK();
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
       if (dcollect) goto rel;
-      if (tl_spec.pack) {
-        uint32_t w_c[NW ? NW : 1];
-        if (!tl_spec.pack(s1, w_c)) {
-          if (dimm) outside(s1, 0, 1);
-          else {
-            V b[NV ? NV : 1];
-            tl_spec.boxall(s1, b);
-            int kk = PHC(PH_INV, s1, tl_spec.invb(b));
-            if (kk < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
-            lvl_viol_record_vars(LV_INV, kk, 1, (int64_t)head_ix, b);
+      {
+        V rs[2 * NS], *cs = s1;
+        if (tl_spec.pack) {
+          uint32_t w_c[NW ? NW : 1];
+          int pk_ok = tl_spec.pack(s1, w_c);
+          if (!pk_ok && tl_spec.reunbox) {
+            memcpy(rs, s1, 2 * (size_t)NS * sizeof(V));
+            if (tl_spec.reunbox(rs) && tl_spec.pack(rs, w_c)) { cs = rs; pk_ok = 1; }
           }
+          if (!pk_ok) {
+            if (dimm) outside(s1, 0, 1);
+            else {
+              V b[NV ? NV : 1];
+              tl_spec.boxall(s1, b);
+              int kk = PHC(PH_INV, s1, tl_spec.invb(b));
+              if (kk < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
+              lvl_viol_record_vars(LV_INV, kk, 1, (int64_t)head_ix, b);
+            }
+            goto rel;
+          }
+        }
+        int kk = PHC(PH_INV, cs, tl_spec.inv(cs));
+        if (kk >= 0) {
+          if (dimm) violated_inv(kk, (int64_t)head_ix, cs);
+          else lvl_viol_record_slots(LV_INV, kk, 0, (int64_t)head_ix, cs);
           goto rel;
         }
-      }
-      int kk = PHC(PH_INV, s1, tl_spec.inv(s1));
-      if (kk >= 0) {
-        if (dimm) violated_inv(kk, (int64_t)head_ix, s1);
-        else lvl_viol_record_slots(LV_INV, kk, 0, (int64_t)head_ix, s1);
-        goto rel;
-      }
-      kk = PHC(PH_ACT, s1, tl_spec.act(s0, s1));
-      if (kk >= 0) {
-        if (dimm) violated_act(kk, (int64_t)head_ix, s1);
-        else lvl_viol_record_slots(LV_ACT, kk, 0, (int64_t)head_ix, s1);
+        kk = PHC(PH_ACT, cs, tl_spec.act(s0, cs));
+        if (kk >= 0) {
+          if (dimm) violated_act(kk, (int64_t)head_ix, cs);
+          else lvl_viol_record_slots(LV_ACT, kk, 0, (int64_t)head_ix, cs);
+        }
       }
     rel:
       TL_REL0(m);

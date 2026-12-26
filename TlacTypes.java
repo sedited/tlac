@@ -943,6 +943,7 @@ abstract class TlacTypes extends TlacFront {
     if (a == null) return null;
     TX b = tv(r, x);
     if (b == null || a.t.k != b.t.k) return null;
+    if (a.t.k == TE && hasTypedMv()) return null;
     if (a.t.k != TS) return "(" + a.c + " == " + b.c + ")";
     Univ u = pickU(a, b);
     if (u == null) return null;
@@ -968,14 +969,16 @@ abstract class TlacTypes extends TlacFront {
       boolean[] allIn = {false};
       String p = posInGen(u, e, x, allIn);
       if (allIn[0]) return "((" + m + " >> (" + p + ")) & 1)";
-      return "({ int _ip = " + p + "; _ip >= 0 && ((" + m + " >> _ip) & 1); })";
+      String ip = nm("_ip"), im = nm("_im");
+      return "({ int " + ip + " = " + p + "; uint64_t " + im + " = " + m + "; " + ip + " >= 0 && ((" + im + " >> " + ip + ") & 1); })";
     }
     if (s instanceof OpApplNode sa && sa.getOperator() instanceof OpDefNode sd) {
       String nm = sd.getName().toString();
       if (a.t.k == TI && isStd(sd) && nm.equals("..")) {
         TX lo = tv(sa.getArgs()[0], x), hi = tv(sa.getArgs()[1], x);
         if (lo == null || hi == null || lo.t.k != TI || hi.t.k != TI) return null;
-        return "({ int64_t _ie = " + a.c + "; _ie >= " + lo.c + " && _ie <= " + hi.c + "; })";
+        String ie = nm("_ie"), il = nm("_lo"), ih = nm("_hi");
+        return "({ int64_t " + ie + " = " + a.c + ", " + il + " = " + lo.c + ", " + ih + " = " + hi.c + "; " + ie + " >= " + il + " && " + ie + " <= " + ih + "; })";
       }
       if (a.t.k == TI && isStd(sd) && nm.equals("Nat")) return "(" + a.c + " >= 0)";
       if (a.t.k == TI && isStd(sd) && nm.equals("Int")) return "({ (void)" + a.c + "; 1; })";
@@ -984,6 +987,7 @@ abstract class TlacTypes extends TlacFront {
     TX b = tv(s, x);
     if (b == null || b.t.k != TS) return null;
     if (a.t.k == TE) {
+      if (hasTypedMv()) return null;
       Univ u = pickU(b, null);
       if (u == null || u.ints || u.at == null) return null;
       String m = b.r.apply(u);
@@ -991,7 +995,8 @@ abstract class TlacTypes extends TlacFront {
       String dp = directPos(u, e, x);
       if (dp != null) return "((" + m + " >> " + dp + ") & 1)";
       if (a.c.startsWith("AT_")) { int p = u.pos(a.c.substring(3)); return p < 0 ? "({ (void)" + m + "; 0; })" : "((" + m + " >> " + p + ") & 1)"; }
-      return "({ int _ip = U" + u.id + "p[" + a.c + "]; _ip >= 0 && ((" + m + " >> _ip) & 1); })";
+      String ip = nm("_ip"), im = nm("_im");
+      return "({ int " + ip + " = U" + u.id + "p[" + a.c + "]; uint64_t " + im + " = " + m + "; " + ip + " >= 0 && ((" + im + " >> " + ip + ") & 1); })";
     }
     if (a.t.k == TI) {
       Univ u = pickU(b, null);
@@ -1000,7 +1005,8 @@ abstract class TlacTypes extends TlacFront {
       if (m == null) return null;
       String dp = directPos(u, e, x);
       if (dp != null) return "((" + m + " >> " + dp + ") & 1)";
-      return "({ int64_t _ie = " + a.c + " - " + u.lo + "ll; _ie >= 0 && _ie < " + u.n + " && ((" + m + " >> _ie) & 1); })";
+      String ie = nm("_ie"), im = nm("_im");
+      return "({ int64_t " + ie + " = " + a.c + " - " + u.lo + "ll; uint64_t " + im + " = " + m + "; " + ie + " >= 0 && " + ie + " < " + u.n + " && ((" + im + " >> " + ie + ") & 1); })";
     }
     return null;
   }
@@ -1587,8 +1593,40 @@ abstract class TlacTypes extends TlacFront {
       else if (typed(i)) bx.append("  b[").append(i).append("] = s[").append(sl).append("] == VNONE ? VNONE : BXV(s, ").append(sl).append(", ").append(boxRaw(i, "_v")).append(");\n");
       else bx.append("  b[").append(i).append("] = s[").append(sl).append("];\n");
     }
+    StringBuilder ru = new StringBuilder("static int tl_reunbox(V *s) {\n  int chg = 0;\n");
+    for (int i = 0; i < vars.length; i++) {
+      int b = vbase[i];
+      if (agg(i)) {
+        layIds(vlay[i]);
+        Lay l = vlay[i];
+        int n = l.kind == LFCN ? l.dom.n : l.fn.size();
+        ru.append("  if (s[").append(b).append("] == VOOT) {\n    V v = s[NS + ").append(b).append("], ov = v;\n");
+        ru.append("    if (VK(v) == K_LAZY) v = tl_force_fin_lazy(v);\n");
+        if (specHasLazyFcn) {
+          ru.append("    if (VLAZYF(v)) {\n      V _d = tl_lazy_dom_force(v, ").append(n).append("u);\n      if (_d != VNONE) {\n        int _ok = 1;\n");
+          if (l.kind == LFCN) {
+            String d = "U" + l.dom.id + "v";
+            ru.append("        for (uint32_t _i = 0; _i < ").append(n).append("u; _i++) if (VD(_d)[_i] != ").append(d).append("[_i]").append(l.dom.comps != null ? " && !veq_safe(VD(_d)[_i], " + d + "[_i])" : "").append(") { _ok = 0; break; }\n");
+          } else {
+            for (int fi = 0; fi < n; fi++)
+              ru.append("        if (VD(_d)[").append(fi).append("] != ").append(l.fn.get(fi)).append(") _ok = 0;\n");
+          }
+          ru.append("        if (_ok) v = fcn_force(v);\n      }\n    }\n");
+          ru.append("    if (!VLAZYF(v)) v = tl_force_fin_deep(v);\n");
+        } else {
+          ru.append("    v = tl_force_fin_deep(v);\n");
+        }
+        ru.append("    if (v != ov) {\n      s[NS + ").append(b).append("] = v;\n      V _lt[").append(l.n).append("];\n      if (LU").append(l.id).append("(v, _lt)) { memcpy(s + ").append(b).append(", _lt, ").append(l.n).append(" * sizeof(V)); s[NS + ").append(b).append("] = VNONE; chg = 1; }\n    }\n  }\n");
+      } else if (vpack != null && vpack[i] != null) {
+        ru.append("  if (VK(s[").append(b).append("]) == K_LAZY) {\n    V nv = tl_force_fin_lazy(s[").append(b).append("]);\n    if (nv != s[").append(b).append("]) { s[").append(b).append("] = tl_persist(nv); chg = 1; }\n  }\n");
+      } else if (typed(i)) {
+        ru.append("  if (s[").append(b).append("] == VOOT) {\n    V v = s[NS + ").append(b).append("];\n");
+        ru.append("    if (VK(v) == K_LAZY) {\n      V nv = tl_force_fin_lazy(v);\n      if (nv != v) {\n        s[NS + ").append(b).append("] = nv;\n        V _sd = VNONE;\n        V _r = ").append(unboxT(vty[i], "nv", "_sd")).append(";\n        if (_r != VOOT) { s[").append(b).append("] = _r; s[NS + ").append(b).append("] = VNONE; chg = 1; }\n      }\n    }\n  }\n");
+      }
+    }
+    ru.append("  return chg;\n}\n");
     o.append(layBodies);
-    o.append(pk).append("  return 1;\n}\n").append(up).append("}\n").append(bx).append("}\n");
+    o.append(pk).append("  return 1;\n}\n").append(up).append("}\n").append(bx).append("}\n").append(ru);
     if (sym) o.append(symCanon(st, wi, sh, bits, nb, nw));
     o.append("static int tl_invb(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invbB).append("  return -1;\n}\n");
     o.append("static const unsigned char tl_typed[] = {");
@@ -1993,7 +2031,7 @@ abstract class TlacTypes extends TlacFront {
     return unboxT(t, ev(e, x), side);
   }
 
-  String evNorm(ExprOrOpArgNode e, Ctx x) { return "({ V _nv = " + ev(e, x) + "; VK(_nv) == K_LAZY ? v_norm(_nv) : _nv; })"; }
+  String evNorm(ExprOrOpArgNode e, Ctx x) { return ev(e, x); }
 
   String lb(Lay l) { layIds(l); return "LB" + l.id; }
 
@@ -2118,13 +2156,24 @@ abstract class TlacTypes extends TlacFront {
     pre.append("static V LB").append(id).append("(const V *p);\nstatic int LU").append(id).append("(V v, V *p);\nstatic int MK").append(id).append("(const V *p);\n");
     int n = l.kind == LFCN ? l.dom.n : l.fn.size();
     StringBuilder b = new StringBuilder("static V LB" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
-    StringBuilder u = new StringBuilder("static int LU" + id + "(V v, V *p) {\n" + (specHasLazyFcn ? "  if (VLAZYF(v)) v = fcn_force(v);\n" : "") + "  if (VK(v) != K_FCN || VN(v) != " + n + "u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
+    StringBuilder u = new StringBuilder("static int LU" + id + "(V v, V *p) {\n");
+    if (specHasLazyFcn) {
+      u.append("  if (VLAZYF(v)) {\n    V _ld = tl_lazy_dom_set(v, ").append(n).append("u);\n    if (_ld == VNONE) return 0;\n");
+      if (l.kind == LFCN) {
+        String d = "U" + l.dom.id + "v";
+        u.append("    for (uint32_t i = 0; i < ").append(n).append("u; i++) if (VD(_ld)[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(VD(_ld)[i], " + d + "[i])" : "").append(") return 0;\n");
+      } else {
+        for (int i = 0; i < n; i++) u.append("    if (VD(_ld)[").append(i).append("] != ").append(l.fn.get(i)).append(") return 0;\n");
+      }
+      u.append("    v = fcn_force(v);\n  }\n");
+    }
+    u.append("  if (VK(v) != K_FCN || VN(v) != ").append(n).append("u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
     StringBuilder m = new StringBuilder("static int MK" + id + "(const V *p) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n");
     if (l.kind == LFCN) {
       String d = "U" + l.dom.id + "v";
       int st = l.el.n;
       b.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) { k[i] = ").append(d).append("[i]; v[i] = ").append(elBox(l.el, "p + i * " + st)).append("; }\n");
-      u.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) if (k[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq(k[i], " + d + "[i])" : "").append(") return 0;\n");
+      u.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) if (k[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(k[i], " + d + "[i])" : "").append(") return 0;\n");
       u.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) { ").append(elUnbox(l.el, "x[i]", "p + i * " + st)).append(" }\n");
       if (l.el.checks()) m.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) if (!(").append(elCheck(l.el, "p + i * " + st)).append(")) return 0;\n");
     } else {

@@ -207,6 +207,12 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   final Set<String> strings = new TreeSet<>();
   final Map<String, String> mvVars = new LinkedHashMap<>();
   final Map<List<String>, String> recShapes = new LinkedHashMap<>();
+
+  boolean hasTypedMv() {
+    if (ModelValue.mvs != null) for (ModelValue mv : ModelValue.mvs) if (mv != null && mv.type != 0) return true;
+    for (String nm : mvVars.keySet()) if (nm.length() > 2 && nm.charAt(1) == '_') return true;
+    return false;
+  }
   final Set<String> usedAt = new HashSet<>();
   int fresh = 0;
 

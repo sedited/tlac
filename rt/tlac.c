@@ -1894,9 +1894,10 @@ V mk_lazy(uint32_t sub, V *a, size_t n) {
 
 V v_interval(int64_t lo, int64_t hi) {
   if (hi < lo) return mk_set_sorted(NULL, 0);
-  if ((uint64_t)(hi - lo) >= ENUM_LIMIT) { V a[2] = {v_int(lo), v_int(hi)}; return mk_lazy(L_INTV, a, 2); }
+  uint64_t diff = (uint64_t)hi - (uint64_t)lo;
+  if (diff >= ENUM_LIMIT) { V a[2] = {v_int(lo), v_int(hi)}; return mk_lazy(L_INTV, a, 2); }
   TLC(TLC_SETMK);
-  size_t n = (size_t)(hi - lo + 1), m = tmp_mark();
+  size_t n = (size_t)(diff + 1), m = tmp_mark();
   V *e = tmp_alloc(n);
   for (size_t i = 0; i < n; i++) e[i] = v_int(lo + (int64_t)i);
   V r = intern(K_SET, (uint32_t)n, e);
@@ -2374,13 +2375,13 @@ static int set_mem_e(V s, V x) {
       return 1;
     }
     if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) {
-      if (xk == K_MV) return 0;
+      if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; }
       tl_fail(255, "membership");
     }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[VN(x) + i])) return 0;
     return 1;
   case L_FCNS: {
-    if (xk != K_FCN) { if (xk == K_MV) return 0; tl_fail(75, "membership"); }
+    if (xk != K_FCN) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(75, "membership"); }
     TL_FORCE_LAZY(x);
     if (VK(a[0]) == K_SET) {
       uint32_t nx = VN(x);
@@ -2401,7 +2402,7 @@ static int set_mem_e(V s, V x) {
   }
   case L_RCDS: {
     uint32_t nf = n / 2;
-    if (xk != K_FCN) { if (xk == K_MV) return 0; tl_fail(75, "membership"); }
+    if (xk != K_FCN) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(75, "membership"); }
     TL_FORCE_LAZY(x);
     if (VN(x) == 0) return 0;
     if (!is_rec(x)) for (uint32_t i = 0; i < VN(x); i++) if (VK(fkeys(x)[i]) != K_STR) tl_fail(75, "membership");
@@ -2415,7 +2416,7 @@ static int set_mem_e(V s, V x) {
   }
   case L_PROD:
     TL_FORCE_LAZY(x);
-    if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) { if (xk == K_MV) return 0; tl_fail(75, "membership"); }
+    if (xk != K_FCN || !(VSEQ(x) || VN(x) == 0)) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(75, "membership"); }
     if (VN(x) != n) return 0;
     for (uint32_t i = 0; i < n; i++) {
       V ai = a[i], xi = VD(x)[n + i];
@@ -2429,14 +2430,19 @@ static int set_mem_e(V s, V x) {
     if (xk != K_SET) { if (xk == K_LAZY) return 0; tl_fail(75, "membership"); }
     for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[i])) return 0;
     return 1;
-  case L_NAT: if (xk != K_INT) { if (xk == K_MV) return 0; tl_fail(255, "membership"); } return ival(x) >= 0;
-  case L_INT: if (xk != K_INT) { if (xk == K_MV) return 0; tl_fail(255, "membership"); } return 1;
-  case L_STRING: if (xk != K_STR) { if (xk == K_MV) return 0; tl_fail(255, "membership"); } return 1;
+  case L_NAT: if (xk != K_INT) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(255, "membership"); } return ival(x) >= 0;
+  case L_INT: if (xk != K_INT) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(255, "membership"); } return 1;
+  case L_STRING: if (xk != K_STR) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(255, "membership"); } return 1;
   case L_ANY: return 1;
   case L_CUP: return set_mem(a[0], x) || set_mem(a[1], x);
   case L_DIFF: return set_mem(a[0], x) && !set_mem(a[1], x);
   case L_CAP: return set_mem(a[0], x) && set_mem(a[1], x);
-  case L_INTV: return VK(x) == K_INT && ival(x) >= ival(a[0]) && ival(x) <= ival(a[1]);
+  case L_INTV:
+    if (xk != K_INT) {
+      if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; }
+      tl_fail(75, "membership");
+    }
+    return ival(x) >= ival(a[0]) && ival(x) <= ival(a[1]);
   case L_ENUM: for (uint32_t i = 0; i < n; i++) if (veq(a[i], x)) return 1; return 0;
   }
   return 0;
@@ -2703,9 +2709,11 @@ V set_del(V s, V x) {
 }
 
 V set_inter(V a, V b) {
-  if (VK(a) != K_SET && VK(a) != K_LAZY) { need_set(b); V t = a; a = b; b = t; }
-  if (VK(a) == K_LAZY && VK(b) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_CAP, x, 2); }
-  if (VK(a) == K_LAZY) { V t = a; a = b; b = t; }
+  if (VK(a) != K_SET) {
+    if (VK(b) == K_SET) { V t = a; a = b; b = t; }
+    else if (VK(a) == K_LAZY || VK(b) == K_LAZY) { V x[2] = {a, b}; return mk_lazy(L_CAP, x, 2); }
+    else tl_fail(75, "not a set");
+  }
   uint32_t na = VN(a);
   if (na == 0) return VEMPTY_SET;
   size_t m = tmp_mark(), w = 0;
@@ -4078,14 +4086,215 @@ V tl_mbox(uint64_t m, const V *u, uint32_t n) {
   return mk_set_sorted(e, c);
 }
 
+V tl_norm_state_slow(V v) {
+#ifdef TLAC_LAZY_FCN
+  if (VLAZYT(v)) return tl_norm_state(tl_lzt_force(v, 1));
+#endif
+  uint32_t sub = VSUB(v);
+  if (sub == L_INTV) return v;
+#ifdef TLAC_ANY
+  if (sub == L_ANY) return v;
+#endif
+  return set_force(v);
+}
+
+int veq_safe(V a, V b) {
+  if (a == VNONE || b == VNONE) return a == b;
+  if (a == b) {
+#ifdef TLAC_LAZY_FCN
+    if (VHASLAZY(a)) return 0;
+#endif
+#ifdef TLAC_ANY
+    if (has_any(a)) return 0;
+#endif
+    return 1;
+  }
+#ifdef TLAC_LAZY_FCN
+  if (VLAZYF(a) || VLAZYF(b)) return 0;
+#endif
+  uint32_t ka = VK(a), kb = VK(b);
+  if (ka != kb || ka == K_LAZY) return 0;
+  switch (ka) {
+  case K_BOOL: case K_STR: case K_MV: return a == b;
+  case K_INT: return ival(a) == ival(b);
+  case K_SET: {
+    uint32_t na = VN(a);
+    if (na != VN(b)) return 0;
+    for (uint32_t i = 0; i < na; i++) if (!veq_safe(VD(a)[i], VD(b)[i])) return 0;
+    return 1;
+  }
+  case K_FCN: {
+    uint32_t na = VN(a);
+    if (na != VN(b)) return 0;
+    uint32_t *ka_p = tl_fkeys(a), *kb_p = tl_fkeys(b), *xa = tl_fvals(a), *xb = tl_fvals(b);
+    for (uint32_t i = 0; i < na; i++) if (!veq_safe(ka_p[i], kb_p[i]) || !veq_safe(xa[i], xb[i])) return 0;
+    return 1;
+  }
+  default: return 0;
+  }
+}
+
+static int lazy_small_ok(V v, uint32_t maxn) {
+  if (VK(v) == K_SET) return VN(v) <= maxn;
+  if (VK(v) != K_LAZY) return 0;
+  uint32_t sub = VSUB(v), n = VN(v), *a = VD(v);
+  switch (sub) {
+  case L_INTV: return (uint64_t)ival(a[1]) - (uint64_t)ival(a[0]) < (uint64_t)maxn;
+  case L_SUBSET: {
+    if (!lazy_small_ok(a[0], 6u)) return 0;
+    V b = set_force(a[0]);
+    return VN(b) <= 6u && (1ull << VN(b)) <= (uint64_t)maxn;
+  }
+  case L_PROD: {
+    uint64_t tot = 1;
+    for (uint32_t i = 0; i < n; i++) {
+      if (!lazy_small_ok(a[i], maxn)) return 0;
+      uint32_t c = VN(set_force(a[i]));
+      tot *= c;
+      if (tot > (uint64_t)maxn) return 0;
+    }
+    return 1;
+  }
+  case L_FCNS: {
+    if (!lazy_small_ok(a[0], 6u) || !lazy_small_ok(a[1], maxn)) return 0;
+    uint32_t nd = VN(set_force(a[0])), nr = VN(set_force(a[1]));
+    uint64_t tot = 1;
+    for (uint32_t i = 0; i < nd; i++) { tot *= nr; if (tot > (uint64_t)maxn) return 0; }
+    return 1;
+  }
+  case L_RCDS: {
+    uint32_t nf = n / 2;
+    uint64_t tot = 1;
+    for (uint32_t i = 0; i < nf; i++) {
+      if (!lazy_small_ok(a[nf + i], maxn)) return 0;
+      tot *= VN(set_force(a[nf + i]));
+      if (tot > (uint64_t)maxn) return 0;
+    }
+    return 1;
+  }
+  default: return 0;
+  }
+}
+
+V tl_force_fin_lazy(V v) {
+#ifdef TLAC_LAZY_FCN
+  if (VLAZYT(v)) v = tl_lzt_force(v, 1);
+#endif
+  if (VK(v) != K_LAZY) return v;
+  if (VSUB(v) == L_INTV) return v;
+  if (is_fin(v)) return set_force(v);
+  return v;
+}
+
+V tl_force_fin_deep(V v) {
+#ifdef TLAC_LAZY_FCN
+  if (VLAZYT(v)) v = tl_lzt_force(v, 1);
+  if (VLAZYF(v)) {
+    V d = lzf_dom(v);
+    if (VK(d) == K_LAZY && VSUB(d) != L_INTV && is_fin(d)) d = set_force(d);
+    if (VK(d) == K_SET) v = fcn_force(v);
+    else return v;
+  }
+#endif
+  uint32_t k = VK(v);
+  if (k == K_LAZY) {
+    if (VSUB(v) == L_INTV) return v;
+    if (is_fin(v)) return set_force(v);
+    return v;
+  }
+  if (k == K_SET) {
+    uint32_t n = VN(v);
+    if (!n) return v;
+    int chg = 0;
+    size_t m = tmp_mark();
+    V *e = tmp_alloc(n);
+    for (uint32_t i = 0; i < n; i++) {
+      V o = VD(v)[i], nw = tl_force_fin_deep(o);
+      e[i] = nw;
+      if (nw != o) chg = 1;
+    }
+    V r = chg ? mk_set(e, n) : v;
+    tmp_release(m);
+    return r;
+  }
+  if (k == K_FCN) {
+    uint32_t n = VN(v);
+    if (!n) return v;
+    int chg = 0;
+    size_t m = tmp_mark();
+    int rec = is_rec(v);
+    uint32_t *vk = fkeys(v), *vv = fvals(v);
+    V *nk = rec ? NULL : tmp_alloc(n), *nv = tmp_alloc(n);
+    for (uint32_t i = 0; i < n; i++) {
+      if (!rec) {
+        nk[i] = tl_force_fin_deep(vk[i]);
+        if (nk[i] != vk[i]) chg = 1;
+      }
+      nv[i] = tl_force_fin_deep(vv[i]);
+      if (nv[i] != vv[i]) chg = 1;
+    }
+    V r = !chg ? v : rec ? mk_rec_f(rec_shape(v), nv, n, is_reclit(v) ? 0u : F_FCN) : mk_fcn(nk, nv, n);
+    tmp_release(m);
+    return r;
+  }
+  return v;
+}
+
+#ifdef TLAC_LAZY_FCN
+V tl_lazy_dom_set(V v, uint32_t n) {
+  V d = lzf_dom(v);
+  if (VK(d) == K_LAZY) {
+    if (!lazy_small_ok(d, n)) return VNONE;
+    d = set_force(d);
+  }
+  if (VK(d) != K_SET || VN(d) != n) return VNONE;
+  return d;
+}
+
+V tl_lazy_dom_force(V v, uint32_t n) {
+  V d = lzf_dom(v);
+  if (VK(d) == K_LAZY) {
+    if (VSUB(d) == L_INTV || !is_fin(d)) return VNONE;
+    d = set_force(d);
+  }
+  if (VK(d) != K_SET || VN(d) != n) return VNONE;
+  return d;
+}
+#endif
+
 V tl_munbox(V v, const V *u, uint32_t n) {
-  if (VK(v) != K_SET && VK(v) != K_LAZY) return VOOT;
-  v = set_force(v);
+  if (VK(v) == K_LAZY) {
+    uint32_t sub = VSUB(v), *a = VD(v);
+    if (sub == L_ENUM) return VOOT;
+    if (sub == L_CUP) {
+      V m0 = tl_munbox(a[0], u, n);
+      if (m0 == VOOT) return VOOT;
+      V m1 = tl_munbox(a[1], u, n);
+      if (m1 == VOOT) return VOOT;
+      return m0 | m1;
+    }
+    if (sub == L_DIFF) {
+      V m0 = tl_munbox(a[0], u, n);
+      if (m0 == VOOT) return VOOT;
+      V m1 = tl_munbox(a[1], u, n);
+      if (m1 != VOOT) return m0 & ~m1;
+      return VOOT;
+    }
+    if (sub == L_CAP) {
+      V m0 = tl_munbox(a[0], u, n);
+      V m1 = tl_munbox(a[1], u, n);
+      if (m0 != VOOT && m1 != VOOT) return m0 & m1;
+      return VOOT;
+    }
+    if (!lazy_small_ok(v, n)) return VOOT;
+    v = set_force(v);
+  }
+  if (VK(v) != K_SET || VN(v) > n) return VOOT;
   uint64_t m = 0;
   for (uint32_t i = 0; i < VN(v); i++) {
     V x = VD(v)[i];
     uint32_t j = 0;
-    while (j < n && !veq(u[j], x)) j++;
+    while (j < n && !veq_safe(u[j], x)) j++;
     if (j == n) return VOOT;
     m |= 1ull << j;
   }
