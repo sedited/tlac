@@ -22,7 +22,7 @@ abstract class TlacExpr extends TlacTypes {
     if (x.primed && isEnAbstractVar(d, x)) return enSlotRead(d, x);
     Integer i = varIndex.get(d);
     if (i == null) throw refuse((substs.containsKey(d) ? "INSTANCE substitution for variable " : "unknown variable ") + d.getName(), where);
-    if (!x.primed && x.s0Known) {
+    if (!x.primed && x.s0Known && s0Unsure == 0) {
       if (boxedMode) return "s0[" + i + "]";
       if (agg(i)) { if (failDepth == 0) boxCount[i]++; return lb(vlay[i]) + "(s0 + " + vbase[i] + ")"; }
       if (typed(i)) return boxRaw(i, "s0[" + vbase[i] + "]");
@@ -2826,6 +2826,9 @@ abstract class TlacExpr extends TlacTypes {
           if (od != null && od.getArity() == g.length) return evStdOrDef(od, g, x, n);
           throw refuse("constant operator with arguments", n);
         }
+        Object lo = tool.lookup(d, Context.Empty, false);
+        OpDefNode od = lo instanceof OpDefNode o && o.getArity() == 0 ? o : cfgOverrideOp(d);
+        if (od != null && od.getArity() == 0 && !constDef(od)) return evStdOrDef(od, g, x, n);
         return constOf(d, n);
       }
       throw refuse("declaration kind " + d.getKind(), n);
@@ -2914,12 +2917,35 @@ abstract class TlacExpr extends TlacTypes {
     }
   }
 
+  static boolean usesAt(SemanticNode n) {
+    if (n == null) return false;
+    if (n.getKind() == AtNodeKind) return true;
+    if (n instanceof LabelNode l) return usesAt(l.getBody());
+    if (n instanceof SubstInNode s) {
+      if (usesAt(s.getBody())) return true;
+      for (Subst u : s.getSubsts()) if (usesAt(u.getExpr())) return true;
+      return false;
+    }
+    if (n instanceof OpArgNode oa) {
+      return oa.getOp() instanceof OpDefNode od && od.getName().toString().equals("LAMBDA") && usesAt(od.getBody());
+    }
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (usesAt(d.getBody())) return true;
+      return usesAt(l.getBody());
+    }
+    if (!(n instanceof OpApplNode a)) return false;
+    for (ExprOrOpArgNode g : a.getArgs()) if (usesAt(g)) return true;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (usesAt(b)) return true;
+    return false;
+  }
+
   static boolean isSubstClosed(Env se) {
     for (; se != null; se = se.up) {
       for (Bind b : se.m.values()) {
         if (b instanceof BVal) continue;
-        if (b instanceof BSubst bs) { if (usesEnv(bs.e(), bs.env()) || !isSubstClosed(bs.subst())) return false; }
-        else if (b instanceof BSubstOp bso) { if (usesEnv(bso.arg(), bso.env()) || !isSubstClosed(bso.subst())) return false; }
+        if (b instanceof BSubst bs) { if (usesAt(bs.e()) || usesEnv(bs.e(), bs.env()) || !isSubstClosed(bs.subst())) return false; }
+        else if (b instanceof BSubstOp bso) { if (usesAt(bso.arg()) || usesEnv(bso.arg(), bso.env()) || !isSubstClosed(bso.subst())) return false; }
         else if (b instanceof BSubstOpDef bsd) { if (!isEnvEmpty(bsd.env()) || !isSubstClosed(bsd.subst())) return false; }
         else return false;
       }
@@ -3548,8 +3574,8 @@ abstract class TlacExpr extends TlacTypes {
     return false;
   }
 
-  boolean letPrimed(LetInNode l, OpDefNode d) {
-    return (levelOfNode(l) >= 2 || hasEnabled(l, 0)) && primedUse(l, d, false, 0);
+  boolean letPrimed(LetInNode l, OpDefNode d, Ctx x) {
+    return (levelInCtx(l, x) >= 2 || hasEnabled(l, 0)) && primedUse(l, d, false, 0);
   }
 
   OpDeclNode aliasVar(ExprOrOpArgNode e, Ctx x, int depth) {
@@ -3733,7 +3759,7 @@ abstract class TlacExpr extends TlacTypes {
       if (l.lzt() != null) return "tl_lzt_force(" + l.lzt() + ", " + (!x.primed && x.en == null ? "1" : "0") + ")";
       if (l.th() != null && l.pr() == x.primed && l.in() == x.init) return l.s1() ? "((void)s1, tl_force(" + l.th() + "))" : "tl_force(" + l.th() + ")";
       if (l.env() == null) throw refuse("LET definition used at another state level", n);
-      Ctx lx = new Ctx(l.env(), x.primed, x.init, null, x.live, -1L, 0L, x.scope, false, Map.of(), Map.of(), l.subst(), x.en);
+      Ctx lx = new Ctx(l.env(), x.primed, x.init, l.at() != null ? l.at() : x.at, x.live, -1L, 0L, x.scope, false, Map.of(), Map.of(), l.subst(), x.en);
       if (l.memo() == null) return "(" + ev(l.def().getBody(), lx) + ")";
       return "(" + l.memo() + " != VNONE ? " + l.memo() + " : (" + l.memo() + " = " + ev(l.def().getBody(), lx) + "))";
     }
@@ -3916,7 +3942,7 @@ abstract class TlacExpr extends TlacTypes {
       OpDefNode d = lets[li];
       if (d.getInRecursive()) { c = letRec(d, c); continue; }
       if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
-      if (d.getArity() == 0 && d.getBody() != null && letPrimed(n, d)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null))); continue; }
+      if (d.getArity() == 0 && d.getBody() != null && letPrimed(n, d, c)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null))); continue; }
       if (d.getArity() == 0 && d.getBody() != null && resolveInfFcn(d.getBody(), c.env, c.subst, 0) != null) {
         Env e = c.env.with(d, null);
         e.m.put(d, new BLet(d, e, c.subst, null));
@@ -3941,7 +3967,7 @@ abstract class TlacExpr extends TlacTypes {
       String t;
       if (NOFAST && d.getArity() == 0) {
         Env e = c.env.with(d, null);
-        e.m.put(d, new BLet(d, e, c.subst, null));
+        e.m.put(d, new BLet(d, e, c.subst, null, c.at));
         c = c.env(e);
       } else if (d.getArity() == 0 && (t = thunk(d.getBody(), c, o, LETMIN)) != null) {
         Env e = c.env.with(d, null);
@@ -3951,7 +3977,7 @@ abstract class TlacExpr extends TlacTypes {
         String m = nm("_L");
         o.append("V ").append(m).append(" = VNONE; ");
         Env e = c.env.with(d, null);
-        BLet bl = new BLet(d, e, c.subst, m);
+        BLet bl = new BLet(d, e, c.subst, m, c.at);
         e.m.put(d, bl);
         c = new Ctx(e, c.primed, c.init, c.at, c.live, -1L, 0L, 0, false, Map.of(), Map.of(), c.subst, c.en).live(m);
       } else {
@@ -4107,23 +4133,60 @@ abstract class TlacExpr extends TlacTypes {
       for (OpDefNode d : l.getLets()) if (d.getBody() != null && !readVars(d.getBody(), seen, out)) return false;
       return readVars(l.getBody(), seen, out);
     }
+    if (n instanceof OpArgNode oa) return readVarsOpSym(oa.getOp(), seen, out);
     if (!(n instanceof OpApplNode a)) return true;
     SymbolNode op = a.getOperator();
-    if (op instanceof OpDeclNode d && d.getKind() == VariableDeclKind) { Integer i = varIndex.get(d); if (i == null) return false; out.add(i); }
-    else if (op instanceof OpDeclNode d && d.getKind() != ConstantDeclKind) return false;
+    if (op instanceof FormalParamNode && a.getArgs().length > 0) return false;
+    if (op instanceof ThmOrAssumpDefNode td) {
+      ExprNode tb = thmBody(td);
+      if (tb != null && !readVars(tb, seen, out)) return false;
+    }
+    if (op instanceof OpDeclNode d) {
+      if (d.getKind() == VariableDeclKind) { Integer i = varIndex.get(d); if (i == null) return false; out.add(i); }
+      else if (d.getKind() == ConstantDeclKind) {
+        Object o = tool.lookup(d, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(d);
+        if (dd != null && dd.getBody() != null && seen.add(dd) && !readVars(dd.getBody(), seen, out)) return false;
+      } else return false;
+    }
     if (op instanceof OpDefNode d) {
       int oc = BuiltInOPs.getOpCode(d.getName());
       if (oc == OPCODE_prime || oc == OPCODE_enabled || oc == OPCODE_unchanged || oc == OPCODE_sa || oc == OPCODE_aa) return false;
       if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
         Object o = tool.lookup(d, Context.Empty, false);
-        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(d);
+        if (dd == null) dd = d;
         if (dd.getBody() != null && seen.add(dd) && !readVars(dd.getBody(), seen, out)) return false;
       }
     }
     for (ExprOrOpArgNode g : a.getArgs()) if (g != null && !(g instanceof OpArgNode) && !readVars(g, seen, out)) return false;
-    for (ExprOrOpArgNode g : a.getArgs()) if (g instanceof OpArgNode oa && oa.getOp() instanceof OpDefNode od && od.getBody() != null && seen.add(od) && !readVars(od.getBody(), seen, out)) return false;
+    for (ExprOrOpArgNode g : a.getArgs()) if (g instanceof OpArgNode oa && !readVarsOpSym(oa.getOp(), seen, out)) return false;
     ExprNode[] bs = a.getBdedQuantBounds();
     if (bs != null) for (ExprNode b : bs) if (!readVars(b, seen, out)) return false;
+    return true;
+  }
+
+  boolean readVarsOpSym(SymbolNode os, Set<OpDefNode> seen, Set<Integer> out) {
+    if (os instanceof FormalParamNode) return false;
+    if (os instanceof OpDeclNode cd) {
+      if (cd.getKind() == VariableDeclKind) { Integer i = varIndex.get(cd); if (i == null) return false; out.add(i); return true; }
+      if (cd.getKind() == ConstantDeclKind) {
+        Object o = tool.lookup(cd, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(cd);
+        return dd == null || dd.getBody() == null || !seen.add(dd) || readVars(dd.getBody(), seen, out);
+      }
+      return false;
+    }
+    if (os instanceof OpDefNode od) {
+      int oc = BuiltInOPs.getOpCode(od.getName());
+      if (oc == OPCODE_prime || oc == OPCODE_enabled || oc == OPCODE_unchanged || oc == OPCODE_sa || oc == OPCODE_aa) return false;
+      if (oc == 0 && od.getKind() == UserDefinedOpKind && !isStd(od)) {
+        Object o = tool.lookup(od, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode ood ? ood : cfgOverrideOp(od);
+        if (dd == null) dd = od;
+        return dd.getBody() == null || !seen.add(dd) || readVars(dd.getBody(), seen, out);
+      }
+    }
     return true;
   }
 

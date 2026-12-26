@@ -280,7 +280,7 @@ public class Tlac extends TlacLive {
     }
     StringBuilder consB = new StringBuilder(), aconsB = new StringBuilder();
     for (ExprNode e : tool.getModelConstraints()) {
-      Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>());
+      Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
       consB.append("  TL_SITE(").append(site("constraint")).append(");\n  if (!(").append(bo(unlabel(e), c)).append(")) return 0;\n");
     }
     for (ExprNode e : tool.getActionConstraints()) {
@@ -311,6 +311,8 @@ public class Tlac extends TlacLive {
     String liveDefs = gOss != null ? gLive(gOss) : "";
     boolean anyTyped = hasAnyTyped();
     StringBuilder invbB = new StringBuilder();
+    StringBuilder consbB = new StringBuilder();
+    StringBuilder aconsbB = new StringBuilder();
     if (anyTyped) {
       Map<OpDefNode, String> saveOps = new HashMap<>(opFns);
       opFns.clear();
@@ -318,6 +320,14 @@ public class Tlac extends TlacLive {
       for (int i = 0; i < invs.length; i++) {
         Ctx c = ctxOf(invs[i].con, invs[i].pred, true);
         invbB.append("  if (!(").append(bo(unlabel(invs[i].pred), c)).append(")) return ").append(i).append(";\n");
+      }
+      for (ExprNode e : tool.getModelConstraints()) {
+        Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+        consbB.append("  TL_SITE(").append(site("constraint")).append(");\n  if (!(").append(bo(unlabel(e), c)).append(")) return 0;\n");
+      }
+      for (ExprNode e : tool.getActionConstraints()) {
+        Ctx c = new Ctx(new Env(null), false, false, null, new ArrayList<>()).knownS0();
+        aconsbB.append("  TL_SITE(").append(site("action constraint")).append(");\n  if (!(").append(bo(unlabel(e), c)).append(")) return 0;\n");
       }
       boxedMode = false;
       opFns.clear();
@@ -370,7 +380,6 @@ public class Tlac extends TlacLive {
     }
     out.append("static int tl_act(V *s0, V *s1) {\n").append(actB).append("  return -1;\n}\n");
     out.append("static int tl_initprop(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(ipB).append("  return -1;\n}\n");
-    if (cons) out.append("static int tl_cons(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(consB).append("  return 1;\n}\nstatic int tl_acons(V *s0, V *s1) {\n").append(aconsB).append("  return 1;\n}\n");
     if (!maxNames.isEmpty()) out.append("static void tl_max(V *s0, int64_t *r) {\n  V *s1 = NULL; (void)s1;\n").append(maxB).append("}\n");
     if (hasWork) out.append("#ifdef TLAC_WORK\n").append(workB).append("#endif\n");
     if (viewSpec != null) out.append("static V tl_view(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(viewB).append("}\n");
@@ -379,6 +388,15 @@ public class Tlac extends TlacLive {
     for (OpDeclNode v : vars) out.append(cq(v.getName().toString())).append(", ");
     out.append("NULL};\n");
     String layout = anyTyped ? typedPost(invbB, !symInit.isEmpty(), out) : null;
+    if (cons) {
+      if (anyTyped && consbB.length() > 0) out.append("static int tl_consb(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(consbB).append("  return 1;\n}\n");
+      if (anyTyped && aconsbB.length() > 0) out.append("static int tl_aconsb(V *s0, V *s1) {\n").append(aconsbB).append("  return 1;\n}\n");
+      out.append("static int tl_cons(V *s0) {\n  V *s1 = NULL; (void)s1;\n");
+      if (anyTyped && consB.length() > 0) out.append("  uint32_t _cw[").append(Math.max(1, lastNw)).append("];\n  if (!tl_pack(s0, _cw)) { V _cb[").append(Math.max(1, vars.length)).append("]; tl_boxall(s0, _cb); return tl_consb(_cb); }\n");
+      out.append(consB).append("  return 1;\n}\nstatic int tl_acons(V *s0, V *s1) {\n");
+      if (anyTyped && aconsB.length() > 0) out.append("  uint32_t _cw[").append(Math.max(1, lastNw)).append("];\n  if (!tl_pack(s1, _cw)) { V _b0[").append(Math.max(1, vars.length)).append("], _b1[").append(Math.max(1, vars.length)).append("]; tl_boxall(s0, _b0); tl_boxall(s1, _b1); return tl_aconsb(_b0, _b1); }\n");
+      out.append(aconsB).append("  return 1;\n}\n");
+    }
     out.append("static const char *const tl_slotnames_[] = {");
     for (int i = 0; i < vars.length; i++) for (int j = agg(i) ? vlay[i].n : 1; j > 0; j--) out.append(cq(vars[i].getName().toString())).append(", ");
     out.append("NULL};\nstatic const char *const tl_invnames[] = {");

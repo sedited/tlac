@@ -51,14 +51,18 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
   }
   static BVal bv(String c) { return new BVal(c, null); }
-  record BLet(OpDefNode def, Env env, Env subst, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps, String lzt) implements Bind {
-    BLet(OpDefNode def, Env env, String memo) { this(def, env, null, memo, null, false, false, false, List.of(), null); }
-    BLet(OpDefNode def, Env env, Env subst, String memo) { this(def, env, subst, memo, null, false, false, false, List.of(), null); }
+  record BLet(OpDefNode def, Env env, Env subst, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps, String lzt, String at) implements Bind {
+    BLet(OpDefNode def, Env env, String memo) { this(def, env, null, memo, null, false, false, false, List.of(), null, null); }
+    BLet(OpDefNode def, Env env, Env subst, String memo) { this(def, env, subst, memo, null, false, false, false, List.of(), null, null); }
+    BLet(OpDefNode def, Env env, Env subst, String memo, String at) { this(def, env, subst, memo, null, false, false, false, List.of(), null, at); }
     BLet(OpDefNode def, Env env, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps) {
-      this(def, env, null, memo, th, pr, in, s1, deps, null);
+      this(def, env, null, memo, th, pr, in, s1, deps, null, null);
     }
     BLet(OpDefNode def, Env env, Env subst, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps) {
-      this(def, env, subst, memo, th, pr, in, s1, deps, null);
+      this(def, env, subst, memo, th, pr, in, s1, deps, null, null);
+    }
+    BLet(OpDefNode def, Env env, Env subst, String memo, String th, boolean pr, boolean in, boolean s1, List<String> deps, String lzt) {
+      this(def, env, subst, memo, th, pr, in, s1, deps, lzt, null);
     }
   }
   record BLetFn(OpDefNode def, Env env, Env subst) implements Bind {
@@ -875,7 +879,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (c != null) return c;
     if (!pureSym(tool, s, new HashSet<>(), NON_CONST)) throw refuse("non-constant override " + s.getName(), where);
     Object o = tool.lookup(s, Context.Empty, false);
-    if (o instanceof OpDefNode od && od.getArity() == 0) return cdef(od) + "()";
+    if (o instanceof OpDefNode od && od.getArity() == 0) {
+      if (!constDef(od)) throw refuse("non-constant override " + s.getName(), where);
+      return cdef(od) + "()";
+    }
     if (!(o instanceof tlc2.value.impl.Value v)) throw refuse("constant " + s.getName() + " has no value", where);
     return emitConstSlot(() -> { String k = "K" + constVals.size(); constVals.put(s, k); return k; }, v, where);
   }
@@ -985,23 +992,56 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       for (OpDefNode d : l.getLets()) if (d.getBody() != null && !stateFree(d.getBody(), seen)) return false;
       return stateFree(l.getBody(), seen);
     }
+    if (n instanceof OpArgNode oa) return stateFreeOpSym(oa.getOp(), seen);
     if (n instanceof AtNode) return false;
     if (!(n instanceof OpApplNode a)) return true;
     SymbolNode op = a.getOperator();
-    if (op instanceof OpDeclNode d && d.getKind() != ConstantDeclKind) return false;
+    if (op instanceof FormalParamNode && a.getArgs().length > 0) return false;
+    if (op instanceof ThmOrAssumpDefNode td) {
+      ExprNode tb = thmBody(td);
+      if (tb != null && !stateFree(tb, seen)) return false;
+    }
+    if (op instanceof OpDeclNode d) {
+      if (d.getKind() != ConstantDeclKind) return false;
+      Object o = tool.lookup(d, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(d);
+      if (dd != null && dd.getBody() != null && seen.add(dd) && !stateFree(dd.getBody(), seen)) return false;
+    }
     if (op instanceof OpDefNode d) {
       int oc = BuiltInOPs.getOpCode(d.getName());
       if (oc == OPCODE_prime || oc == OPCODE_enabled || oc == OPCODE_unchanged || oc == OPCODE_sa || oc == OPCODE_aa) return false;
       if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
         Object o = tool.lookup(d, Context.Empty, false);
-        OpDefNode dd = o instanceof OpDefNode od ? od : d;
+        OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(d);
+        if (dd == null) dd = d;
         if (dd.getBody() != null && seen.add(dd) && !stateFree(dd.getBody(), seen)) return false;
       }
     }
     for (ExprOrOpArgNode g : a.getArgs()) if (g != null && !(g instanceof OpArgNode) && !stateFree(g, seen)) return false;
-    for (ExprOrOpArgNode g : a.getArgs()) if (g instanceof OpArgNode oa && oa.getOp() instanceof OpDefNode od && od.getBody() != null && seen.add(od) && !stateFree(od.getBody(), seen)) return false;
+    for (ExprOrOpArgNode g : a.getArgs()) if (g instanceof OpArgNode oa && !stateFreeOpSym(oa.getOp(), seen)) return false;
     ExprNode[] bs = a.getBdedQuantBounds();
     if (bs != null) for (ExprNode b : bs) if (!stateFree(b, seen)) return false;
+    return true;
+  }
+
+  boolean stateFreeOpSym(SymbolNode os, Set<OpDefNode> seen) {
+    if (os instanceof FormalParamNode) return false;
+    if (os instanceof OpDeclNode cd) {
+      if (cd.getKind() != ConstantDeclKind) return false;
+      Object o = tool.lookup(cd, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(cd);
+      return dd == null || dd.getBody() == null || !seen.add(dd) || stateFree(dd.getBody(), seen);
+    }
+    if (os instanceof OpDefNode od) {
+      int oc = BuiltInOPs.getOpCode(od.getName());
+      if (oc == OPCODE_prime || oc == OPCODE_enabled || oc == OPCODE_unchanged || oc == OPCODE_sa || oc == OPCODE_aa) return false;
+      if (oc == 0 && od.getKind() == UserDefinedOpKind && !isStd(od)) {
+        Object o = tool.lookup(od, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode ood ? ood : cfgOverrideOp(od);
+        if (dd == null) dd = od;
+        return dd.getBody() == null || !seen.add(dd) || stateFree(dd.getBody(), seen);
+      }
+    }
     return true;
   }
 
@@ -1385,6 +1425,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (op == null) return 0;
     if (subst != null && subst.containsKey(op)) {
       LevelSubst sb = subst.get(op);
+      if (op instanceof OpDefNode od) {
+        if (!active.add(od)) return sanyLevel(od);
+        try { return calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles); }
+        finally { active.remove(od); }
+      }
       return calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles);
     }
     if (op instanceof OpDeclNode d) {
@@ -1440,7 +1485,14 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
     if (subst != null && subst.containsKey(op)) {
       LevelSubst sb = subst.get(op);
-      lv = Math.max(lv, calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles));
+      if (op instanceof OpDefNode od) {
+        if (active.add(od)) {
+          try { lv = Math.max(lv, calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles)); }
+          finally { active.remove(od); }
+        }
+      } else {
+        lv = Math.max(lv, calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles));
+      }
       for (ExprOrOpArgNode arg : g) if (arg != null) lv = Math.max(lv, calcLevel(arg, subst, lets, inPrime, active, cycles));
       return lv;
     }
@@ -1502,6 +1554,46 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   int levelOf(OpDefNode d) { return d == null ? 0 : calcOpDefLevel(d, null, null, false, new HashSet<>(), new HashSet<>()); }
   int levelOfNode(SemanticNode e) { return e == null ? 0 : calcLevel(e, null, null, false, new HashSet<>(), new HashSet<>()); }
+
+  private Map<SymbolNode, LevelSubst> ctxLevelSubst(Env env, Env subst, int depth) {
+    if (depth > 32 || (env == null && subst == null)) return null;
+    Map<SymbolNode, LevelSubst> m = null;
+    for (Env e = env; e != null; e = e.up) {
+      for (Map.Entry<SymbolNode, Bind> me : e.m.entrySet()) {
+        SymbolNode k = me.getKey();
+        if (m != null && m.containsKey(k)) continue;
+        Bind b = me.getValue();
+        LevelSubst ls = null;
+        if (b instanceof BExpr be) ls = new LevelSubst(be.e(), ctxLevelSubst(be.env(), be.subst(), depth + 1), null);
+        else if (b instanceof BLet bl && bl.def().getBody() != null && bl.memo() == null && bl.th() == null && bl.lzt() == null)
+          ls = new LevelSubst(bl.def().getBody(), ctxLevelSubst(bl.env() != null ? bl.env().up : null, bl.subst(), depth + 1), null);
+        else if (b instanceof BLetFn lf && lf.def().getBody() != null)
+          ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1), null);
+        else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1), null);
+        if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
+      }
+    }
+    for (Env e = subst; e != null; e = e.up) {
+      for (Map.Entry<SymbolNode, Bind> me : e.m.entrySet()) {
+        SymbolNode k = me.getKey();
+        if (m != null && m.containsKey(k)) continue;
+        Bind b = me.getValue();
+        LevelSubst ls = null;
+        if (b instanceof BSubst bs) ls = new LevelSubst(bs.e(), ctxLevelSubst(bs.env(), bs.subst(), depth + 1), null);
+        else if (b instanceof BSubstOp bso) ls = new LevelSubst(bso.arg(), ctxLevelSubst(bso.env(), bso.subst(), depth + 1), null);
+        else if (b instanceof BSubstOpDef bsd && bsd.def().getBody() != null)
+          ls = new LevelSubst(bsd.def().getBody(), ctxLevelSubst(bsd.env(), bsd.subst(), depth + 1), null);
+        if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
+      }
+    }
+    return m;
+  }
+
+  int levelInCtx(SemanticNode e, Ctx x) {
+    if (e == null) return 0;
+    Map<SymbolNode, LevelSubst> s = x == null ? null : ctxLevelSubst(x.env, x.subst, 0);
+    return s == null ? levelOfNode(e) : calcLevel(e, s, null, false, new HashSet<>(), new HashSet<>());
+  }
   static final int TB = 0, TI = 1, TE = 2, TS = 3;
   tlc2.value.impl.Value constEval(SemanticNode e) {
     if (!pure(e, new HashSet<>(), SIDE_EFFECTS)) return null;

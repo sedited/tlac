@@ -1619,6 +1619,7 @@ static void replay_emit(V *s0, V *s1, int chk) {
         if (rlate[i] == (uint64_t)idx && !rseen[i]) { rseen[i] = 1; tstat[tid].nnew++; unseen = 1; }
     }
   }
+  if (unseen && tl_spec.pack) { uint32_t w_c[NW ? NW : 1]; if (!tl_spec.pack(ps, w_c)) longjmp(rjb, 1); }
   if (unseen && tl_spec.ninv && PHC(PH_INV, ps, tl_spec.inv(ps)) >= 0) longjmp(rjb, 1);
   if (tl_spec.nact && PHC(PH_ACT, s1, tl_spec.act(s0, s1)) >= 0) longjmp(rjb, 1);
 }
@@ -2354,9 +2355,8 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
     uint64_t m = TL_MARK();
     no_trunc = 1;
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
-      int oot = 0;
-      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) { oot = 1; break; }
-      if (oot) {
+      uint32_t w_c[NW ? NW : 1];
+      if (tl_spec.pack && !tl_spec.pack(s1, w_c)) {
         outside(s1, 0, 1);
       } else {
         int k = PHC(PH_INV, s1, tl_spec.inv(s1));
@@ -4502,16 +4502,19 @@ static void disk_emit(V *s0, V *s1, int chk) {
     uint64_t m = TL_MARK();
     if (!cons_ph(s1) || !acons_ph(s0, s1)) {
       if (dcollect) goto rel;
-      for (int i = 0; i < NS; i++) if (s1[i] == VOOT) {
-        if (dimm) outside(s1, 0, 1);
-        else {
-          V b[NV ? NV : 1];
-          tl_spec.boxall(s1, b);
-          int kk = PHC(PH_INV, s1, tl_spec.invb(b));
-          if (kk < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
-          lvl_viol_record_vars(LV_INV, kk, 1, (int64_t)head_ix, b);
+      if (tl_spec.pack) {
+        uint32_t w_c[NW ? NW : 1];
+        if (!tl_spec.pack(s1, w_c)) {
+          if (dimm) outside(s1, 0, 1);
+          else {
+            V b[NV ? NV : 1];
+            tl_spec.boxall(s1, b);
+            int kk = PHC(PH_INV, s1, tl_spec.invb(b));
+            if (kk < 0) tl_fail(75, "a state outside the types derived from the invariants satisfies the invariants");
+            lvl_viol_record_vars(LV_INV, kk, 1, (int64_t)head_ix, b);
+          }
+          goto rel;
         }
-        goto rel;
       }
       int kk = PHC(PH_INV, s1, tl_spec.inv(s1));
       if (kk >= 0) {

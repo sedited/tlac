@@ -2688,6 +2688,7 @@ V set_del_first(V s) {
 }
 
 V set_del(V s, V x) {
+  need_set(s);
   if (VK(x) == K_LAZY) x = v_norm(x);
   if (VK(s) == K_LAZY) return set_diff(s, mk_set(&x, 1));
   uint32_t n = VN(s), *d = VD(s);
@@ -3709,6 +3710,33 @@ static V perm_compute(int p, V v) {
     tmp_release(m);
     return r;
   }
+  case K_LAZY: {
+    uint32_t sub = VSUB(v), n = VN(v), *a = VD(v);
+#ifdef TLAC_LAZY_FCN
+    if (sub == L_THUNK) return perm_apply(p, tl_lzt_force(v, 1));
+#endif
+    if (sub == L_NAT || sub == L_INT || sub == L_STRING || sub == L_ANY || sub == L_INTV) return v;
+    size_t m = tmp_mark();
+    V *e = tmp_alloc(n + 1);
+    int same = 1;
+    for (uint32_t i = 0; i < n; i++) {
+      e[i] = perm_apply(p, a[i]);
+      if (e[i] != a[i]) same = 0;
+    }
+    if (sub == L_ENUM) {
+      for (uint32_t i = 1; i < n; i++) {
+        V x = e[i];
+        uint32_t j = i;
+        while (j > 0 && e[j - 1] > x) { e[j] = e[j - 1]; j--; }
+        e[j] = x;
+      }
+      same = 1;
+      for (uint32_t i = 0; i < n; i++) if (e[i] != a[i]) { same = 0; break; }
+    }
+    V r = same ? v : mk_lazy(sub, e, n);
+    tmp_release(m);
+    return r;
+  }
   default: return v;
   }
 }
@@ -3950,13 +3978,17 @@ static inline int sym_prio(V v) {
 void tl_sym_canon(V *s) {
   int nv = tl_spec.nvars;
   if (nperms <= 0) return;
-  int ord[256], pr[256];
+  int ord_buf[256], pr_buf[256];
+  V best_buf[256];
+  int *ord = nv <= 256 ? ord_buf : malloc((size_t)nv * sizeof(int));
+  int *pr = nv <= 256 ? pr_buf : malloc((size_t)nv * sizeof(int));
+  V *best = nv <= 256 ? best_buf : malloc((size_t)nv * sizeof(V));
+  if (!ord || !pr || !best) { perror("malloc"); exit(75); }
   for (int i = 0; i < nv; i++) {
     int p = sym_prio(s[i]), j = i;
     while (j > 0 && pr[j - 1] > p) { ord[j] = ord[j - 1]; pr[j] = pr[j - 1]; j--; }
     ord[j] = i; pr[j] = p;
   }
-  V best[256];
   int cbuf[256];
   int *cands = nperms <= 256 ? cbuf : malloc((size_t)nperms * sizeof(int));
   if (!cands) { perror("malloc"); exit(75); }
@@ -4028,6 +4060,9 @@ void tl_sym_canon(V *s) {
   }
   if (cands != cbuf) free(cands);
   memcpy(s, best, (size_t)nv * sizeof(V));
+  if (ord != ord_buf) free(ord);
+  if (pr != pr_buf) free(pr);
+  if (best != best_buf) free(best);
 }
 
 V tl_mbox(uint64_t m, const V *u, uint32_t n) {

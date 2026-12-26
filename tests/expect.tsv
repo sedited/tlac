@@ -1492,3 +1492,25 @@ s_inst_const	s_inst_const	Model checking completed. No error has been found.	128
 lz_at	lz_at	Model checking completed. No error has been found.	2	0	same
 lz_at_int	lz_at	Model checking completed. No error has been found.	2	0	same
 lz_at_mv	lz_at	Model checking completed. No error has been found.	2	0	same
+tcb_primed_let	sharp/SPrimedLet	Model checking completed. No error has been found.	3	0	same
+tcb_primed_let_prop	sharp/SPrimedLet	Model checking completed. No error has been found.	3	0	same
+tcb_cons_agg	sharp/SConsOot	Error: Invariant TypeAgg is violated.	3	4	same
+tcb_cons_voot	sharp/SConsOot	Error: TLC threw an unexpected exception.	1	0	same
+tcb_cons_voot_false	sharp/SConsOot	Error: Invariant TypeInt is violated.	1	2	same
+tcb_acons_voot	sharp/SConsOot	Error: Evaluating invariant TypeEnum failed.	1	2	same
+tcb_opfn_voot_int	sharp/SOpFnVoot	Error: Invariant TypeInt is violated.	2	2	same
+tcb_opfn_voot_enum	sharp/SOpFnVoot	Error: TLC threw an unexpected exception.	1	1	same
+tcb_opfn_subst_voot	sharp/SOpFnVoot	Error: Invariant TypeInt is violated.	2	2	same
+tcb_sym_subset	sharp/SSymLazy	Error: Invariant InvSub is violated.	2	2	same
+tcb_sym_fcns	sharp/SSymLazy	Error: Invariant InvFcn is violated.	2	2	same
+tcb_sym_cup	sharp/SSymLazy	Error: Invariant InvCup is violated.	2	2	same
+tcb_invc_oparg	sharp/SInvcOv	Error: Invariant InvOpArg is violated.	2	2	same
+tcb_invc_const	sharp/SInvcOv	Error: Invariant InvConst is violated.	2	2	same
+tcb_setdel_int	sharp/SSetDelErr	Error: TLC threw an unexpected exception.	1	1	same
+tcb_setdel_seq	sharp/SSetDelErr	Error: TLC threw an unexpected exception.	1	1	same
+tcb_exc_scalar	sharp/SExcAgg	Error: TLC threw an unexpected exception.	1	1	same
+tcb_exc_lambda	sharp/SExcAgg	Error: Invariant InvInt is violated.	2	2	same
+tcb_exc_subst	sharp/SExcAgg	Error: Invariant InvInt is violated.	2	2	same
+tcb_exc_oot	sharp/SExcAgg	Error: Invariant InvEnum is violated.	2	2	same
+tcb_en_inst_disj	sharp/SEnInst	Model checking completed. No error has been found.	2	0	same
+tcb_en_inst_conj	sharp/SEnInst	Model checking completed. No error has been found.	2	0	same

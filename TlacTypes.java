@@ -413,7 +413,7 @@ abstract class TlacTypes extends TlacFront {
   String readTyped(int vi, Ctx x, SemanticNode where) {
     Ty t = vty[vi];
     int i = vbase[vi];
-    if (!x.primed && x.s0Known) {
+    if (!x.primed && x.s0Known && s0Unsure == 0) {
       switch (t.k) {
       case TB: return "((int)s0[" + i + "])";
       case TI: return t.lo == 0 ? "((int64_t)s0[" + i + "])" : "((int64_t)s0[" + i + "] + " + t.lo + "ll)";
@@ -421,7 +421,7 @@ abstract class TlacTypes extends TlacFront {
       }
     }
     String s = x.primed ? "s1" : "s0";
-    boolean chk = x.primed || x.init;
+    boolean chk = x.primed || x.init || s0Unsure > 0;
     switch (t.k) {
     case TB: return chk ? "TRB(" + s + ", " + i + ")" : "((int)RV(" + s + ", " + i + "))";
     case TI: return chk ? "TRI(" + s + ", " + i + ", " + t.lo + "ll)" : "((int64_t)RV(" + s + ", " + i + ") + " + t.lo + "ll)";
@@ -593,10 +593,11 @@ abstract class TlacTypes extends TlacFront {
         if (i == null || !typed(i)) return null;
         Ty t = vty[i];
         String c = readTyped(i, x, n);
+        boolean unsure = x.primed || x.init || s0Unsure > 0;
         switch (t.k) {
         case TB: return txBool(c);
-        case TI: return txInt(c, x.primed || x.init ? Long.MIN_VALUE : t.lo, x.primed || x.init ? Long.MAX_VALUE : t.hi);
-        case TE: return txEnum(c, x.primed || x.init ? null : t.fixed);
+        case TI: return txInt(c, unsure ? Long.MIN_VALUE : t.lo, unsure ? Long.MAX_VALUE : t.hi);
+        case TE: return txEnum(c, unsure ? null : t.fixed);
         default: { Univ u = t.fixed; return new TX(new Ty(TS, 0, 0, u, u), null, w -> w == u ? c : null); }
         }
       }
@@ -1484,6 +1485,8 @@ abstract class TlacTypes extends TlacFront {
     return pu != null ? "PU" + pu.id + "v[" + rv + "]" : (t.k == TE ? "U" + t.fixed.id + "a[" + rv + "]" : rv);
   }
 
+  int lastNw;
+
   String typedPost(StringBuilder invbB, boolean sym, StringBuilder o) {
     Ty[] st = new Ty[nslots];
     PackU[] sp = new PackU[nslots];
@@ -1591,6 +1594,7 @@ abstract class TlacTypes extends TlacFront {
     o.append("static const unsigned char tl_typed[] = {");
     for (int j = 0; j < nslots; j++) o.append(st[j] != null || sp[j] != null ? "1, " : "0, ");
     o.append("};\n");
+    lastNw = nw;
     return nslots + ", " + nw + ", tl_slotnames_, tl_typed, tl_pack, tl_unpack, tl_boxall, tl_invb";
   }
 
@@ -1827,7 +1831,7 @@ abstract class TlacTypes extends TlacFront {
             else if (cu.ints) ok = tc.t.k == TI && tc.t.lo >= cu.lo && tc.t.hi < cu.lo + cu.n;
             else ok = tc.t.k == TE && tc.t.el != null && cu.has(tc.t.el);
           }
-          allIn[0] = ok && !x.primed && !x.init;
+          allIn[0] = ok && !x.primed && !x.init && s0Unsure == 0;
         }
         return pc;
       }
@@ -1907,7 +1911,7 @@ abstract class TlacTypes extends TlacFront {
           if (dynU.ints && dv instanceof IntValue iv && iv.val >= dynU.lo && iv.val < dynU.lo + dynU.n) matched.add((long) iv.val);
           else if (!dynU.ints) { String a = atomOf(dv); if (a != null && dynU.at.contains(a)) matched.add(a); }
         }
-        allIn[0] = matched.size() == dynU.n && !x.primed && !x.init;
+        allIn[0] = matched.size() == dynU.n && !x.primed && !x.init && s0Unsure == 0;
         String dp = directPos(dynU, dynExpr, x);
         if (dp != null) return tn + "[" + dp + "]";
         if (dynU.ints) return "({ int64_t _q = " + dynTx.c + " - " + dynU.lo + "ll; (_q >= 0 && _q < " + dynU.n + ") ? " + tn + "[_q] : -1; })";
@@ -2060,7 +2064,7 @@ abstract class TlacTypes extends TlacFront {
       Bind sb = lookupSubst(d, x);
       if (sb != null) return sb instanceof BSubst bs ? loc(bs.e(), x.withSubst(bs.env(), bs.subst())) : null;
       Integer i = varIndex.get(d);
-      return i != null && agg(i) ? new Loc(vlay[i], x.primed ? "s1" : "s0", Integer.toString(vbase[i]), i, x.primed || x.init) : null;
+      return i != null && agg(i) ? new Loc(vlay[i], x.primed ? "s1" : "s0", Integer.toString(vbase[i]), i, x.primed || x.init || s0Unsure > 0) : null;
     }
     if (op instanceof FormalParamNode fp) {
       if (g.length > 0) return null;
