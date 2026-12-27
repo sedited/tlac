@@ -101,9 +101,9 @@ typedef struct { V (*apply)(V f, V arg, int sel); V (*force)(V f); uint32_t ncap
 extern const tl_lzf_desc tl_lzfs[];
 typedef V (*tl_lzt_fn)(V t);
 extern const tl_lzt_fn tl_lzts[];
-static inline int VLAZYF(V v) { return __builtin_expect(tl_any_lazy, 0) && (v & VT) != 0 && ((v >> VKSHIFT) & 7u) == K_FCN && (tl_ta[(size_t)(v & VIDX) << 2] & F_LAZY) != 0; }
-static inline int VLAZYT(V v) { return __builtin_expect(tl_any_lazy, 0) && (v & VT) != 0 && ((v >> VKSHIFT) & 7u) == K_LAZY && ((tl_ta[(size_t)(v & VIDX) << 2] >> 16) & 0xffu) == L_THUNK; }
-static inline int VHASLAZY(V v) { return __builtin_expect(tl_any_lazy, 0) && (v & VT) != 0 && v < VOOT && (tl_ta[(size_t)(v & VIDX) << 2] & F_HAS_LAZY) != 0; }
+static inline int VLAZYF(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && ((v >> VKSHIFT) & 7u) == K_FCN && (tl_ta[(size_t)(v & VIDX) << 2] & F_LAZY) != 0; }
+static inline int VLAZYT(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && ((v >> VKSHIFT) & 7u) == K_LAZY && ((tl_ta[(size_t)(v & VIDX) << 2] >> 16) & 0xffu) == L_THUNK; }
+static inline int VHASLAZY(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && v < VOOT && (tl_ta[(size_t)(v & VIDX) << 2] & F_HAS_LAZY) != 0; }
 static inline V *lzf_s0(V v) { uint32_t *e = vp(v); return (V *)(uintptr_t)((uint64_t)e[6] | ((uint64_t)e[7] << 32)); }
 static inline V *lzf_s1(V v) { uint32_t *e = vp(v); return (V *)(uintptr_t)((uint64_t)e[8] | ((uint64_t)e[9] << 32)); }
 static inline V lzf_dom(V v) { return vp(v)[4 + LZF_HDR + 1]; }

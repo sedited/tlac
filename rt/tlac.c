@@ -7,6 +7,13 @@
 #include <stdatomic.h>
 #include <pthread.h>
 #include <unistd.h>
+#if defined(__AVX512F__) && defined(__AVX512VL__) && defined(__AVX512BW__)
+#include <immintrin.h>
+#define TLAC_SIMD_AVX512 1
+#elif defined(__AVX2__)
+#include <immintrin.h>
+#define TLAC_SIMD_AVX2 1
+#endif
 
 uint32_t *tl_heap;
 uint64_t *tl_off;
@@ -1406,7 +1413,73 @@ static int has_any(V v) {
 static void any_self(V v) { if (has_any(v)) tl_fail(75, "compare ANY"); }
 #endif
 
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+static __attribute__((noinline)) int vcmp_slow(V a, V b);
+static __attribute__((noinline)) int vcmp_rs_tail(const uint32_t *xa, const uint32_t *xb, uint32_t i, uint32_t n) {
+  for (; i < n; i++) {
+    int c = vcmp_fast(xa[i], xb[i]);
+    if (c) return c;
+  }
+  return 0;
+}
+
 int vcmp(V a, V b) {
+  if (a == b) {
+#ifdef TLAC_LAZY_FCN
+    if (__builtin_expect((a & VT) != 0, 0) && VHASLAZY(a)) return vcmp_slow(a, b);
+#endif
+    return 0;
+  }
+  uint32_t ka = a >> VKSHIFT, kb = b >> VKSHIFT;
+  if (__builtin_expect(ka == kb, 1)) {
+    if (ka == K_RS) {
+      const tl_rchunk *ca = rchunk(a), *cb = rchunk(b);
+      uint32_t na = ca->n;
+      const uint32_t *xa, *xb;
+      if (ca == cb) {
+        const uint32_t *base = tl_heap + ca->off;
+        xa = base + (uint64_t)(a & RMASK) * na;
+        xb = base + (uint64_t)(b & RMASK) * na;
+      } else {
+        uint32_t nb = cb->n;
+        if (na != nb) return na < nb ? -1 : 1;
+        if (ca->shape != cb->shape) return vcmp_slow(a, b);
+        const uint32_t *h = tl_heap;
+        xa = h + ca->off + (uint64_t)(a & RMASK) * na;
+        xb = h + cb->off + (uint64_t)(b & RMASK) * na;
+      }
+      for (uint32_t i = 0; i < na; i++) {
+        V va = xa[i], vb = xb[i];
+        if (va == vb) continue;
+        uint32_t kva = va >> VKSHIFT, kvb = vb >> VKSHIFT;
+        if (kva == kvb) {
+          if (kva == K_STR || kva == K_BOOL || (kva == K_MV && !mv_any_typed))
+            return va < vb ? -1 : 1;
+          if (kva == K_INT && !((va | vb) & VINT_HEAP)) {
+            int32_t x = (int32_t)((va & 0x07FFFFFFu) << 5) >> 5;
+            int32_t y = (int32_t)((vb & 0x07FFFFFFu) << 5) >> 5;
+            return x < y ? -1 : 1;
+          }
+        }
+        return vcmp_rs_tail(xa, xb, i, na);
+      }
+      return 0;
+    }
+    if (ka == K_STR || ka == K_BOOL || (ka == K_MV && !mv_any_typed))
+      return a < b ? -1 : 1;
+    if (ka == K_INT && !((a | b) & VINT_HEAP)) {
+      int32_t x = (int32_t)((a & 0x07FFFFFFu) << 5) >> 5;
+      int32_t y = (int32_t)((b & 0x07FFFFFFu) << 5) >> 5;
+      return x < y ? -1 : 1;
+    }
+  }
+  return vcmp_slow(a, b);
+}
+
+static __attribute__((noinline)) int vcmp_slow(V a, V b) {
+#else
+int vcmp(V a, V b) {
+#endif
 #ifdef TLAC_NOFAST
   uint32_t ka = VK(a), kb = VK(b);
 #else
@@ -2085,11 +2158,129 @@ static V set_force_raw(V s) {
   }
 }
 
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+#if defined(TLAC_SIMD_AVX512) || defined(TLAC_SIMD_AVX2)
+#define TLAC_SIMD_MAX 64u
+#else
+#define TLAC_SIMD_MAX 16u
+#endif
+
+static inline __attribute__((always_inline)) uint32_t simd_kmask(V x) {
+  uint32_t xk = x >> VKSHIFT;
+  if (xk == K_STR || xk == K_BOOL || (xk == K_MV && !mv_any_typed)) return 0xF0000000u;
+  if ((x >> 27) == (K_INT << 1)) return 0xF8000000u;
+  return 0u;
+}
+
+static inline __attribute__((always_inline)) int simd_scan_eq(const V *d, uint32_t n, V x) {
+  uint32_t i = 0;
+#if defined(TLAC_SIMD_AVX512)
+  if (n >= 16) {
+    __m512i vx = _mm512_set1_epi32((int)x);
+    for (; i + 16 <= n; i += 16) {
+      __mmask16 m = _mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void *)(d + i)), vx);
+      if (m) return (int)(i + (uint32_t)__builtin_ctz(m));
+    }
+  }
+  if (i + 8 <= n) {
+    __m256i vx = _mm256_set1_epi32((int)x);
+    __mmask8 m = _mm256_cmpeq_epi32_mask(_mm256_loadu_si256((const __m256i *)(d + i)), vx);
+    if (m) return (int)(i + (uint32_t)__builtin_ctz(m));
+    i += 8;
+  }
+  if (i + 4 <= n) {
+    __m128i vx = _mm_set1_epi32((int)x);
+    __mmask8 m = _mm_cmpeq_epi32_mask(_mm_loadu_si128((const __m128i *)(d + i)), vx);
+    if (m) return (int)(i + (uint32_t)__builtin_ctz(m));
+    i += 4;
+  }
+#elif defined(TLAC_SIMD_AVX2)
+  if (n >= 8) {
+    __m256i vx = _mm256_set1_epi32((int)x);
+    for (; i + 8 <= n; i += 8) {
+      uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_loadu_si256((const __m256i *)(d + i)), vx));
+      if (m) return (int)(i + ((uint32_t)__builtin_ctz(m) >> 2));
+    }
+  }
+  if (i + 4 <= n) {
+    __m128i vx = _mm_set1_epi32((int)x);
+    uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)(d + i)), vx));
+    if (m) return (int)(i + ((uint32_t)__builtin_ctz(m) >> 2));
+    i += 4;
+  }
+#endif
+  for (; i < n; i++) if (d[i] == x) return (int)i;
+  return -2;
+}
+
+static inline __attribute__((always_inline)) int simd_scan_scalar(const V *d, uint32_t n, V x, uint32_t kmask) {
+  uint32_t i = 0, sdiff = 0;
+#if defined(TLAC_SIMD_AVX512)
+  if (n >= 16) {
+    __m512i vx = _mm512_set1_epi32((int)x), diff = _mm512_setzero_si512();
+    for (; i + 16 <= n; i += 16) {
+      __m512i v = _mm512_loadu_si512((const void *)(d + i));
+      __mmask16 m = _mm512_cmpeq_epi32_mask(v, vx);
+      if (m) return (int)(i + (uint32_t)__builtin_ctz(m));
+      diff = _mm512_or_si512(diff, _mm512_xor_si512(v, vx));
+    }
+    if (_mm512_test_epi32_mask(diff, _mm512_set1_epi32((int)kmask))) sdiff = kmask;
+  }
+  if (i + 8 <= n) {
+    __m256i vx = _mm256_set1_epi32((int)x);
+    __m256i v = _mm256_loadu_si256((const __m256i *)(d + i));
+    __mmask8 m = _mm256_cmpeq_epi32_mask(v, vx);
+    if (m) return (int)(i + (uint32_t)__builtin_ctz(m));
+    if (_mm256_test_epi32_mask(_mm256_xor_si256(v, vx), _mm256_set1_epi32((int)kmask))) sdiff = kmask;
+    i += 8;
+  }
+  if (i + 4 <= n) {
+    __m128i vx = _mm_set1_epi32((int)x);
+    __m128i v = _mm_loadu_si128((const __m128i *)(d + i));
+    __mmask8 m = _mm_cmpeq_epi32_mask(v, vx);
+    if (m) return (int)(i + (uint32_t)__builtin_ctz(m));
+    if (_mm_test_epi32_mask(_mm_xor_si128(v, vx), _mm_set1_epi32((int)kmask))) sdiff = kmask;
+    i += 4;
+  }
+#elif defined(TLAC_SIMD_AVX2)
+  if (n >= 8) {
+    __m256i vx = _mm256_set1_epi32((int)x), diff = _mm256_setzero_si256();
+    for (; i + 8 <= n; i += 8) {
+      __m256i v = _mm256_loadu_si256((const __m256i *)(d + i));
+      uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi32(v, vx));
+      if (m) return (int)(i + ((uint32_t)__builtin_ctz(m) >> 2));
+      diff = _mm256_or_si256(diff, _mm256_xor_si256(v, vx));
+    }
+    if (!_mm256_testz_si256(diff, _mm256_set1_epi32((int)kmask))) sdiff = kmask;
+  }
+  if (i + 4 <= n) {
+    __m128i vx = _mm_set1_epi32((int)x);
+    __m128i v = _mm_loadu_si128((const __m128i *)(d + i));
+    uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi32(v, vx));
+    if (m) return (int)(i + ((uint32_t)__builtin_ctz(m) >> 2));
+    if (!_mm_testz_si128(_mm_xor_si128(v, vx), _mm_set1_epi32((int)kmask))) sdiff = kmask;
+    i += 4;
+  }
+#endif
+  for (; i < n; i++) {
+    V v = d[i];
+    if (v == x) return (int)i;
+    sdiff |= v ^ x;
+  }
+  return (sdiff & kmask) == 0 ? -1 : -2;
+}
+
+static inline __attribute__((always_inline)) int simd_find_v(const V *d, uint32_t n, V x) {
+  uint32_t km = simd_kmask(x);
+  return km ? simd_scan_scalar(d, n, x, km) : simd_scan_eq(d, n, x);
+}
+#endif
+
 static int fcn_find(V f, V x, uint32_t *pos) {
   TL_ASSERT_NOT_LAZY(f);
+#ifdef TLAC_NOFAST
   uint32_t n = VN(f);
   if (n == 0 || (VSEQ(f) && VK(x) != K_INT)) return 0;
-#ifdef TLAC_NOFAST
   {
     uint32_t *d = fkeys(f), lo = 0, hi = n;
     while (lo < hi) {
@@ -2100,18 +2291,29 @@ static int fcn_find(V f, V x, uint32_t *pos) {
     }
     return 0;
   }
-#endif
+#else
   uint32_t kx = VK(x);
-  if (is_rec(f)) {
-    uint32_t *d = VD(rec_shape(f));
+  if (VRS(f)) {
+    const tl_rchunk *c = rchunk(f);
+    uint32_t n = c->n;
+    if (n == 0) return 0;
+    uint32_t *d = VD(c->shape);
     if (kx == K_STR) {
+#ifndef TLAC_ANY
+      if (n <= TLAC_SIMD_MAX) {
+        int r = simd_scan_eq(d, n, x);
+        if (r >= 0) { *pos = (uint32_t)r; return 1; }
+        return 0;
+      }
+#else
       if (n <= 8) {
         for (uint32_t i = 0; i < n; i++) if (d[i] == x) { *pos = i; return 1; }
         return 0;
       }
+#endif
       uint32_t lo = 0, hi = n;
       while (lo < hi) {
-        uint32_t mid = (lo + hi) / 2;
+        uint32_t mid = (lo + hi) >> 1;
         V dm = d[mid];
         if (dm == x) { *pos = mid; return 1; }
         if (dm < x) lo = mid + 1; else hi = mid;
@@ -2120,24 +2322,75 @@ static int fcn_find(V f, V x, uint32_t *pos) {
     }
     uint32_t lo = 0, hi = n;
     while (lo < hi) {
-      uint32_t mid = (lo + hi) / 2;
+      uint32_t mid = (lo + hi) >> 1;
+      int c2 = vcmp(d[mid], x);
+      if (c2 == 0) { *pos = mid; return 1; }
+      if (c2 < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+  }
+  uint32_t *e = vp(f);
+  uint32_t f0 = e[0], n = e[1];
+  if (n == 0) return 0;
+  if (f0 & F_SEQ) {
+    if (kx != K_INT) return 0;
+    int64_t i = ival(x);
+    if (i >= 1 && i <= (int64_t)n) { *pos = (uint32_t)(i - 1); return 1; }
+    return 0;
+  }
+  if (f0 & F_REC) {
+    uint32_t *d = VD(e[4]);
+    if (kx == K_STR) {
+#ifndef TLAC_ANY
+      if (n <= TLAC_SIMD_MAX) {
+        int r = simd_scan_eq(d, n, x);
+        if (r >= 0) { *pos = (uint32_t)r; return 1; }
+        return 0;
+      }
+#else
+      if (n <= 8) {
+        for (uint32_t i = 0; i < n; i++) if (d[i] == x) { *pos = i; return 1; }
+        return 0;
+      }
+#endif
+      uint32_t lo = 0, hi = n;
+      while (lo < hi) {
+        uint32_t mid = (lo + hi) >> 1;
+        V dm = d[mid];
+        if (dm == x) { *pos = mid; return 1; }
+        if (dm < x) lo = mid + 1; else hi = mid;
+      }
+      return 0;
+    }
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+      uint32_t mid = (lo + hi) >> 1;
       int c = vcmp(d[mid], x);
       if (c == 0) { *pos = mid; return 1; }
       if (c < 0) lo = mid + 1; else hi = mid;
     }
     return 0;
   }
-  uint32_t *e = vp(f);
-  if ((e[0] & F_SEQ) && kx == K_INT) {
-    int64_t i = ival(x);
-    if (i >= 1 && i <= (int64_t)n) { *pos = (uint32_t)(i - 1); return 1; }
-    return 0;
-  }
   uint32_t *d = e + 4;
+#ifndef TLAC_ANY
+  {
+#ifdef TLAC_LAZY_FCN
+    int xhl = VHASLAZY(x);
+#else
+    const int xhl = 0;
+#endif
+    if (n <= TLAC_SIMD_MAX && !xhl && ((f & VT) || !(x & VT))) {
+      int r = simd_find_v(d, n, x);
+      if (r >= 0) { *pos = (uint32_t)r; return 1; }
+      if (r == -1) return 0;
+    }
+  }
+#else
   if (n <= 8 && (kx == K_MV || kx == K_STR || kx == K_BOOL)) {
     for (uint32_t i = 0; i < n; i++) if (d[i] == x) { *pos = i; return 1; }
     return 0;
   }
+#endif
   if (kx == K_MV) {
     uint32_t lo = 0, hi = n;
     while (lo < hi) {
@@ -2225,6 +2478,7 @@ static int fcn_find(V f, V x, uint32_t *pos) {
     if (c < 0) lo = mid + 1; else hi = mid;
   }
   return 0;
+#endif
 }
 
 #define MCAP 4096u
@@ -2251,6 +2505,17 @@ V *tl_memo_slot(tl_mc *c, int n, const V *k) {
 static int set_mem_e(V s, V x);
 static __thread tl_mc sm_mc;
 
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+static __attribute__((noinline)) int set_mem_memo(V s, V x) {
+  V key[2] = {s, x}, *e;
+  V r = tl_memo_get(&sm_mc, 2, key, &e);
+  if (r != VNONE) return (int)r;
+  int b = set_mem_e(s, x);
+  tl_memo_put(&sm_mc, e, 2, key, (V)b);
+  return b;
+}
+#endif
+
 int set_mem(V s, V x) {
   if (__builtin_expect(VK(x) == K_LAZY, 0)) {
     if (VK(s) == K_LAZY && VSUB(s) == L_ANY) return 1;
@@ -2264,7 +2529,32 @@ int set_mem(V s, V x) {
   }
 #ifdef TLAC_NOFAST
   return set_mem_e(s, x);
+#elif !defined(TLAC_ANY)
+  uint32_t k = VK(s);
+  if (k == K_SET) {
+    uint32_t *se = vp(s), n = se[1];
+    if (n <= TLAC_SIMD_MAX) {
+      if (n == 0) { TLC(TLC_SETMEM); return 0; }
+#ifdef TLAC_LAZY_FCN
+      int xhl = VHASLAZY(x);
+#else
+      const int xhl = 0;
 #endif
+      if (!xhl && ((s & VT) || !(x & VT))) {
+        int r = simd_find_v(se + 4, n, x);
+        if (r >= 0) { TLC(TLC_SETMEM); return 1; }
+        if (r == -1) { TLC(TLC_SETMEM); return 0; }
+      }
+      return set_mem_e(s, x);
+    }
+    uint32_t kx = VK(x);
+    if (!((s | x) & VT) && (kx == K_FCN || kx == K_SET)) return set_mem_memo(s, x);
+    return set_mem_e(s, x);
+  }
+  if (!((s | x) & VT) && k == K_LAZY && (VSUB(s) <= L_SUBSET || VSUB(s) == L_PROD || VSUB(s) == L_CUP))
+    return set_mem_memo(s, x);
+  return set_mem_e(s, x);
+#else
   uint32_t k = VK(s), kx = VK(x);
   if (!((s | x) & VT) && ((k == K_LAZY && (VSUB(s) <= L_SUBSET || VSUB(s) == L_PROD || VSUB(s) == L_CUP)) || (k == K_SET && (kx == K_FCN || kx == K_SET)))) {
     V key[2] = {s, x}, *e;
@@ -2275,12 +2565,39 @@ int set_mem(V s, V x) {
     return b;
   }
   return set_mem_e(s, x);
+#endif
 }
 
 int set_mem_v(V s, V x) {
   if (VK(s) != K_SET) return set_mem(s, x);
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t kx = VK(x);
+  uint32_t hi = VN(s), *d = VD(s);
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+  if (hi == 0) { TLC(TLC_SETMEM); return 0; }
+#ifdef TLAC_LAZY_FCN
+  int xhl_v = VHASLAZY(x);
+#else
+  const int xhl_v = 0;
+#endif
+  if (hi <= TLAC_SIMD_MAX && !xhl_v && ((s & VT) || !(x & VT))) {
+    TLC(TLC_SETMEM);
+    int r = simd_find_v(d, hi, x);
+    if (r >= 0) return 1;
+    if (r == -1) return 0;
+    uint32_t lo = 0, xk = x >> VKSHIFT;
+    int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL), fasti = (x >> 27) == (K_INT << 1);
+    int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
+    while (lo < hi) {
+      uint32_t mid = (lo + hi) >> 1;
+      V dm = d[mid];
+      int c = dm == x ? 0 : fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : fasti && (dm >> 27) == (K_INT << 1) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1) : -vcmp(x, dm);
+      if (c == 0) return 1;
+      if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+  }
+#endif
   V key[2] = {s, x}, *e = NULL;
 #ifndef TLAC_NOFAST
   if (kx == K_FCN || kx == K_SET) {
@@ -2289,7 +2606,7 @@ int set_mem_v(V s, V x) {
   }
 #endif
   TLC(TLC_SETMEM);
-  uint32_t lo = 0, hi = VN(s), *d = VD(s), xk = x >> VKSHIFT;
+  uint32_t lo = 0, xk = x >> VKSHIFT;
   int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL), fasti = (x >> 27) == (K_INT << 1), b = 0;
   int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
 #ifdef TLAC_LAZY_FCN
@@ -2327,24 +2644,63 @@ static void mem_kind(V s, V x, V dm) {
   }
 }
 
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+static inline int set_mem_all_kset(V rset, const V *xv, uint32_t nx) {
+  uint32_t *e = vp(rset), rn = e[1], *rd = e + 4;
+  uint32_t rt = rset & VT;
+  if (rn == 0) return nx == 0 ? 1 : set_mem(rset, xv[0]);
+  for (uint32_t i = 0; i < nx; i++) {
+    V xi = xv[i];
+    if (__builtin_expect(((xi >> VKSHIFT) & 7u) == K_LAZY, 0)) {
+      if (!set_mem(rset, xi)) return 0;
+      continue;
+    }
+#ifdef TLAC_LAZY_FCN
+    int xhl = VHASLAZY(xi);
+#else
+    const int xhl = 0;
+#endif
+    if (__builtin_expect(!xhl && (rt || !(xi & VT)), 1)) {
+      int r = simd_find_v(rd, rn, xi);
+      if (r >= 0) { TLC(TLC_SETMEM); continue; }
+      if (r == -1) { TLC(TLC_SETMEM); return 0; }
+      if (!set_mem_e(rset, xi)) return 0;
+      continue;
+    }
+    if (!set_mem_e(rset, xi)) return 0;
+  }
+  return 1;
+}
+#endif
+
 static int set_mem_e(V s, V x) {
   TLC(TLC_SETMEM);
   if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "membership");
   if (VK(s) == K_SET) {
     uint32_t lo = 0, hi = VN(s);
+    if (hi == 0) return 0;
     uint32_t *d = VD(s);
+#ifdef TLAC_LAZY_FCN
+    int xhl = VHASLAZY(x);
+#else
+    const int xhl = 0;
+#endif
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+    if (hi <= TLAC_SIMD_MAX && !xhl && ((s & VT) || !(x & VT))) {
+      int r = simd_find_v(d, hi, x);
+      if (r >= 0) return 1;
+      if (r == -1) return 0;
+    }
+#endif
     uint32_t xk = x >> VKSHIFT;
     int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL);
     int fasti = (x >> 27) == (K_INT << 1);
     int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
-#ifdef TLAC_LAZY_FCN
-    int xhl = VHASLAZY(x);
-#endif
     while (lo < hi) {
       uint32_t mid = (lo + hi) >> 1;
       V dm = d[mid];
 #ifdef TLAC_NOFAST
-      (void)fast; (void)fasti; (void)xi;
+      (void)fast; (void)fasti; (void)xi; (void)xhl;
       if (VK(dm) != VK(x)) mem_kind(s, x, dm);
       int c = -vcmp(x, dm);
 #else
@@ -2378,13 +2734,19 @@ static int set_mem_e(V s, V x) {
       if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; }
       tl_fail(255, "membership");
     }
-    for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[VN(x) + i])) return 0;
+    {
+      uint32_t nx = VN(x), *xv = VD(x) + nx;
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+      if (VK(a[0]) == K_SET && VN(a[0]) <= TLAC_SIMD_MAX) return set_mem_all_kset(a[0], xv, nx);
+#endif
+      for (uint32_t i = 0; i < nx; i++) if (!set_mem(a[0], xv[i])) return 0;
+    }
     return 1;
   case L_FCNS: {
     if (xk != K_FCN) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(75, "membership"); }
     TL_FORCE_LAZY(x);
+    uint32_t nx = VN(x);
     if (VK(a[0]) == K_SET) {
-      uint32_t nx = VN(x);
       if (nx != VN(a[0])) return 0;
 #ifdef TLAC_NOFAST
       {
@@ -2397,7 +2759,10 @@ static int set_mem_e(V s, V x) {
       }
     } else if (!veq(fcn_domain(x), a[0])) return 0;
     uint32_t *xv = fvals(x);
-    for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[1], xv[i])) return 0;
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+    if (VK(a[1]) == K_SET && VN(a[1]) <= TLAC_SIMD_MAX) return set_mem_all_kset(a[1], xv, nx);
+#endif
+    for (uint32_t i = 0; i < nx; i++) if (!set_mem(a[1], xv[i])) return 0;
     return 1;
   }
   case L_RCDS: {
@@ -2428,7 +2793,13 @@ static int set_mem_e(V s, V x) {
     return 1;
   case L_SUBSET:
     if (xk != K_SET) { if (xk == K_LAZY) return 0; tl_fail(75, "membership"); }
-    for (uint32_t i = 0; i < VN(x); i++) if (!set_mem(a[0], VD(x)[i])) return 0;
+    {
+      uint32_t nx = VN(x), *xd = VD(x);
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+      if (VK(a[0]) == K_SET && VN(a[0]) <= TLAC_SIMD_MAX) return set_mem_all_kset(a[0], xd, nx);
+#endif
+      for (uint32_t i = 0; i < nx; i++) if (!set_mem(a[0], xd[i])) return 0;
+    }
     return 1;
   case L_NAT: if (xk != K_INT) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(255, "membership"); } return ival(x) >= 0;
   case L_INT: if (xk != K_INT) { if (xk == K_MV) { if (mv_any_typed && mv_type(x)) tl_fail(75, "typed model value"); return 0; } tl_fail(255, "membership"); } return 1;
@@ -2451,6 +2822,19 @@ static int set_mem_e(V s, V x) {
 int set_mem_n(V s, V x) {
   if (VK(x) == K_LAZY) x = v_norm(x);
   uint32_t lo = 0, hi = VN(s), *d = VD(s);
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
+  if (hi == 0) return 0;
+#ifdef TLAC_LAZY_FCN
+  int xhl = VHASLAZY(x);
+#else
+  const int xhl = 0;
+#endif
+  if (hi <= TLAC_SIMD_MAX && !xhl && ((s & VT) || !(x & VT))) {
+    int r = simd_find_v(d, hi, x);
+    if (r >= 0) return 1;
+    if (r == -1) return 0;
+  }
+#endif
   while (lo < hi) {
     uint32_t mid = (lo + hi) >> 1;
     int c = vcmp(x, d[mid]);
