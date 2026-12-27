@@ -139,6 +139,12 @@ abstract class TlacTypes extends TlacFront {
   boolean boxedMode = NOFAST;
   int nslots;
 
+  @Override
+  void appendRecCtx(StringBuilder sb, EnScope en) {
+    super.appendRecCtx(sb, en);
+    sb.append(boxedMode ? "B:" : "T:").append("IL").append(inlining).append(':');
+  }
+
   String a2v(String a) { return a; }
 
   int atomCmp(String a, String b) {

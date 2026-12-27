@@ -3947,6 +3947,25 @@ abstract class TlacExpr extends TlacTypes {
 
   int nrec = 0;
 
+  @Override
+  void appendRecCtx(StringBuilder sb, EnScope en) {
+    super.appendRecCtx(sb, en);
+    sb.append(inHoist ? "H1:" : "H0:");
+    if (!topRecFns.isEmpty()) {
+      List<String> active = null;
+      for (Map.Entry<OpDefNode, BRecFn> e : topRecFns.entrySet()) {
+        if (e.getValue().fn().contains("__SELF_")) {
+          if (active == null) active = new ArrayList<>();
+          active.add(defKey(e.getKey()) + "=" + e.getValue().fn());
+        }
+      }
+      if (active != null) {
+        Collections.sort(active);
+        sb.append("RF[").append(String.join(",", active)).append("]:");
+      }
+    }
+  }
+
   Ctx letRec(OpDefNode d, Ctx c) {
     if (d.getArity() == 0) throw refuse("recursive LET definition without arguments " + d.getName(), d);
     for (FormalParamNode p : d.getParams()) if (p.getArity() > 0) throw refuse("recursive higher-order LET definition " + d.getName(), d);
@@ -3954,7 +3973,7 @@ abstract class TlacExpr extends TlacTypes {
     FormalParamNode[] ps = d.getParams();
     StringBuilder lzBits = new StringBuilder();
     for (FormalParamNode p : ps) lzBits.append(isLazyParam(p) ? '1' : '0');
-    String preKey = "lr:" + (boxedMode ? "B:" : "T:") + (s0Unsure > 0 ? "U1:" : "U0:") + enScopeKey(c.en) + ":" + lzBits + ":" + defKey(d) + ":" + String.join(",", lv) + ":" + canonEnvKey(c.env) + ":" + canonSubstKey(c.subst);
+    String preKey = "lr:" + recContextKey(c.en) + lzBits + ":" + defKey(d) + ":" + String.join(",", lv) + ":" + canonEnvKey(c.env) + ":" + canonEnvKey(c.subst);
     String ph = makeSelfPh(preKey);
     Env e = c.env.with(d, new BLetRec(d, ph, lv));
     StringBuilder sig = new StringBuilder("V " + ph + "(V *s0, V *s1");
@@ -4037,7 +4056,7 @@ abstract class TlacExpr extends TlacTypes {
     for (FormalParamNode[] pl : ps) own.addAll(List.of(pl));
     if (innerFcnRefers(r.getArgs()[0], self, own, false, new HashSet<>(), 0)) throw refuse("recursive function " + d.getName() + " building a function that refers to it", d);
     List<String> lv = new ArrayList<>(c.live);
-    String preKey = "rf:" + (boxedMode ? "B:" : "T:") + (s0Unsure > 0 ? "U1:" : "U0:") + enScopeKey(c.en) + ":" + defKey(d) + ":" + String.join(",", lv) + ":" + canonEnvKey(c.env) + ":" + canonSubstKey(c.subst);
+    String preKey = "rf:" + recContextKey(c.en) + defKey(d) + ":" + String.join(",", lv) + ":" + canonEnvKey(c.env) + ":" + canonEnvKey(c.subst);
     String ph = makeSelfPh(preKey);
     BRecFn phRb = new BRecFn(d, ph, lv, np);
     Env e = c.env.with(d, phRb);
@@ -4936,12 +4955,15 @@ abstract class TlacExpr extends TlacTypes {
       s0Unsure++;
       int rad = recActDepth;
       recActDepth = 0;
+      String svSite = curSite;
+      curSite = site("ENABLED");
       int svFresh = fresh;
       fresh = maxLiveSuffix(lv);
       try {
         act(g[0], new Ctx(x.env, false, false, null, lv, 0L, 0L, ++fnScope, false, Map.of(), Map.of(), Env.branch(x.subst), en), simpleK((o, y) -> o.append("tl_en_flag = 1;\n")), b);
       } finally {
         fresh = svFresh;
+        curSite = svSite;
         s0Unsure--;
         recActDepth = rad;
       }

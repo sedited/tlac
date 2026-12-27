@@ -467,6 +467,21 @@ abstract class TlacAct extends TlacExpr {
     return false;
   }
 
+  @Override
+  void appendRecCtx(StringBuilder sb, EnScope en) {
+    super.appendRecCtx(sb, en);
+    sb.append(inAct ? "IA1:" : "IA0:");
+    if (!topRecActs.isEmpty()) {
+      List<String> active = new ArrayList<>(topRecActs.size());
+      for (Map.Entry<OpDefNode, BRecAct> e : topRecActs.entrySet()) {
+        Env su = topRecActSubst.get(e.getKey());
+        active.add(defKey(e.getKey()) + "=" + e.getValue().fn() + "@" + canonEnvKey(su));
+      }
+      Collections.sort(active);
+      sb.append("RA[").append(String.join(",", active)).append("]:");
+    }
+  }
+
   void callRecAct(OpDefNode d, Env base, Env baseSubst, ExprOrOpArgNode[] g, Ctx x, K k, StringBuilder o, SemanticNode n) {
     FormalParamNode[] ps = d.getParams();
     List<Integer> vl = new ArrayList<>(), sl = new ArrayList<>();
@@ -478,10 +493,10 @@ abstract class TlacAct extends TlacExpr {
     int[] valIdx = vl.stream().mapToInt(Integer::intValue).toArray();
     int[] staticIdx = sl.stream().mapToInt(Integer::intValue).toArray();
     List<String> capLive = (!sl.isEmpty() || base.up != null || !base.m.isEmpty()) ? new ArrayList<>(x.live) : List.of();
-    StringBuilder preKey = new StringBuilder("ra:").append(boxedMode ? "B:" : "T:").append(s0Unsure > 0 ? "U1:" : "U0:").append(x.primed ? "P:" : "U:").append(x.init ? "I:" : "N:").append(enScopeKey(x.en)).append(":").append(defKey(d)).append(":").append(Arrays.toString(valIdx)).append(":").append(Arrays.toString(staticIdx)).append(":").append(String.join(",", capLive)).append(":").append(canonEnvKey(base)).append(":").append(canonSubstKey(baseSubst));
+    StringBuilder preKey = new StringBuilder("ra:").append(recContextKey(x.en)).append(x.primed ? "P:" : "U:").append(x.init ? "I:" : "N:").append(defKey(d)).append(":").append(Arrays.toString(valIdx)).append(":").append(Arrays.toString(staticIdx)).append(":").append(String.join(",", capLive)).append(":").append(canonEnvKey(base)).append(":").append(canonEnvKey(baseSubst));
     if (staticIdx.length > 0) {
       for (int si : staticIdx) preKey.append(":").append(astKey(g[si]));
-      preKey.append(":").append(canonEnvKey(x.env)).append(":").append(canonSubstKey(x.subst));
+      preKey.append(":").append(canonEnvKey(x.env)).append(":").append(canonEnvKey(x.subst));
     }
     String ph = makeSelfPh(preKey.toString());
     BRecAct ra = new BRecAct(d, ph, valIdx, staticIdx, ps, capLive);

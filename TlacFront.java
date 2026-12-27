@@ -515,9 +515,25 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (en == null) return "X";
     StringBuilder sb = new StringBuilder("E(");
     for (Map.Entry<OpDeclNode, Integer> e : en.slots.entrySet()) {
-      sb.append(e.getKey().getName()).append('=').append(e.getValue()).append(',');
+      OpDeclNode d = e.getKey();
+      ModuleNode m = d.getOriginallyDefinedInModuleNode();
+      if (m != null) sb.append(m.getName()).append('!');
+      sb.append(d.getName()).append('=').append(e.getValue()).append(',');
     }
     return sb.append(')').toString();
+  }
+
+  void appendRecCtx(StringBuilder sb, EnScope en) {
+    sb.append(inWork ? "W1:" : "W0:")
+      .append(s0Unsure > 0 ? "U1:" : "U0:")
+      .append(recActDepth > 0 ? "R1:" : "R0:")
+      .append(enScopeKey(en)).append(':');
+  }
+
+  String recContextKey(EnScope en) {
+    StringBuilder sb = new StringBuilder();
+    appendRecCtx(sb, en);
+    return sb.toString();
   }
 
   static boolean unitHasSelf(CodeUnit u) {
