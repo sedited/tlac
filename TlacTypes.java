@@ -984,7 +984,7 @@ abstract class TlacTypes extends TlacFront {
       return txInt("((int64_t)" + nn.val() + ")", nn.val(), nn.val());
     }
     case StringKind: return constTx(new StringValue(((StringNode) n).getRep()));
-    case AtNodeKind: return x.at == null ? null : atTx.get(x.at);
+    case AtNodeKind: return x.at == null ? null : atTx.get(x.scope + ":" + x.at);
     case LabelKind: return tv(((LabelNode) n).getBody(), x);
     case SubstInKind: {
       SubstInNode s = (SubstInNode) n;

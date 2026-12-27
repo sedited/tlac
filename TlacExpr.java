@@ -4914,27 +4914,33 @@ abstract class TlacExpr extends TlacTypes {
         ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
         ExprOrOpArgNode[] path = ((OpApplNode) pa[0]).getArgs();
         String at = nm("_at");
+        String atKey = x.scope + ":" + at;
+        TX prevAtTx = atTx.remove(atKey);
         Ctx ax = x.at(at).live(at, r);
-        if (path.length == 1) {
-          String[] ce = i == 1 ? fcnCseHit(g[0], path[0], x) : null;
-          if (ce != null) {
-            o.append("{ V ").append(at).append(" = ").append(ce[0]).append("; ");
-            o.append(r).append(" = fcn_update1_pos(").append(r).append(", ").append(ce[1]).append(", ").append(ev(pa[1], ax)).append("); } ");
-          } else if (mayReturnLazy(g[0])) {
-            String pos = nm("_pos"), ek = nm("_ek"), ilz = nm("_ilz"), nv = nm("_nv");
-            o.append("{ V ").append(ek).append(" = ").append(ev(path[0], x)).append("; uint32_t ").append(pos).append(" = 0; int ").append(ilz).append(" = VLAZYF(").append(r).append("); V ").append(at).append(" = ").append(ilz).append(" ? fcn_select(").append(r).append(", &").append(ek).append(", 1) : fcn_select1_pos(").append(r).append(", ").append(ek).append(", &").append(pos).append("); ");
-            o.append("if (").append(at).append(" != VNONE) { V ").append(nv).append(" = ").append(ev(pa[1], ax)).append("; ").append(r).append(" = ").append(ilz).append(" ? fcn_update(").append(r).append(", &").append(ek).append(", 1, ").append(nv).append(") : (").append(fresh ? "1" : NOFAST ? "0" : r + " != " + r + "_0").append(" ? fcn_update1_own_pos : fcn_update1_pos)(").append(r).append(", ").append(pos).append(", ").append(nv).append("); } } ");
+        try {
+          if (path.length == 1) {
+            String[] ce = i == 1 ? fcnCseHit(g[0], path[0], x) : null;
+            if (ce != null) {
+              o.append("{ V ").append(at).append(" = ").append(ce[0]).append("; ");
+              o.append(r).append(" = fcn_update1_pos(").append(r).append(", ").append(ce[1]).append(", ").append(ev(pa[1], ax)).append("); } ");
+            } else if (mayReturnLazy(g[0])) {
+              String pos = nm("_pos"), ek = nm("_ek"), ilz = nm("_ilz"), nv = nm("_nv");
+              o.append("{ V ").append(ek).append(" = ").append(ev(path[0], x)).append("; uint32_t ").append(pos).append(" = 0; int ").append(ilz).append(" = VLAZYF(").append(r).append("); V ").append(at).append(" = ").append(ilz).append(" ? fcn_select(").append(r).append(", &").append(ek).append(", 1) : fcn_select1_pos(").append(r).append(", ").append(ek).append(", &").append(pos).append("); ");
+              o.append("if (").append(at).append(" != VNONE) { V ").append(nv).append(" = ").append(ev(pa[1], ax)).append("; ").append(r).append(" = ").append(ilz).append(" ? fcn_update(").append(r).append(", &").append(ek).append(", 1, ").append(nv).append(") : (").append(fresh ? "1" : NOFAST ? "0" : r + " != " + r + "_0").append(" ? fcn_update1_own_pos : fcn_update1_pos)(").append(r).append(", ").append(pos).append(", ").append(nv).append("); } } ");
+            } else {
+              String pos = nm("_pos");
+              o.append("{ uint32_t ").append(pos).append("; V ").append(at).append(" = fcn_select1_pos(").append(r).append(", ").append(ev(path[0], x)).append(", &").append(pos).append("); ");
+              o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : NOFAST ? "0" : r + " != " + r + "_0").append(" ? fcn_update1_own_pos : fcn_update1_pos)(").append(r).append(", ").append(pos).append(", ").append(ev(pa[1], ax)).append("); } ");
+            }
           } else {
-            String pos = nm("_pos");
-            o.append("{ uint32_t ").append(pos).append("; V ").append(at).append(" = fcn_select1_pos(").append(r).append(", ").append(ev(path[0], x)).append(", &").append(pos).append("); ");
-            o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : NOFAST ? "0" : r + " != " + r + "_0").append(" ? fcn_update1_own_pos : fcn_update1_pos)(").append(r).append(", ").append(pos).append(", ").append(ev(pa[1], ax)).append("); } ");
+            String p = nm("_p");
+            o.append("{ V ").append(p).append("[").append(path.length).append("]; ").append(list(path, x, p));
+            o.append("V ").append(at).append(" = fcn_select(").append(r).append(", ").append(p).append(", ").append(path.length).append("); ");
+            o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : NOFAST ? "0" : r + " != " + r + "_0").append(" ? fcn_update_own : fcn_update)(").append(r).append(", ").append(p).append(", ")
+             .append(path.length).append(", ").append(ev(pa[1], ax)).append("); } ");
           }
-        } else {
-          String p = nm("_p");
-          o.append("{ V ").append(p).append("[").append(path.length).append("]; ").append(list(path, x, p));
-          o.append("V ").append(at).append(" = fcn_select(").append(r).append(", ").append(p).append(", ").append(path.length).append("); ");
-          o.append("if (").append(at).append(" != VNONE) ").append(r).append(" = (").append(fresh ? "1" : NOFAST ? "0" : r + " != " + r + "_0").append(" ? fcn_update_own : fcn_update)(").append(r).append(", ").append(p).append(", ")
-           .append(path.length).append(", ").append(ev(pa[1], ax)).append("); } ");
+        } finally {
+          if (prevAtTx != null) atTx.put(atKey, prevAtTx);
         }
       }
       return o.append(r).append("; })").toString();

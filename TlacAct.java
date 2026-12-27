@@ -2328,15 +2328,25 @@ abstract class TlacAct extends TlacExpr {
       Ctx c = x;
       if (usesAt(val)) {
         String at = nm("_at");
-        if (L.kind == LLEAF && L.t != null) atTx.put(at, txOfRaw(L.t, p + "[0]", fromS0));
+        String atKey = x.scope + ":" + at;
+        TX prevAtTx = atTx.remove(atKey);
+        boolean prevUsedAt = usedAt.remove(at);
+        if (L.kind == LLEAF && L.t != null) atTx.put(atKey, txOfRaw(L.t, p + "[0]", fromS0));
         c = x.at(at).live(at);
         StringBuilder body = new StringBuilder();
-        assignInto(L, p, val, c, body, f);
-        if (usedAt.contains(at) || mentions(body, at)) {
-          o.append("{ V ").append(at).append(" = ").append(L.kind == LLEAF ? boxLeaf(L, p + "[0]") : lb(L) + "(" + p + ")").append(";\n")
-           .append(body).append("}\n");
-        } else {
-          o.append(body);
+        try {
+          assignInto(L, p, val, c, body, f);
+          if (usedAt.contains(at) || mentions(body, at)) {
+            o.append("{ V ").append(at).append(" = ").append(L.kind == LLEAF ? boxLeaf(L, p + "[0]") : lb(L) + "(" + p + ")").append(";\n")
+             .append(body).append("}\n");
+          } else {
+            o.append(body);
+          }
+        } finally {
+          if (prevAtTx != null) atTx.put(atKey, prevAtTx);
+          else atTx.remove(atKey);
+          if (prevUsedAt) usedAt.add(at);
+          else usedAt.remove(at);
         }
         return;
       }
@@ -2363,17 +2373,23 @@ abstract class TlacAct extends TlacExpr {
     if (L.t != null) return;
     int k = path.length - pi;
     String at = nm("_at");
-    if (k == 1) {
-      String pos = nm("_pos");
-      o.append("{ uint32_t ").append(pos).append("; V ").append(at).append(" = fcn_select1_pos(").append(p).append("[0], ").append(ev(path[pi], x)).append(", &").append(pos).append(");\n");
-      o.append("if (").append(at).append(" != VNONE) ").append(p).append("[0] = fcn_update1_pos(").append(p).append("[0], ").append(pos).append(", ").append(ev(val, x.at(at).live(at))).append("); }\n");
-      return;
+    String atKey = x.scope + ":" + at;
+    TX prevAtTx = atTx.remove(atKey);
+    try {
+      if (k == 1) {
+        String pos = nm("_pos");
+        o.append("{ uint32_t ").append(pos).append("; V ").append(at).append(" = fcn_select1_pos(").append(p).append("[0], ").append(ev(path[pi], x)).append(", &").append(pos).append(");\n");
+        o.append("if (").append(at).append(" != VNONE) ").append(p).append("[0] = fcn_update1_pos(").append(p).append("[0], ").append(pos).append(", ").append(ev(val, x.at(at).live(at))).append("); }\n");
+        return;
+      }
+      String pv = nm("_pv");
+      o.append("{ V ").append(pv).append("[").append(k).append("]; ");
+      for (int i = pi; i < path.length; i++) o.append(pv).append("[").append(i - pi).append("] = ").append(ev(path[i], x)).append("; ");
+      o.append("V ").append(at).append(" = fcn_select(").append(p).append("[0], ").append(pv).append(", ").append(k).append(");\n");
+      o.append("if (").append(at).append(" != VNONE) ").append(p).append("[0] = fcn_update(").append(p).append("[0], ").append(pv).append(", ").append(k).append(", ").append(ev(val, x.at(at).live(at))).append("); }\n");
+    } finally {
+      if (prevAtTx != null) atTx.put(atKey, prevAtTx);
     }
-    String pv = nm("_pv");
-    o.append("{ V ").append(pv).append("[").append(k).append("]; ");
-    for (int i = pi; i < path.length; i++) o.append(pv).append("[").append(i - pi).append("] = ").append(ev(path[i], x)).append("; ");
-    o.append("V ").append(at).append(" = fcn_select(").append(p).append("[0], ").append(pv).append(", ").append(k).append(");\n");
-    o.append("if (").append(at).append(" != VNONE) ").append(p).append("[0] = fcn_update(").append(p).append("[0], ").append(pv).append(", ").append(k).append(", ").append(ev(val, x.at(at).live(at))).append("); }\n");
   }
 
   void commitAgg(int vi, String t, String g, String gs, Ctx x, K k, StringBuilder o) {

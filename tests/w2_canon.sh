@@ -1022,4 +1022,101 @@ wait "$DM_PID" 2>/dev/null || true
 [ -s "$W/o/dm_ns/model.c" ] && [ ! -f "$W/o/dm_ns/shards/manifest.txt" ] || fail "TlacDaemon no-shard did not suppress sharding"
 echo "ok   reg_M1_no_shard (TLAC_NO_SHARD=1, --no-shard CLI, AND TlacDaemon no-shard all emit monolithic model.c)"
 
+# 3j. Regression: atTx / usedAt must be scoped per excInto & C function (fresh = 0 reset must never leak _gN into another function's OPCODE_exc fallback)
+mkdir -p "$W/sp/attx"
+cat > "$W/sp/attx/AtTxLeak.tla" <<'EOF'
+---- MODULE AtTxLeak ----
+EXTENDS Naturals, FiniteSets
+VARIABLES d, phase
+
+TypeOK ==
+  /\ d \in [a : SUBSET {1, 2}, b : SUBSET {1, 2}, c : SUBSET {1, 2}, k : 0..2]
+  /\ phase \in {"p0", "p1"}
+
+Init ==
+  /\ d = [a |-> {1}, b |-> {2}, c |-> {1, 2}, k |-> 0]
+  /\ phase = "p0"
+
+Step1 ==
+  /\ phase = "p0"
+  /\ d' = [d EXCEPT !.a = @ \cup {2}, !.b = @ \ {2}, !.c = @ \ {1}, !.k = (@ + 1) % 3]
+  /\ phase' = "p1"
+
+Step2 ==
+  /\ phase = "p1"
+  /\ d' = [d EXCEPT !.a = {1}, !.b = {2}, !.c = IF d.k = 99 THEN @ \ {2} ELSE @, !.k = 0]
+  /\ phase' = "p0"
+
+Next == Step1 \/ Step2
+Spec == Init /\ [][Next]_<<d, phase>> /\ WF_<<d, phase>>(Step2)
+Live == <>(phase = "p0")
+====
+EOF
+cat > "$W/sp/attx/AtTxLeak.cfg" <<'EOF'
+SPECIFICATION Spec
+INVARIANT TypeOK
+PROPERTY Live
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/attx" "$T" "$W/sp/attx" AtTxLeak AtTxLeak 60 > "$W/attx.out" 2>&1 || { cat "$W/attx.out"; fail "AtTxLeak failed to compile/run"; }
+grep -q "3 distinct states found" "$W/attx.out" || { cat "$W/attx.out"; fail "AtTxLeak wrong state count"; }
+echo "ok   reg_atTx_scope (excInto/OPCODE_exc atTx & usedAt cleanly scoped across fresh=0 functions and liveness)"
+
+# 3k. Regression: calcOpDefLevel must memoize under INSTANCE (subst != null) and LET so deep DAGs don't blow up 2^N
+mkdir -p "$W/sp/lvldag"
+cat > "$W/sp/lvldag/DagSub.tla" <<'EOF'
+---- MODULE DagSub ----
+EXTENDS Naturals
+CONSTANT K
+VARIABLE x
+D0 == x + K
+D1 == D0 + D0
+D2 == D1 + D1
+D3 == D2 + D2
+D4 == D3 + D3
+D5 == D4 + D4
+D6 == D5 + D5
+D7 == D6 + D6
+D8 == D7 + D7
+D9 == D8 + D8
+D10 == D9 + D9
+D11 == D10 + D10
+D12 == D11 + D11
+D13 == D12 + D12
+D14 == D13 + D13
+D15 == D14 + D14
+D16 == D15 + D15
+D17 == D16 + D16
+D18 == D17 + D17
+D19 == D18 + D18
+D20 == D19 + D19
+D21 == D20 + D20
+D22 == D21 + D21
+D23 == D22 + D22
+D24 == D23 + D23
+D25 == D24 + D24
+Inv == D25 >= 0
+Init == x = 0
+Next == x' = 1 - x
+====
+EOF
+cat > "$W/sp/lvldag/DagMain.tla" <<'EOF'
+---- MODULE DagMain ----
+VARIABLE x
+I == INSTANCE DagSub WITH K <- 1, x <- x
+Init == I!Init
+Next == I!Next
+Inv == I!Inv
+====
+EOF
+cat > "$W/sp/lvldag/DagMain.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+timeout 30 env TLA_OUT="$W/o/lvldag" "$T" "$W/sp/lvldag" DagMain DagMain 30 > "$W/lvldag.out" 2>&1 || { cat "$W/lvldag.out"; fail "DagMain timed out or failed"; }
+grep -q "2 distinct states found" "$W/lvldag.out" || { cat "$W/lvldag.out"; fail "DagMain wrong state count"; }
+echo "ok   reg_calcLevel_instance_dag (25-deep diamond DAG under INSTANCE compiled cleanly in <30s)"
+
 echo "ALL W2 CANONICAL + SHARDING TESTS PASSED!"
