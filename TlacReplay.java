@@ -463,15 +463,21 @@ public final class TlacReplay {
   }
 
   public static int runDaemon(String[] a, PrintStream out, PrintStream err, Consumer<PrintStream> setOut, BooleanSupplier cancel) {
+    return run(a, out, err, setOut, cancel, true);
+  }
+
+  private static int run(String[] a, PrintStream out, PrintStream err, Consumer<PrintStream> setOut, BooleanSupplier cancel, boolean pooled) {
     PrintStream psNull = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
     setOut.accept(psNull);
-    util.ToolIO.setMode(util.ToolIO.SYSTEM);
-    util.ToolIO.out = psNull;
-    util.ToolIO.err = psNull;
     try {
       if (cancel.getAsBoolean()) return 130;
+      String cfgAbs = new File(a[0], a[2]).getAbsolutePath();
+      if (pooled) Tlac.preparePooled(cfgAbs, Tlac.resolver(a[0], a[4], a[3]), psNull);
+      util.ToolIO.setMode(util.ToolIO.SYSTEM);
+      util.ToolIO.out = psNull;
+      util.ToolIO.err = psNull;
       FP64.Init(0);
-      FastTool tool = new FastTool(a[0], a[1], new File(a[0], a[2]).getAbsolutePath(), Tlac.resolver(a[0], a[4], a[3]));
+      FastTool tool = new FastTool(a[0], a[1], cfgAbs, Tlac.resolver(a[0], a[4], a[3]));
       UniqueString[] names = null;
       String[] maxNames = null;
       int phase = PH_NONE, inSearch = 0, isStackOverflow = 0;
@@ -494,15 +500,42 @@ public final class TlacReplay {
           case "1" -> s1 = parseState(names, f);
         }
       }
-      if (phase == PH_MAX) return replayMax(out, tool, maxNames, s1 != null ? s1 : s0);
-      OrderOfSolution[] oss = null;
-      if (tool.getImpliedTemporals().length > 0 && (phase == PH_LIVE || phase == PH_LIVEINIT || inSearch == 0))
-        try { oss = Liveness.processLiveness(tool); } catch (RuntimeException ignored) {}
-      return inSearch != 0 ? replaySearch(out, tool, oss, phase, isStackOverflow, s0, s1) : replayInit(out, tool, oss, phase, s0);
+      ByteArrayOutputStream buf = pooled ? new ByteArrayOutputStream() : null;
+      PrintStream dst = pooled ? new PrintStream(buf, true, StandardCharsets.UTF_8) : out;
+      int rc;
+      if (phase == PH_MAX) {
+        rc = replayMax(dst, tool, maxNames, s1 != null ? s1 : s0);
+      } else {
+        OrderOfSolution[] oss = null;
+        if (tool.getImpliedTemporals().length > 0 && (phase == PH_LIVE || phase == PH_LIVEINIT || inSearch == 0))
+          try { oss = Liveness.processLiveness(tool); } catch (RuntimeException ignored) {}
+        rc = inSearch != 0 ? replaySearch(dst, tool, oss, phase, isStackOverflow, s0, s1) : replayInit(dst, tool, oss, phase, s0);
+      }
+      if (pooled) {
+        dst.flush();
+        byte[] data = buf.toByteArray();
+        String s = new String(data, StandardCharsets.UTF_8);
+        // HotSpot C2 OmitStackTraceInFastThrow drops Helpful NPE messages in long-lived ReqLoaders,
+        // causing MethodValue/MP to emit unexpanded "%2%" or bare "java.lang.NullPointerException".
+        if (s.contains("but it produced the following error:\n%2%") || s.contains("\njava.lang.NullPointerException\n"))
+          return -99;
+        out.write(data);
+        out.flush();
+      }
+      return rc;
     } catch (Throwable t) {
       err.println("tlac: replay failed: " + t);
       return 125;
-    } finally { setOut.accept(out); }
+    } finally {
+      setOut.accept(out);
+      if (pooled) {
+        try {
+          Tlac.cleanupPooled(psNull);
+        } catch (Throwable t) {
+          throw new RuntimeException("tlac: replay pool reset failed", t);
+        }
+      }
+    }
   }
 
   public static void main(String[] a) throws Exception {
@@ -510,6 +543,6 @@ public final class TlacReplay {
     String std = a.length >= 4 ? a[3] : "", lib = a.length >= 5 ? a[4] : "";
     if (!std.isEmpty()) TlacDaemon.extractStdMods(java.nio.file.Path.of(std), TlacReplay.class.getClassLoader());
     String body = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
-    System.exit(runDaemon(new String[]{a[0], a[1], a[2], std, lib, body}, System.out, System.err, System::setOut, () -> false));
+    System.exit(run(new String[]{a[0], a[1], a[2], std, lib, body}, System.out, System.err, System::setOut, () -> false, false));
   }
 }

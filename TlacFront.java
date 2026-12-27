@@ -246,7 +246,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   static final Set<String> STD = Set.of("Naturals", "Integers", "Sequences", "FiniteSets", "TLC", "Randomization");
-  static boolean NOFAST = System.getenv("TLAC_NOFAST") != null;
+  boolean NOFAST = System.getenv("TLAC_NOFAST") != null;
 
   static OpDeclNode[] stateVars() throws Exception {
     java.lang.reflect.Field f = tlc2.tool.TLCState.class.getDeclaredField("vars");
@@ -258,26 +258,46 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     this.tool = tool;
     this.vars = stateVars();
     for (int i = 0; i < vars.length; i++) varIndex.put(vars[i], i);
-    for (OpDeclNode d : substs.keySet()) {
-      if (d.getKind() != VariableDeclKind) continue;
-      OpDeclNode r = resolveSubstVar(d, varIndex.keySet());
-      if (r != null) varIndex.put(d, varIndex.get(r));
+  }
+
+  final Map<OpDeclNode, ExprOrOpArgNode> substs = new HashMap<>();
+  final Set<OpDeclNode> badSubsts = new HashSet<>();
+  final Set<OpDeclNode> aliasedVars = new HashSet<>();
+  final Map<OpDefNode, ExprNode> unsubBody = new IdentityHashMap<>();
+
+  ExprNode bodyOf(OpDefNode d) {
+    return unsubBody.getOrDefault(d, d.getBody());
+  }
+
+  static final class InstInfo {
+    final Map<OpDeclNode, ExprOrOpArgNode> substs = new HashMap<>();
+    final Set<OpDeclNode> badSubsts = new HashSet<>();
+    final Set<OpDeclNode> aliasedVars = new HashSet<>();
+    final Map<OpDefNode, ExprNode> unsubBody = new IdentityHashMap<>();
+    final Map<OpDefNode, ExprNode> origBody = new IdentityHashMap<>();
+
+    void restore() {
+      for (Map.Entry<OpDefNode, ExprNode> e : origBody.entrySet()) e.getKey().setBody(e.getValue());
     }
   }
 
-  static final Map<OpDeclNode, ExprOrOpArgNode> substs = new HashMap<>();
-  static final Set<OpDeclNode> badSubsts = new HashSet<>();
-  static final Set<OpDeclNode> aliasedVars = new HashSet<>();
-
-  static OpDeclNode substVar(OpDeclNode d) {
+  static OpDeclNode substVar(Map<OpDeclNode, ExprOrOpArgNode> substs, Set<OpDeclNode> badSubsts, OpDeclNode d) {
     if (badSubsts.contains(d)) return null;
     return substs.get(d) instanceof OpApplNode a && a.getArgs().length == 0 && a.getOperator() instanceof OpDeclNode v && v.getKind() == VariableDeclKind ? v : null;
   }
 
-  static OpDeclNode resolveSubstVar(OpDeclNode d, Set<OpDeclNode> roots) {
+  static OpDeclNode resolveSubstVar(Map<OpDeclNode, ExprOrOpArgNode> substs, Set<OpDeclNode> badSubsts, OpDeclNode d, Set<OpDeclNode> roots) {
     OpDeclNode r = d;
-    for (int k = 0; k < 64 && r != null && !roots.contains(r); k++) r = substVar(r);
+    for (int k = 0; k < 64 && r != null && !roots.contains(r); k++) r = substVar(substs, badSubsts, r);
     return r != null && roots.contains(r) ? r : null;
+  }
+
+  OpDeclNode substVar(OpDeclNode d) {
+    return substVar(substs, badSubsts, d);
+  }
+
+  OpDeclNode resolveSubstVar(OpDeclNode d, Set<OpDeclNode> roots) {
+    return resolveSubstVar(substs, badSubsts, d, roots);
   }
 
   static ExprNode unlabel(SemanticNode n) {
@@ -295,7 +315,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return a == b || a instanceof OpApplNode x && b instanceof OpApplNode y && x.getArgs().length == 0 && y.getArgs().length == 0 && x.getOperator() == y.getOperator();
   }
 
-  static boolean isSimpleSubst(SubstInNode s, int id, Predicate<OpDeclNode> varOk) {
+  static boolean isSimpleSubst(Set<OpDeclNode> badSubsts, Set<OpDeclNode> aliasedVars, SubstInNode s, int id, Predicate<OpDeclNode> varOk) {
     for (Subst u : s.getSubsts()) {
       OpDeclNode op = u.getOp();
       if (badSubsts.contains(op) || aliasedVars.contains(op)) return false;
@@ -306,10 +326,8 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return true;
   }
 
-  static void instances(FastTool tool) throws Exception {
-    substs.clear();
-    badSubsts.clear();
-    aliasedVars.clear();
+  static InstInfo analyzeInstances(FastTool tool) throws Exception {
+    InstInfo info = new InstInfo();
     int id = tool.getId();
     Set<OpDeclNode> rootVars = new HashSet<>(Arrays.asList(stateVars()));
     List<OpDefNode> defs = new ArrayList<>();
@@ -320,9 +338,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         for (ExprNode e = d.getBody(); e instanceof SubstInNode s; e = s.getBody()) {
           tagged |= s.getToolObject(id) != null;
           for (Subst u : s.getSubsts()) {
-            if (d.getArity() > 0) badSubsts.add(u.getOp());
-            ExprOrOpArgNode o = substs.putIfAbsent(u.getOp(), u.getExpr());
-            if (o != null && !sameSubst(o, u.getExpr())) badSubsts.add(u.getOp());
+            if (d.getArity() > 0) info.badSubsts.add(u.getOp());
+            ExprOrOpArgNode o = info.substs.putIfAbsent(u.getOp(), u.getExpr());
+            if (o != null && !sameSubst(o, u.getExpr())) info.badSubsts.add(u.getOp());
           }
         }
         if (!tagged && d.getArity() == 0) defs.add(d);
@@ -330,29 +348,54 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     boolean ch = true;
     while (ch) {
       ch = false;
-      for (OpDeclNode d : substs.keySet()) {
-        if (d.getKind() != VariableDeclKind || badSubsts.contains(d)) continue;
-        if (resolveSubstVar(d, rootVars) == null) { badSubsts.add(d); ch = true; }
+      for (OpDeclNode d : info.substs.keySet()) {
+        if (d.getKind() != VariableDeclKind || info.badSubsts.contains(d)) continue;
+        if (resolveSubstVar(info.substs, info.badSubsts, d, rootVars) == null) { info.badSubsts.add(d); ch = true; }
       }
     }
     Map<OpDeclNode, List<OpDeclNode>> by = new HashMap<>();
-    for (OpDeclNode d : substs.keySet()) {
-      if (d.getKind() != VariableDeclKind || badSubsts.contains(d)) continue;
-      OpDeclNode r = resolveSubstVar(d, rootVars);
+    for (OpDeclNode d : info.substs.keySet()) {
+      if (d.getKind() != VariableDeclKind || info.badSubsts.contains(d)) continue;
+      OpDeclNode r = resolveSubstVar(info.substs, info.badSubsts, d, rootVars);
       if (r != null) by.computeIfAbsent(r, k -> new ArrayList<>()).add(d);
     }
-    for (List<OpDeclNode> l : by.values()) if (l.size() > 1) aliasedVars.addAll(l);
+    for (List<OpDeclNode> l : by.values()) if (l.size() > 1) info.aliasedVars.addAll(l);
     Set<OpDeclNode> done = new HashSet<>();
-    for (OpDeclNode d : substs.keySet()) substConst(tool, id, d, done);
+    for (OpDeclNode d : info.substs.keySet()) substConst(tool, id, info, d, done);
     for (OpDefNode d : defs) {
       boolean ok = true;
-      for (ExprNode e = d.getBody(); e instanceof SubstInNode s; e = s.getBody()) ok &= isSimpleSubst(s, id, op -> resolveSubstVar(op, rootVars) != null);
-      if (ok) d.setBody(unsub(d.getBody()));
+      for (ExprNode e = d.getBody(); e instanceof SubstInNode s; e = s.getBody())
+        ok &= isSimpleSubst(info.badSubsts, info.aliasedVars, s, id, op -> resolveSubstVar(info.substs, info.badSubsts, op, rootVars) != null);
+      if (ok) {
+        ExprNode orig = d.getBody();
+        ExprNode u = unsub(orig);
+        info.origBody.put(d, orig);
+        info.unsubBody.put(d, u);
+        d.setBody(u);
+      }
+    }
+    return info;
+  }
+
+  void applyInstances(InstInfo info) {
+    substs.clear();
+    badSubsts.clear();
+    aliasedVars.clear();
+    unsubBody.clear();
+    if (info == null) return;
+    substs.putAll(info.substs);
+    badSubsts.addAll(info.badSubsts);
+    aliasedVars.addAll(info.aliasedVars);
+    unsubBody.putAll(info.unsubBody);
+    for (OpDeclNode d : substs.keySet()) {
+      if (d.getKind() != VariableDeclKind) continue;
+      OpDeclNode r = resolveSubstVar(d, varIndex.keySet());
+      if (r != null) varIndex.put(d, varIndex.get(r));
     }
   }
 
   boolean isSimpleSubst(SubstInNode s, Ctx x) {
-    return (x == null || (x.subst == null && x.en == null)) && isSimpleSubst(s, tool.getId(), varIndex::containsKey);
+    return (x == null || (x.subst == null && x.en == null)) && isSimpleSubst(badSubsts, aliasedVars, s, tool.getId(), varIndex::containsKey);
   }
 
   Ctx pushSubst(SubstInNode s, Ctx x) {
@@ -396,15 +439,15 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return "({ V _rv = s1[2 * NS + " + idx + "]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })";
   }
 
-  static void substConst(FastTool tool, int id, OpDeclNode d, Set<OpDeclNode> done) {
-    if (d.getKind() != ConstantDeclKind || badSubsts.contains(d) || !done.add(d) || d.getToolObject(id) != null) return;
-    ExprOrOpArgNode e = substs.get(d);
+  static void substConst(FastTool tool, int id, InstInfo info, OpDeclNode d, Set<OpDeclNode> done) {
+    if (d.getKind() != ConstantDeclKind || info.badSubsts.contains(d) || !done.add(d) || d.getToolObject(id) != null) return;
+    ExprOrOpArgNode e = info.substs.get(d);
     if (d.getArity() > 0 || !(e instanceof ExprNode x) || x.getLevel() > 0 || !pure(tool, x, new HashSet<>(), SIDE_EFFECTS)
-        || !smallAst(tool, x, Map.of(), new HashSet<>(), new int[]{512}, 65536, 0, false)) { badSubsts.add(d); return; }
+        || !smallAst(tool, x, Map.of(), new HashSet<>(), new int[]{512}, 65536, 0, false)) { info.badSubsts.add(d); return; }
     if (e instanceof OpApplNode a && a.getArgs().length == 0) {
       if (a.getOperator() instanceof OpDeclNode c) {
-        substConst(tool, id, c, done);
-        if (badSubsts.contains(c)) { badSubsts.add(d); return; }
+        substConst(tool, id, info, c, done);
+        if (info.badSubsts.contains(c)) { info.badSubsts.add(d); return; }
       }
       Object v = tool.lookup(a.getOperator(), Context.Empty, false);
       if (v instanceof OpDefNode || (v instanceof tlc2.value.impl.Value && !(v instanceof tlc2.value.impl.MethodValue))) { d.setToolObject(id, v); return; }
@@ -412,7 +455,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     try {
       d.setToolObject(id, tool.eval(x, Context.Empty, TLCState.Empty));
     } catch (RuntimeException | StackOverflowError ex) {
-      badSubsts.add(d);
+      info.badSubsts.add(d);
     }
   }
 

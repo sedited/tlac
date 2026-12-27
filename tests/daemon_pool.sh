@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+D=$(cd "$(dirname "$0")" && pwd)
+R=$(dirname "$D")
+T=$R/tlac.sh
+export TLAC_CC_JOBS=${TLAC_CC_JOBS:-1}
+
+W=$(mktemp -d)
+cleanup() {
+  local p
+  for p in $(ps -eo pid=,comm=,args= | awk -v w="$W/" '$2 == "java" && index($0, "TlacDaemon " w) {print $1}'); do
+    kill -9 "$p" 2>/dev/null || true
+  done
+  rm -rf "$W"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+daemon_pid() { ps -eo pid=,comm=,args= | awk -v s="$1" '$2 == "java" && index($0, "TlacDaemon " s) {print $1; exit}'; }
+out_dir() { find "$1/tlac" -mindepth 2 -maxdepth 2 -type d -name "$2" | head -1; }
+norm_out() { grep -v '^Finished in ' "$1"; }
+
+mkdir -p "$W/c" "$W/o" "$W/sp/syn" "$W/sp/badcfg" "$W/sp/tmv" "$W/sp/tlcreg" "$W/sp/inst" "$W/sp/sany"
+
+BASE_CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
+if [ -d "$BASE_CACHE" ]; then
+  for p in "$BASE_CACHE"/classes-* "$BASE_CACHE"/client-*; do
+    [ -e "$p" ] && ln -s "$p" "$W/c/" 2>/dev/null || true
+  done
+  for d in "$BASE_CACHE"/rt-*; do
+    [ -f "$d/tlac.o" ] && { [ -f "$d/bfs.o" ] || [ -f "$d/fuzz_rt.o" ]; } || continue
+    b=$(basename "$d")
+    mkdir -p "$W/c/$b"
+    for f in "$d"/*.o; do
+      [ -f "$f" ] && ln -s "$f" "$W/c/$b/" 2>/dev/null || true
+    done
+  done
+fi
+
+# 1. Syntax error spec
+cat > "$W/sp/syn/SynErr.tla" <<'EOF'
+---- MODULE SynErr ----
+VARIABLE x
+Init == x =
+Next == x' = x
+====
+EOF
+cat > "$W/sp/syn/SynErr.cfg" <<'EOF'
+INIT Init
+NEXT Next
+EOF
+
+# 2. Bad config spec
+cat > "$W/sp/badcfg/BadCfg.tla" <<'EOF'
+---- MODULE BadCfg ----
+VARIABLE x
+Init == x = 0
+Next == x' = x
+====
+EOF
+cat > "$W/sp/badcfg/BadCfg.cfg" <<'EOF'
+NOT_A_VALID_KEYWORD ???
+EOF
+
+# 3. Typed ModelValue + SYMMETRY spec
+cat > "$W/sp/tmv/TypedMv.tla" <<'EOF'
+---- MODULE TypedMv ----
+EXTENDS Naturals, TLC
+CONSTANTS As, Bs
+VARIABLES a, b, m
+Sym == Permutations(As) \cup Permutations(Bs)
+Init == a \in As /\ b \in Bs /\ m = [x \in As |-> b]
+Next == \E x \in As, y \in Bs : a' = x /\ b' = y /\ m' = [m EXCEPT ![x] = y]
+Inv == a \in As /\ b \in Bs /\ m[a] \in Bs
+====
+EOF
+cat > "$W/sp/tmv/TypedMv.cfg" <<'EOF'
+CONSTANTS
+  As = {a_1, a_2}
+  Bs = {b_1, b_2}
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/sp/tmv/TypedMvSym.cfg" <<'EOF'
+CONSTANTS
+  As = {a_1, a_2}
+  Bs = {b_1, b_2}
+SYMMETRY Sym
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+
+# 4. TLCSet / TLCGet spec
+cat > "$W/sp/tlcreg/TlcReg.tla" <<'EOF'
+---- MODULE TlcReg ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0 /\ TLCSet(1, 7)
+Next == x < 3 /\ x' = x + 1 /\ TLCSet(1, TLCGet(1) + 1)
+Inv == x <= 3 /\ TLCGet(1) >= 0
+====
+EOF
+cat > "$W/sp/tlcreg/TlcReg.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+
+# 5. INSTANCE substitution spec (exercises analyzeInstances + restore)
+cat > "$W/sp/inst/InstSub.tla" <<'EOF'
+---- MODULE InstSub ----
+EXTENDS Naturals
+CONSTANT Lim
+VARIABLE v
+SubInit == v = 0
+SubNext == v < Lim /\ v' = v + 1
+SubInv == v <= Lim
+====
+EOF
+cat > "$W/sp/inst/InstMain.tla" <<'EOF'
+---- MODULE InstMain ----
+EXTENDS Naturals
+CONSTANT N
+VARIABLE x
+I == INSTANCE InstSub WITH Lim <- N, v <- x
+Init == I!SubInit
+Next == I!SubNext
+Inv == I!SubInv
+====
+EOF
+cat > "$W/sp/inst/InstMain.cfg" <<'EOF'
+CONSTANT N = 4
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+
+# 6. SANY built-in token string spec
+cat > "$W/sp/sany/SanyStr.tla" <<'EOF'
+---- MODULE SanyStr ----
+EXTENDS Naturals, Sequences
+CONSTANT C
+VARIABLE x
+Init == x = "<<"
+Next == (x = "<<" /\ x' = "\\E") \/ (x = "\\E" /\ x' = C) \/ (x = C /\ x' = "<<")
+Inv == x \in {"<<", "\\E", C}
+====
+EOF
+cat > "$W/sp/sany/SanyStr.cfg" <<'EOF'
+CONSTANT C = "<<"
+INIT Init
+NEXT Next
+INVARIANT Inv
+EOF
+
+# Warm classes/client/rt via cold build first so daemon startup is clean
+TLA_OUT="$W/o/boot" TLAC_CACHE="$W/c" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null
+
+# Build corpus table: id  specdir  mod  cfg  nofast
+cat > "$W/cases.tsv" <<EOF
+twophase_fast	$R/tests/specs/examples/transaction_commit	TwoPhase	TwoPhase	-
+twophase_nofast	$R/tests/specs/examples/transaction_commit	TwoPhase	TwoPhase	1
+diehard_fast	$R/tests/specs/examples/DieHard	DieHard	DieHard	-
+diehard_nofast	$R/tests/specs/examples/DieHard	DieHard	DieHard	1
+allocator	$R/tests/specs/examples/allocator	AllocatorImplementation	AllocatorImplementation	-
+synerr	$W/sp/syn	SynErr	SynErr	-
+badcfg	$W/sp/badcfg	BadCfg	BadCfg	-
+refused	$R/tests/specs/tlcsuite	DieHardAlias	DieHardAliasSub	-
+tmv_fast	$W/sp/tmv	TypedMv	TypedMv	-
+tmv_nofast	$W/sp/tmv	TypedMv	TypedMv	1
+tmvsym_fast	$W/sp/tmv	TypedMv	TypedMvSym	-
+tmvsym_nofast	$W/sp/tmv	TypedMv	TypedMvSym	1
+tlcreg	$W/sp/tlcreg	TlcReg	TlcReg	-
+inst	$W/sp/inst	InstMain	InstMain	-
+sany_str	$W/sp/sany	SanyStr	SanyStr	-
+cfgrank_ok	$R/tests/specs/sharp	SCfgRank	cfgrank_ok	-
+cfgrank_builtin	$R/tests/specs/sharp	SCfgRank	cfgrank_builtin	-
+live1	$R/tests/specs	j_live	j_live	-
+live2	$R/tests/specs	j_live	j_live2	-
+sym_fast	$R/tests/specs	SymT	SymT	-
+sym_nofast	$R/tests/specs	SymT	SymT	1
+asym	$R/tests/specs	a_sym	a_sym	-
+replay_div0	$R/tests/specs/sharp	SArith	ar_div0	-
+replay_inv	$R/tests/specs/rp	RP	rp_inve_w1	-
+EOF
+
+run_build() {
+  local mode=$1 outid=$2 sp=$3 mod=$4 cfg=$5 nf=$6
+  local od=$W/o/$mode/$outid
+  mkdir -p "$od"
+  local -a ev=(TLA_OUT="$od" TLAC_CACHE="$W/c" TLAC_BUILD_ONLY=1)
+  if [ "$mode" = cold ]; then ev+=(TLAC_NO_DAEMON=1); else ev+=(TLAC_DAEMON_IDLE=60); fi
+  [ "$nf" != - ] && ev+=(TLAC_NOFAST=1)
+  local rc=0
+  env "${ev[@]}" "$T" "$sp" "$mod" "$cfg" >"$od/tlac.out" 2>&1 || rc=$?
+  echo "$rc" > "$od/rc"
+}
+export -f run_build
+export W T
+
+compare_build() {
+  local label=$1 cold_id=$2 warm_mode=$3 warm_id=$4 cfg=$5
+  local o1=$W/o/cold/$cold_id o2=$W/o/$warm_mode/$warm_id
+  local r1 r2 d1 d2
+  r1=$(cat "$o1/rc")
+  r2=$(cat "$o2/rc")
+  [ "$r1" = "$r2" ] || fail "$label $warm_id rc mismatch: cold=$r1 $warm_mode=$r2"
+  d1=$(out_dir "$o1" "$cfg")
+  d2=$(out_dir "$o2" "$cfg")
+  [ -n "$d1" ] && [ -n "$d2" ] || fail "$label $warm_id missing output dir"
+  diff -u <(grep -v '^Picked up JAVA_TOOL_OPTIONS:' "$d1/front.log" || true) \
+          <(grep -v '^Picked up JAVA_TOOL_OPTIONS:' "$d2/front.log" || true) > "$W/flog.diff" || {
+    head -30 "$W/flog.diff" >&2
+    fail "$label $warm_id front.log differs"
+  }
+  if [ -f "$d1/model.c" ] || [ -f "$d2/model.c" ]; then
+    cmp -s "$d1/model.c" "$d2/model.c" || {
+      diff -u "$d1/model.c" "$d2/model.c" | head -30 >&2
+      fail "$label $warm_id model.c differs"
+    }
+  fi
+}
+
+# Step 1: Generate cold ground truth for all cases in parallel
+xargs -P 24 -L 1 bash -c 'run_build cold "$1" "$2" "$3" "$4" "$5"' _ < "$W/cases.tsv"
+echo "ok   cold_oracle ($(wc -l < "$W/cases.tsv") configs built with TLAC_NO_DAEMON=1)"
+
+# Step 2: Start single TlacDaemon via one warm build and capture PID
+run_build warm_init twophase_fast "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase -
+SOCK=$(ls "$W"/c/d-*/s 2>/dev/null | head -1 || true)
+[ -n "$SOCK" ] && [ -S "$SOCK" ] || fail "daemon socket not created"
+DPID=$(daemon_pid "$SOCK")
+[ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "TlacDaemon not live"
+compare_build "warm-init" twophase_fast warm_init twophase_fast TwoPhase
+
+# Step 3: Hammer the SINGLE daemon with 32 concurrent workers across 12 interleaved rounds (288 builds)
+#         PLUS a concurrent mid-request cancellation storm!
+: > "$W/stress.tsv"
+for r in $(seq 1 12); do
+  while IFS=$'\t' read -r id sp mod cfg nf; do
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${id}_r${r}" "$id" "$sp" "$mod" "$cfg" "$nf" >> "$W/stress.tsv"
+  done < "$W/cases.tsv"
+done
+# Shuffle stress list deterministically so NOFAST=1/0, errors, refused, typed-MV, liveness, symmetry interleave heavily
+awk 'BEGIN{srand(42)} {print rand() "\t" $0}' "$W/stress.tsv" | sort -k1,1n | cut -f2- > "$W/stress_shuf.tsv"
+
+# Launch cancellation storm in background while 32 workers hammer the daemon
+cancel_storm() {
+  for i in $(seq 1 16); do
+    local co="$W/o/cancel_$i"
+    mkdir -p "$co"
+    TLA_OUT="$co" TLAC_CACHE="$W/c" TLAC_DAEMON_IDLE=60 TLAC_BUILD_ONLY=1 \
+      "$T" "$R/tests/specs/examples/allocator" AllocatorImplementation AllocatorImplementation >/dev/null 2>&1 &
+    local cp=$!
+    sleep 0.0$(( (i % 8) + 1 ))
+    kill -9 "$cp" 2>/dev/null || true
+    wait "$cp" 2>/dev/null || true
+  done
+}
+cancel_storm &
+P_CANCEL=$!
+
+xargs -P 32 -L 1 bash -c 'run_build stress "$1" "$3" "$4" "$5" "$6"' _ < "$W/stress_shuf.tsv"
+wait "$P_CANCEL"
+
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died or respawned during 32-worker stress + cancel storm"
+
+NSTRESS=0
+while IFS=$'\t' read -r outid id sp mod cfg nf; do
+  compare_build "stress-32" "$id" stress "$outid" "$cfg"
+  NSTRESS=$((NSTRESS + 1))
+done < "$W/stress_shuf.tsv"
+echo "ok   stress_32_workers ($NSTRESS mixed builds + 16 mid-flight cancellations, 100% byte-identical, pid=$DPID)"
+
+# Step 4: Test TlacReplay through the pooled daemon vs TLAC_NO_DAEMON=1
+run_replay_cmp() {
+  local id=$1 sp=$2 mod=$3 cfg=$4
+  local oc="$W/o/rep_cold/$id" ow="$W/o/rep_warm/$id"
+  mkdir -p "$oc" "$ow"
+  local rc_c=0 rc_w=0
+  TLA_OUT="$oc" TLAC_CACHE="$W/c" TLAC_NO_DAEMON=1 TLAC_THREADS=1 "$T" "$sp" "$mod" "$cfg" 30 >"$oc/sum" 2>&1 || rc_c=$?
+  TLA_OUT="$ow" TLAC_CACHE="$W/c" TLAC_DAEMON_IDLE=60 TLAC_THREADS=1 "$T" "$sp" "$mod" "$cfg" 30 >"$ow/sum" 2>&1 || rc_w=$?
+  [ "$rc_c" = "$rc_w" ] || fail "replay $id rc mismatch: cold=$rc_c warm=$rc_w"
+  local dc dw
+  dc=$(out_dir "$oc" "$cfg")
+  dw=$(out_dir "$ow" "$cfg")
+  diff -u <(norm_out "$dc/$cfg.out") <(norm_out "$dw/$cfg.out") > "$W/rep.diff" || {
+    head -30 "$W/rep.diff" >&2
+    fail "replay $id .out differs"
+  }
+}
+
+run_replay_cmp ar_div0 "$R/tests/specs/sharp" SArith ar_div0
+run_replay_cmp rp_inve_w1 "$R/tests/specs/rp" RP rp_inve_w1
+run_replay_cmp cx_inv_div_w1 "$R/tests/specs/sharp" SCtx cx_inv_div_w1
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died during TlacReplay"
+echo "ok   replay_pooled (ar_div0, rp_inve_w1, cx_inv_div_w1 exact match vs TLAC_NO_DAEMON=1, pid=$DPID)"
+
+# Step 5: Verify slot recycling across >256 sequential uses on the hottest LIFO slot
+#         Directly hit the daemon via tlac_client (skips C compilation) for fast 264-request recycle check
+REPLAY_META="$(out_dir "$W/o/warm_init/twophase_fast" TwoPhase)/model.replay"
+[ -f "$REPLAY_META" ] || fail "model.replay metadata not found at $REPLAY_META"
+{ read -r CLIENT; read -r R_SOCK; read -r R_LOCK; read -r R_STD; read -r R_IDLE; read -r R_CP; } < "$REPLAY_META"
+[ -x "$CLIENT" ] || fail "tlac_client binary not executable: $CLIENT"
+SEQ_SPECS=(
+  "cfgrank_ok|$R/tests/specs/sharp|SCfgRank|cfgrank_ok|-"
+  "cfgrank_builtin|$R/tests/specs/sharp|SCfgRank|cfgrank_builtin|-"
+  "tmv_fast|$W/sp/tmv|TypedMv|TypedMv|-"
+  "tmv_nofast|$W/sp/tmv|TypedMv|TypedMv|1"
+  "twophase_fast|$R/tests/specs/examples/transaction_commit|TwoPhase|TwoPhase|-"
+  "twophase_nofast|$R/tests/specs/examples/transaction_commit|TwoPhase|TwoPhase|1"
+  "synerr|$W/sp/syn|SynErr|SynErr|-"
+  "inst|$W/sp/inst|InstMain|InstMain|-"
+)
+mkdir -p "$W/o/recycle"
+for i in $(seq 1 264); do
+  spec="${SEQ_SPECS[$(( (i - 1) % ${#SEQ_SPECS[@]} ))]}"
+  IFS='|' read -r id sp mod cfg nf <<< "$spec"
+  nf_arg=""
+  [ "$nf" != - ] && nf_arg="1"
+  outc="$W/o/recycle/seq_${i}.c"
+  errf="$W/o/recycle/seq_${i}.err"
+  rc_w=0
+  "$CLIENT" "$R_SOCK" "$R_LOCK" "$R_STD" "$R_IDLE" "$R_CP" "$sp" "$mod" "$cfg" "$outc" "" "" "$nf_arg" > /dev/null 2>"$errf" || rc_w=$?
+  dc=$(out_dir "$W/o/cold/$id" "$cfg")
+  if [ -f "$dc/model.c" ]; then
+    [ "$rc_w" = 0 ] || fail "recycle-$i $id unexpected rc=$rc_w ($(cat "$errf"))"
+    cmp -s "$dc/model.c" "$outc" || { diff -u "$dc/model.c" "$outc" | head -20 >&2; fail "recycle-$i $id model.c differs"; }
+  else
+    [ "$rc_w" != 0 ] || fail "recycle-$i $id unexpectedly succeeded"
+  fi
+  rm -f "$outc" "$errf"
+done
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died across 264-use slot recycle boundary"
+echo "ok   slot_recycle_264 (264 sequential mixed builds across MAX_SLOT_USES=256 boundary, 100% byte-identical, pid=$DPID)"
+
+echo "ALL DAEMON POOL TESTS PASSED"
