@@ -71,6 +71,45 @@ public final class TlacDaemon {
     @Override public Enumeration<URL> findResources(String name) throws IOException { return res.findResources(name); }
   }
 
+  private static final int MAX_SLOT_USES = 256;
+
+  static final class ReqSlot implements Closeable {
+    final ReqLoader cl;
+    Method tlacRun;
+    Method replayRun;
+    int uses;
+
+    ReqSlot(URLClassLoader res) {
+      this.cl = new ReqLoader(res);
+    }
+
+    Method method(boolean isReplay) throws ReflectiveOperationException {
+      if (isReplay) {
+        if (replayRun == null) {
+          Class<?> c = Class.forName("TlacReplay", true, cl);
+          replayRun = c.getMethod("runDaemon",
+              String[].class, PrintStream.class, PrintStream.class,
+              Consumer.class, BooleanSupplier.class);
+        }
+        return replayRun;
+      }
+      if (tlacRun == null) {
+        Class<?> c = Class.forName("Tlac", true, cl);
+        tlacRun = c.getMethod("runDaemon",
+            String[].class, PrintStream.class, PrintStream.class,
+            Consumer.class, BooleanSupplier.class);
+      }
+      return tlacRun;
+    }
+
+    @Override
+    public void close() {
+      tlacRun = null;
+      replayRun = null;
+      try { cl.close(); } catch (IOException ignored) {}
+    }
+  }
+
   static void extractStdMods(Path dir, ClassLoader res) throws IOException {
     Files.createDirectories(dir);
     for (String name : STD_MODS) {
@@ -104,7 +143,7 @@ public final class TlacDaemon {
   }
 
   private static void handleClient(SocketChannel ch, URLClassLoader res, String stdDir,
-      Semaphore sem, MuxOut muxOut, MuxOut muxErr) throws IOException {
+      Semaphore sem, BlockingQueue<ReqSlot> pool, MuxOut muxOut, MuxOut muxErr) throws IOException {
     int len = ByteBuffer.wrap(readExact(ch, 4)).getInt();
     if (len < 0 || len > 64 << 20) return;
     byte[] payload = readExact(ch, len);
@@ -132,14 +171,19 @@ public final class TlacDaemon {
       }
     }
 
+    ReqSlot slot = null;
+    boolean recycle = true;
     try (Selector sel = Selector.open()) {
+      slot = pool.poll();
+      if (slot == null) slot = new ReqSlot(res);
+      final ReqSlot mySlot = slot;
       SelectionKey key = ch.register(sel, SelectionKey.OP_READ);
       AtomicBoolean cancelled = new AtomicBoolean(false);
       AtomicBoolean done = new AtomicBoolean(false);
+      AtomicBoolean crashed = new AtomicBoolean(false);
       AtomicInteger rcBox = new AtomicInteger(6);
       ByteArrayOutputStream reqOut = new ByteArrayOutputStream();
       ByteArrayOutputStream reqErr = new ByteArrayOutputStream();
-      String clsName = isReplay ? "TlacReplay" : "Tlac";
       String[] reqArgs;
       if (isReplay) {
         reqArgs = new String[] { fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5) };
@@ -162,15 +206,28 @@ public final class TlacDaemon {
         muxOut.local.set(psOut);
         muxErr.local.set(psErr);
         Consumer<PrintStream> setOut = muxOut.local::set;
-        try (ReqLoader cl = new ReqLoader(res)) {
-          Thread.currentThread().setContextClassLoader(cl);
-          Class<?> tlacCls = Class.forName(clsName, true, cl);
-          Method m = tlacCls.getMethod("runDaemon",
-              String[].class, PrintStream.class, PrintStream.class,
-              Consumer.class, BooleanSupplier.class);
+        try {
+          Thread.currentThread().setContextClassLoader(mySlot.cl);
+          Method m = mySlot.method(isReplay);
           int rc = (int) m.invoke(null, reqArgs, psOut, psErr, setOut, (BooleanSupplier) cancelled::get);
+          if (isReplay && rc == -99 && !cancelled.get()) {
+            crashed.set(true);
+            psOut.flush();
+            psErr.flush();
+            reqOut.reset();
+            reqErr.reset();
+            try (ReqLoader freshCl = new ReqLoader(res)) {
+              Thread.currentThread().setContextClassLoader(freshCl);
+              Class<?> c = Class.forName("TlacReplay", true, freshCl);
+              Method fm = c.getMethod("runDaemon",
+                  String[].class, PrintStream.class, PrintStream.class,
+                  Consumer.class, BooleanSupplier.class);
+              rc = (int) fm.invoke(null, reqArgs, psOut, psErr, setOut, (BooleanSupplier) cancelled::get);
+            }
+          }
           rcBox.set(rc);
         } catch (Throwable t) {
+          crashed.set(true);
           Throwable cause = t instanceof InvocationTargetException ite && ite.getCause() != null ? ite.getCause() : t;
           if (!cancelled.get()) {
             psErr.println("tlac: front end crash: " + cause);
@@ -212,12 +269,16 @@ public final class TlacDaemon {
       key.cancel();
       sel.selectNow();
 
+      slot.uses++;
+      int rc = rcBox.get();
+      recycle = cancelled.get() || crashed.get() || rc == 6 || (isReplay && rc == 125) || slot.uses >= MAX_SLOT_USES;
+
       if (!cancelled.get()) {
         ch.configureBlocking(true);
         byte[] ob = reqOut.toByteArray();
         byte[] eb = reqErr.toByteArray();
         ByteBuffer resp = ByteBuffer.allocate(12 + ob.length + eb.length);
-        resp.putInt(rcBox.get());
+        resp.putInt(rc);
         resp.putInt(ob.length);
         resp.put(ob);
         resp.putInt(eb.length);
@@ -226,6 +287,9 @@ public final class TlacDaemon {
         writeAll(ch, resp);
       }
     } finally {
+      if (slot != null) {
+        if (recycle || !pool.offer(slot)) slot.close();
+      }
       sem.release();
     }
   }
@@ -273,7 +337,9 @@ public final class TlacDaemon {
 
     AtomicLong lastActive = new AtomicLong(System.nanoTime());
     AtomicInteger inFlight = new AtomicInteger(0);
-    Semaphore sem = new Semaphore(Math.max(4, Math.min(Runtime.getRuntime().availableProcessors(), 32)));
+    int poolSize = Math.max(4, Math.min(Runtime.getRuntime().availableProcessors(), 32));
+    Semaphore sem = new Semaphore(poolSize);
+    BlockingQueue<ReqSlot> pool = new PriorityBlockingQueue<>(poolSize, (a, b) -> Integer.compare(b.uses, a.uses));
 
     Thread watchdog = new Thread(() -> {
       while (true) {
@@ -299,7 +365,7 @@ public final class TlacDaemon {
       final SocketChannel client = ch;
       Thread h = new Thread(() -> {
         try (SocketChannel c = client) {
-          handleClient(c, resLoader, stdDir, sem, muxOut, muxErr);
+          handleClient(c, resLoader, stdDir, sem, pool, muxOut, muxErr);
         } catch (IOException ignored) {
         } finally {
           lastActive.set(System.nanoTime());

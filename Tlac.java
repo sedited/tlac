@@ -1,23 +1,47 @@
+import tla2sany.drivers.SANY;
+import tla2sany.modanalyzer.SpecObj;
+import tla2sany.parser.TLAplusParserTokenManager;
 import tla2sany.semantic.*;
+import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.output.MP;
 import tlc2.tool.Action;
+import tlc2.tool.BuiltInOPs;
+import tlc2.tool.TLCState;
+import tlc2.tool.TLCStateMut;
 import tlc2.tool.impl.FastTool;
+import tlc2.tool.impl.ModelConfig;
 import tlc2.util.Context;
+import tlc2.util.FP64;
+import tlc2.util.IdThread;
 import tlc2.util.Vect;
+import tlc2.value.RandomEnumerableValues;
+import tlc2.value.impl.ModelValue;
+import util.InternTable;
 import util.SimpleFilenameToStream;
+import util.ToolIO;
 import util.UniqueString;
 
 import java.io.*;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.*;
 
 public class Tlac extends TlacLive {
   private static final int MAX_AST_DEPTH = 5000;
 
   Tlac(FastTool tool) throws Exception { super(tool); }
+
+  Tlac(FastTool tool, boolean nofast, InstInfo inst) throws Exception {
+    super(tool);
+    this.NOFAST = nofast;
+    this.boxedMode = nofast;
+    applyInstances(inst);
+  }
 
   private void checkDepthNode(SemanticNode root) {
     if (root == null) return;
@@ -460,46 +484,258 @@ public class Tlac extends TlacLive {
     return new SimpleFilenameToStream(paths.toArray(new String[0]));
   }
 
+  private static final class TlcReset {
+    private static boolean inited;
+    private static Field fCount, fLength, fThresh, fTable, fTokenCnt;
+    private static Method mInternPut;
+    private static Field fTok, fLoc, fVarCount, fSemUid, fBracketCount, fOpCodeTable;
+    private static Field fStateVars, fMutTool, fMutView, fMutPerms;
+    private static Field fRandSeed, fRandTl, fIdState;
+    private static UniqueString[] snapOrder;
+    private static Map<String, UniqueString> pinnedMap;
+    private static UniqueString[] opUs;
+    private static int[] opCodes;
+
+    static void ensureInit(PrintStream sink) throws Exception {
+      if (inited) return;
+      fCount = InternTable.class.getDeclaredField("count"); fCount.setAccessible(true);
+      fLength = InternTable.class.getDeclaredField("length"); fLength.setAccessible(true);
+      fThresh = InternTable.class.getDeclaredField("thresh"); fThresh.setAccessible(true);
+      fTable = InternTable.class.getDeclaredField("table"); fTable.setAccessible(true);
+      fTokenCnt = InternTable.class.getDeclaredField("tokenCnt"); fTokenCnt.setAccessible(true);
+      mInternPut = InternTable.class.getDeclaredMethod("put", UniqueString.class); mInternPut.setAccessible(true);
+      fTok = UniqueString.class.getDeclaredField("tok"); fTok.setAccessible(true);
+      fLoc = UniqueString.class.getDeclaredField("loc"); fLoc.setAccessible(true);
+      fVarCount = UniqueString.class.getDeclaredField("varCount"); fVarCount.setAccessible(true);
+      fOpCodeTable = BuiltInOPs.class.getDeclaredField("OpCodeTable"); fOpCodeTable.setAccessible(true);
+      fSemUid = SemanticNode.class.getDeclaredField("uid"); fSemUid.setAccessible(true);
+      fBracketCount = TLAplusParserTokenManager.class.getDeclaredField("bracketCount"); fBracketCount.setAccessible(true);
+      fStateVars = TLCState.class.getDeclaredField("vars"); fStateVars.setAccessible(true);
+      fMutTool = TLCStateMut.class.getDeclaredField("mytool"); fMutTool.setAccessible(true);
+      fMutView = TLCStateMut.class.getDeclaredField("viewMap"); fMutView.setAccessible(true);
+      fMutPerms = TLCStateMut.class.getDeclaredField("perms"); fMutPerms.setAccessible(true);
+      fRandSeed = RandomEnumerableValues.class.getDeclaredField("randomSeed"); fRandSeed.setAccessible(true);
+      fRandTl = RandomEnumerableValues.class.getDeclaredField("RANDOMS"); fRandTl.setAccessible(true);
+      fIdState = IdThread.class.getDeclaredField("currentState"); fIdState.setAccessible(true);
+
+      SpecObj so = new SpecObj("dummy", new SimpleFilenameToStream());
+      SANY.frontEndInitialize(so, sink);
+      Class.forName("tla2sany.st.SyntaxTreeConstants");
+      Class.forName("tla2sany.parser.SyntaxTreeNode");
+      Class.forName("tla2sany.st.Location");
+      Class.forName("tla2sany.semantic.ASTConstants");
+      Class.forName("tla2sany.semantic.Generator");
+      Class.forName("tlc2.tool.ToolGlobals");
+      Class.forName("tlc2.tool.BuiltInOPs");
+      Class.forName("tlc2.tool.Action");
+
+      InternTable it = UniqueString.internTbl;
+      UniqueString[] tbl = (UniqueString[]) fTable.get(it);
+      List<UniqueString> list = new ArrayList<>();
+      Map<Integer, UniqueString> byTok = new HashMap<>();
+      pinnedMap = new HashMap<>();
+      for (UniqueString u : tbl) {
+        if (u != null) {
+          list.add(u);
+          byTok.put(u.getTok(), u);
+          pinnedMap.put(u.toString(), u);
+        }
+      }
+      list.sort(Comparator.comparingInt(UniqueString::getTok));
+      snapOrder = list.toArray(new UniqueString[0]);
+      int[] opTbl = (int[]) fOpCodeTable.get(null);
+      List<UniqueString> ou = new ArrayList<>();
+      List<Integer> oc = new ArrayList<>();
+      for (int i = 0; i < opTbl.length; i++) {
+        if (opTbl[i] != 0) {
+          UniqueString u = byTok.get(i);
+          if (u != null) {
+            ou.add(u);
+            oc.add(opTbl[i]);
+          }
+        }
+      }
+      opUs = ou.toArray(new UniqueString[0]);
+      opCodes = new int[oc.size()];
+      for (int i = 0; i < oc.size(); i++) opCodes[i] = oc.get(i);
+      inited = true;
+    }
+
+    private static void clearInternTable() throws Exception {
+      InternTable it = UniqueString.internTbl;
+      fCount.setInt(it, 0);
+      fLength.setInt(it, 1024);
+      fThresh.setInt(it, 512);
+      fTokenCnt.setInt(it, 0);
+      fTable.set(it, new UniqueString[1024]);
+      fVarCount.setInt(null, 0);
+    }
+
+    private static void rebuildInternTable(List<String> cfgStrings) throws Exception {
+      clearInternTable();
+      InternTable it = UniqueString.internTbl;
+      Set<String> seen = new HashSet<>(512);
+      int tok = 0;
+      if (cfgStrings != null) {
+        for (String s : cfgStrings) {
+          if (!seen.add(s)) continue;
+          UniqueString u = pinnedMap.get(s);
+          if (u != null) {
+            fTok.setInt(u, ++tok);
+            fLoc.setInt(u, -1);
+            mInternPut.invoke(it, u);
+            fTokenCnt.setInt(it, tok);
+          } else {
+            fTokenCnt.setInt(it, tok);
+            it.put(s);
+            tok = fTokenCnt.getInt(it);
+          }
+        }
+      }
+      for (UniqueString u : snapOrder) {
+        if (!seen.add(u.toString())) continue;
+        fTok.setInt(u, ++tok);
+        fLoc.setInt(u, -1);
+        mInternPut.invoke(it, u);
+      }
+      fTokenCnt.setInt(it, tok);
+      int maxTok = tok + 20;
+      for (UniqueString u : opUs) {
+        int t = u.getTok();
+        if (t >= maxTok) maxTok = t + 20;
+      }
+      int[] opTbl = new int[maxTok];
+      for (int i = 0; i < opUs.length; i++) opTbl[opUs[i].getTok()] = opCodes[i];
+      fOpCodeTable.set(null, opTbl);
+    }
+
+    private static List<String> collectCfgStrings(String cfgAbs, SimpleFilenameToStream res, PrintStream sink) throws Exception {
+      clearInternTable();
+      ModelValue.init();
+      ToolIO.reset();
+      ToolIO.setMode(ToolIO.SYSTEM);
+      ToolIO.setUserDir(null);
+      ToolIO.setDefaultResolver(null);
+      fBracketCount.setInt(null, 0);
+      ToolIO.out = sink;
+      ToolIO.err = sink;
+      try {
+        ModelConfig mc = new ModelConfig(cfgAbs + ".cfg", res);
+        mc.parse();
+      } catch (Throwable ignored) {}
+      InternTable it = UniqueString.internTbl;
+      UniqueString[] tbl = (UniqueString[]) fTable.get(it);
+      List<UniqueString> found = new ArrayList<>();
+      for (UniqueString u : tbl) if (u != null) found.add(u);
+      found.sort(Comparator.comparingInt(UniqueString::getTok));
+      List<String> out = new ArrayList<>(found.size());
+      for (UniqueString u : found) out.add(u.toString());
+      return out;
+    }
+
+    static void resetTlcStatics(List<String> cfgStrings) throws Exception {
+      rebuildInternTable(cfgStrings);
+      ModelValue.init();
+      ToolIO.reset();
+      ToolIO.setMode(ToolIO.SYSTEM);
+      ToolIO.setUserDir(null);
+      ToolIO.setDefaultResolver(null);
+      ((AtomicInteger) fSemUid.get(null)).set(0);
+      SemanticNode.setError(null);
+      fBracketCount.setInt(null, 0);
+      TLCState.Empty = null;
+      fStateVars.set(null, null);
+      fMutTool.set(null, null);
+      fMutView.set(null, null);
+      fMutPerms.set(null, null);
+      TLCGlobals.useView = false;
+      TLCGlobals.warn = true;
+      TLCGlobals.debug = false;
+      TLCGlobals.tool = false;
+      TLCGlobals.metaDir = null;
+      TLCGlobals.mainChecker = null;
+      TLCGlobals.simulator = null;
+      TLCGlobals.continuation = false;
+      TLCGlobals.printDiffsOnly = false;
+      TLCGlobals.useGZIP = false;
+      TLCGlobals.expand = true;
+      FP64.Init(0);
+      fRandSeed.setLong(null, 0L);
+      ((ThreadLocal<?>) fRandTl.get(null)).remove();
+      ((ThreadLocal<?>) fIdState.get(null)).remove();
+    }
+
+    static void prepare(String cfgAbs, SimpleFilenameToStream res, PrintStream sink) throws Exception {
+      ensureInit(sink);
+      List<String> cfgStrings = collectCfgStrings(cfgAbs, res, sink);
+      resetTlcStatics(cfgStrings);
+    }
+
+    static void cleanup(PrintStream sink) throws Exception {
+      if (!inited) return;
+      resetTlcStatics(null);
+      tla2sany.semantic.Context.reInit();
+      ToolIO.out = sink;
+      ToolIO.err = sink;
+    }
+  }
+
+  static void preparePooled(String cfgAbs, SimpleFilenameToStream res, PrintStream sink) throws Exception {
+    TlcReset.prepare(cfgAbs, res, sink);
+  }
+
+  static void cleanupPooled(PrintStream sink) throws Exception {
+    TlcReset.cleanup(sink);
+  }
+
   public static int runDaemon(String[] a, PrintStream out, PrintStream err,
       Consumer<PrintStream> setOut, BooleanSupplier cancel) {
+    return run(a, out, err, setOut, cancel, true);
+  }
+
+  private static int run(String[] a, PrintStream out, PrintStream err,
+      Consumer<PrintStream> setOut, BooleanSupplier cancel, boolean pooled) {
     String specDir = a[0], mod = a[1], cfg = a[2], outPath = a[3];
     String stdDir = a[4], tlaLib = a[5], tlacMax = a[6], nofast = a[7];
     String workCycle = a.length > 8 ? a[8] : null;
     String workMacro = a.length > 9 ? a[9] : null;
     String workAction = a.length > 10 ? a[10] : null;
-    NOFAST = "1".equals(nofast);
+    boolean nofastFlag = "1".equals(nofast);
     PrintStream psNull = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
     setOut.accept(psNull);
-    util.ToolIO.setMode(util.ToolIO.SYSTEM);
-    util.ToolIO.out = psNull;
-    util.ToolIO.err = err;
     if (cancel.getAsBoolean()) return 130;
-    FastTool[] toolBox = { null };
-    String startupPrint;
-    try {
-      String cfgAbs = new File(specDir, cfg).getAbsolutePath();
-      startupPrint = captureTlcOut(() -> {
-        try {
-          toolBox[0] = new FastTool(specDir, mod, cfgAbs, resolver(specDir, tlaLib, stdDir));
-        } catch (RuntimeException ex) {
-          throw ex;
-        } catch (Throwable ex) {
-          throw new RuntimeException(ex);
-        }
-      });
-    } catch (Throwable t) {
-      if (cancel.getAsBoolean()) return 130;
-      setOut.accept(out);
-      err.println("tlac: TLC front end failed: " + t);
-      return 3;
-    }
-    FastTool tool = toolBox[0];
-    setOut.accept(out);
-    if (cancel.getAsBoolean()) return 130;
+    String cfgAbs = new File(specDir, cfg).getAbsolutePath();
+    InstInfo inst = null;
     Path tmp = null;
     try {
-      instances(tool);
-      Tlac t = new Tlac(tool);
+      if (pooled) preparePooled(cfgAbs, resolver(specDir, tlaLib, stdDir), psNull);
+      util.ToolIO.setMode(util.ToolIO.SYSTEM);
+      util.ToolIO.out = psNull;
+      util.ToolIO.err = err;
+      if (cancel.getAsBoolean()) return 130;
+      FastTool[] toolBox = { null };
+      String startupPrint;
+      try {
+        startupPrint = captureTlcOut(() -> {
+          try {
+            toolBox[0] = new FastTool(specDir, mod, cfgAbs, resolver(specDir, tlaLib, stdDir));
+          } catch (RuntimeException ex) {
+            throw ex;
+          } catch (Throwable ex) {
+            throw new RuntimeException(ex);
+          }
+        });
+      } catch (Throwable t) {
+        if (cancel.getAsBoolean()) return 130;
+        setOut.accept(out);
+        err.println("tlac: TLC front end failed: " + t);
+        return 3;
+      }
+      FastTool tool = toolBox[0];
+      setOut.accept(out);
+      if (cancel.getAsBoolean()) return 130;
+      inst = analyzeInstances(tool);
+      Tlac t = new Tlac(tool, nofastFlag, inst);
       t.startupPrint = startupPrint;
       t.cancelled = cancel;
       String c = t.gen(tlacMax, workCycle, workMacro, workAction);
@@ -508,7 +744,7 @@ public class Tlac extends TlacLive {
         if (t.agg(i) && (t.boxCount[i] > 0 || (t.writes[i] == 0 && t.vlay[i].hasBox()))) dm.add(i);
       if (!dm.isEmpty()) {
         if (cancel.getAsBoolean()) return 130;
-        t = new Tlac(tool);
+        t = new Tlac(tool, nofastFlag, inst);
         t.startupPrint = startupPrint;
         t.cancelled = cancel;
         t.demoted.addAll(dm);
@@ -538,7 +774,15 @@ public class Tlac extends TlacLive {
       r.printStackTrace(err);
       return 6;
     } finally {
+      if (inst != null) inst.restore();
       if (tmp != null) try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
+      if (pooled) {
+        try {
+          cleanupPooled(psNull);
+        } catch (Throwable t) {
+          throw new RuntimeException("tlac: pool reset failed", t);
+        }
+      }
     }
   }
 
@@ -554,7 +798,7 @@ public class Tlac extends TlacLive {
     String wc = System.getProperty("tlac.work.cycle", System.getenv("TLAC_WORK_CYCLE"));
     String wm = System.getProperty("tlac.work.macro", System.getenv("TLAC_WORK_MACRO"));
     String wa = System.getProperty("tlac.work.action", System.getenv("TLAC_WORK_ACTION"));
-    int rc = runDaemon(new String[] {a[0], a[1], a[2], a[3], "", lib, max, nf, wc, wm, wa}, System.out, System.err, System::setOut, () -> false);
+    int rc = run(new String[] {a[0], a[1], a[2], a[3], "", lib, max, nf, wc, wm, wa}, System.out, System.err, System::setOut, () -> false, false);
     if (rc != 0) System.exit(rc);
   }
 }
