@@ -17,6 +17,9 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#if (defined(__AVX512F__) || defined(__AVX2__) || defined(__SSE2__)) && !defined(TLAC_NO_SIMD)
+#include <immintrin.h>
+#endif
 
 #define NV (tl_spec.nvars)
 #define NS (tl_spec.nslots)
@@ -44,7 +47,18 @@ static struct timespec t0;
 static double last_progress;
 #define NSHARD 2048u
 static uint64_t lvl_chunk;
-typedef struct { uint64_t cap; _Atomic uint8_t *fp; _Atomic uint32_t tab[]; } vtab_t;
+#define VB_SLOTS 12u
+typedef struct {
+  _Atomic uint64_t c0;
+  _Atomic uint64_t c1;
+  _Atomic uint32_t tab[VB_SLOTS];
+} __attribute__((aligned(64))) vbucket_t;
+_Static_assert(sizeof(vbucket_t) == 64, "vbucket_t must be 64B");
+typedef struct {
+  uint64_t nb;
+  uint64_t cap;
+  vbucket_t *b;
+} vtab_t;
 typedef struct { atomic_int lk; uint64_t cnt; } __attribute__((aligned(64))) shard_t;
 static _Atomic(vtab_t *) vtabs[NSHARD];
 static shard_t shards[NSHARD];
@@ -59,12 +73,17 @@ static uint64_t CHUNK_IX;
 #define RFLT_M (RFLT_N - 1u)
 #define RFLT4_N 1024u
 #define RFLT4_M (RFLT4_N - 1u)
+#define RFLT_W_N 1024u
+#define RFLT_W_S 512u
 static int BATCH;
 static __thread uint32_t *bw, *bpr, *bact, bn, vact, trunc_act;
 static __thread uint64_t *bh;
 static __thread uint32_t *rflt1;
 static __thread uint64_t *rflt2;
 static __thread uint32_t *rflt4;
+static __thread uint64_t *rflt_wh;
+static __thread uint32_t *rflt_ww;
+static __thread uint32_t rflt_wm;
 static __thread uint64_t rflt_v[RFLT_N / 64u];
 static __thread int rflt_on;
 static __thread uint64_t head_ix;
@@ -817,8 +836,39 @@ static inline uint64_t shash_nw(const uint32_t *s, int nw) {
   if (nw == 3) return shash128((uint64_t)s[0] | ((uint64_t)s[1] << 32), (uint64_t)s[2]);
   uint64_t h = 0x84222325cbf29ce4ull;
   int i = 0;
+  if (nw >= 8) {
+#if defined(__AVX512DQ__) && defined(__AVX512VL__) && !defined(TLAC_NO_SIMD)
+    __m256i vh = _mm256_set_epi64x((long long)0x94d049bb133111ebull, (long long)0xbf58476d1ce4e5b9ull,
+                                   (long long)0x9e3779b97f4a7c15ull, (long long)0x84222325cbf29ce4ull);
+    const __m256i vm = _mm256_set_epi64x((long long)0xff51afd7ed558ccdull, (long long)0x94d049bb133111ebull,
+                                         (long long)0xbf58476d1ce4e5b9ull, (long long)0x9e3779b97f4a7c15ull);
+    for (; i + 7 < nw; i += 8) {
+      __m256i vw = _mm256_loadu_si256((const __m256i *)(s + i));
+      vh = _mm256_mullo_epi64(_mm256_xor_si256(vh, vw), vm);
+      vh = _mm256_xor_si256(vh, _mm256_srli_epi64(vh, 31));
+    }
+    uint64_t t[4];
+    _mm256_storeu_si256((__m256i *)t, vh);
+    h = (t[0] ^ (t[1] * 0xc4ceb9fe1a85ec53ull)) ^ ((t[2] * 0x9e3779b97f4a7c15ull) ^ (t[3] * 0xbf58476d1ce4e5b9ull));
+#else
+    uint64_t h0 = h, h1 = 0x9e3779b97f4a7c15ull, h2 = 0xbf58476d1ce4e5b9ull, h3 = 0x94d049bb133111ebull;
+    for (; i + 7 < nw; i += 8) {
+      uint64_t w0, w1, w2, w3;
+      memcpy(&w0, s + i, 8);
+      memcpy(&w1, s + i + 2, 8);
+      memcpy(&w2, s + i + 4, 8);
+      memcpy(&w3, s + i + 6, 8);
+      h0 = (h0 ^ w0) * 0x9e3779b97f4a7c15ull; h0 ^= h0 >> 31;
+      h1 = (h1 ^ w1) * 0xbf58476d1ce4e5b9ull; h1 ^= h1 >> 31;
+      h2 = (h2 ^ w2) * 0x94d049bb133111ebull; h2 ^= h2 >> 31;
+      h3 = (h3 ^ w3) * 0xff51afd7ed558ccdull; h3 ^= h3 >> 31;
+    }
+    h = (h0 ^ (h1 * 0xc4ceb9fe1a85ec53ull)) ^ ((h2 * 0x9e3779b97f4a7c15ull) ^ (h3 * 0xbf58476d1ce4e5b9ull));
+#endif
+  }
   for (; i + 1 < nw; i += 2) {
-    uint64_t w = (uint64_t)s[i] | ((uint64_t)s[i + 1] << 32);
+    uint64_t w;
+    memcpy(&w, s + i, 8);
     h = (h ^ w) * 0x9e3779b97f4a7c15ull;
     h ^= h >> 31;
   }
@@ -836,7 +886,46 @@ static inline uint64_t shash_nw(const uint32_t *s, int nw) {
 static inline uint64_t shash(const uint32_t *s) { return shash_nw(s, NW); }
 
 
-static inline uint64_t vtab_bytes(uint64_t cap) { return sizeof(vtab_t) + cap * (sizeof(uint32_t) + 1); }
+static inline uint64_t vtab_bytes(uint64_t nb) { return sizeof(vtab_t) + 64u + nb * sizeof(vbucket_t); }
+
+static inline __attribute__((always_inline)) uint64_t vb_index(uint64_t h, uint64_t nb) {
+  return ((uint64_t)(uint32_t)h * nb) >> 32;
+}
+
+static inline __attribute__((always_inline)) uint32_t vb_match_mask(uint64_t w0, uint64_t w1, uint8_t f) {
+#if defined(__SSE2__) && !defined(TLAC_NO_SIMD)
+  __m128i v = _mm_set_epi64x((long long)w1, (long long)w0);
+  __m128i t = _mm_set1_epi8((char)f);
+  return (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, t)) & 0x0FFFu;
+#else
+  uint64_t rep = (uint64_t)f * 0x0101010101010101ull;
+  uint64_t x0 = w0 ^ rep, x1 = w1 ^ rep;
+  uint64_t z0 = (x0 - 0x0101010101010101ull) & ~x0 & 0x8080808080808080ull;
+  uint64_t z1 = (x1 - 0x0101010101010101ull) & ~x1 & 0x8080808080808080ull;
+  uint32_t m0 = (uint32_t)(((z0 >> 7) * 0x0102040810204080ull) >> 56);
+  uint32_t m1 = (uint32_t)(((z1 >> 7) * 0x0102040810204080ull) >> 56) & 0x0Fu;
+  return m0 | (m1 << 8);
+#endif
+}
+
+static inline __attribute__((always_inline)) uint32_t vb_empty_mask(uint64_t w0, uint64_t w1) {
+#if defined(__SSE2__) && !defined(TLAC_NO_SIMD)
+  __m128i v = _mm_set_epi64x((long long)w1, (long long)w0);
+  return (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) & 0x0FFFu;
+#else
+  uint64_t z0 = (w0 - 0x0101010101010101ull) & ~w0 & 0x8080808080808080ull;
+  uint64_t z1 = (w1 - 0x0101010101010101ull) & ~w1 & 0x8080808080808080ull;
+  uint32_t m0 = (uint32_t)(((z0 >> 7) * 0x0102040810204080ull) >> 56);
+  uint32_t m1 = (uint32_t)(((z1 >> 7) * 0x0102040810204080ull) >> 56) & 0x0Fu;
+  return m0 | (m1 << 8);
+#endif
+}
+
+static inline uint8_t vb_slot_fp(const vbucket_t *bk, uint32_t k) {
+  uint64_t w = k < 8 ? atomic_load_explicit(&bk->c0, memory_order_relaxed)
+                     : atomic_load_explicit(&bk->c1, memory_order_relaxed);
+  return (uint8_t)(w >> ((k & 7u) * 8u));
+}
 
 static inline int st_eq_nw(const uint32_t *a, const uint32_t *b, int nw) {
   if (nw == 1) return a[0] == b[0];
@@ -860,45 +949,128 @@ static inline int st_eq_nw(const uint32_t *a, const uint32_t *b, int nw) {
     memcpy(&y1, b + 2, 8);
     return ((x0 ^ y0) | (x1 ^ y1)) == 0;
   }
-  return memcmp(a, b, (size_t)nw * 4) == 0;
+  int i = 0;
+#if defined(__AVX512F__) && !defined(TLAC_NO_SIMD)
+  for (; i + 16 <= nw; i += 16) {
+    __m512i va = _mm512_loadu_si512((const void *)(a + i));
+    __m512i vb = _mm512_loadu_si512((const void *)(b + i));
+    if (_mm512_cmpeq_epi32_mask(va, vb) != 0xFFFFu) return 0;
+  }
+#endif
+#if defined(__AVX512VL__) && defined(__AVX512F__) && !defined(TLAC_NO_SIMD)
+  for (; i + 8 <= nw; i += 8) {
+    __m256i va = _mm256_loadu_si256((const __m256i *)(a + i));
+    __m256i vb = _mm256_loadu_si256((const __m256i *)(b + i));
+    if (_mm256_cmpeq_epi32_mask(va, vb) != 0xFFu) return 0;
+  }
+#elif defined(__AVX2__) && !defined(TLAC_NO_SIMD)
+  for (; i + 8 <= nw; i += 8) {
+    __m256i va = _mm256_loadu_si256((const __m256i *)(a + i));
+    __m256i vb = _mm256_loadu_si256((const __m256i *)(b + i));
+    if ((uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi32(va, vb)) != 0xFFFFFFFFu) return 0;
+  }
+#endif
+#if defined(__AVX512VL__) && defined(__AVX512F__) && !defined(TLAC_NO_SIMD)
+  for (; i + 4 <= nw; i += 4) {
+    __m128i va = _mm_loadu_si128((const __m128i *)(a + i));
+    __m128i vb = _mm_loadu_si128((const __m128i *)(b + i));
+    if (_mm_cmpeq_epi32_mask(va, vb) != 0xFu) return 0;
+  }
+#elif defined(__SSE2__) && !defined(TLAC_NO_SIMD)
+  for (; i + 4 <= nw; i += 4) {
+    __m128i va = _mm_loadu_si128((const __m128i *)(a + i));
+    __m128i vb = _mm_loadu_si128((const __m128i *)(b + i));
+    if ((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi32(va, vb)) != 0xFFFFu) return 0;
+  }
+#endif
+  for (; i + 2 <= nw; i += 2) {
+    uint64_t x, y;
+    memcpy(&x, a + i, 8);
+    memcpy(&y, b + i, 8);
+    if (x != y) return 0;
+  }
+  if (i < nw) return a[i] == b[i];
+  return 1;
 }
 
 static void shard_grow(uint32_t si) {
   vtab_t *o = atomic_load_explicit(&vtabs[si], memory_order_relaxed);
-  uint64_t ocap = o ? o->cap : 0;
-  uint64_t ncap = ocap ? ocap * 2 : 128;
-  vtab_t *n = calloc(1, vtab_bytes(ncap));
+  uint64_t onb = o ? o->nb : 0;
+  uint64_t nnb = !onb ? 16 : onb < 64 ? onb * 2 : ((onb * 13u) >> 3) & ~7ull;
+  vtab_t *n = calloc(1, (size_t)vtab_bytes(nnb));
   if (!n) { perror("calloc"); exit(75); }
-  n->cap = ncap;
-  n->fp = (_Atomic uint8_t *)(n->tab + ncap);
-  for (uint64_t i = 0; i < ocap; i++) {
-    if (i + 8 < ocap && atomic_load_explicit(&o->fp[i + 8], memory_order_relaxed)) {
-      uint32_t pe = atomic_load_explicit(&o->tab[i + 8], memory_order_relaxed);
-      __builtin_prefetch(states + (uint64_t)(pe - 1) * NW);
+  n->nb = nnb;
+  n->cap = nnb * VB_SLOTS;
+  n->b = (vbucket_t *)(((uintptr_t)(n + 1) + 63u) & ~(uintptr_t)63u);
+  for (uint64_t bi = 0; bi < onb; bi++) {
+    if (bi + 1 < onb) {
+      vbucket_t *pb = &o->b[bi + 1];
+      uint64_t pw0 = atomic_load_explicit(&pb->c0, memory_order_relaxed);
+      uint64_t pw1 = atomic_load_explicit(&pb->c1, memory_order_relaxed);
+      uint32_t pm = (~vb_empty_mask(pw0, pw1)) & 0x0FFFu;
+      while (pm) {
+        uint32_t pk = (uint32_t)__builtin_ctz(pm);
+        pm &= pm - 1u;
+        uint32_t pe = atomic_load_explicit(&pb->tab[pk], memory_order_relaxed);
+        if (__builtin_expect(views != NULL, 0)) __builtin_prefetch(&views[pe - 1]);
+        else {
+          const uint32_t *sp = states + (uint64_t)(pe - 1) * NW;
+          __builtin_prefetch(sp);
+          if (NW > 16) __builtin_prefetch(sp + 16);
+        }
+      }
     }
-    uint8_t f = atomic_load_explicit(&o->fp[i], memory_order_relaxed);
-    if (!f) continue;
-    uint32_t e = atomic_load_explicit(&o->tab[i], memory_order_relaxed);
-    uint64_t h = __builtin_expect(views != NULL, 0) ? mix64((uint64_t)views[e - 1]) : shash(states + (uint64_t)(e - 1) * NW), j = h & (ncap - 1);
-    while (atomic_load_explicit(&n->fp[j], memory_order_relaxed)) j = (j + 1) & (ncap - 1);
-    atomic_store_explicit(&n->tab[j], e, memory_order_relaxed);
-    atomic_store_explicit(&n->fp[j], f, memory_order_relaxed);
+    vbucket_t *ob = &o->b[bi];
+    uint64_t ow0 = atomic_load_explicit(&ob->c0, memory_order_relaxed);
+    uint64_t ow1 = atomic_load_explicit(&ob->c1, memory_order_relaxed);
+    uint32_t om = (~vb_empty_mask(ow0, ow1)) & 0x0FFFu;
+    while (om) {
+      uint32_t ok = (uint32_t)__builtin_ctz(om);
+      om &= om - 1u;
+      uint8_t f = ok < 8 ? (uint8_t)(ow0 >> (ok * 8u)) : (uint8_t)(ow1 >> ((ok - 8u) * 8u));
+      uint32_t e = atomic_load_explicit(&ob->tab[ok], memory_order_relaxed);
+      uint64_t h = __builtin_expect(views != NULL, 0) ? mix64((uint64_t)views[e - 1]) : shash(states + (uint64_t)(e - 1) * NW);
+      uint64_t nbi = vb_index(h, nnb);
+      for (;;) {
+        vbucket_t *nbk = &n->b[nbi];
+        uint64_t nw0 = atomic_load_explicit(&nbk->c0, memory_order_relaxed);
+        uint64_t nw1 = atomic_load_explicit(&nbk->c1, memory_order_relaxed);
+        uint32_t em = vb_empty_mask(nw0, nw1);
+        if (em) {
+          uint32_t nk = (uint32_t)__builtin_ctz(em);
+          atomic_store_explicit(&nbk->tab[nk], e, memory_order_relaxed);
+          if (nk < 8) atomic_store_explicit(&nbk->c0, nw0 | ((uint64_t)f << (nk * 8u)), memory_order_relaxed);
+          else atomic_store_explicit(&nbk->c1, nw1 | ((uint64_t)f << ((nk - 8u) * 8u)), memory_order_relaxed);
+          break;
+        }
+        if (++nbi == nnb) nbi = 0;
+      }
+    }
   }
   atomic_store_explicit(&vtabs[si], n, memory_order_release);
-  if (o) tl_retire(o, vtab_bytes(ocap));
+  if (o) tl_retire(o, vtab_bytes(onb));
 }
 
 static inline __attribute__((always_inline)) int64_t vprobe_nw(vtab_t *tb, const uint32_t *s, uint64_t h, uint64_t *slot, int nw) {
-  uint64_t mask = tb->cap - 1, j = h & mask;
+  uint64_t nb = tb->nb, bi = vb_index(h, nb);
   uint8_t f = (uint8_t)(0x80u | (h >> 57));
   for (;;) {
-    uint8_t x = atomic_load_explicit(&tb->fp[j], memory_order_acquire);
-    if (!x) { *slot = j; return -1; }
-    if (x == f) {
-      uint32_t e = atomic_load_explicit(&tb->tab[j], memory_order_relaxed);
+    vbucket_t *bk = &tb->b[bi];
+    uint64_t w0 = atomic_load_explicit(&bk->c0, memory_order_acquire);
+    uint64_t w1 = atomic_load_explicit(&bk->c1, memory_order_acquire);
+    uint32_t m = vb_match_mask(w0, w1, f);
+    while (m) {
+      uint32_t k = (uint32_t)__builtin_ctz(m);
+      m &= m - 1u;
+      uint32_t e = atomic_load_explicit(&bk->tab[k], memory_order_relaxed);
       if (st_eq_nw(states + (uint64_t)(e - 1) * (uint64_t)nw, s, nw)) return (int64_t)e - 1;
     }
-    j = (j + 1) & mask;
+    uint32_t em = vb_empty_mask(w0, w1);
+    if (em) {
+      *slot = (bi << 4) | (uint64_t)__builtin_ctz(em);
+      return -1;
+    }
+    if (++bi == nb) bi = 0;
   }
 }
 
@@ -924,12 +1096,12 @@ static inline __attribute__((always_inline)) int64_t insert_locked_nw(const uint
   uint32_t si = (uint32_t)((h >> 40) & (NSHARD - 1));
   shard_t *sh = &shards[si];
   vtab_t *tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed);
-  if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { shard_grow(si); tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed); }
-  uint64_t j;
-  if (tb == old_tb && atomic_load_explicit(&tb->fp[old_slot], memory_order_relaxed) == 0) {
-    j = old_slot;
+  if (!tb || (sh->cnt + 1) * 8 > tb->cap * 7) { shard_grow(si); tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed); }
+  uint64_t slot;
+  if (tb == old_tb && vb_slot_fp(&tb->b[old_slot >> 4], (uint32_t)(old_slot & 15u)) == 0) {
+    slot = old_slot;
   } else {
-    int64_t r = vprobe_nw(tb, s, h, &j, nw);
+    int64_t r = vprobe_nw(tb, s, h, &slot, nw);
     if (r >= 0) { *isnew = 0; return r; }
   }
   if (__builtin_expect(ch_cur == ch_end, 0)) alloc_chunk();
@@ -941,8 +1113,16 @@ static inline __attribute__((always_inline)) int64_t insert_locked_nw(const uint
   else if (nw == 1) states[idx] = s[0];
   else if (nw) memcpy(states + idx * (uint64_t)nw, s, (size_t)nw * 4);
   parent[idx] = par;
-  atomic_store_explicit(&tb->tab[j], (uint32_t)(idx + 1), memory_order_relaxed);
-  atomic_store_explicit(&tb->fp[j], f, memory_order_release);
+  vbucket_t *bk = &tb->b[slot >> 4];
+  uint32_t k = (uint32_t)(slot & 15u);
+  atomic_store_explicit(&bk->tab[k], (uint32_t)(idx + 1), memory_order_relaxed);
+  if (k < 8) {
+    uint64_t w0 = atomic_load_explicit(&bk->c0, memory_order_relaxed);
+    atomic_store_explicit(&bk->c0, w0 | ((uint64_t)f << (k * 8u)), memory_order_release);
+  } else {
+    uint64_t w1 = atomic_load_explicit(&bk->c1, memory_order_relaxed);
+    atomic_store_explicit(&bk->c1, w1 | ((uint64_t)f << ((k - 8u) * 8u)), memory_order_release);
+  }
   sh->cnt++;
   *isnew = 1;
   return (int64_t)idx;
@@ -968,16 +1148,25 @@ static int64_t insert(const uint32_t *s, uint32_t par, int *isnew) {
 }
 
 static int64_t vprobe_view(vtab_t *tb, V vw, uint64_t h, uint64_t *slot) {
-  uint64_t mask = tb->cap - 1, j = h & mask;
+  uint64_t nb = tb->nb, bi = vb_index(h, nb);
   uint8_t f = (uint8_t)(0x80u | (h >> 57));
   for (;;) {
-    uint8_t x = atomic_load_explicit(&tb->fp[j], memory_order_acquire);
-    if (!x) { *slot = j; return -1; }
-    if (x == f) {
-      uint32_t e = atomic_load_explicit(&tb->tab[j], memory_order_relaxed);
+    vbucket_t *bk = &tb->b[bi];
+    uint64_t w0 = atomic_load_explicit(&bk->c0, memory_order_acquire);
+    uint64_t w1 = atomic_load_explicit(&bk->c1, memory_order_acquire);
+    uint32_t m = vb_match_mask(w0, w1, f);
+    while (m) {
+      uint32_t k = (uint32_t)__builtin_ctz(m);
+      m &= m - 1u;
+      uint32_t e = atomic_load_explicit(&bk->tab[k], memory_order_relaxed);
       if (views[e - 1] == vw) return (int64_t)e - 1;
     }
-    j = (j + 1) & mask;
+    uint32_t em = vb_empty_mask(w0, w1);
+    if (em) {
+      *slot = (bi << 4) | (uint64_t)__builtin_ctz(em);
+      return -1;
+    }
+    if (++bi == nb) bi = 0;
   }
 }
 
@@ -994,12 +1183,12 @@ static int64_t insert_view(const uint32_t *s, V vw, uint32_t par, int *isnew) {
   shard_t *sh = &shards[si];
   lock(&sh->lk);
   vtab_t *tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed);
-  if (!tb || (sh->cnt + 1) * 5 > tb->cap * 4) { shard_grow(si); tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed); }
-  uint64_t j;
-  if (tb == old_tb && atomic_load_explicit(&tb->fp[old_slot], memory_order_relaxed) == 0) {
-    j = old_slot;
+  if (!tb || (sh->cnt + 1) * 8 > tb->cap * 7) { shard_grow(si); tb = atomic_load_explicit(&vtabs[si], memory_order_relaxed); }
+  uint64_t slot;
+  if (tb == old_tb && vb_slot_fp(&tb->b[old_slot >> 4], (uint32_t)(old_slot & 15u)) == 0) {
+    slot = old_slot;
   } else {
-    int64_t r = vprobe_view(tb, vw, h, &j);
+    int64_t r = vprobe_view(tb, vw, h, &slot);
     if (r >= 0) { unlock(&sh->lk); *isnew = 0; return r; }
   }
   if (__builtin_expect(ch_cur == ch_end, 0)) alloc_chunk();
@@ -1008,8 +1197,16 @@ static int64_t insert_view(const uint32_t *s, V vw, uint32_t par, int *isnew) {
   if (NW) memcpy(states + idx * (uint64_t)NW, s, (size_t)NW * 4);
   parent[idx] = par;
   views[idx] = vw;
-  atomic_store_explicit(&tb->tab[j], (uint32_t)(idx + 1), memory_order_relaxed);
-  atomic_store_explicit(&tb->fp[j], f, memory_order_release);
+  vbucket_t *bk = &tb->b[slot >> 4];
+  uint32_t k = (uint32_t)(slot & 15u);
+  atomic_store_explicit(&bk->tab[k], (uint32_t)(idx + 1), memory_order_relaxed);
+  if (k < 8) {
+    uint64_t w0 = atomic_load_explicit(&bk->c0, memory_order_relaxed);
+    atomic_store_explicit(&bk->c0, w0 | ((uint64_t)f << (k * 8u)), memory_order_release);
+  } else {
+    uint64_t w1 = atomic_load_explicit(&bk->c1, memory_order_relaxed);
+    atomic_store_explicit(&bk->c1, w1 | ((uint64_t)f << ((k - 8u) * 8u)), memory_order_release);
+  }
   sh->cnt++;
   unlock(&sh->lk);
   *isnew = 1;
@@ -1399,7 +1596,7 @@ static void mem_stats(void) {
   tl_mem_stats(&m);
   uint64_t ns = distinct(), na = atomic_load(&nalloc), vis = sizeof shards + sizeof vtabs;
   for (uint32_t i = 0; i < NSHARD; i++) {
-    vtab_t *t = atomic_load(&vtabs[i]); if (t) vis += vtab_bytes(t->cap);
+    vtab_t *t = atomic_load(&vtabs[i]); if (t) vis += vtab_bytes(t->nb);
   }
   double d = ns ? (double)ns : 1.0;
   struct { const char *name; uint64_t b; } r[] = {
@@ -2143,20 +2340,31 @@ static inline __attribute__((always_inline)) void bflush_nw(int nw) {
   if (!n) return;
   bn = 0;
   vtab_t *tb[BK];
+  vbucket_t *bk0[BK];
   for (uint32_t i = 0; i < n; i++) {
     uint64_t h = bh[i];
     tb[i] = atomic_load_explicit(&vtabs[(h >> 40) & (NSHARD - 1)], memory_order_acquire);
     if (tb[i]) {
-      uint64_t j = h & (tb[i]->cap - 1);
-      __builtin_prefetch((const void *)&tb[i]->fp[j]);
-      __builtin_prefetch((const void *)&tb[i]->tab[j]);
+      vbucket_t *bk = &tb[i]->b[vb_index(h, tb[i]->nb)];
+      bk0[i] = bk;
+      __builtin_prefetch((const void *)bk);
+    } else {
+      bk0[i] = NULL;
     }
   }
   for (uint32_t i = 0; i < n; i++) {
-    if (!tb[i]) continue;
-    uint64_t h = bh[i], j = h & (tb[i]->cap - 1);
-    if (atomic_load_explicit(&tb[i]->fp[j], memory_order_relaxed) == (uint8_t)(0x80u | (h >> 57)))
-      __builtin_prefetch(states + (uint64_t)(atomic_load_explicit(&tb[i]->tab[j], memory_order_relaxed) - 1) * (uint64_t)nw);
+    vbucket_t *bk = bk0[i];
+    if (!bk) continue;
+    uint64_t h = bh[i];
+    uint64_t w0 = atomic_load_explicit(&bk->c0, memory_order_acquire);
+    uint64_t w1 = atomic_load_explicit(&bk->c1, memory_order_acquire);
+    uint32_t m = vb_match_mask(w0, w1, (uint8_t)(0x80u | (h >> 57)));
+    if (m) {
+      uint32_t e = atomic_load_explicit(&bk->tab[__builtin_ctz(m)], memory_order_relaxed);
+      const uint32_t *sp = states + (uint64_t)(e - 1) * (uint64_t)nw;
+      __builtin_prefetch(sp);
+      if (nw > 16) __builtin_prefetch(sp + 16);
+    }
   }
   uint64_t nw_ix[BK];
   uint32_t nact[BK], nn = 0;
@@ -2332,22 +2540,33 @@ static inline int rflt_hit(const uint32_t *w, uint64_t h) {
     *vp |= bit;
     return 0;
   }
-  uint32_t slot = (uint32_t)h & RFLT4_M;
+  if (NW <= 4) {
+    uint32_t slot = (uint32_t)h & RFLT4_M;
+    uint64_t bit = 1ull << (slot & 63u);
+    uint64_t *vp = &rflt_v[slot >> 6];
+    uint32_t *p = rflt4 + (size_t)slot * 4u;
+    if (*vp & bit) {
+      if (NW == 4) {
+        uint64_t a0, a1, b0, b1;
+        memcpy(&a0, p, 8); memcpy(&b0, w, 8);
+        memcpy(&a1, p + 2, 8); memcpy(&b1, w + 2, 8);
+        if (((a0 ^ b0) | (a1 ^ b1)) == 0) return 1;
+      } else if (NW == 3) {
+        uint64_t a0, b0;
+        memcpy(&a0, p, 8); memcpy(&b0, w, 8);
+        if (a0 == b0 && p[2] == w[2]) return 1;
+      } else if (p[0] == w[0]) return 1;
+    }
+    memcpy(p, w, (size_t)NW * 4u);
+    *vp |= bit;
+    return 0;
+  }
+  uint32_t slot = (uint32_t)h & rflt_wm;
   uint64_t bit = 1ull << (slot & 63u);
   uint64_t *vp = &rflt_v[slot >> 6];
-  uint32_t *p = rflt4 + (size_t)slot * 4u;
-  if (*vp & bit) {
-    if (NW == 4) {
-      uint64_t a0, a1, b0, b1;
-      memcpy(&a0, p, 8); memcpy(&b0, w, 8);
-      memcpy(&a1, p + 2, 8); memcpy(&b1, w + 2, 8);
-      if (((a0 ^ b0) | (a1 ^ b1)) == 0) return 1;
-    } else if (NW == 3) {
-      uint64_t a0, b0;
-      memcpy(&a0, p, 8); memcpy(&b0, w, 8);
-      if (a0 == b0 && p[2] == w[2]) return 1;
-    } else if (p[0] == w[0]) return 1;
-  }
+  uint32_t *p = rflt_ww + (size_t)slot * (size_t)NW;
+  if ((*vp & bit) && rflt_wh[slot] == h && st_eq_nw(p, w, NW)) return 1;
+  rflt_wh[slot] = h;
   memcpy(p, w, (size_t)NW * 4u);
   *vp |= bit;
   return 0;
@@ -2382,12 +2601,56 @@ static _Noreturn void unassigned_fail(V *s1) {
   tl_fail(175, "successor state is not completely specified");
 }
 
+static inline int has_vnone(const V *s, int n) {
+  int i = 0;
+#if defined(__AVX512F__) && !defined(TLAC_NO_SIMD)
+  if (n >= 16) {
+    __m512i vn = _mm512_set1_epi32(-1);
+    for (; i + 16 <= n; i += 16) {
+      if (_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void *)(s + i)), vn)) return 1;
+    }
+  }
+#endif
+#if defined(__AVX512VL__) && defined(__AVX512F__) && !defined(TLAC_NO_SIMD)
+  if (i + 8 <= n) {
+    __m256i vn = _mm256_set1_epi32(-1);
+    for (; i + 8 <= n; i += 8) {
+      if (_mm256_cmpeq_epi32_mask(_mm256_loadu_si256((const __m256i *)(s + i)), vn)) return 1;
+    }
+  }
+#elif defined(__AVX2__) && !defined(TLAC_NO_SIMD)
+  if (i + 8 <= n) {
+    __m256i vn = _mm256_set1_epi32(-1);
+    for (; i + 8 <= n; i += 8) {
+      if (_mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_loadu_si256((const __m256i *)(s + i)), vn))) return 1;
+    }
+  }
+#endif
+#if defined(__AVX512VL__) && defined(__AVX512F__) && !defined(TLAC_NO_SIMD)
+  if (i + 4 <= n) {
+    __m128i vn = _mm_set1_epi32(-1);
+    for (; i + 4 <= n; i += 4) {
+      if (_mm_cmpeq_epi32_mask(_mm_loadu_si128((const __m128i *)(s + i)), vn)) return 1;
+    }
+  }
+#elif defined(__SSE2__) && !defined(TLAC_NO_SIMD)
+  if (i + 4 <= n) {
+    __m128i vn = _mm_set1_epi32(-1);
+    for (; i + 4 <= n; i += 4) {
+      if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)(s + i)), vn))) return 1;
+    }
+  }
+#endif
+  for (; i < n; i++) if (s[i] == VNONE) return 1;
+  return 0;
+}
+
 static inline void tl_emit_impl(V *s0, V *s1, int chk) {
   if (__builtin_expect(ocap, 0)) { if (ocap == 1) oemit(s1); else if (ocap == 3) replay_emit(s0, s1, chk); else if (ocap == 4) ap_emit(s1, chk); else disk_emit(s0, s1, chk); return; }
   TL_ENTER(0);
   tstat[tid].gen++;
   cur_succ++;
-  if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) { no_trunc = 1; unassigned_fail(s1); }
+  if (chk && __builtin_expect(has_vnone(s1, NS), 0)) { no_trunc = 1; unassigned_fail(s1); }
   if (tl_spec.cons) {
     uint64_t m = TL_MARK();
     no_trunc = 1;
@@ -2461,8 +2724,9 @@ static inline void tl_emit_impl(V *s0, V *s1, int chk) {
       memcpy(bw + (size_t)bn * 3, &x0, 8);
       bw[(size_t)bn * 3 + 2] = w[2];
     } else {
-      if (NW) memcpy(bw + (size_t)bn * NW, w, (size_t)NW * 4);
       h = shash(w);
+      if (!tl_spec.nsym && use_rflt && rflt_hit(w, h)) goto dup;
+      if (NW) memcpy(bw + (size_t)bn * NW, w, (size_t)NW * 4);
     }
     bpr[bn] = (uint32_t)head_ix;
     bact[bn] = tl_actseq;
@@ -2700,11 +2964,19 @@ static void *worker(void *arg) {
 #ifdef TLAC_NOFAST
     if (0) {
 #else
-    if (tl_spec.nsym || ALL_TYPED) {
+    if (tl_spec.nsym || ALL_TYPED || NW > 4) {
 #endif
       if (NW == 1) { rflt1 = malloc(RFLT_N * 4); if (!rflt1) { perror("malloc"); exit(75); } rflt_on = 1; }
       else if (NW == 2) { rflt2 = malloc(RFLT_N * 8); if (!rflt2) { perror("malloc"); exit(75); } rflt_on = 1; }
       else if (NW >= 1 && NW <= 4) { rflt4 = malloc(RFLT4_N * 16); if (!rflt4) { perror("malloc"); exit(75); } rflt_on = 1; }
+      else if (NW > 4) {
+        uint32_t wn = NW > 32 ? RFLT_W_S : RFLT_W_N;
+        rflt_wh = malloc((size_t)wn * sizeof(uint64_t));
+        rflt_ww = malloc((size_t)wn * (size_t)NW * sizeof(uint32_t));
+        if (!rflt_wh || !rflt_ww) { perror("malloc"); exit(75); }
+        rflt_wm = wn - 1u;
+        rflt_on = 1;
+      }
     }
   }
   for (;;) {
@@ -4399,10 +4671,17 @@ static void *dworker(void *arg) {
   dkvt = dmap(dbcap * sizeof(dkv_t));
   drbuf = dalloc((size_t)DCH * RS);
 #ifndef TLAC_NOFAST
-  if (!tl_spec.view && (tl_spec.nsym || ALL_TYPED)) {
+  if (!tl_spec.view && (tl_spec.nsym || ALL_TYPED || NW > 4)) {
     if (NW == 1) { rflt1 = dalloc(RFLT_N * 4); rflt_on = 1; }
     else if (NW == 2) { rflt2 = dalloc(RFLT_N * 8); rflt_on = 1; }
     else if (NW >= 1 && NW <= 4) { rflt4 = dalloc(RFLT4_N * 16); rflt_on = 1; }
+    else if (NW > 4) {
+      uint32_t wn = NW > 32 ? RFLT_W_S : RFLT_W_N;
+      rflt_wh = dalloc((size_t)wn * sizeof(uint64_t));
+      rflt_ww = dalloc((size_t)wn * (size_t)NW * sizeof(uint32_t));
+      rflt_wm = wn - 1u;
+      rflt_on = 1;
+    }
   }
 #endif
   for (;;) {
