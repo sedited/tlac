@@ -195,13 +195,18 @@ gc_cache() {
   [ -n "${TLAC_SKIP_GC:-}" ] && return 0
   local grace=${TLAC_CACHE_GRACE_SEC:-300}
   local max_bin=${TLAC_CACHE_MAX_BIN:-128}
+  local max_pch=${TLAC_CACHE_MAX_PCH:-128}
+  local max_obj=${TLAC_CACHE_MAX_OBJ:-2048}
   (
     flock -n 9 || exit 0
     local now p k f mt lim keep _sl
     now=$(date +%s)
-    for p in classes rt client oracle bin snap snaplib libh; do
+    for p in classes rt client oracle bin snap snaplib libh obj; do
       lim=6
-      [ "$p" = bin ] || [ "$p" = snap ] || [ "$p" = snaplib ] || [ "$p" = libh ] && lim=$max_bin
+      case "$p" in
+        bin|snap|snaplib|libh) lim=$max_bin ;;
+        obj) lim=$max_obj ;;
+      esac
       k=0
       while IFS= read -r f; do
         [ -n "$f" ] || continue
@@ -227,6 +232,33 @@ gc_cache() {
           rm -rf "$f"
         fi
       done < <(ls -1dt "$CACHE"/"$p"-* 2>/dev/null)
+    done
+    k=0
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case "$f" in
+        *.tmp*)
+          mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
+          if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
+            rm -rf "$f"
+          fi
+          continue
+          ;;
+      esac
+      k=$((k + 1))
+      [ "$k" -le "$max_pch" ] && continue
+      mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
+      if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
+        rm -rf "$f" "${f%.pch}.h"
+      fi
+    done < <(ls -1dt "$CACHE"/pch-*.pch "$CACHE"/pch-*.tmp* 2>/dev/null)
+    for f in "$CACHE"/pch-*.h; do
+      [ -e "$f" ] || continue
+      [ -e "${f%.h}.pch" ] && continue
+      mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
+      if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
+        rm -rf "$f"
+      fi
     done
   ) 9>"$CACHE/.gc.lock" 2>/dev/null || true
 }
@@ -336,15 +368,29 @@ front_rc() {
 }
 rt_obj() {
   local any= lazy= sf= suf= _i _l
-  {
-    for _i in 1 2 3 4; do
-      IFS= read -r _l || break
+  if [ -r "$O/model.c" ]; then
+    {
+      for _i in 1 2 3 4; do
+        IFS= read -r _l || break
+        case "$_l" in
+          "#define TLAC_ANY"*) any=1 ;;
+          "#define TLAC_LAZY_FCN"*) lazy=1 ;;
+        esac
+      done
+    } < "$O/model.c"
+  fi
+  if [ -r "$O/shards/manifest.txt" ]; then
+    while IFS= read -r _l; do
       case "$_l" in
-        "#define TLAC_ANY"*) [ -z "$any" ] && { any=1; sf="$sf -DTLAC_ANY"; suf="${suf}_any"; } ;;
-        "#define TLAC_LAZY_FCN"*) [ -z "$lazy" ] && { lazy=1; sf="$sf -DTLAC_LAZY_FCN"; suf="${suf}_lazy"; } ;;
+        FLAGS=*)
+          case " ${_l#FLAGS=} " in *" -DTLAC_ANY "*|*" -DTLAC_ANY="*) any=1 ;; esac
+          case " ${_l#FLAGS=} " in *" -DTLAC_LAZY_FCN "*|*" -DTLAC_LAZY_FCN="*) lazy=1 ;; esac
+          ;;
       esac
-    done
-  } < "$O/model.c"
+    done < "$O/shards/manifest.txt"
+  fi
+  [ -n "$any" ] && { sf="$sf -DTLAC_ANY"; suf="${suf}_any"; }
+  [ -n "$lazy" ] && { sf="$sf -DTLAC_LAZY_FCN"; suf="${suf}_lazy"; }
   TO="tlac${suf}.o"
   BO="bfs${lazy:+_lazy}.o"
   FO="fuzz_rt${lazy:+_lazy}.o"
@@ -435,6 +481,7 @@ if [ "$NEED_BUILD" != 0 ]; then
     ) &
     RTP=$!
   fi
+  rm -rf "$O/shards"
   run_front
   [ -z "$RTP" ] || wait $RTP
   front_rc
@@ -446,28 +493,50 @@ if [ "$NEED_BUILD" != 0 ]; then
   fi
   rt_obj
   if [ -n "$FUZZ_LIB" ]; then
-    $CC $MF -I "$RT" -c "$O/model.c" -o "$O/model.o" >> "$O/cc.log" 2>&1 &
-    wait $! || {
-      echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
-    ${AR:-ar} rcs "$TARGET" "$O/model.o" "$LIB/$TO" "$LIB/$FO" >> "$O/cc.log" 2>&1 || {
-      echo "$C | archive error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
-    cp "$RT/fuzz_rt.h" "$O/fuzz_rt.h"
+    if [ -f "$O/shards/manifest.txt" ]; then
+      client_bin || true
+      _scli=$CLIENT
+      [ -x "$_scli" ] || _scli=$_PREPC
+      "$_scli" --build-shards "$O/shards/manifest.txt" "$TARGET" fuzz_lib "$CACHE" "$CCV" "$MF" "$RT" "" "$LIB/$TO" "$LIB/$FO" "$O/cc.log" "${TLAC_CC_JOBS:-0}" &
+      wait $! || {
+        echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+      cp "$RT/fuzz_rt.h" "$O/fuzz_rt.h"
+      [ -z "$TLAC_NO_CACHE" ] && gc_cache
+    else
+      $CC $MF -I "$RT" -c "$O/model.c" -o "$O/model.o" >> "$O/cc.log" 2>&1 &
+      wait $! || {
+        echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+      ${AR:-ar} rcs "$TARGET" "$O/model.o" "$LIB/$TO" "$LIB/$FO" >> "$O/cc.log" 2>&1 || {
+        echo "$C | archive error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+      cp "$RT/fuzz_rt.h" "$O/fuzz_rt.h"
+    fi
   else
-    single_mf
+    _SHARDED=0
+    if [ -f "$O/shards/manifest.txt" ]; then
+      _SHARDED=1
+      SMF=$MF
+      LINK_LDF=$LDF
+    else
+      single_mf
+    fi
     BK=
     BIN_CACHE=
     if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ]; then
       _clsk=
       [ -r "$CLS/cls.key" ] && IFS= read -r _clsk < "$CLS/cls.key" 2>/dev/null || true
       BK=$( (
-        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\nnixcc=%s\nnixcf=%s\nnixld=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\nw64=%s\ncls=%s\nck=%s\njh=%s\n' \
+        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\nnixcc=%s\nnixcf=%s\nnixld=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\nw64=%s\ncls=%s\nck=%s\njh=%s\nsh=%s\n' \
           "$CC" "$CCV" "$CF" "$MF" "$SMF" "$LK" "$TO" "$BO" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
           "${NIX_CC:-}" "${NIX_CFLAGS_COMPILE:-}" "${NIX_LDFLAGS:-}" \
           "${TLAC_DISK:+1}" "${TLAC_DISK_MEM:+1}" "${TLAC_NOFAST:+1}" "${TLAC_STATS:+1}" \
           "${TLAC_DUMP_DOT:+1}" "${TLAC_COUNT:+1}" "${TLAC_ASSERT_LAZY:+1}" "${TLAC_ORACLE:+1}" \
           "${WORK64_ON:+1}" \
-          "${CLS##*/}" "$_clsk" "$JH"
-        cat "$O/model.c"
+          "${CLS##*/}" "$_clsk" "$JH" "$_SHARDED"
+        [ -r "$O/model.c" ] && cat "$O/model.c"
+        if [ "$_SHARDED" = 1 ]; then
+          cat "$O/shards/manifest.txt"
+          [ -n "${TLAC_COUNT:-}" ] && [ -r "$O/shards/sites.h" ] && cat "$O/shards/sites.h"
+        fi
       ) | sha256sum | cut -d' ' -f1 )
       BIN_CACHE="$CACHE/bin-$BK"
     fi
@@ -490,17 +559,28 @@ if [ "$NEED_BUILD" != 0 ]; then
         LINK_LDF=$("$_pbin" --probe-lld "$CACHE" "$LIB" "$CCV" "$O/tmp" "$_lto_act" 2>/dev/null || true)
         LDF=$LINK_LDF
       fi
-      $CC $SMF $LINK_LDF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET.tmp.$$" >> "$O/cc.log" 2>&1 &
-      wait $! || {
-        rm -f "$TARGET.tmp.$$"
-        echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
-      mv -f "$TARGET.tmp.$$" "$TARGET"
+      if [ "$_SHARDED" = 1 ]; then
+        client_bin || true
+        _scli=$CLIENT
+        [ -x "$_scli" ] || _scli=$_PREPC
+        "$_scli" --build-shards "$O/shards/manifest.txt" "$TARGET" bin "$CACHE" "$CCV" "$MF" "$RT" "$LINK_LDF" "$LIB/$TO" "$LIB/$BO" "$O/cc.log" "${TLAC_CC_JOBS:-0}" &
+        wait $! || {
+          echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+      else
+        $CC $SMF $LINK_LDF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET.tmp.$$" >> "$O/cc.log" 2>&1 &
+        wait $! || {
+          rm -f "$TARGET.tmp.$$"
+          echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
+        mv -f "$TARGET.tmp.$$" "$TARGET"
+      fi
       if [ -n "$BIN_CACHE" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
         if cp "$TARGET" "$BIN_CACHE.tmp.$$" 2>/dev/null && chmod +x "$BIN_CACHE.tmp.$$" 2>/dev/null && mv -f "$BIN_CACHE.tmp.$$" "$BIN_CACHE" 2>/dev/null; then
           gc_cache
         else
           rm -f "$BIN_CACHE.tmp.$$"
         fi
+      elif [ "$_SHARDED" = 1 ] && [ -z "$TLAC_NO_CACHE" ]; then
+        gc_cache
       fi
     fi
     write_replay
