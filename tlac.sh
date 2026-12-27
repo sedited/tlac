@@ -55,12 +55,12 @@ run_model() {
   wait $!
   RC=$?
   if [ $RC = 4 ]; then
-    echo "$C | refused | $(grep -m1 -oE 'refused: .*|TLAC_DISK refused: .*' "$O/$C.out" | head -c 300) | ? | trace 0 states"
+    echo "$C | refused | $(grep -m1 -oE 'TLAC_FP refused: .*|TLAC_DISK refused: .*|refused: .*' "$O/$C.out" | head -c 300) | ? | trace 0 states"
     exit 4
   fi
   V= S= T=0 F=
   { IFS= read -r V; IFS= read -r S; IFS= read -r T; IFS= read -r F; } < <(awk '
-    !v && match($0, /Model checking completed\. No error has been found\.|Stopped at [^.]*|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*/) {
+    !v && match($0, /Model checking completed\. No error has been found\.|Stopped at [^.]*|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*|TLAC_FP: [^;]*/) {
       v = substr($0, RSTART, RLENGTH)
     }
     match($0, /[0-9,]+ distinct states found/) {

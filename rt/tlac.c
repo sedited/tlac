@@ -487,14 +487,17 @@ void tl_qs(void) {
   uint64_t lo = UINT64_MAX;
   int nt = atomic_load(&nthr);
   for (int i = 0; i < nt && i < NTHR; i++) { uint64_t s = atomic_load(&tslots[i].seen); if (s < lo) lo = s; }
+  void *to_free[256];
+  size_t nf = 0;
   uint64_t w = 0;
   for (uint64_t i = 0; i < ret_n; i++) {
-    if (ret[i].tag < lo) { free(ret[i].p); ret_bytes -= ret[i].bytes; }
+    if (ret[i].tag < lo && nf < 256) { to_free[nf++] = ret[i].p; ret_bytes -= ret[i].bytes; }
     else ret[w++] = ret[i];
   }
   ret_n = w;
   atomic_store(&ret_pend, ret_n);
   spin_unlock(&ret_lk);
+  for (size_t i = 0; i < nf; i++) free(to_free[i]);
 }
 
 void tl_ep_reset(void) {
