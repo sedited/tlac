@@ -427,6 +427,100 @@ r2ba_st=$("$R2BA/model" 2>&1 | grep -oE '[0-9,]+ distinct states found')
 [ -n "$r2ab_st" ] && [ "$r2ab_st" = "$r2ba_st" ] || fail "SelfPhOrd state count mismatch: ab='$r2ab_st' ba='$r2ba_st'"
 echo "ok   reg_R2_self_ph_order_invariance (Act1\\/Act2 vs Act2\\/Act1 identical ra_*/rk_*/k_*/lr_*/lzf_a_* syms, $r2ab_st)"
 
+# 3a4. R3 regressions:
+#   (1) Two ENABLED(...) calling same recursive action with swapped abstract var slot order (EnScope.slot)
+#   (2) Swapped formal params F(a, b) vs F(b, a) in LET RECURSIVE (defKey includes params)
+#   (3) \E k \in DOMAIN f vs \E k \in DOMAIN g calling LET RECURSIVE R(n) reading f[k] (bindKey BVal domFn/domV)
+#   (4) recFn domain bound referencing typed state var called at s0Unsure==0 AND s0Unsure>0
+#   (5) Depth-2 nested recursive LET inside recursive LET (with nested lzf_a_*) across Act1\/Act2 vs Act2\/Act1
+mkdir -p "$W/sp/r3"
+cat > "$W/sp/r3/R3Sub.tla" <<'EOF'
+---- MODULE R3Sub ----
+EXTENDS Naturals
+VARIABLES a, b
+RECURSIVE RAct(_)
+RAct(n) == IF n = 0 THEN (a' = a + 1 /\ b' = b + 2) ELSE RAct(n - 1)
+En1 == ENABLED (RAct(2))
+En2 == ENABLED (b' = 10 /\ RAct(2))
+====
+EOF
+cat > "$W/sp/r3/R3Main.tla" <<'EOF'
+---- MODULE R3Main ----
+EXTENDS Naturals
+VARIABLES x, y, f, g
+I(p, q) == INSTANCE R3Sub WITH a <- p, b <- q
+
+\* (2) Swapped formal params (a, b) vs (b, a) with identical body AST
+\*     SwapAB(2, 5) = 5; SwapBA(2, 0) = 2 (would return 0 if collided with SwapAB!)
+SwapAB == LET RECURSIVE F(_, _) F(a, b) == IF a = 0 THEN b ELSE F(a - 1, b) IN F(2, 5)
+SwapBA == LET RECURSIVE F(_, _) F(b, a) == IF a = 0 THEN b ELSE F(a - 1, b) IN F(2, 0)
+
+\* (3) \E k \in DOMAIN f vs \E k \in DOMAIN g calling LET RECURSIVE R reading f[k]
+DomF == \E k \in DOMAIN f : LET RECURSIVE R(_) R(n) == IF n = 0 THEN f[k] ELSE R(n - 1) IN R(1) = 10
+DomG == \E k \in DOMAIN g : LET RECURSIVE R(_) R(n) == IF n = 0 THEN f[k] ELSE R(n - 1) IN R(1) = 10
+
+\* (4) recFn domain bound referencing typed var x, called at s0Unsure==0 and inside non-inlined opFn (s0Unsure>0)
+RfState[n \in 0..x] == IF n = 0 THEN 1 ELSE RfState[n - 1] + 1
+CallRfViaOp(k) ==
+  LET t1 == k + 1
+      t2 == t1 + 1
+      t3 == t2 + 1
+      t4 == t3 + 1
+      t5 == t4 + 1
+  IN RfState[x] + t5 - t5
+
+\* (5) Depth-2 nested recursive LET with nested lzf_a_*
+Depth2(v) ==
+  LET RECURSIVE F(_)
+      F(n) == IF n = 0 THEN v
+              ELSE LET RECURSIVE G(_)
+                       G(m) == IF m = 0 THEN F(n - 1) ELSE [[k \in Nat |-> G(m - 1)] EXCEPT ![2] = 0][1]
+                   IN G(1)
+  IN F(2)
+
+TypeOK == x \in 0..3 /\ y \in 6..8 /\ f \in [1..2 -> {10, 20}] /\ g \in [1..2 -> {90, 99}]
+Init == x = 1 /\ y = 6 /\ f = [i \in 1..2 |-> 10] /\ g = [i \in 1..2 |-> 99]
+Act1 == x < 3 /\ x' = x + 1 /\ y' = (IF y < 8 THEN y + 1 ELSE y) /\ UNCHANGED <<f, g>> /\ Depth2(x) = x
+Act2 == y < 8 /\ y' = y + 1 /\ UNCHANGED <<x, f, g>> /\ Depth2(x + 1) = x + 1
+NextAB == Act1 \/ Act2
+NextBA == Act2 \/ Act1
+InvR3 ==
+  /\ I(x + 1, y + 1)!En1
+  /\ ((y = 7) <=> I(x + 1, y + 1)!En2)
+  /\ SwapAB = 5 /\ SwapBA = 2
+  /\ DomF /\ DomG
+  /\ RfState[x] = x + 1 /\ CallRfViaOp(x) = x + 1
+====
+EOF
+cat > "$W/sp/r3/r3_ab.cfg" <<'EOF'
+INIT Init
+NEXT NextAB
+INVARIANTS TypeOK InvR3
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/sp/r3/r3_ba.cfg" <<'EOF'
+INIT Init
+NEXT NextBA
+INVARIANTS TypeOK InvR3
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/r3_ab" TLAC_BUILD_ONLY=1 "$T" "$W/sp/r3" R3Main r3_ab 60 >/dev/null
+TLA_OUT="$W/o/r3_ba" TLAC_BUILD_ONLY=1 "$T" "$W/sp/r3" R3Main r3_ba 60 >/dev/null
+R3AB=$(out_dir "$W/o/r3_ab" r3_ab)
+R3BA=$(out_dir "$W/o/r3_ba" r3_ba)
+# Verify BOTH ENABLED functions allocated 2 abstract slots (V s1b[2 * NS + 2]), zero stack OOB!
+en_slots_cnt=$(grep -c '2 \* NS + 2' "$R3AB/model.c" || true)
+[ "$en_slots_cnt" -ge 2 ] || fail "R3-1: expected >=2 ENABLED functions with 2*NS+2 abstract slots, got $en_slots_cnt"
+! grep -q '__SELF_' "$R3AB/model.c" || fail "R3: unpatched __SELF_ leaked in r3_ab/model.c"
+! grep -q '__SELF_' "$R3BA/model.c" || fail "R3: unpatched __SELF_ leaked in r3_ba/model.c"
+grep -oE '\b(ra|rk|k|lr|rf|lzf_a|en)_[A-Za-z0-9_]+\b' "$R3AB/model.c" | sort -u > "$W/r3ab_syms"
+grep -oE '\b(ra|rk|k|lr|rf|lzf_a|en)_[A-Za-z0-9_]+\b' "$R3BA/model.c" | sort -u > "$W/r3ba_syms"
+diff -u "$W/r3ab_syms" "$W/r3ba_syms" || fail "R3-5: depth-2 nested rec symbols differed between Act1\\/Act2 and Act2\\/Act1!"
+r3ab_st=$("$R3AB/model" 2>&1 | grep -oE '[0-9,]+ distinct states found')
+r3ba_st=$("$R3BA/model" 2>&1 | grep -oE '[0-9,]+ distinct states found')
+[ -n "$r3ab_st" ] && [ "$r3ab_st" = "$r3ba_st" ] || fail "R3Main state count mismatch: ab='$r3ab_st' ba='$r3ba_st'"
+echo "ok   reg_R3_no_selfRecCache (ENABLED abstract slots x2, swapped params, DOMAIN BVal, recFn s0Unsure, depth-2 nested rec: $r3ab_st)"
+
 # 3b. C2: Sound deduplication across lr_*, rf_*, ra_*, ENABLED(boxedMode=true) vs Next(boxedMode=false),
 #         and >80-node ops/layouts sharing an identical >80-node prefix
 mkdir -p "$W/sp/c2"

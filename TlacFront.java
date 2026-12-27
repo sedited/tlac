@@ -439,8 +439,28 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String bindKey(Bind b, IdentityHashMap<Env, Boolean> active, int depth) {
-    if (b instanceof BVal bv) return "v:" + bv.c() + ":" + (bv.t() != null ? bv.t().key() : "") + ":" + (bv.domV() != null ? bv.domV() : "") + ":" + (bv.setV() != null ? bv.setV() : "") + ":" + (bv.idxVar() != null ? bv.idxVar() : "");
-    if (b instanceof BLet l) return "l:" + defKey(l.def()) + ":" + (l.memo() != null ? l.memo() : "") + ":" + (l.th() != null ? l.th() : "") + ":" + (l.lzt() != null ? l.lzt() : "") + ":" + canonEnvKeyRec(l.env(), active, depth + 1) + ":" + canonEnvKeyRec(l.subst(), active, depth + 1);
+    if (b instanceof BVal bv) return "v:" + bv.c()
+        + ":" + (bv.t() != null ? bv.t().key() : "")
+        + ":" + (bv.domFn() != null ? astKey(bv.domFn()) : "")
+        + ":" + canonEnvKeyRec(bv.domEnv(), active, depth + 1)
+        + ":" + (bv.domPrimed() ? "1" : "0")
+        + ":" + (bv.domV() != null ? bv.domV() : "")
+        + ":" + (bv.setExpr() != null ? astKey(bv.setExpr()) : "")
+        + ":" + canonEnvKeyRec(bv.setEnv(), active, depth + 1)
+        + ":" + (bv.setPrimed() ? "1" : "0")
+        + ":" + (bv.setV() != null ? bv.setV() : "")
+        + ":" + (bv.setIdx() != null ? bv.setIdx() : "")
+        + ":" + (bv.idxUniv() != null ? bv.idxUniv().hid : "")
+        + ":" + (bv.idxVar() != null ? bv.idxVar() : "");
+    if (b instanceof BLet l) return "l:" + defKey(l.def())
+        + ":" + (l.memo() != null ? l.memo() : "")
+        + ":" + (l.th() != null ? l.th() : "")
+        + ":" + (l.lzt() != null ? l.lzt() : "")
+        + ":" + (l.pr() ? "1" : "0") + (l.in() ? "1" : "0") + (l.s1() ? "1" : "0")
+        + ":" + (l.at() != null ? l.at() : "")
+        + ":" + String.join(",", l.deps())
+        + ":" + canonEnvKeyRec(l.env(), active, depth + 1)
+        + ":" + canonEnvKeyRec(l.subst(), active, depth + 1);
     if (b instanceof BLetFn lf) return "lf:" + defKey(lf.def()) + ":" + canonEnvKeyRec(lf.env(), active, depth + 1) + ":" + canonEnvKeyRec(lf.subst(), active, depth + 1);
     if (b instanceof BOpArg oa) return "oa:" + astKey(oa.arg()) + ":" + canonEnvKeyRec(oa.env(), active, depth + 1) + ":" + canonEnvKeyRec(oa.subst(), active, depth + 1);
     if (b instanceof BExpr be) return "e:" + astKey(be.e()) + ":" + (be.memo() != null ? be.memo() : "") + ":" + canonEnvKeyRec(be.env(), active, depth + 1) + ":" + canonEnvKeyRec(be.subst(), active, depth + 1);
@@ -489,28 +509,48 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
   }
 
-  final Map<String, String> selfRecCache = new HashMap<>();
   int selfPhDepth = 0;
+
+  static String enScopeKey(EnScope en) {
+    if (en == null) return "X";
+    StringBuilder sb = new StringBuilder("E(");
+    for (Map.Entry<OpDeclNode, Integer> e : en.slots.entrySet()) {
+      sb.append(e.getKey().getName()).append('=').append(e.getValue()).append(',');
+    }
+    return sb.append(')').toString();
+  }
+
+  static boolean unitHasSelf(CodeUnit u) {
+    return u.sig().contains("__SELF_") || u.def().contains("__SELF_") || u.extraPre().contains("__SELF_");
+  }
 
   String makeSelfPh(String preKey) {
     return "__SELF_" + selfPhDepth + "_" + hash16(preKey) + "__";
   }
 
   void patchNestedSelfPh(int unitStart, String ph, String fn) {
+    int w = unitStart;
     for (int i = unitStart; i < codeUnits.size(); i++) {
       CodeUnit u = codeUnits.get(i);
       if (u.sig().contains(ph) || u.def().contains(ph) || u.extraPre().contains(ph)) {
         CodeUnit nu = new CodeUnit(u.name(), u.bucketKey(), u.kind(),
             u.sig().replace(ph, fn), u.def().replace(ph, fn), u.extraPre().replace(ph, fn),
             u.structName(), u.inlineHint());
-        codeUnits.set(i, nu);
-        codeUnitByName.put(nu.name(), nu);
-        String oldKey = usedUnitNames.get(nu.name());
-        if (oldKey != null && oldKey.contains(ph)) {
-          usedUnitNames.put(nu.name(), oldKey.replace(ph, fn));
+        if (unitHasSelf(nu)) {
+          codeUnits.set(w++, nu);
+        } else {
+          CodeUnit prev = codeUnitByName.putIfAbsent(nu.name(), nu);
+          if (prev == null) {
+            codeUnits.set(w++, nu);
+          } else if (!prev.sig().equals(nu.sig()) || !prev.def().equals(nu.def()) || !prev.extraPre().equals(nu.extraPre())) {
+            throw new IllegalStateException("tlac: duplicate unit name with differing body: " + nu.name());
+          }
         }
+      } else {
+        codeUnits.set(w++, u);
       }
     }
+    if (w < codeUnits.size()) codeUnits.subList(w, codeUnits.size()).clear();
   }
 
   static String defBucketKey(OpDefNode d) {
@@ -519,7 +559,19 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   static String defKey(OpDefNode d) {
-    return defBucketKey(d) + ":" + (d.getBody() != null ? astKey(d.getBody()) : "");
+    StringBuilder sb = new StringBuilder(defBucketKey(d));
+    FormalParamNode[] ps = d.getParams();
+    if (ps != null && ps.length > 0) {
+      sb.append('(');
+      for (int i = 0; i < ps.length; i++) {
+        if (i > 0) sb.append(',');
+        sb.append(ps[i].getName()).append('/').append(ps[i].getArity());
+      }
+      sb.append(')');
+    }
+    sb.append(':');
+    if (d.getBody() != null) sb.append(astKey(d.getBody()));
+    return sb.toString();
   }
 
   static int maxLiveSuffix(List<String> live) {
@@ -561,6 +613,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   final Map<List<String>, String> recShapes = new LinkedHashMap<>();
 
   void addUnit(CodeUnit u) {
+    if (unitHasSelf(u)) {
+      codeUnits.add(u);
+      return;
+    }
     CodeUnit prev = codeUnitByName.putIfAbsent(u.name(), u);
     if (prev == null) {
       codeUnits.add(u);
