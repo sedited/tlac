@@ -4966,3 +4966,42 @@ bad:
   if (st != sbuf) free(st);
   tl_fail(75, "corrupt constant program");
 }
+
+void tl_unchanged_set(const V *s0, V *s1, const uint16_t *slots, int n) {
+  for (int i = 0; i < n; i++) {
+    uint16_t idx = slots[i];
+    s1[idx] = s0[idx];
+  }
+}
+
+void tl_unchanged_clr(V *s1, const uint16_t *slots, int n) {
+  for (int i = 0; i < n; i++) s1[slots[i]] = VNONE;
+}
+
+int tl_unchanged_chk(const V *s0, V *s1, const uint16_t *slots, int n, uint64_t *mask) {
+  uint64_t m = 0;
+  for (int i = 0; i < n; i++) {
+    uint16_t idx = slots[i];
+    if (s1[idx] == VNONE) {
+      s1[idx] = s0[idx];
+      m |= 1ull << i;
+    } else if (!veq(s1[idx], s0[idx])) {
+      while (m) {
+        int j = __builtin_ctzll(m);
+        s1[slots[j]] = VNONE;
+        m &= m - 1;
+      }
+      return 0;
+    }
+  }
+  *mask = m;
+  return 1;
+}
+
+void tl_unchanged_undo(V *s1, const uint16_t *slots, uint64_t mask) {
+  while (mask) {
+    int j = __builtin_ctzll(mask);
+    s1[slots[j]] = VNONE;
+    mask &= mask - 1;
+  }
+}
