@@ -2265,9 +2265,6 @@ static void inv_replay(void) {
   ocap = 3;
   tl_nested_hook = replay_nested;
   int r = setjmp(rjb);
-#ifdef TLAC_LAZY_FCN
-  if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
   if (r == 0) {
     tl_transient_begin();
     unpack(pw, cur);
@@ -2496,7 +2493,12 @@ static void ap_emit(V *s1, int chk) {
   else if (NV) memcpy(b, s1, (size_t)NV * sizeof(V));
   for (int i = 0; i < NV; i++) {
     V bi = (b[i] != VNONE && b[i] != VOOT) ? tl_persist(b[i]) : b[i];
-    if (bi != ap_want[i]) return;
+    if (bi != ap_want[i]) {
+      if (bi != VNONE && bi != VOOT && ap_want[i] != VNONE && ap_want[i] != VOOT &&
+          VK(bi) == K_LAZY && VK(ap_want[i]) == K_SET)
+        bi = tl_persist(tl_force_fin_lazy(b[i]));
+      if (bi != ap_want[i]) return;
+    }
   }
   if (!ap_match_act) ap_match_act = tl_actseq;
 }
@@ -2522,9 +2524,6 @@ static int act_trunc_vars(int64_t from, const V *want_vars) {
   tl_nested_hook = ap_nested;
   tl_flush_hook = NULL;
   int r = setjmp(rjb);
-#ifdef TLAC_LAZY_FCN
-  if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
   if (r == 0) {
     for (int i = 0; i < NV; i++)
       want[i] = (want_vars[i] != VNONE && want_vars[i] != VOOT) ? tl_persist(want_vars[i]) : want_vars[i];
@@ -2552,7 +2551,6 @@ static int act_trunc_vars(int64_t from, const V *want_vars) {
 }
 
 static int act_trunc_persist(int64_t from, const V *to, V *out_vars, int *out_ok) {
-  int ok = 0;
   uint64_t m = TL_MARK();
   size_t tm = tmp_mark();
   int sv_tr = tl_transient;
@@ -2563,14 +2561,15 @@ static int act_trunc_persist(int64_t from, const V *to, V *out_vars, int *out_ok
   tl_no_cache = 0;
 #endif
   tl_nested_hook = ser_abort;
-  if (!setjmp(ser_jb)) {
+  int r = setjmp(ser_jb);
+  if (r == 0) {
     if (tl_spec.boxall) tl_spec.boxall(to, out_vars);
     else if (NV) memcpy(out_vars, to, (size_t)NV * sizeof(V));
     for (int i = 0; i < NV; i++)
       if (out_vars[i] != VNONE && out_vars[i] != VOOT)
         out_vars[i] = tl_persist(out_vars[i]);
-    ok = 1;
   }
+  int ok = (r == 0);
   tl_nested_hook = sv_nh;
   tl_transient = sv_tr;
 #ifdef TLAC_LAZY_FCN
