@@ -625,6 +625,17 @@ static inline uint32_t *tl_fvals(V f) {
   return (e[0] & F_REC) ? e + 5 : e + 4 + e[1];
 }
 int tl_lpos(V k, const V *u, uint32_t n);
+enum {
+  CO_BOOL0 = 0, CO_BOOL1 = 1, CO_EMPTY_SET = 2, CO_EMPTY_SEQ = 3,
+  CO_INT_SM = 4, CO_INT64 = 5, CO_ATOM = 6, CO_INTV = 7,
+  CO_USER_NAT = 8, CO_USER_INT = 9, CO_USER_STR = 10, CO_USER_ANY = 11,
+  CO_MK_SET = 12, CO_MK_SEQ = 13, CO_MK_FCN = 14, CO_MK_REC = 15,
+  CO_SET_SEQS = 16, CO_SET_SUBSET = 17, CO_SET_UNION = 18, CO_SET_INTER = 19,
+  CO_SET_DIFF = 20, CO_SET_FCNS = 21, CO_SET_PROD = 22, CO_SET_RCDS = 23,
+  CO_STORE = 24
+};
+void tl_init_atoms(const char *const *strs, uint32_t nstr, const char *const *mvs, uint32_t nmv, V *at, uint32_t *mv0, uint32_t *str0);
+void tl_const_eval(const uint32_t *prog, size_t n, const V *atoms, uint32_t natoms, V *out, size_t nout);
 extern void (*tl_error_hook)(int code, const char *msg, int local);
 extern __thread uint32_t tl_actseq;
 extern __thread const V *tl_phstate;

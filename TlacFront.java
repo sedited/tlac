@@ -493,11 +493,191 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return b.append(fn).append("(_k, _v, ").append(n).append("); })").toString();
   }
 
+  static final int CO_BOOL0 = 0, CO_BOOL1 = 1, CO_EMPTY_SET = 2, CO_EMPTY_SEQ = 3,
+      CO_INT_SM = 4, CO_INT64 = 5, CO_ATOM = 6, CO_INTV = 7,
+      CO_USER_NAT = 8, CO_USER_INT = 9, CO_USER_STR = 10, CO_USER_ANY = 11,
+      CO_MK_SET = 12, CO_MK_SEQ = 13, CO_MK_FCN = 14, CO_MK_REC = 15,
+      CO_SET_SEQS = 16, CO_SET_SUBSET = 17, CO_SET_UNION = 18, CO_SET_INTER = 19,
+      CO_SET_DIFF = 20, CO_SET_FCNS = 21, CO_SET_PROD = 22, CO_SET_RCDS = 23,
+      CO_STORE = 24, CO_STR_TMP = 30, CO_MV_TMP = 31;
+
+  static final class IntBuf {
+    int[] data = new int[64];
+    int len = 0;
+    void add(int w) {
+      if (len == data.length) data = Arrays.copyOf(data, data.length * 2);
+      data[len++] = w;
+    }
+    void addAll(IntBuf o) {
+      if (len + o.len > data.length) data = Arrays.copyOf(data, Math.max(data.length * 2, len + o.len));
+      System.arraycopy(o.data, 0, data, len, o.len);
+      len += o.len;
+    }
+    int[] toArray() { return Arrays.copyOf(data, len); }
+  }
+
+  static final class ConstKey {
+    final int[] w;
+    final int h;
+    ConstKey(int[] w) { this.w = w; this.h = Arrays.hashCode(w); }
+    public int hashCode() { return h; }
+    public boolean equals(Object o) { return o instanceof ConstKey k && h == k.h && Arrays.equals(w, k.w); }
+  }
+
+  final IntBuf cprog = new IntBuf();
+  final Map<ConstKey, Integer> cvalDedup = new HashMap<>();
+  int cvalCount = 0;
+
+  String mvVar(String name) {
+    return mvVars.computeIfAbsent(name, kk -> "M" + mvVars.size());
+  }
+
+  private static void encodeInt(long val, IntBuf b) {
+    if (val >= -67108864L && val <= 67108863L) {
+      b.add(CO_INT_SM | ((int) val << 5));
+    } else {
+      b.add(CO_INT64);
+      b.add((int) val);
+      b.add((int) (val >>> 32));
+    }
+  }
+
+  private void encodeStr(UniqueString s, IntBuf b) {
+    int id = Integer.parseInt(str(s).substring(1));
+    if (id > 0x07FFFFFF) throw refuse("too many strings", null);
+    b.add(CO_STR_TMP | (id << 5));
+  }
+
+  private void encodeMv(String name, IntBuf b) {
+    int id = Integer.parseInt(mvVar(name).substring(1));
+    if (id > 0x07FFFFFF) throw refuse("too many model values", null);
+    b.add(CO_MV_TMP | (id << 5));
+  }
+
+  private void encodeValue(tlc2.value.impl.Value v, SemanticNode where, IntBuf b) {
+    checkCancel();
+    if (v instanceof BoolValue bv) { b.add(bv.val ? CO_BOOL1 : CO_BOOL0); return; }
+    if (v instanceof IntValue iv) { encodeInt(iv.val, b); return; }
+    if (v instanceof StringValue sv) { encodeStr(sv.getVal(), b); return; }
+    if (v instanceof ModelValue mv) { encodeMv(mv.val.toString(), b); return; }
+    if (v instanceof IntervalValue in) { b.add(CO_INTV); b.add(in.low); b.add(in.high); return; }
+    if (v instanceof TupleValue tv) {
+      int n = tv.elems.length;
+      if (n == 0) { b.add(CO_EMPTY_SEQ); return; }
+      if (n > 0x07FFFFFF) throw refuse("constant sequence too large", where);
+      for (int i = 0; i < n; i++) encodeValue(tv.elems[i], where, b);
+      b.add(CO_MK_SEQ | (n << 5));
+      return;
+    }
+    if (v instanceof RecordValue rv) {
+      int n = rv.names.length;
+      if (n > 0x07FFFFFF) throw refuse("constant record too large", where);
+      for (int i = 0; i < n; i++) encodeStr(rv.names[i], b);
+      for (int i = 0; i < n; i++) encodeValue(rv.values[i], where, b);
+      b.add(CO_MK_REC | (n << 5));
+      return;
+    }
+    if (v instanceof SetEnumValue se) {
+      se.normalize();
+      int n = se.elems.size();
+      if (n == 0) { b.add(CO_EMPTY_SET); return; }
+      if (n > 0x07FFFFFF) throw refuse("constant set too large", where);
+      for (int i = 0; i < n; i++) encodeValue(se.elems.elementAt(i), where, b);
+      b.add(CO_MK_SET | (n << 5));
+      return;
+    }
+    if (v instanceof FcnRcdValue fv) {
+      fv.normalize();
+      int n = fv.values.length;
+      if (n > 0x07FFFFFF) throw refuse("constant function too large", where);
+      if (fv.intv != null) {
+        long lo = fv.intv.low;
+        for (int i = 0; i < n; i++) encodeInt(lo + i, b);
+      } else {
+        for (int i = 0; i < n; i++) encodeValue(fv.domain[i], where, b);
+      }
+      for (int i = 0; i < n; i++) encodeValue(fv.values[i], where, b);
+      b.add(CO_MK_FCN | (n << 5));
+      return;
+    }
+    if (v instanceof UserValue uv) {
+      if (uv.userObj instanceof tlc2.module.AnySet) { anyUsed = true; b.add(CO_USER_ANY); return; }
+      if (uv.userObj instanceof tlc2.module.Naturals) { b.add(CO_USER_NAT); return; }
+      if (uv.userObj instanceof tlc2.module.Integers) { b.add(CO_USER_INT); return; }
+      if (uv.userObj instanceof tlc2.module.Strings) { b.add(CO_USER_STR); return; }
+      if (uv.userObj instanceof tlc2.module.Sequences) {
+        encodeValue((tlc2.value.impl.Value) rf(uv.userObj, "range"), where, b);
+        b.add(CO_SET_SEQS);
+        return;
+      }
+    }
+    if (v instanceof FcnLambdaValue flv) {
+      tlc2.value.impl.Value fr = flv.fcnRcd != null ? flv.fcnRcd : (tlc2.value.impl.Value) flv.toFcnRcd();
+      if (fr != null) { encodeValue(fr, where, b); return; }
+    }
+    if (!isFinVal(v)) {
+      if (v instanceof SubsetValue sv) { encodeValue(sv.set, where, b); b.add(CO_SET_SUBSET); return; }
+      if (v instanceof SetCupValue sc) { encodeValue(sc.set1, where, b); encodeValue(sc.set2, where, b); b.add(CO_SET_UNION); return; }
+      if (v instanceof SetCapValue sc) { encodeValue(sc.set1, where, b); encodeValue(sc.set2, where, b); b.add(CO_SET_INTER); return; }
+      if (v instanceof SetDiffValue sd) { encodeValue(sd.set1, where, b); encodeValue(sd.set2, where, b); b.add(CO_SET_DIFF); return; }
+      if (v instanceof SetOfFcnsValue sf) { encodeValue(sf.domain, where, b); encodeValue(sf.range, where, b); b.add(CO_SET_FCNS); return; }
+      if (v instanceof SetOfTuplesValue st) {
+        int n = st.sets.length;
+        if (n > 0x07FFFFFF) throw refuse("constant product too large", where);
+        for (int i = 0; i < n; i++) encodeValue(st.sets[i], where, b);
+        b.add(CO_SET_PROD | (n << 5));
+        return;
+      }
+      if (v instanceof SetOfRcdsValue sr) {
+        int n = sr.names.length;
+        if (n > 0x07FFFFFF) throw refuse("constant record set too large", where);
+        for (int i = 0; i < n; i++) encodeStr(sr.names[i], b);
+        for (int i = 0; i < n; i++) encodeValue(sr.values[i], where, b);
+        b.add(CO_SET_RCDS | (n << 5));
+        return;
+      }
+    }
+    if (v instanceof Enumerable) { encodeValue((tlc2.value.impl.Value) v.toSetEnum(), where, b); return; }
+    throw refuse("constant value of kind " + v.getClass().getSimpleName(), where);
+  }
+
+  private static void emitProgWord(StringBuilder sb, int w, int idx) {
+    if (idx > 0) sb.append((idx & 15) == 0 ? ",\n  " : ", ");
+    sb.append(Integer.toUnsignedString(w)).append('u');
+  }
+
+  void emitConstProg(Map<String, Integer> ax, StringBuilder declOut, StringBuilder initOut) {
+    if (cprog.len == 0) return;
+    int[] s2a = new int[strVars.size()];
+    for (int i = 0; i < s2a.length; i++) s2a[i] = ax.get("S" + i);
+    int[] m2a = new int[mvVars.size()];
+    for (int i = 0; i < m2a.length; i++) m2a[i] = ax.get("M" + i);
+    declOut.append("static V tl_cvals[").append(cvalCount).append("];\n");
+    declOut.append("static const uint32_t tl_cprog[] = {\n  ");
+    for (int i = 0; i < cprog.len; ) {
+      int w = cprog.data[i];
+      int op = w & 0x1F;
+      if (op == CO_INT64 || op == CO_INTV) {
+        emitProgWord(declOut, w, i);
+        emitProgWord(declOut, cprog.data[i + 1], i + 1);
+        emitProgWord(declOut, cprog.data[i + 2], i + 2);
+        i += 3;
+        continue;
+      }
+      if (op == CO_STR_TMP) w = CO_ATOM | (s2a[w >>> 5] << 5);
+      else if (op == CO_MV_TMP) w = CO_ATOM | (m2a[w >>> 5] << 5);
+      emitProgWord(declOut, w, i);
+      i++;
+    }
+    declOut.append("\n};\n");
+    initOut.append("  tl_const_eval(tl_cprog, ").append(cprog.len).append("u, AT, NATOMS, tl_cvals, ").append(cvalCount).append("u);\n");
+  }
+
   String value(tlc2.value.impl.Value v, SemanticNode where) {
     if (v instanceof BoolValue bv) return bv.val ? "VTRUE" : "VFALSE";
     if (v instanceof IntValue iv) return "v_int(" + iv.val + ")";
     if (v instanceof StringValue sv) return str(sv.getVal());
-    if (v instanceof ModelValue mv) return mvVars.computeIfAbsent(mv.val.toString(), kk -> "M" + mvVars.size());
+    if (v instanceof ModelValue mv) return mvVar(mv.val.toString());
     if (v instanceof IntervalValue in) return "v_interval(" + in.low + ", " + in.high + ")";
     if (v instanceof TupleValue tv) return tv.elems.length == 0 ? "VEMPTY_SEQ" : valArr(tv.elems.length, i -> value(tv.elems[i], where), "mk_seq");
     if (v instanceof RecordValue rv) return valMap(rv.names.length, i -> str(rv.names[i]), i -> value(rv.values[i], where), "mk_rec_kv");
@@ -904,23 +1084,37 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return us != null ? us : klConst(v, where);
   }
 
-  String emitConstSlot(Supplier<String> nameFn, tlc2.value.impl.Value v, SemanticNode where) {
-    String valC;
+  String emitConstSlot(tlc2.value.impl.Value v, SemanticNode where) {
+    IntBuf tmp = new IntBuf();
     try {
-      valC = value(v, where);
+      if (v instanceof BoolValue bv) return bv.val ? "VTRUE" : "VFALSE";
+      if (v instanceof IntValue iv && iv.val >= -67108864 && iv.val <= 67108863) return "v_int(" + iv.val + ")";
+      if (v instanceof StringValue sv) return str(sv.getVal());
+      if (v instanceof ModelValue mv) return mvVar(mv.val.toString());
+      if (v instanceof TupleValue tv && tv.elems.length == 0) return "VEMPTY_SEQ";
+      if (v instanceof SetEnumValue se) {
+        se.normalize();
+        if (se.elems.size() == 0) return "VEMPTY_SET";
+      }
+      encodeValue(v, where, tmp);
     } catch (Refuse r) {
       throw r;
     } catch (RuntimeException | StackOverflowError ex) {
       return deferredFail(null, false);
     }
-    String name = nameFn.get();
-    protos.append("static V ").append(name).append(";\n");
-    consts.append("  ").append(name).append(" = ").append(valC).append(";\n");
-    return name;
+    ConstKey key = new ConstKey(tmp.toArray());
+    Integer prev = cvalDedup.get(key);
+    if (prev != null) return "tl_cvals[" + prev + "]";
+    int slot = cvalCount++;
+    if (slot > 0x07FFFFFF) throw refuse("too many constants", where);
+    cvalDedup.put(key, slot);
+    cprog.addAll(tmp);
+    cprog.add(CO_STORE | (slot << 5));
+    return "tl_cvals[" + slot + "]";
   }
 
   String klConst(tlc2.value.impl.Value v, SemanticNode where) {
-    return emitConstSlot(() -> "KL" + (nkl++), v, where);
+    return emitConstSlot(v, where);
   }
 
   String constOf(SymbolNode s, SemanticNode where) {
@@ -933,7 +1127,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       return cdef(od) + "()";
     }
     if (!(o instanceof tlc2.value.impl.Value v)) throw refuse("constant " + s.getName() + " has no value", where);
-    return emitConstSlot(() -> { String k = "K" + constVals.size(); constVals.put(s, k); return k; }, v, where);
+    String expr = emitConstSlot(v, where);
+    if (!expr.startsWith("({ ")) constVals.put(s, expr);
+    return expr;
   }
 
   static String trimNl(String s) { return s.endsWith("\n") ? s.substring(0, s.length() - 1) : s; }

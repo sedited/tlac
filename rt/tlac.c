@@ -4800,3 +4800,169 @@ void tl_cnt_report(uint64_t ns) {
   free(r);
 }
 #endif
+
+void tl_init_atoms(const char *const *strs, uint32_t nstr, const char *const *mvs, uint32_t nmv, V *at, uint32_t *mv0, uint32_t *str0) {
+  for (uint32_t r = 0; r < nstr; r++) {
+    const char *s = strs[r];
+    V v = v_str(r, s);
+    at[nmv + r] = v;
+    if (s[0] != '\0' && s[1] == '\0' && (unsigned char)s[0] < 128u)
+      tl_chr[(unsigned char)s[0]] = v;
+  }
+  for (uint32_t r = 0; r < nmv; r++)
+    at[r] = v_mv(r, mvs[r]);
+  if (nmv) *mv0 = at[0] & VIDX;
+  if (nstr) *str0 = at[nmv] & VIDX;
+  uint32_t nat = nmv + nstr;
+  for (uint32_t i = 0; i < nat; i++) {
+    V v = at[i];
+    uint32_t ax = ((v >> VKSHIFT) == K_MV) ? ((v & VIDX) - *mv0) : (nmv + (v & VIDX) - *str0);
+    if (ax != i) tl_fail(75, "string and model value identifiers are not contiguous");
+  }
+}
+
+void tl_const_eval(const uint32_t *prog, size_t n, const V *atoms, uint32_t natoms, V *out, size_t nout) {
+  if (!n) return;
+  V sbuf[256];
+  V *st = sbuf;
+  size_t sp = 0, cap = 256;
+#define CO_PUSH(val) do { \
+    if (sp == cap) { \
+      size_t ncap = cap * 2; \
+      V *ns = (st == sbuf) ? malloc(ncap * sizeof(V)) : realloc(st, ncap * sizeof(V)); \
+      if (!ns) { if (st != sbuf) free(st); tl_fail(75, "out of memory"); } \
+      if (st == sbuf) memcpy(ns, sbuf, sp * sizeof(V)); \
+      st = ns; cap = ncap; \
+    } \
+    st[sp++] = (val); \
+  } while (0)
+  for (size_t pc = 0; pc < n; ) {
+    uint32_t w = prog[pc++];
+    uint32_t op = w & 0x1Fu, arg = w >> 5;
+    switch (op) {
+    case CO_BOOL0: CO_PUSH(VFALSE); break;
+    case CO_BOOL1: CO_PUSH(VTRUE); break;
+    case CO_EMPTY_SET: CO_PUSH(VEMPTY_SET); break;
+    case CO_EMPTY_SEQ: CO_PUSH(VEMPTY_SEQ); break;
+    case CO_INT_SM: {
+      int64_t sv = (w & 0x80000000u) ? (int64_t)arg - (1ll << 27) : (int64_t)arg;
+      CO_PUSH(v_int(sv));
+      break;
+    }
+    case CO_INT64: {
+      if (pc + 2 > n) goto bad;
+      uint64_t u = (uint64_t)prog[pc] | ((uint64_t)prog[pc + 1] << 32);
+      pc += 2;
+      int64_t sv;
+      memcpy(&sv, &u, sizeof sv);
+      CO_PUSH(v_int(sv));
+      break;
+    }
+    case CO_ATOM:
+      if (arg >= natoms) goto bad;
+      CO_PUSH(atoms[arg]);
+      break;
+    case CO_INTV: {
+      if (pc + 2 > n) goto bad;
+      int32_t lo, hi;
+      memcpy(&lo, &prog[pc], 4);
+      memcpy(&hi, &prog[pc + 1], 4);
+      pc += 2;
+      CO_PUSH(v_interval((int64_t)lo, (int64_t)hi));
+      break;
+    }
+    case CO_USER_NAT: CO_PUSH(mk_lazy(L_NAT, NULL, 0)); break;
+    case CO_USER_INT: CO_PUSH(mk_lazy(L_INT, NULL, 0)); break;
+    case CO_USER_STR: CO_PUSH(mk_lazy(L_STRING, NULL, 0)); break;
+    case CO_USER_ANY: CO_PUSH(mk_lazy(L_ANY, NULL, 0)); break;
+    case CO_MK_SET: {
+      size_t cnt = (size_t)arg;
+      if (sp < cnt) goto bad;
+      V r = mk_set(st + sp - cnt, cnt);
+      sp -= cnt;
+      CO_PUSH(r);
+      break;
+    }
+    case CO_MK_SEQ: {
+      size_t cnt = (size_t)arg;
+      if (sp < cnt) goto bad;
+      V r = mk_seq(st + sp - cnt, cnt);
+      sp -= cnt;
+      CO_PUSH(r);
+      break;
+    }
+    case CO_MK_FCN: {
+      size_t cnt = (size_t)arg, need = cnt * 2;
+      if (sp < need) goto bad;
+      V r = mk_fcn(st + sp - need, st + sp - cnt, cnt);
+      sp -= need;
+      CO_PUSH(r);
+      break;
+    }
+    case CO_MK_REC: {
+      size_t cnt = (size_t)arg, need = cnt * 2;
+      if (sp < need) goto bad;
+      V r = mk_rec_kv(st + sp - need, st + sp - cnt, cnt);
+      sp -= need;
+      CO_PUSH(r);
+      break;
+    }
+    case CO_SET_SEQS:
+      if (sp < 1) goto bad;
+      st[sp - 1] = set_seqs(st[sp - 1]);
+      break;
+    case CO_SET_SUBSET:
+      if (sp < 1) goto bad;
+      st[sp - 1] = set_subset(st[sp - 1]);
+      break;
+    case CO_SET_UNION:
+      if (sp < 2) goto bad;
+      st[sp - 2] = set_union(st[sp - 2], st[sp - 1]);
+      sp--;
+      break;
+    case CO_SET_INTER:
+      if (sp < 2) goto bad;
+      st[sp - 2] = set_inter(st[sp - 2], st[sp - 1]);
+      sp--;
+      break;
+    case CO_SET_DIFF:
+      if (sp < 2) goto bad;
+      st[sp - 2] = set_diff(st[sp - 2], st[sp - 1]);
+      sp--;
+      break;
+    case CO_SET_FCNS:
+      if (sp < 2) goto bad;
+      st[sp - 2] = set_fcns(st[sp - 2], st[sp - 1]);
+      sp--;
+      break;
+    case CO_SET_PROD: {
+      size_t cnt = (size_t)arg;
+      if (sp < cnt) goto bad;
+      V r = set_prod(st + sp - cnt, cnt);
+      sp -= cnt;
+      CO_PUSH(r);
+      break;
+    }
+    case CO_SET_RCDS: {
+      size_t cnt = (size_t)arg, need = cnt * 2;
+      if (sp < need) goto bad;
+      V r = set_rcds(st + sp - need, st + sp - cnt, cnt);
+      sp -= need;
+      CO_PUSH(r);
+      break;
+    }
+    case CO_STORE:
+      if (sp < 1 || (size_t)arg >= nout) goto bad;
+      out[arg] = st[--sp];
+      break;
+    default:
+      goto bad;
+    }
+  }
+#undef CO_PUSH
+  if (st != sbuf) free(st);
+  return;
+bad:
+  if (st != sbuf) free(st);
+  tl_fail(75, "corrupt constant program");
+}
