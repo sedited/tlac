@@ -4801,23 +4801,21 @@ void tl_cnt_report(uint64_t ns) {
 }
 #endif
 
-void tl_init_atoms(const char *const *strs, uint32_t nstr, const char *const *mvs, uint32_t nmv, V *at, uint32_t *mv0, uint32_t *str0) {
-  for (uint32_t r = 0; r < nstr; r++) {
-    const char *s = strs[r];
+void tl_init_atoms(const char *const *strs, const uint32_t *str_ranks, uint32_t nstr, const char *const *mvs, const uint32_t *mv_ranks, uint32_t nmv, V *at, uint32_t *mv_ix, uint32_t *str_ix) {
+  for (uint32_t i = 0; i < nmv; i++) {
+    uint32_t r = mv_ranks[i];
+    V v = v_mv(r, mvs[i]);
+    at[i] = v;
+    mv_ix[r] = i;
+  }
+  for (uint32_t i = 0; i < nstr; i++) {
+    const char *s = strs[i];
+    uint32_t r = str_ranks[i];
     V v = v_str(r, s);
-    at[nmv + r] = v;
+    at[nmv + i] = v;
+    str_ix[r] = nmv + i;
     if (s[0] != '\0' && s[1] == '\0' && (unsigned char)s[0] < 128u)
       tl_chr[(unsigned char)s[0]] = v;
-  }
-  for (uint32_t r = 0; r < nmv; r++)
-    at[r] = v_mv(r, mvs[r]);
-  if (nmv) *mv0 = at[0] & VIDX;
-  if (nstr) *str0 = at[nmv] & VIDX;
-  uint32_t nat = nmv + nstr;
-  for (uint32_t i = 0; i < nat; i++) {
-    V v = at[i];
-    uint32_t ax = ((v >> VKSHIFT) == K_MV) ? ((v & VIDX) - *mv0) : (nmv + (v & VIDX) - *str0);
-    if (ax != i) tl_fail(75, "string and model value identifiers are not contiguous");
   }
 }
 

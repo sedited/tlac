@@ -638,7 +638,7 @@ enum {
   CO_SET_DIFF = 20, CO_SET_FCNS = 21, CO_SET_PROD = 22, CO_SET_RCDS = 23,
   CO_STORE = 24
 };
-void tl_init_atoms(const char *const *strs, uint32_t nstr, const char *const *mvs, uint32_t nmv, V *at, uint32_t *mv0, uint32_t *str0);
+void tl_init_atoms(const char *const *strs, const uint32_t *str_ranks, uint32_t nstr, const char *const *mvs, const uint32_t *mv_ranks, uint32_t nmv, V *at, uint32_t *mv_ix, uint32_t *str_ix);
 void tl_const_eval(const uint32_t *prog, size_t n, const V *atoms, uint32_t natoms, V *out, size_t nout);
 extern void (*tl_error_hook)(int code, const char *msg, int local);
 extern __thread uint32_t tl_actseq;

@@ -12,6 +12,8 @@ import tlc2.value.impl.*;
 import util.UniqueString;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.function.*;
 
@@ -194,12 +196,174 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   boolean isFresh(int vi, Ctx x) { return !NOFAST && vars.length <= 63 && vi >= 0 && vi < 63 && (x.mayAssign & (1L << vi)) == 0; }
 
+  enum UnitKind { OP, ACT, LIVE }
+
+  record CodeUnit(String name, String bucketKey, UnitKind kind, String sig, String def, String extraPre, String structName, boolean inlineHint) {
+    CodeUnit(String name, String bucketKey, UnitKind kind, String sig, String def) {
+      this(name, bucketKey, kind, sig, def, "", null, false);
+    }
+    String externDecl() {
+      return extraPre + "extern " + sig + ";\n";
+    }
+    String staticProto() {
+      return extraPre + (inlineHint ? "static inline " : "static ") + sig + ";\n";
+    }
+    String staticDef() {
+      return (inlineHint ? "static inline " : "static ") + def;
+    }
+  }
+
+  private MessageDigest sha256Md;
+
+  private byte[] sha256Bytes(String s) {
+    try {
+      if (sha256Md == null) sha256Md = MessageDigest.getInstance("SHA-256");
+      sha256Md.reset();
+      return sha256Md.digest(s.getBytes(StandardCharsets.UTF_8));
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  String sha256Hex(String s) {
+    byte[] d = sha256Bytes(s);
+    char[] hex = "0123456789abcdef".toCharArray();
+    char[] out = new char[d.length * 2];
+    for (int i = 0; i < d.length; i++) {
+      int v = d[i] & 0xFF;
+      out[i * 2] = hex[v >>> 4];
+      out[i * 2 + 1] = hex[v & 0xF];
+    }
+    return new String(out);
+  }
+
+  String hash8(String s) {
+    byte[] d = sha256Bytes(s);
+    char[] hex = "0123456789abcdef".toCharArray();
+    char[] out = new char[8];
+    for (int i = 0; i < 4; i++) {
+      int v = d[i] & 0xFF;
+      out[i * 2] = hex[v >>> 4];
+      out[i * 2 + 1] = hex[v & 0xF];
+    }
+    return new String(out);
+  }
+
+  int hashBucket(String key, int nBuckets) {
+    if (nBuckets <= 1) return 0;
+    byte[] d = sha256Bytes(key);
+    int v = ((d[0] & 0xFF) << 24) | ((d[1] & 0xFF) << 16) | ((d[2] & 0xFF) << 8) | (d[3] & 0xFF);
+    return Integer.remainderUnsigned(v, nBuckets);
+  }
+
+  String canonId(Map<String, String> used, String prefix, String key) {
+    return claimName(used, prefix + hash8(key), key);
+  }
+
+  static String claimName(Map<String, String> used, String base, String key) {
+    String cur = base;
+    int suf = 1;
+    for (;;) {
+      String prev = used.get(cur);
+      if (prev == null) { used.put(cur, key); return cur; }
+      if (prev.equals(key)) return cur;
+      cur = base + "_" + (suf++);
+    }
+  }
+
+  static String safeShort(String s) {
+    String r = safe(s);
+    if (r.isEmpty()) return "op";
+    return r.length() > 24 ? r.substring(0, 24) : r;
+  }
+
+  static String astKey(SemanticNode n) {
+    StringBuilder sb = new StringBuilder();
+    astKeyRec(n, sb, 0, new int[]{80});
+    return sb.toString();
+  }
+
+  private static void astKeyRec(SemanticNode n, StringBuilder sb, int depth, int[] budget) {
+    if (n == null || depth > 20 || --budget[0] < 0) { sb.append('.'); return; }
+    if (n instanceof NumeralNode nn) { sb.append('N').append(nn.bigVal() != null ? nn.bigVal().toString() : nn.val()).append(';'); return; }
+    if (n instanceof StringNode sn) { sb.append('S').append(sn.getRep().toString().length()).append(':').append(sn.getRep().toString()).append(';'); return; }
+    if (n instanceof AtNode) { sb.append("@;"); return; }
+    if (n instanceof LabelNode l) { sb.append("L(").append(l.getName()).append(','); astKeyRec(l.getBody(), sb, depth + 1, budget); sb.append(')'); return; }
+    if (n instanceof OpArgNode oa) { sb.append("OA(").append(oa.getOp().getName()).append(')'); return; }
+    if (n instanceof SubstInNode s) {
+      sb.append("SI(");
+      for (Subst u : s.getSubsts()) { sb.append(u.getOp().getName()).append('='); astKeyRec(u.getExpr(), sb, depth + 1, budget); sb.append(','); }
+      astKeyRec(s.getBody(), sb, depth + 1, budget);
+      sb.append(')');
+      return;
+    }
+    if (n instanceof LetInNode l) {
+      sb.append("LET(");
+      for (OpDefNode d : l.getLets()) { sb.append(d.getName()).append('='); astKeyRec(d.getBody(), sb, depth + 1, budget); sb.append(','); }
+      astKeyRec(l.getBody(), sb, depth + 1, budget);
+      sb.append(')');
+      return;
+    }
+    if (n instanceof OpApplNode a) {
+      sb.append("A(").append(a.getOperator().getName());
+      FormalParamNode[][] qs = a.getBdedQuantSymbolLists();
+      ExprNode[] bs = a.getBdedQuantBounds();
+      if (qs != null && bs != null) {
+        sb.append('[');
+        for (int i = 0; i < qs.length; i++) {
+          for (FormalParamNode p : qs[i]) sb.append(p.getName()).append(',');
+          sb.append(':');
+          astKeyRec(bs[i], sb, depth + 1, budget);
+          sb.append(';');
+        }
+        sb.append(']');
+      }
+      for (ExprOrOpArgNode g : a.getArgs()) { sb.append(','); astKeyRec(g, sb, depth + 1, budget); }
+      sb.append(')');
+      return;
+    }
+    sb.append(n.getClass().getSimpleName()).append(';');
+  }
+
+  static String defBucketKey(OpDefNode d) {
+    ModuleNode m = d.getOriginallyDefinedInModuleNode();
+    return (m != null ? m.getName().toString() : "") + "!" + d.getName().toString() + "/" + d.getArity();
+  }
+
+  static String defKey(OpDefNode d) {
+    return defBucketKey(d) + ":" + (d.getBody() != null ? astKey(d.getBody()) : "");
+  }
+
+  static int maxLiveSuffix(List<String> live) {
+    int max = -1;
+    for (String v : live) {
+      String s = v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v;
+      int i = s.length();
+      while (i > 0 && Character.isDigit(s.charAt(i - 1))) i--;
+      if (i < s.length()) {
+        try {
+          int val = Integer.parseInt(s.substring(i));
+          if (val > max) max = val;
+        } catch (NumberFormatException ignored) {}
+      }
+    }
+    return max + 1;
+  }
+
   final FastTool tool;
   final OpDeclNode[] vars;
   final Map<OpDeclNode, Integer> varIndex = new HashMap<>();
   final StringBuilder protos = new StringBuilder();
   final StringBuilder bodies = new StringBuilder();
   final StringBuilder consts = new StringBuilder();
+  final List<CodeUnit> codeUnits = new ArrayList<>();
+  final Map<String, CodeUnit> codeUnitByName = new LinkedHashMap<>();
+  final Map<String, String> usedUnitNames = new HashMap<>();
+  final Map<String, String> usedAtomSyms = new HashMap<>();
+  final Map<String, String> usedConstSyms = new HashMap<>();
+  final Map<String, String> usedRecShapes = new HashMap<>();
+  final Map<String, String> usedSiteSyms = new HashMap<>();
+  final Map<String, String> usedActIdSyms = new HashMap<>();
   final Map<String, String> strVars = new LinkedHashMap<>();
   final Map<OpDefNode, String> opFns = new HashMap<>();
   final Map<OpDefNode, String> cdefs = new HashMap<>();
@@ -207,6 +371,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   final Set<String> strings = new TreeSet<>();
   final Map<String, String> mvVars = new LinkedHashMap<>();
   final Map<List<String>, String> recShapes = new LinkedHashMap<>();
+
+  void addUnit(CodeUnit u) {
+    if (codeUnitByName.putIfAbsent(u.name(), u) == null) codeUnits.add(u);
+  }
 
   boolean hasTypedMv() {
     if (ModelValue.mvs != null) for (ModelValue mv : ModelValue.mvs) if (mv != null && mv.type != 0) return true;
@@ -219,9 +387,8 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   String recShape(List<String> keys) {
     String r = recShapes.get(keys);
     if (r != null) return r;
-    r = "RS" + recShapes.size();
+    r = canonId(usedRecShapes, "RS_", String.join(",", keys));
     recShapes.put(keys, r);
-    protos.append("static V ").append(r).append(";\n");
     consts.append("  { V _rk[] = {").append(String.join(", ", keys)).append("}; ").append(r).append(" = mk_rec_shape(_rk, ").append(keys.size()).append("); }\n");
     return r;
   }
@@ -235,14 +402,14 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
     return false;
   }
-  final Map<String, Integer> sites = new LinkedHashMap<>(Map.of("(runtime)", 0));
-  int curSite = 0;
+  final Map<String, Integer> sites = new LinkedHashMap<>();
+  final Map<String, String> siteSyms = new LinkedHashMap<>();
+  String curSite;
 
-  int site(String name) {
+  String site(String name) {
     checkCancel();
-    Integer k = sites.get(name);
-    if (k == null) { k = sites.size(); sites.put(name, k); }
-    return k;
+    sites.computeIfAbsent(name, k -> sites.size());
+    return siteSyms.computeIfAbsent(name, k -> canonId(usedSiteSyms, "TLS_", k));
   }
 
   static final Set<String> STD = Set.of("Naturals", "Integers", "Sequences", "FiniteSets", "TLC", "Randomization");
@@ -258,6 +425,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     this.tool = tool;
     this.vars = stateVars();
     for (int i = 0; i < vars.length; i++) varIndex.put(vars[i], i);
+    this.curSite = site("(runtime)");
   }
 
   final Map<OpDeclNode, ExprOrOpArgNode> substs = new HashMap<>();
@@ -464,7 +632,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   String str(UniqueString s) {
     String k = s.toString();
     strings.add(k);
-    return strVars.computeIfAbsent(k, kk -> "S" + strVars.size());
+    return strVars.computeIfAbsent(k, kk -> canonId(usedAtomSyms, "S_", "S:" + kk));
   }
 
   String userSetExpr(tlc2.value.impl.Value v) {
@@ -516,23 +684,20 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     int[] toArray() { return Arrays.copyOf(data, len); }
   }
 
-  static final class ConstKey {
-    final int[] w;
-    final int h;
-    ConstKey(int[] w) { this.w = w; this.h = Arrays.hashCode(w); }
-    public int hashCode() { return h; }
-    public boolean equals(Object o) { return o instanceof ConstKey k && h == k.h && Arrays.equals(w, k.w); }
-  }
-
   final IntBuf cprog = new IntBuf();
-  final Map<ConstKey, Integer> cvalDedup = new HashMap<>();
+  final Map<String, String> cvalDedup = new HashMap<>();
+  final List<String> cvalNames = new ArrayList<>();
+  final List<String> cprogStrSyms = new ArrayList<>();
+  final Map<String, Integer> cprogStrIdx = new HashMap<>();
+  final List<String> cprogMvSyms = new ArrayList<>();
+  final Map<String, Integer> cprogMvIdx = new HashMap<>();
   int cvalCount = 0;
 
   String mvVar(String name) {
-    return mvVars.computeIfAbsent(name, kk -> "M" + mvVars.size());
+    return mvVars.computeIfAbsent(name, kk -> canonId(usedAtomSyms, "M_", "M:" + kk));
   }
 
-  private static void encodeInt(long val, IntBuf b) {
+  private static void encodeInt(long val, IntBuf b, StringBuilder ck) {
     if (val >= -67108864L && val <= 67108863L) {
       b.add(CO_INT_SM | ((int) val << 5));
     } else {
@@ -540,50 +705,66 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       b.add((int) val);
       b.add((int) (val >>> 32));
     }
+    ck.append('I').append(val).append(';');
   }
 
-  private void encodeStr(UniqueString s, IntBuf b) {
-    int id = Integer.parseInt(str(s).substring(1));
+  private void encodeStr(UniqueString s, IntBuf b, StringBuilder ck) {
+    String sym = str(s);
+    int id = cprogStrIdx.computeIfAbsent(sym, kk -> {
+      int idx = cprogStrSyms.size();
+      cprogStrSyms.add(kk);
+      return idx;
+    });
     if (id > 0x07FFFFFF) throw refuse("too many strings", null);
     b.add(CO_STR_TMP | (id << 5));
+    ck.append('s').append(sym).append(';');
   }
 
-  private void encodeMv(String name, IntBuf b) {
-    int id = Integer.parseInt(mvVar(name).substring(1));
+  private void encodeMv(String name, IntBuf b, StringBuilder ck) {
+    String sym = mvVar(name);
+    int id = cprogMvIdx.computeIfAbsent(sym, kk -> {
+      int idx = cprogMvSyms.size();
+      cprogMvSyms.add(kk);
+      return idx;
+    });
     if (id > 0x07FFFFFF) throw refuse("too many model values", null);
     b.add(CO_MV_TMP | (id << 5));
+    ck.append('m').append(sym).append(';');
   }
 
-  private void encodeValue(tlc2.value.impl.Value v, SemanticNode where, IntBuf b) {
+  private void encodeValue(tlc2.value.impl.Value v, SemanticNode where, IntBuf b, StringBuilder ck) {
     checkCancel();
-    if (v instanceof BoolValue bv) { b.add(bv.val ? CO_BOOL1 : CO_BOOL0); return; }
-    if (v instanceof IntValue iv) { encodeInt(iv.val, b); return; }
-    if (v instanceof StringValue sv) { encodeStr(sv.getVal(), b); return; }
-    if (v instanceof ModelValue mv) { encodeMv(mv.val.toString(), b); return; }
-    if (v instanceof IntervalValue in) { b.add(CO_INTV); b.add(in.low); b.add(in.high); return; }
+    if (v instanceof BoolValue bv) { b.add(bv.val ? CO_BOOL1 : CO_BOOL0); ck.append(bv.val ? "B1;" : "B0;"); return; }
+    if (v instanceof IntValue iv) { encodeInt(iv.val, b, ck); return; }
+    if (v instanceof StringValue sv) { encodeStr(sv.getVal(), b, ck); return; }
+    if (v instanceof ModelValue mv) { encodeMv(mv.val.toString(), b, ck); return; }
+    if (v instanceof IntervalValue in) { b.add(CO_INTV); b.add(in.low); b.add(in.high); ck.append('V').append(in.low).append(':').append(in.high).append(';'); return; }
     if (v instanceof TupleValue tv) {
       int n = tv.elems.length;
-      if (n == 0) { b.add(CO_EMPTY_SEQ); return; }
+      if (n == 0) { b.add(CO_EMPTY_SEQ); ck.append("EQ;"); return; }
       if (n > 0x07FFFFFF) throw refuse("constant sequence too large", where);
-      for (int i = 0; i < n; i++) encodeValue(tv.elems[i], where, b);
+      for (int i = 0; i < n; i++) encodeValue(tv.elems[i], where, b, ck);
       b.add(CO_MK_SEQ | (n << 5));
+      ck.append("]Q").append(n).append(';');
       return;
     }
     if (v instanceof RecordValue rv) {
       int n = rv.names.length;
       if (n > 0x07FFFFFF) throw refuse("constant record too large", where);
-      for (int i = 0; i < n; i++) encodeStr(rv.names[i], b);
-      for (int i = 0; i < n; i++) encodeValue(rv.values[i], where, b);
+      for (int i = 0; i < n; i++) encodeStr(rv.names[i], b, ck);
+      for (int i = 0; i < n; i++) encodeValue(rv.values[i], where, b, ck);
       b.add(CO_MK_REC | (n << 5));
+      ck.append("]R").append(n).append(';');
       return;
     }
     if (v instanceof SetEnumValue se) {
       se.normalize();
       int n = se.elems.size();
-      if (n == 0) { b.add(CO_EMPTY_SET); return; }
+      if (n == 0) { b.add(CO_EMPTY_SET); ck.append("ES;"); return; }
       if (n > 0x07FFFFFF) throw refuse("constant set too large", where);
-      for (int i = 0; i < n; i++) encodeValue(se.elems.elementAt(i), where, b);
+      for (int i = 0; i < n; i++) encodeValue(se.elems.elementAt(i), where, b, ck);
       b.add(CO_MK_SET | (n << 5));
+      ck.append("]S").append(n).append(';');
       return;
     }
     if (v instanceof FcnRcdValue fv) {
@@ -592,52 +773,56 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       if (n > 0x07FFFFFF) throw refuse("constant function too large", where);
       if (fv.intv != null) {
         long lo = fv.intv.low;
-        for (int i = 0; i < n; i++) encodeInt(lo + i, b);
+        for (int i = 0; i < n; i++) encodeInt(lo + i, b, ck);
       } else {
-        for (int i = 0; i < n; i++) encodeValue(fv.domain[i], where, b);
+        for (int i = 0; i < n; i++) encodeValue(fv.domain[i], where, b, ck);
       }
-      for (int i = 0; i < n; i++) encodeValue(fv.values[i], where, b);
+      for (int i = 0; i < n; i++) encodeValue(fv.values[i], where, b, ck);
       b.add(CO_MK_FCN | (n << 5));
+      ck.append("]F").append(n).append(';');
       return;
     }
     if (v instanceof UserValue uv) {
-      if (uv.userObj instanceof tlc2.module.AnySet) { anyUsed = true; b.add(CO_USER_ANY); return; }
-      if (uv.userObj instanceof tlc2.module.Naturals) { b.add(CO_USER_NAT); return; }
-      if (uv.userObj instanceof tlc2.module.Integers) { b.add(CO_USER_INT); return; }
-      if (uv.userObj instanceof tlc2.module.Strings) { b.add(CO_USER_STR); return; }
+      if (uv.userObj instanceof tlc2.module.AnySet) { anyUsed = true; b.add(CO_USER_ANY); ck.append("UA;"); return; }
+      if (uv.userObj instanceof tlc2.module.Naturals) { b.add(CO_USER_NAT); ck.append("UN;"); return; }
+      if (uv.userObj instanceof tlc2.module.Integers) { b.add(CO_USER_INT); ck.append("UI;"); return; }
+      if (uv.userObj instanceof tlc2.module.Strings) { b.add(CO_USER_STR); ck.append("US;"); return; }
       if (uv.userObj instanceof tlc2.module.Sequences) {
-        encodeValue((tlc2.value.impl.Value) rf(uv.userObj, "range"), where, b);
+        encodeValue((tlc2.value.impl.Value) rf(uv.userObj, "range"), where, b, ck);
         b.add(CO_SET_SEQS);
+        ck.append("]SQ;");
         return;
       }
     }
     if (v instanceof FcnLambdaValue flv) {
       tlc2.value.impl.Value fr = flv.fcnRcd != null ? flv.fcnRcd : (tlc2.value.impl.Value) flv.toFcnRcd();
-      if (fr != null) { encodeValue(fr, where, b); return; }
+      if (fr != null) { encodeValue(fr, where, b, ck); return; }
     }
     if (!isFinVal(v)) {
-      if (v instanceof SubsetValue sv) { encodeValue(sv.set, where, b); b.add(CO_SET_SUBSET); return; }
-      if (v instanceof SetCupValue sc) { encodeValue(sc.set1, where, b); encodeValue(sc.set2, where, b); b.add(CO_SET_UNION); return; }
-      if (v instanceof SetCapValue sc) { encodeValue(sc.set1, where, b); encodeValue(sc.set2, where, b); b.add(CO_SET_INTER); return; }
-      if (v instanceof SetDiffValue sd) { encodeValue(sd.set1, where, b); encodeValue(sd.set2, where, b); b.add(CO_SET_DIFF); return; }
-      if (v instanceof SetOfFcnsValue sf) { encodeValue(sf.domain, where, b); encodeValue(sf.range, where, b); b.add(CO_SET_FCNS); return; }
+      if (v instanceof SubsetValue sv) { encodeValue(sv.set, where, b, ck); b.add(CO_SET_SUBSET); ck.append("]SB;"); return; }
+      if (v instanceof SetCupValue sc) { encodeValue(sc.set1, where, b, ck); encodeValue(sc.set2, where, b, ck); b.add(CO_SET_UNION); ck.append("]SU;"); return; }
+      if (v instanceof SetCapValue sc) { encodeValue(sc.set1, where, b, ck); encodeValue(sc.set2, where, b, ck); b.add(CO_SET_INTER); ck.append("]SI;"); return; }
+      if (v instanceof SetDiffValue sd) { encodeValue(sd.set1, where, b, ck); encodeValue(sd.set2, where, b, ck); b.add(CO_SET_DIFF); ck.append("]SD;"); return; }
+      if (v instanceof SetOfFcnsValue sf) { encodeValue(sf.domain, where, b, ck); encodeValue(sf.range, where, b, ck); b.add(CO_SET_FCNS); ck.append("]SF;"); return; }
       if (v instanceof SetOfTuplesValue st) {
         int n = st.sets.length;
         if (n > 0x07FFFFFF) throw refuse("constant product too large", where);
-        for (int i = 0; i < n; i++) encodeValue(st.sets[i], where, b);
+        for (int i = 0; i < n; i++) encodeValue(st.sets[i], where, b, ck);
         b.add(CO_SET_PROD | (n << 5));
+        ck.append("]SP").append(n).append(';');
         return;
       }
       if (v instanceof SetOfRcdsValue sr) {
         int n = sr.names.length;
         if (n > 0x07FFFFFF) throw refuse("constant record set too large", where);
-        for (int i = 0; i < n; i++) encodeStr(sr.names[i], b);
-        for (int i = 0; i < n; i++) encodeValue(sr.values[i], where, b);
+        for (int i = 0; i < n; i++) encodeStr(sr.names[i], b, ck);
+        for (int i = 0; i < n; i++) encodeValue(sr.values[i], where, b, ck);
         b.add(CO_SET_RCDS | (n << 5));
+        ck.append("]SR").append(n).append(';');
         return;
       }
     }
-    if (v instanceof Enumerable) { encodeValue((tlc2.value.impl.Value) v.toSetEnum(), where, b); return; }
+    if (v instanceof Enumerable) { encodeValue((tlc2.value.impl.Value) v.toSetEnum(), where, b, ck); return; }
     throw refuse("constant value of kind " + v.getClass().getSimpleName(), where);
   }
 
@@ -648,11 +833,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   void emitConstProg(Map<String, Integer> ax, StringBuilder declOut, StringBuilder initOut) {
     if (cprog.len == 0) return;
-    int[] s2a = new int[strVars.size()];
-    for (int i = 0; i < s2a.length; i++) s2a[i] = ax.get("S" + i);
-    int[] m2a = new int[mvVars.size()];
-    for (int i = 0; i < m2a.length; i++) m2a[i] = ax.get("M" + i);
-    declOut.append("static V tl_cvals[").append(cvalCount).append("];\n");
+    int[] s2a = new int[cprogStrSyms.size()];
+    for (int i = 0; i < s2a.length; i++) s2a[i] = ax.get(cprogStrSyms.get(i));
+    int[] m2a = new int[cprogMvSyms.size()];
+    for (int i = 0; i < m2a.length; i++) m2a[i] = ax.get(cprogMvSyms.get(i));
     declOut.append("static const uint32_t tl_cprog[] = {\n  ");
     for (int i = 0; i < cprog.len; ) {
       int w = cprog.data[i];
@@ -670,7 +854,15 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       i++;
     }
     declOut.append("\n};\n");
-    initOut.append("  tl_const_eval(tl_cprog, ").append(cprog.len).append("u, AT, NATOMS, tl_cvals, ").append(cvalCount).append("u);\n");
+    if (cvalCount <= 1024) {
+      initOut.append("  { V _cvals[").append(cvalCount).append("]; tl_const_eval(tl_cprog, ").append(cprog.len).append("u, AT, NATOMS, _cvals, ").append(cvalCount).append("u);\n");
+      for (int i = 0; i < cvalCount; i++) initOut.append("    ").append(cvalNames.get(i)).append(" = _cvals[").append(i).append("];\n");
+      initOut.append("  }\n");
+    } else {
+      initOut.append("  { V *_cvals = malloc(").append(cvalCount).append("u * sizeof(V)); if (!_cvals) tl_fail(75, \"out of memory\"); tl_const_eval(tl_cprog, ").append(cprog.len).append("u, AT, NATOMS, _cvals, ").append(cvalCount).append("u);\n");
+      for (int i = 0; i < cvalCount; i++) initOut.append("    ").append(cvalNames.get(i)).append(" = _cvals[").append(i).append("];\n");
+      initOut.append("    free(_cvals); }\n");
+    }
   }
 
   String value(tlc2.value.impl.Value v, SemanticNode where) {
@@ -1086,6 +1278,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   String emitConstSlot(tlc2.value.impl.Value v, SemanticNode where) {
     IntBuf tmp = new IntBuf();
+    StringBuilder ck = new StringBuilder();
     try {
       if (v instanceof BoolValue bv) return bv.val ? "VTRUE" : "VFALSE";
       if (v instanceof IntValue iv && iv.val >= -67108864 && iv.val <= 67108863) return "v_int(" + iv.val + ")";
@@ -1096,21 +1289,23 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         se.normalize();
         if (se.elems.size() == 0) return "VEMPTY_SET";
       }
-      encodeValue(v, where, tmp);
+      encodeValue(v, where, tmp, ck);
     } catch (Refuse r) {
       throw r;
     } catch (RuntimeException | StackOverflowError ex) {
       return deferredFail(null, false);
     }
-    ConstKey key = new ConstKey(tmp.toArray());
-    Integer prev = cvalDedup.get(key);
-    if (prev != null) return "tl_cvals[" + prev + "]";
+    String key = ck.toString();
+    String prev = cvalDedup.get(key);
+    if (prev != null) return prev;
     int slot = cvalCount++;
     if (slot > 0x07FFFFFF) throw refuse("too many constants", where);
-    cvalDedup.put(key, slot);
+    String kn = canonId(usedConstSyms, "K_", key);
+    cvalDedup.put(key, kn);
+    cvalNames.add(kn);
     cprog.addAll(tmp);
     cprog.add(CO_STORE | (slot << 5));
-    return "tl_cvals[" + slot + "]";
+    return kn;
   }
 
   String klConst(tlc2.value.impl.Value v, SemanticNode where) {
@@ -1309,17 +1504,27 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     checkCancel();
     String c = cdefs.get(d);
     if (c != null) return c;
-    c = "cd" + cdefs.size() + "_" + safe(d.getName().toString());
+    String key = "cd:" + defKey(d);
+    c = canonId(usedUnitNames, "cd_" + safeShort(d.getName().toString()) + "_", key);
     if (System.getenv("TLAC_DEBUG") != null) System.err.println("cdef " + d.getName() + " " + d.getLocation());
     cdefs.put(d, c);
-    protos.append("static V ").append(c).append("(void);\n");
-    Ctx x = new Ctx(new Env(null), false, false, null, new ArrayList<>());
-    String body = ev(d.getBody(), x);
-    if (specHasLazyFcn && (lazyOps.containsKey(d) || exprHasLazyFcn(d.getBody()))) {
-      bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = tl_keep_lazy ? VNONE : __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(").append(site("constant " + d.getName())).append("); V _r = ").append(body).append("; TL_LEAVE(); if (tl_keep_lazy || VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
-    } else {
-      bodies.append("static V ").append(c).append("_m = VNONE;\nstatic V ").append(c).append("(void) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&").append(c).append("_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(").append(site("constant " + d.getName())).append("); m = tl_persist(").append(body).append("); TL_LEAVE(); __atomic_store_n(&").append(c).append("_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n");
+    int svFresh = fresh;
+    fresh = 0;
+    String body;
+    try {
+      Ctx x = new Ctx(new Env(null), false, false, null, new ArrayList<>());
+      body = ev(d.getBody(), x);
+    } finally {
+      fresh = svFresh;
     }
+    String sig = "V " + c + "(void)";
+    String def;
+    if (specHasLazyFcn && (lazyOps.containsKey(d) || exprHasLazyFcn(d.getBody()))) {
+      def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = tl_keep_lazy ? VNONE : __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (tl_keep_lazy || VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
+    } else {
+      def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); m = tl_persist(" + body + "); TL_LEAVE(); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
+    }
+    addUnit(new CodeUnit(c, "cd:" + defBucketKey(d), UnitKind.OP, sig, def));
     return c;
   }
 

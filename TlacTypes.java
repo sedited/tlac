@@ -42,6 +42,7 @@ abstract class TlacTypes extends TlacFront {
 
   final class Univ {
     final int id;
+    final String hid;
     final boolean ints;
     final long lo;
     final List<String> at;
@@ -49,7 +50,7 @@ abstract class TlacTypes extends TlacFront {
     List<Univ> comps;
     List<tlc2.value.impl.Value> vals;
     List<String> elemCode;
-    Univ(int id, boolean ints, long lo, int n, List<String> at) { this.id = id; this.ints = ints; this.lo = lo; this.n = n; this.at = at; }
+    Univ(int id, String hid, boolean ints, long lo, int n, List<String> at) { this.id = id; this.hid = hid; this.ints = ints; this.lo = lo; this.n = n; this.at = at; }
     boolean hasMv() {
       if (ints) return false;
       if (comps != null) { for (Univ c : comps) if (c.hasMv()) return true; return false; }
@@ -83,7 +84,7 @@ abstract class TlacTypes extends TlacFront {
     final long lo, hi;
     final Univ el, fixed;
     Ty(int k, long lo, long hi, Univ el, Univ fixed) { this.k = k; this.lo = lo; this.hi = hi; this.el = el; this.fixed = fixed; }
-    String key() { return k + ":" + lo + ":" + hi + ":" + (el == null ? "-" : el.id) + ":" + (fixed == null ? "-" : fixed.id); }
+    String key() { return k + ":" + lo + ":" + hi + ":" + (el == null ? "-" : el.hid) + ":" + (fixed == null ? "-" : fixed.hid); }
   }
 
   static final Ty T_BOOL = new Ty(TB, 0, 1, null, null);
@@ -101,13 +102,15 @@ abstract class TlacTypes extends TlacFront {
 
   static final class PackU {
     final int id, n;
+    final String hid;
     final List<Long> ints;
     final long lo;
     final boolean contig;
     final List<String> atoms;
     final int falseIdx, trueIdx;
-    PackU(int id, List<Long> ints, long lo, boolean contig, List<String> atoms, int falseIdx, int trueIdx) {
+    PackU(int id, String hid, List<Long> ints, long lo, boolean contig, List<String> atoms, int falseIdx, int trueIdx) {
       this.id = id;
+      this.hid = hid;
       this.ints = ints;
       this.lo = lo;
       this.contig = contig;
@@ -120,8 +123,15 @@ abstract class TlacTypes extends TlacFront {
 
   final List<Univ> univs = new ArrayList<>();
   final Map<String, Univ> univByKey = new HashMap<>();
+  final Map<String, Univ> univByHid = new HashMap<>();
+  final Map<String, String> usedUnivSyms = new HashMap<>();
   final List<PackU> packUs = new ArrayList<>();
   final Map<String, PackU> packUByKey = new HashMap<>();
+  final Map<String, String> usedPackSyms = new HashMap<>();
+  final Map<String, String> usedLaySyms = new HashMap<>();
+  final Map<String, String> usedGpcSyms = new HashMap<>();
+  final Map<String, String> usedGptSyms = new HashMap<>();
+  final Map<String, Integer> gptSizes = new LinkedHashMap<>();
   final Map<String, String> atomText = new HashMap<>();
   Ty[] vty;
   PackU[] vpack;
@@ -142,14 +152,26 @@ abstract class TlacTypes extends TlacFront {
     l.sort(this::atomCmp);
     String k = "a" + l;
     Univ u = univByKey.get(k);
-    if (u == null) { u = new Univ(univs.size(), false, 0, l.size(), l); univs.add(u); univByKey.put(k, u); }
+    if (u == null) {
+      String hid = canonId(usedUnivSyms, "U_", k);
+      u = new Univ(univs.size(), hid, false, 0, l.size(), l);
+      univs.add(u);
+      univByKey.put(k, u);
+      univByHid.put(hid, u);
+    }
     return u;
   }
 
   Univ univInts(long lo, long hi) {
     String k = "i" + lo + ":" + hi;
     Univ u = univByKey.get(k);
-    if (u == null) { u = new Univ(univs.size(), true, lo, (int) (hi - lo + 1), null); univs.add(u); univByKey.put(k, u); }
+    if (u == null) {
+      String hid = canonId(usedUnivSyms, "U_", k);
+      u = new Univ(univs.size(), hid, true, lo, (int) (hi - lo + 1), null);
+      univs.add(u);
+      univByKey.put(k, u);
+      univByHid.put(hid, u);
+    }
     return u;
   }
 
@@ -189,15 +211,18 @@ abstract class TlacTypes extends TlacFront {
   Univ univVals(List<tlc2.value.impl.Value> vs) {
     StringBuilder k = new StringBuilder("v").append(vs.size()).append(":");
     for (tlc2.value.impl.Value e : vs) k.append(e.getClass().getSimpleName()).append(":").append(e.toString()).append(";");
-    Univ u = univByKey.get(k.toString());
+    String ks = k.toString();
+    Univ u = univByKey.get(ks);
     if (u == null) {
       List<String> ec = new ArrayList<>(vs.size());
       for (tlc2.value.impl.Value e : vs) ec.add(emitConstSlot(e, null));
-      u = new Univ(univs.size(), false, 0, vs.size(), null);
+      String hid = canonId(usedUnivSyms, "U_", ks);
+      u = new Univ(univs.size(), hid, false, 0, vs.size(), null);
       u.vals = vs;
       u.elemCode = ec;
       univs.add(u);
-      univByKey.put(k.toString(), u);
+      univByKey.put(ks, u);
+      univByHid.put(hid, u);
     }
     return u;
   }
@@ -281,7 +306,8 @@ abstract class TlacTypes extends TlacFront {
       int bi = ints.size() + atoms.size();
       int fi = hasF ? bi++ : -1;
       int ti = hasT ? bi : -1;
-      u = new PackU(packUs.size(), ints, lo, contig, atoms, fi, ti);
+      String hid = canonId(usedPackSyms, "PU_", k);
+      u = new PackU(packUs.size(), hid, ints, lo, contig, atoms, fi, ti);
       packUs.add(u);
       packUByKey.put(k, u);
     }
@@ -812,7 +838,7 @@ abstract class TlacTypes extends TlacFront {
   String boxRaw(int i, String r) { return boxRawT(vty[i], r); }
 
   String mbox(Univ u, String m) {
-    return u.n <= 8 ? "U" + u.id + "b[" + m + "]" : "tl_mbox(" + m + ", U" + u.id + "v, " + u.n + ")";
+    return u.n <= 8 ? u.hid + "b[" + m + "]" : "tl_mbox(" + m + ", " + u.hid + "v, " + u.n + ")";
   }
 
   String unboxTo(int i, String v, String side) {
@@ -821,7 +847,7 @@ abstract class TlacTypes extends TlacFront {
     case TB: return "tl_ubb(" + v + ", &" + side + ")";
     case TI: return "tl_ubi(" + v + ", " + t.lo + "ll, &" + side + ")";
     case TE: return "tl_ube(" + v + ", &" + side + ")";
-    default: return "tl_ubm(" + v + ", U" + t.fixed.id + "v, " + t.fixed.n + ", &" + side + ")";
+    default: return "tl_ubm(" + v + ", " + t.fixed.hid + "v, " + t.fixed.n + ", &" + side + ")";
     }
   }
 
@@ -1147,7 +1173,7 @@ abstract class TlacTypes extends TlacFront {
           String idx = stride == 1 ? bv.idxVar() : "(" + bv.idxVar() + " / " + stride + "u)";
           if (ci > 1) idx = "(" + idx + " % " + cu.n + "u)";
           if (cu.ints) return txInt("((int64_t)" + idx + " + " + cu.lo + "ll)", cu.lo, cu.lo + cu.n - 1);
-          if (cu.at != null) return txEnum("U" + cu.id + "a[" + idx + "]", cu);
+          if (cu.at != null) return txEnum(cu.hid + "a[" + idx + "]", cu);
         }
       }
       return null;
@@ -1183,7 +1209,7 @@ abstract class TlacTypes extends TlacFront {
         BVal kbv = new BVal(xv, et, null, null, false, null, null, null, false, null, null, -1, u, iv, x.scope);
         Ctx kx = x.env(x.env.with(ps[0][0], kbv)).live(xv);
         String pr = bo(g[0], kx);
-        return "({ uint64_t " + om + " = 0; for (uint64_t " + tm + " = " + bm + "; " + tm + "; " + tm + " &= " + tm + " - 1) { uint32_t " + iv + " = (uint32_t)__builtin_ctzll(" + tm + "); V " + xv + " = U" + u.id + "v[" + iv + "]; if (" + pr + ") " + om + " |= 1ull << " + iv + "; } " + om + "; })";
+        return "({ uint64_t " + om + " = 0; for (uint64_t " + tm + " = " + bm + "; " + tm + "; " + tm + " &= " + tm + " - 1) { uint32_t " + iv + " = (uint32_t)__builtin_ctzll(" + tm + "); V " + xv + " = " + u.hid + "v[" + iv + "]; if (" + pr + ") " + om + " |= 1ull << " + iv + "; } " + om + "; })";
       });
     }
     case OPCODE_domain: {
@@ -1286,7 +1312,7 @@ abstract class TlacTypes extends TlacFront {
           if (dp != null) b.append(" | (1ull << ").append(dp).append(")");
           else if (u.ints) b.append(" | (1ull << (").append(t.c).append(" - ").append(u.lo).append("ll))");
           else if (t.c.startsWith("AT_")) b.append(" | (1ull << ").append(u.pos(t.c.substring(3))).append(")");
-          else b.append(" | (1ull << U").append(u.id).append("p[").append(t.c).append("])");
+          else b.append(" | (1ull << ").append(u.hid).append("p[").append(t.c).append("])");
         }
         return b.append(")").toString();
       });
@@ -1334,9 +1360,9 @@ abstract class TlacTypes extends TlacFront {
   String tvIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
     if (!boxedMode && !x.primed && !x.init && s0Unsure == 0 && x.subst == null && e instanceof OpApplNode ea && ea.getOperator() instanceof OpDeclNode ed && ed.getKind() == VariableDeclKind && ea.getArgs().length == 0) {
       Integer vio = varIndex.get(ed);
-      if (vio != null && agg(vio) && vsrc[vio] == s) { layIds(vlay[vio]); return "MK" + vlay[vio].id + "(s0 + " + vbase[vio] + ")"; }
+      if (vio != null && agg(vio) && vsrc[vio] == s) { layIds(vlay[vio]); return "MK_" + vlay[vio].hid + "(s0 + " + vbase[vio] + ")"; }
       if (vio != null && vpack != null && vpack[vio] != null && vsrc[vio] == s)
-        return !hasCons ? "1" : "(PU" + vpack[vio].id + "_idx(s0[" + vbase[vio] + "]) >= 0)";
+        return !hasCons ? "1" : "(" + vpack[vio].hid + "_idx(s0[" + vbase[vio] + "]) >= 0)";
     }
     TX a = tv(e, x);
     if (a == null) {
@@ -1376,7 +1402,7 @@ abstract class TlacTypes extends TlacFront {
       if (dp != null) return "((" + m + " >> " + dp + ") & 1)";
       if (a.c.startsWith("AT_")) { int p = u.pos(a.c.substring(3)); return p < 0 ? "({ (void)" + m + "; 0; })" : "((" + m + " >> " + p + ") & 1)"; }
       String ip = nm("_ip"), im = nm("_im");
-      return "({ int " + ip + " = U" + u.id + "p[" + a.c + "]; uint64_t " + im + " = " + m + "; " + ip + " >= 0 && ((" + im + " >> " + ip + ") & 1); })";
+      return "({ int " + ip + " = " + u.hid + "p[" + a.c + "]; uint64_t " + im + " = " + m + "; " + ip + " >= 0 && ((" + im + " >> " + ip + ") & 1); })";
     }
     if (a.t.k == TI) {
       Univ u = pickU(b, null);
@@ -1422,8 +1448,8 @@ abstract class TlacTypes extends TlacFront {
     return Character.isLetterOrDigit(ch) || ch == '_';
   }
 
-  static void scanUsedUnivs(CharSequence cs, int maxUniv, BitSet uv, BitSet us, BitSet up, BitSet ua, BitSet ub) {
-    if (maxUniv <= 0) return;
+  static void scanUsedUnivs(CharSequence cs, Map<String, Univ> byHid, BitSet uv, BitSet us, BitSet up, BitSet ua, BitSet ub) {
+    if (byHid.isEmpty()) return;
     int n = cs.length();
     for (int i = 0; i < n; i++) {
       char c = cs.charAt(i);
@@ -1437,95 +1463,147 @@ abstract class TlacTypes extends TlacFront {
         }
         continue;
       }
-      if (c != 'U') continue;
+      if (c != 'U' || i + 2 >= n || cs.charAt(i + 1) != '_') continue;
       if (i > 0 && isIdentChar(cs.charAt(i - 1))) continue;
-      int j = i + 1;
-      if (j >= n || !Character.isDigit(cs.charAt(j))) continue;
-      long id = 0;
-      boolean oob = false;
-      while (j < n && Character.isDigit(cs.charAt(j))) {
-        id = id * 10 + (cs.charAt(j) - '0');
-        j++;
-        if (id >= maxUniv) { oob = true; break; }
+      int j = i + 2;
+      while (j < n && isIdentChar(cs.charAt(j))) j++;
+      if (j - i < 4) { i = j - 1; continue; }
+      char sf = cs.charAt(j - 1);
+      if (sf == 'v' || sf == 's' || sf == 'p' || sf == 'a' || sf == 'b') {
+        Univ u = byHid.get(cs.subSequence(i, j - 1).toString());
+        if (u != null) {
+          switch (sf) {
+          case 'v': uv.set(u.id); break;
+          case 's': us.set(u.id); break;
+          case 'p': up.set(u.id); break;
+          case 'a': ua.set(u.id); break;
+          case 'b': ub.set(u.id); break;
+          default: break;
+          }
+        }
       }
-      if (oob || j >= n) continue;
-      char sf = cs.charAt(j);
-      if (j + 1 < n && isIdentChar(cs.charAt(j + 1))) continue;
-      int uid = (int) id;
-      switch (sf) {
-      case 'v': uv.set(uid); break;
-      case 's': us.set(uid); break;
-      case 'p': up.set(uid); break;
-      case 'a': ua.set(uid); break;
-      case 'b': ub.set(uid); break;
-      default: break;
-      }
+      i = j - 1;
     }
   }
 
-  void layPrepare(StringBuilder lpre, StringBuilder tqB) {
-    StringBuilder lbody = new StringBuilder();
+  final List<String> layPreSigs = new ArrayList<>();
+  final List<String> layDefBodies = new ArrayList<>();
+  final List<String> gqPreSigs = new ArrayList<>();
+  final List<String> gqDefBodies = new ArrayList<>();
+  final StringBuilder tqInlineB = new StringBuilder();
+
+  void layPrepare() {
+    layPreSigs.clear();
+    layDefBodies.clear();
+    gqPreSigs.clear();
+    gqDefBodies.clear();
+    tqInlineB.setLength(0);
     for (int i = 0; i < vars.length; i++) if (agg(i)) layIds(vlay[i]);
-    for (int k = 0; k < lays.size(); k++) genLay(lays.get(k), lpre, lbody);
+    List<Lay> sortedLays = new ArrayList<>(lays);
+    sortedLays.sort(Comparator.comparing(l -> l.hid));
+    Set<String> seenLay = new HashSet<>();
+    for (Lay l : sortedLays) {
+      if (seenLay.add(l.hid)) genLay(l);
+    }
     for (int i = 0; i < vars.length; i++) {
       if (!typed(i)) continue;
-      tqB.append("static inline int TQ").append(i).append("(V a, V sa, V b, V sb) { if (a != VOOT && b != VOOT) return a == b; return veq(a == VOOT ? sa : ")
+      tqInlineB.append("static inline int TQ").append(i).append("(V a, V sa, V b, V sb) { if (a != VOOT && b != VOOT) return a == b; return veq(a == VOOT ? sa : ")
          .append(boxRaw(i, "a")).append(", b == VOOT ? sb : ").append(boxRaw(i, "b")).append("); }\n");
     }
-    tqB.append(lpre);
     for (int i = 0; i < vars.length; i++) {
       if (!agg(i)) continue;
       String lbf = lb(vlay[i]);
-      tqB.append("static int GQ").append(i).append("(const V *a, V sa, const V *b, V sb) {\n  if (a[0] == VOOT || b[0] == VOOT) return veq(a[0] == VOOT ? sa : ").append(lbf).append("(a), b[0] == VOOT ? sb : ").append(lbf).append("(b));\n");
+      gqPreSigs.add("int GQ" + i + "(const V *a, V sa, const V *b, V sb)");
+      StringBuilder gb = new StringBuilder();
+      gb.append("int GQ").append(i).append("(const V *a, V sa, const V *b, V sb) {\n  if (a[0] == VOOT || b[0] == VOOT) return veq(a[0] == VOOT ? sa : ").append(lbf).append("(a), b[0] == VOOT ? sb : ").append(lbf).append("(b));\n");
       List<Ty> sl = new ArrayList<>();
       slotMeta(vlay[i], sl, null);
       for (int j = 0; j < sl.size(); j++) {
-        if (sl.get(j) != null) tqB.append("  if (a[").append(j).append("] != b[").append(j).append("]) return 0;\n");
-        else tqB.append("  if (!veq(a[").append(j).append("], b[").append(j).append("])) return 0;\n");
+        if (sl.get(j) != null) gb.append("  if (a[").append(j).append("] != b[").append(j).append("]) return 0;\n");
+        else gb.append("  if (!veq(a[").append(j).append("], b[").append(j).append("])) return 0;\n");
       }
-      tqB.append("  return 1;\n}\n");
+      gb.append("  return 1;\n}\n");
+      gqDefBodies.add(gb.toString());
     }
-    layBodies = lbody.toString();
   }
 
-  String typedPre(List<String> sorted, List<String> mvs, Map<String, Integer> ax, CharSequence tqB, BitSet uv, BitSet us, BitSet up, BitSet ua, BitSet ub, StringBuilder atomInit, StringBuilder tc) {
-    StringBuilder o = new StringBuilder();
-    o.append("#define NS ").append(nslots).append("\n");
+  String renderLayDecls(boolean sharded) {
+    StringBuilder sb = new StringBuilder();
+    sb.append(tqInlineB);
+    String pfx = sharded ? "extern " : "static ";
+    for (String sig : layPreSigs) sb.append(pfx).append(sig).append(";\n");
+    if (sharded) {
+      for (String sig : gqPreSigs) sb.append("extern ").append(sig).append(";\n");
+    } else {
+      for (String def : gqDefBodies) sb.append("static ").append(def);
+    }
+    return sb.toString();
+  }
+
+  String renderLayBodies(boolean sharded) {
+    StringBuilder sb = new StringBuilder();
+    String pfx = sharded ? "" : "static ";
+    for (String def : layDefBodies) sb.append(pfx).append(def);
+    if (sharded) {
+      for (String def : gqDefBodies) sb.append(def);
+    }
+    return sb.toString();
+  }
+
+  void emitTypedPre(List<String> sorted, int[] strRanks, List<String> mvs, int[] mvRanks, Map<String, Integer> ax,
+      BitSet uv, BitSet us, BitSet up, BitSet ua, BitSet ub, boolean sharded,
+      StringBuilder hdrOut, StringBuilder globOut, StringBuilder constDeclOut, StringBuilder atomInit, StringBuilder tc,
+      Map<String, String> symDecl) {
+    hdrOut.append("#define NS ").append(nslots).append("\n");
     for (int r = 0; r < mvs.size(); r++) ax.put(mvVars.get(mvs.get(r)), r);
     for (int r = 0; r < sorted.size(); r++) ax.put(strVars.get(sorted.get(r)), mvs.size() + r);
     int na = ax.size();
-    o.append("enum { NATOMS = ").append(na);
-    for (Map.Entry<String, Integer> e : ax.entrySet()) o.append(", AT_").append(e.getKey()).append(" = ").append(e.getValue());
-    o.append(" };\n#define NMV ").append(mvs.size()).append("u\n");
-    o.append("static V AT[NATOMS + 1];\nstatic uint32_t AT_mv0, AT_str0;\n");
-    for (String k : ax.keySet()) o.append("#define ").append(k).append(" AT[AT_").append(k).append("]\n");
-    o.append("static inline uint32_t AIX(V v) { return (uint32_t)(((v) >> VKSHIFT) == K_MV ? ((v) & VIDX) - AT_mv0 : NMV + ((v) & VIDX) - AT_str0); }\n");
-    o.append("#define TRB(s, i) ({ V _tv = RV(s, i); _tv == VOOT ? truth((s)[NS + (i)]) : (int)_tv; })\n");
-    o.append("#define TRI(s, i, lo) ({ V _tv = RV(s, i); _tv == VOOT ? int_of((s)[NS + (i)]) : (int64_t)_tv + (lo); })\n");
-    o.append("#define TRC(s, i) ({ V _tv = RV(s, i); if (_tv == VOOT) tl_oot(tl_spec.slotnames[i]); _tv; })\n");
-    o.append("#define BXV(s, i, e) ({ V _v = RV(s, i); _v == VOOT ? (s)[NS + (i)] : (e); })\n");
-    o.append("static inline V tl_ubb(V v, V *sd) { TLC(TLC_UNBOX); if (v == VTRUE || v == VFALSE) return v; *sd = v; return VOOT; }\n");
-    o.append("static inline V tl_rawi(int64_t x, int64_t lo, V *sd) { int64_t d = x - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; *sd = v_int(x); return VOOT; }\n");
-    o.append("static inline V tl_ubi(V v, int64_t lo, V *sd) { TLC(TLC_UNBOX); if (VK(v) == K_INT) { int64_t d = int_of(v) - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; } *sd = v; return VOOT; }\n");
-    o.append("static inline V tl_ube(V v, V *sd) { TLC(TLC_UNBOX); uint32_t k = VK(v); if (k == K_STR || k == K_MV) { uint32_t r = AIX(v); if (r < NATOMS && AT[r] == v) return r; } *sd = v; return VOOT; }\n");
-    o.append("static inline V tl_ubm(V v, const V *u, uint32_t n, V *sd) { TLC(TLC_UNBOX); V r = tl_munbox(v, u, n); if (r == VOOT) *sd = v; return r; }\n");
+    hdrOut.append("enum { NATOMS = ").append(na);
+    for (Map.Entry<String, Integer> e : ax.entrySet()) hdrOut.append(", AT_").append(e.getKey()).append(" = ").append(e.getValue());
+    hdrOut.append(" };\n#define NMV ").append(mvs.size()).append("u\n#define NSTR ").append(sorted.size()).append("u\n");
+    if (sharded) {
+      hdrOut.append("extern V AT[NATOMS + 1];\nextern uint32_t AT_mv_ix[NMV + 1];\nextern uint32_t AT_str_ix[NSTR + 1];\n");
+      globOut.append("V AT[NATOMS + 1];\nuint32_t AT_mv_ix[NMV + 1];\nuint32_t AT_str_ix[NSTR + 1];\n");
+    } else {
+      hdrOut.append("static V AT[NATOMS + 1];\nstatic uint32_t AT_mv_ix[NMV + 1];\nstatic uint32_t AT_str_ix[NSTR + 1];\n");
+    }
+    for (String k : ax.keySet()) hdrOut.append("#define ").append(k).append(" AT[AT_").append(k).append("]\n");
+    hdrOut.append("static inline uint32_t AIX(V v) { uint32_t _i = v & VIDX; return ((v >> VKSHIFT) == K_MV) ? (_i < NMV ? AT_mv_ix[_i] : NATOMS) : (_i < NSTR ? AT_str_ix[_i] : NATOMS); }\n");
+    hdrOut.append("#define TRB(s, i) ({ V _tv = RV(s, i); _tv == VOOT ? truth((s)[NS + (i)]) : (int)_tv; })\n");
+    hdrOut.append("#define TRI(s, i, lo) ({ V _tv = RV(s, i); _tv == VOOT ? int_of((s)[NS + (i)]) : (int64_t)_tv + (lo); })\n");
+    hdrOut.append("#define TRC(s, i) ({ V _tv = RV(s, i); if (_tv == VOOT) tl_oot(tl_spec.slotnames[i]); _tv; })\n");
+    hdrOut.append("#define BXV(s, i, e) ({ V _v = RV(s, i); _v == VOOT ? (s)[NS + (i)] : (e); })\n");
+    hdrOut.append("static inline V tl_ubb(V v, V *sd) { TLC(TLC_UNBOX); if (v == VTRUE || v == VFALSE) return v; *sd = v; return VOOT; }\n");
+    hdrOut.append("static inline V tl_rawi(int64_t x, int64_t lo, V *sd) { int64_t d = x - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; *sd = v_int(x); return VOOT; }\n");
+    hdrOut.append("static inline V tl_ubi(V v, int64_t lo, V *sd) { TLC(TLC_UNBOX); if (VK(v) == K_INT) { int64_t d = int_of(v) - lo; if (d >= 0 && d < 0x7FFFFFFFll) return (V)d; } *sd = v; return VOOT; }\n");
+    hdrOut.append("static inline V tl_ube(V v, V *sd) { TLC(TLC_UNBOX); uint32_t k = VK(v); if (k == K_STR || k == K_MV) { uint32_t r = AIX(v); if (r < NATOMS && AT[r] == v) return r; } *sd = v; return VOOT; }\n");
+    hdrOut.append("static inline V tl_ubm(V v, const V *u, uint32_t n, V *sd) { TLC(TLC_UNBOX); V r = tl_munbox(v, u, n); if (r == VOOT) *sd = v; return r; }\n");
     if (!sorted.isEmpty()) {
-      o.append("static const char *const tl_str_names[] = {");
-      for (int r = 0; r < sorted.size(); r++) o.append(r > 0 ? ", " : "").append(cq(sorted.get(r)));
-      o.append("};\n");
+      constDeclOut.append("static const char *const tl_str_names[] = {");
+      for (int r = 0; r < sorted.size(); r++) constDeclOut.append(r > 0 ? ", " : "").append(cq(sorted.get(r)));
+      constDeclOut.append("};\nstatic const uint32_t tl_str_ranks[] = {");
+      for (int r = 0; r < sorted.size(); r++) constDeclOut.append(r > 0 ? ", " : "").append(strRanks[r]).append("u");
+      constDeclOut.append("};\n");
     }
     if (!mvs.isEmpty()) {
-      o.append("static const char *const tl_mv_names[] = {");
-      for (int r = 0; r < mvs.size(); r++) o.append(r > 0 ? ", " : "").append(cq(mvs.get(r)));
-      o.append("};\n");
+      constDeclOut.append("static const char *const tl_mv_names[] = {");
+      for (int r = 0; r < mvs.size(); r++) constDeclOut.append(r > 0 ? ", " : "").append(cq(mvs.get(r)));
+      constDeclOut.append("};\nstatic const uint32_t tl_mv_ranks[] = {");
+      for (int r = 0; r < mvs.size(); r++) constDeclOut.append(r > 0 ? ", " : "").append(mvRanks[r]).append("u");
+      constDeclOut.append("};\n");
     }
     if (!sorted.isEmpty() || !mvs.isEmpty()) {
-      atomInit.append("  tl_init_atoms(").append(sorted.isEmpty() ? "NULL" : "tl_str_names").append(", ").append(sorted.size()).append("u, ")
-              .append(mvs.isEmpty() ? "NULL" : "tl_mv_names").append(", ").append(mvs.size()).append("u, AT, &AT_mv0, &AT_str0);\n");
+      atomInit.append("  tl_init_atoms(").append(sorted.isEmpty() ? "NULL, NULL" : "tl_str_names, tl_str_ranks").append(", ").append(sorted.size()).append("u, ")
+              .append(mvs.isEmpty() ? "NULL, NULL" : "tl_mv_names, tl_mv_ranks").append(", ").append(mvs.size()).append("u, AT, AT_mv_ix, AT_str_ix);\n");
     }
-    o.append("#define BXG(s, i, f) ({ V _g = RV(s, i); _g == VOOT ? (s)[NS + (i)] : f((s) + (i)); })\n");
-    for (Univ u : univs) {
-      String id = "U" + u.id;
+    hdrOut.append("#define BXG(s, i, f) ({ V _g = RV(s, i); _g == VOOT ? (s)[NS + (i)] : f((s) + (i)); })\n");
+    BitSet hdrUv = new BitSet(), hdrUs = new BitSet(), hdrUp = new BitSet(), hdrUa = new BitSet(), hdrUb = new BitSet();
+    if (sharded) scanUsedUnivs(tqInlineB, univByHid, hdrUv, hdrUs, hdrUp, hdrUa, hdrUb);
+    List<Univ> sortedUnivs = new ArrayList<>(univs);
+    sortedUnivs.sort(Comparator.comparing(u -> u.hid));
+    String gPfx = sharded ? "" : "static ";
+    for (Univ u : sortedUnivs) {
+      String id = u.hid;
       boolean isAtoms = !u.ints && u.comps == null && u.vals == null;
       boolean needB = u.n <= 8 && ub.get(u.id);
       boolean needS = us.get(u.id);
@@ -1534,12 +1612,24 @@ abstract class TlacTypes extends TlacFront {
       boolean needA = isAtoms && (ua.get(u.id) || needP || (needV && u.n > 0));
       if (!needV && !needS && !needP && !needA && !needB) continue;
       if (needA) {
-        o.append("static const uint32_t ").append(id).append("a[] = {");
-        for (int k = 0; k < u.n; k++) o.append(k > 0 ? ", " : "").append("AT_").append(u.at.get(k));
-        o.append(u.n == 0 ? "0" : "").append("};\n");
+        StringBuilder def = new StringBuilder(gPfx).append("const uint32_t ").append(id).append("a[").append(Math.max(1, u.n)).append("] = {");
+        for (int k = 0; k < u.n; k++) def.append(k > 0 ? ", " : "").append("AT_").append(u.at.get(k));
+        def.append(u.n == 0 ? "0" : "").append("};\n");
+        if (sharded) {
+          globOut.append(def);
+          String ext = "extern const uint32_t " + id + "a[" + Math.max(1, u.n) + "];\n";
+          if (hdrUa.get(u.id)) hdrOut.append(ext);
+          else symDecl.put(id + "a", ext);
+        } else hdrOut.append(def);
       }
       if (needV) {
-        o.append("static V ").append(id).append("v[").append(Math.max(1, u.n)).append("];\n");
+        String def = gPfx + "V " + id + "v[" + Math.max(1, u.n) + "];\n";
+        if (sharded) {
+          globOut.append(def);
+          String ext = "extern V " + id + "v[" + Math.max(1, u.n) + "];\n";
+          if (hdrUv.get(u.id)) hdrOut.append(ext);
+          else symDecl.put(id + "v", ext);
+        } else hdrOut.append(def);
         if (u.ints && u.n > 0) {
           tc.append("  for (int k = 0; k < ").append(u.n).append("; k++) ").append(id).append("v[k] = v_int(").append(u.lo).append("ll + k);\n");
         } else if (isAtoms && u.n > 0) {
@@ -1550,27 +1640,57 @@ abstract class TlacTypes extends TlacFront {
         }
       }
       if (needS) {
-        o.append("static V ").append(id).append("s;\n");
+        String def = gPfx + "V " + id + "s;\n";
+        if (sharded) {
+          globOut.append(def);
+          String ext = "extern V " + id + "s;\n";
+          if (hdrUs.get(u.id)) hdrOut.append(ext);
+          else symDecl.put(id + "s", ext);
+        } else hdrOut.append(def);
         tc.append("  ").append(id).append("s = ").append(u.n == 0 ? "mk_set_sorted(NULL, 0)" : "mk_set_sorted(" + id + "v, " + u.n + ")").append(";\n");
       }
       if (needP) {
-        o.append("static int ").append(id).append("p[NATOMS + 1];\n");
+        String def = gPfx + "int " + id + "p[NATOMS + 1];\n";
+        if (sharded) {
+          globOut.append(def);
+          String ext = "extern int " + id + "p[NATOMS + 1];\n";
+          if (hdrUp.get(u.id)) hdrOut.append(ext);
+          else symDecl.put(id + "p", ext);
+        } else hdrOut.append(def);
         tc.append("  for (int k = 0; k <= NATOMS; k++) ").append(id).append("p[k] = -1;\n");
         if (u.n > 0) tc.append("  for (int k = 0; k < ").append(u.n).append("; k++) ").append(id).append("p[").append(id).append("a[k]] = k;\n");
       }
       if (needB) {
-        o.append("static V ").append(id).append("b[").append(1 << u.n).append("];\n");
+        String def = gPfx + "V " + id + "b[" + (1 << u.n) + "];\n";
+        if (sharded) {
+          globOut.append(def);
+          String ext = "extern V " + id + "b[" + (1 << u.n) + "];\n";
+          if (hdrUb.get(u.id)) hdrOut.append(ext);
+          else symDecl.put(id + "b", ext);
+        } else hdrOut.append(def);
         tc.append("  for (uint32_t m = 0; m < ").append(1 << u.n).append("u; m++) ").append(id).append("b[m] = tl_mbox(m, ").append(id).append("v, ").append(u.n).append(");\n");
       }
     }
-    for (PackU pu : packUs) {
-      String id = "PU" + pu.id;
-      o.append("static V ").append(id).append("v[").append(Math.max(1, pu.n)).append("];\n");
+    List<PackU> sortedPackUs = new ArrayList<>(packUs);
+    sortedPackUs.sort(Comparator.comparing(pu -> pu.hid));
+    for (PackU pu : sortedPackUs) {
+      String id = pu.hid;
+      if (sharded) {
+        globOut.append("V ").append(id).append("v[").append(Math.max(1, pu.n)).append("];\n");
+        hdrOut.append("extern V ").append(id).append("v[").append(Math.max(1, pu.n)).append("];\n");
+      } else {
+        hdrOut.append("static V ").append(id).append("v[").append(Math.max(1, pu.n)).append("];\n");
+      }
       int idx = 0;
       for (long iv : pu.ints) tc.append("  ").append(id).append("v[").append(idx++).append("] = v_int(").append(iv).append("ll);\n");
       if (!pu.atoms.isEmpty()) {
         if (pu.atoms.size() > 2) {
-          o.append("static int ").append(id).append("p[NATOMS + 1];\n");
+          if (sharded) {
+            globOut.append("int ").append(id).append("p[NATOMS + 1];\n");
+            hdrOut.append("extern int ").append(id).append("p[NATOMS + 1];\n");
+          } else {
+            hdrOut.append("static int ").append(id).append("p[NATOMS + 1];\n");
+          }
           tc.append("  for (int k = 0; k <= NATOMS; k++) ").append(id).append("p[k] = -1;\n");
         }
         for (String a : pu.atoms) {
@@ -1581,31 +1701,30 @@ abstract class TlacTypes extends TlacFront {
       }
       if (pu.falseIdx >= 0) tc.append("  ").append(id).append("v[").append(pu.falseIdx).append("] = VFALSE;\n");
       if (pu.trueIdx >= 0) tc.append("  ").append(id).append("v[").append(pu.trueIdx).append("] = VTRUE;\n");
-      o.append("TL_HOT static inline __attribute__((always_inline)) int ").append(id).append("_idx(V v) {\n");
+      hdrOut.append("TL_HOT static inline __attribute__((always_inline)) int ").append(id).append("_idx(V v) {\n");
       if (pu.atoms.size() > 0 && pu.atoms.size() <= 2) {
         int ai = pu.ints.size();
-        for (String a : pu.atoms) o.append("  if (v == ").append(a).append(") return ").append(ai++).append(";\n");
+        for (String a : pu.atoms) hdrOut.append("  if (v == ").append(a).append(") return ").append(ai++).append(";\n");
       }
       if (!pu.ints.isEmpty()) {
-        o.append("  if ((v >> 27) == (K_INT << 1)) {\n    int64_t _x = (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);\n");
+        hdrOut.append("  if ((v >> 27) == (K_INT << 1)) {\n    int64_t _x = (int64_t)((int32_t)((v & 0x07FFFFFFu) << 5) >> 5);\n");
         if (pu.contig) {
-          o.append("    uint64_t _d = (uint64_t)(_x - ").append(pu.lo).append("ll);\n    return _d < ").append(pu.ints.size()).append("ull ? (int)_d : -1;\n");
+          hdrOut.append("    uint64_t _d = (uint64_t)(_x - ").append(pu.lo).append("ll);\n    return _d < ").append(pu.ints.size()).append("ull ? (int)_d : -1;\n");
         } else {
-          o.append("    switch (_x) {\n");
-          for (int k = 0; k < pu.ints.size(); k++) o.append("    case ").append(pu.ints.get(k)).append("ll: return ").append(k).append(";\n");
-          o.append("    default: return -1;\n    }\n");
+          hdrOut.append("    switch (_x) {\n");
+          for (int k = 0; k < pu.ints.size(); k++) hdrOut.append("    case ").append(pu.ints.get(k)).append("ll: return ").append(k).append(";\n");
+          hdrOut.append("    default: return -1;\n    }\n");
         }
-        o.append("  }\n");
+        hdrOut.append("  }\n");
       }
       if (pu.atoms.size() > 2) {
-        o.append("  uint32_t _k = VK(v);\n  if (_k == K_STR || _k == K_MV) {\n    uint32_t _r = AIX(v);\n    if (_r < NATOMS && AT[_r] == v) return ").append(id).append("p[_r];\n  }\n");
+        hdrOut.append("  uint32_t _k = VK(v);\n  if (_k == K_STR || _k == K_MV) {\n    uint32_t _r = AIX(v);\n    if (_r < NATOMS && AT[_r] == v) return ").append(id).append("p[_r];\n  }\n");
       }
-      if (pu.falseIdx >= 0) o.append("  if (v == VFALSE) return ").append(pu.falseIdx).append(";\n");
-      if (pu.trueIdx >= 0) o.append("  if (v == VTRUE) return ").append(pu.trueIdx).append(";\n");
-      o.append("  return -1;\n}\n");
+      if (pu.falseIdx >= 0) hdrOut.append("  if (v == VFALSE) return ").append(pu.falseIdx).append(";\n");
+      if (pu.trueIdx >= 0) hdrOut.append("  if (v == VTRUE) return ").append(pu.trueIdx).append(";\n");
+      hdrOut.append("  return -1;\n}\n");
     }
-    o.append(tqB);
-    return o.toString();
+    hdrOut.append(renderLayDecls(sharded));
   }
 
   String layBodies = "";
@@ -1646,7 +1765,7 @@ abstract class TlacTypes extends TlacFront {
   }
 
   String packFieldExpr(Ty t, String raw) {
-    return t.k == TE ? "(V)U" + t.fixed.id + "p[" + raw + "]" : raw;
+    return t.k == TE ? "(V)" + t.fixed.hid + "p[" + raw + "]" : raw;
   }
 
   void permPackLay(Lay l, String src, int dst, int[] wi, int[] sh, int[] bits, StringBuilder o) {
@@ -1654,15 +1773,15 @@ abstract class TlacTypes extends TlacFront {
     case LLEAF: {
       if (bits[dst] <= 0) return;
       String expr;
-      if (l.t.k == TE && l.t.fixed.hasMv()) expr = "(V)U" + l.t.fixed.id + "p[SPA[(size_t)p * NATOMS + (" + src + ")[0]]]";
-      else if (l.t.k == TE) expr = "(V)U" + l.t.fixed.id + "p[(" + src + ")[0]]";
+      if (l.t.k == TE && l.t.fixed.hasMv()) expr = "(V)" + l.t.fixed.hid + "p[SPA[(size_t)p * NATOMS + (" + src + ")[0]]]";
+      else if (l.t.k == TE) expr = "(V)" + l.t.fixed.hid + "p[(" + src + ")[0]]";
       else if (l.t.k == TS && l.t.fixed.hasMv()) {
         upUnivs.add(l.t.fixed);
         if (l.t.fixed.n <= 8) {
           pmUnivs.add(l.t.fixed);
-          expr = "UPM" + l.t.fixed.id + "[((size_t)p << " + l.t.fixed.n + ") | (" + src + ")[0]]";
+          expr = "UPM_" + l.t.fixed.hid + "[((size_t)p << " + l.t.fixed.n + ") | (" + src + ")[0]]";
         } else {
-          expr = "tl_pmask(UP" + l.t.fixed.id + " + (size_t)p * " + l.t.fixed.n + ", (" + src + ")[0])";
+          expr = "tl_pmask(UP_" + l.t.fixed.hid + " + (size_t)p * " + l.t.fixed.n + ", (" + src + ")[0])";
         }
       } else expr = "(" + src + ")[0]";
       int pos = wi[dst] * 32 + sh[dst];
@@ -1672,7 +1791,7 @@ abstract class TlacTypes extends TlacFront {
     case LFCN: {
       if (l.dom.hasMv()) upUnivs.add(l.dom);
       for (int q = 0; q < l.dom.n; q++) {
-        String k = l.dom.hasMv() ? "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]" : Integer.toString(q);
+        String k = l.dom.hasMv() ? "UPI_" + l.dom.hid + "[(size_t)p * " + l.dom.n + " + " + q + "]" : Integer.toString(q);
         permPackLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", dst + q * l.el.n, wi, sh, bits, o);
       }
       return;
@@ -1684,15 +1803,15 @@ abstract class TlacTypes extends TlacFront {
 
   String filtKey(int v) {
     Ty t = vty[v];
-    return t.k == TE ? "(uint32_t)U" + t.fixed.id + "p[s[" + vbase[v] + "]]" : "s[" + vbase[v] + "]";
+    return t.k == TE ? "(uint32_t)" + t.fixed.hid + "p[s[" + vbase[v] + "]]" : "s[" + vbase[v] + "]";
   }
 
   String filtImg(int v, String idx) {
     Ty t = vty[v];
-    return t.k == TE ? "SPA[(size_t)p * NATOMS + U" + t.fixed.id + "a[" + idx + "]]" : "UPM" + t.fixed.id + "[((size_t)p << " + t.fixed.n + ") | " + idx + "]";
+    return t.k == TE ? "SPA[(size_t)p * NATOMS + " + t.fixed.hid + "a[" + idx + "]]" : "UPM_" + t.fixed.hid + "[((size_t)p << " + t.fixed.n + ") | " + idx + "]";
   }
 
-  String symCanon(Ty[] st, int[] wi, int[] sh, int[] bits, int nbox, int nw) {
+  String symCanon(Ty[] st, int[] wi, int[] sh, int[] bits, int nbox, int nw, boolean sharded) {
     upUnivs.clear();
     pmUnivs.clear();
     Integer[] ord = new Integer[vars.length];
@@ -1745,7 +1864,7 @@ abstract class TlacTypes extends TlacFront {
              .append("    best[").append(sl).append("] = _mn; _nc = _n2;\n  }\n");
     }
     String fkExpr = nfilt == 0 ? null : nfilt == 1 ? filtKey(filt[0]) : filtKey(filt[0]) + " * " + symFiltCard(filt[1]) + "u + " + filtKey(filt[1]);
-    StringBuilder cb = new StringBuilder("TL_HOT static void tl_canon_t(V *s) {\n  int np = SYM_NP;\n  if (np <= 0) return;\n  V best[NS], cur[NS];\n");
+    StringBuilder cb = new StringBuilder("TL_HOT " + (sharded ? "" : "static ") + "void tl_canon_t(V *s) {\n  int np = SYM_NP;\n  if (np <= 0) return;\n  V best[NS], cur[NS];\n");
     if (nfilt > 0) {
       cb.append("  uint32_t _fk = ").append(fkExpr).append(";\n");
       for (int k = 0; k < nfilt; k++)
@@ -1773,14 +1892,14 @@ abstract class TlacTypes extends TlacFront {
     for (int i = 0; i < vars.length && canPack; i++) if (agg(i) && !laySmallDom(vlay[i])) canPack = false;
     hasCanonPack = canPack;
     if (canPack) {
-      StringBuilder cp = new StringBuilder("TL_HOT static int tl_canon_pack(const V *s, uint32_t *w) {\n");
+      StringBuilder cp = new StringBuilder("TL_HOT " + (sharded ? "" : "static ") + "int tl_canon_pack(const V *s, uint32_t *w) {\n");
       for (int j = 0; j < nslots; j++) {
         Ty t = st[j];
         cp.append("  { V r = s[").append(j).append("]; ");
         switch (t.k) {
         case TB: cp.append("if (r > 1u) return 0; }\n"); break;
         case TI: cp.append("if (r > ").append(t.hi - t.lo).append("u) return 0; }\n"); break;
-        case TE: cp.append("if (r >= NATOMS || U").append(t.fixed.id).append("p[r] < 0) return 0; }\n"); break;
+        case TE: cp.append("if (r >= NATOMS || ").append(t.fixed.hid).append("p[r] < 0) return 0; }\n"); break;
         default: cp.append("if (r >> ").append(t.fixed.n).append(") return 0; }\n");
         }
       }
@@ -1821,10 +1940,10 @@ abstract class TlacTypes extends TlacFront {
     StringBuilder o = new StringBuilder("static int SYM_NP;\n");
     if (keepSpa) o.append("static uint32_t *SPA;\n");
     for (Univ u : upUnivs) {
-      if (mentions(cb, "UP" + u.id)) o.append("static int *UP").append(u.id).append(";\n");
-      if (mentions(cb, "UPI" + u.id)) o.append("static int *UPI").append(u.id).append(";\n");
+      if (mentions(cb, "UP_" + u.hid)) o.append("static int *UP_").append(u.hid).append(";\n");
+      if (mentions(cb, "UPI_" + u.hid)) o.append("static int *UPI_").append(u.hid).append(";\n");
     }
-    for (Univ u : pmUnivs) if (mentions(cb, "UPM" + u.id)) o.append("static V *UPM").append(u.id).append(";\n");
+    for (Univ u : pmUnivs) if (mentions(cb, "UPM_" + u.hid)) o.append("static V *UPM_").append(u.hid).append(";\n");
     if (nfilt > 0) {
       int nc = nfilt == 1 ? symFiltCard(filt[0]) : symFiltCard(filt[0]) * symFiltCard(filt[1]);
       if (needFlist) o.append("static uint32_t SYM_FOFF[").append(nc).append("], SYM_FLEN[").append(nc).append("];\n");
@@ -1832,7 +1951,7 @@ abstract class TlacTypes extends TlacFront {
       if (needFlist) o.append("static int *SYM_FLIST;\n");
     }
     o.append("static inline V tl_pmask(const int *up, V m) { V r = 0; while (m) { r |= 1u << up[__builtin_ctz(m)]; m &= m - 1; } return r; }\n");
-    o.append("static void tl_sym_tables(void) {\n  int np = SYM_NP = tl_sym_nperms();\n");
+    o.append(sharded ? "void tl_sym_tables(void) {\n  int np = SYM_NP = tl_sym_nperms();\n" : "static void tl_sym_tables(void) {\n  int np = SYM_NP = tl_sym_nperms();\n");
     if (buildSpa) {
       o.append(keepSpa ? "  SPA" : "  uint32_t *SPA").append(" = malloc((size_t)(np > 0 ? np : 1) * NATOMS * sizeof(uint32_t));\n");
       o.append("  for (int p = 0; p < np; p++) for (uint32_t a = 0; a < NATOMS; a++) { V e = tl_sym_perm(p, AT[a]); uint32_t k = VK(e); SPA[(size_t)p * NATOMS + a] = (k == K_STR || k == K_MV) && AIX(e) < NATOMS && AT[AIX(e)] == e ? AIX(e) : 0xFFFFFFFFu; }\n");
@@ -1840,29 +1959,30 @@ abstract class TlacTypes extends TlacFront {
     List<String> localFrees = new ArrayList<>();
     if (buildSpa && !keepSpa) localFrees.add("SPA");
     for (Univ u : upUnivs) {
-      String id = "U" + u.id;
-      boolean keepUp = mentions(cb, "UP" + u.id), keepUpi = mentions(cb, "UPI" + u.id);
-      boolean buildUpm = (pmUnivs.contains(u) && mentions(cb, "UPM" + u.id)) || (nfilt >= 1 && vty[filt[0]].k == TS && vty[filt[0]].fixed == u) || (nfilt == 2 && vty[filt[1]].k == TS && vty[filt[1]].fixed == u);
+      String id = u.hid;
+      boolean keepUp = mentions(cb, "UP_" + id), keepUpi = mentions(cb, "UPI_" + id);
+      boolean buildUpm = (pmUnivs.contains(u) && mentions(cb, "UPM_" + id)) || (nfilt >= 1 && vty[filt[0]].k == TS && vty[filt[0]].fixed == u) || (nfilt == 2 && vty[filt[1]].k == TS && vty[filt[1]].fixed == u);
       boolean needUp = keepUp || buildUpm;
       if (needUp) {
-        o.append(keepUp ? "  UP" : "  int *UP").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(u.n).append(" * sizeof(int));\n");
-        if (!keepUp) localFrees.add("UP" + u.id);
+        o.append(keepUp ? "  UP_" : "  int *UP_").append(id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(u.n).append(" * sizeof(int));\n");
+        if (!keepUp) localFrees.add("UP_" + id);
       }
-      if (keepUpi) o.append("  UPI").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(u.n).append(" * sizeof(int));\n");
+      if (keepUpi) o.append("  UPI_").append(id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(u.n).append(" * sizeof(int));\n");
       o.append("  for (int p = 0; p < np; p++) for (uint32_t k = 0; k < ").append(u.n).append("u; k++) { V e = tl_sym_perm(p, ").append(id).append("v[k]); uint32_t q = 0; while (q < ").append(u.n).append("u && !veq(").append(id).append("v[q], e)) q++; if (q == ").append(u.n).append("u) {");
       for (String lf : localFrees) o.append(" free(").append(lf).append(");");
       o.append(" tl_fail(75, \"a symmetry permutation leaves the type of a state variable\"); }");
-      if (needUp) o.append(" UP").append(u.id).append("[(size_t)p * ").append(u.n).append(" + k] = (int)q;");
-      if (keepUpi) o.append(" UPI").append(u.id).append("[(size_t)p * ").append(u.n).append(" + q] = (int)k;");
+      if (needUp) o.append(" UP_").append(id).append("[(size_t)p * ").append(u.n).append(" + k] = (int)q;");
+      if (keepUpi) o.append(" UPI_").append(id).append("[(size_t)p * ").append(u.n).append(" + q] = (int)k;");
       o.append(" }\n");
     }
     for (Univ u : pmUnivs) {
-      boolean keepUpm = mentions(cb, "UPM" + u.id);
+      String id = u.hid;
+      boolean keepUpm = mentions(cb, "UPM_" + id);
       boolean buildUpm = keepUpm || (nfilt >= 1 && vty[filt[0]].k == TS && vty[filt[0]].fixed == u) || (nfilt == 2 && vty[filt[1]].k == TS && vty[filt[1]].fixed == u);
       if (!buildUpm) continue;
-      o.append(keepUpm ? "  UPM" : "  V *UPM").append(u.id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(1 << u.n).append("u * sizeof(V));\n");
-      if (!keepUpm) localFrees.add("UPM" + u.id);
-      o.append("  for (int p = 0; p < np; p++) for (uint32_t m = 0; m < ").append(1 << u.n).append("u; m++) UPM").append(u.id).append("[((size_t)p << ").append(u.n).append(") | m] = tl_pmask(UP").append(u.id).append(" + (size_t)p * ").append(u.n).append(", m);\n");
+      o.append(keepUpm ? "  UPM_" : "  V *UPM_").append(id).append(" = malloc((size_t)(np > 0 ? np : 1) * ").append(1 << u.n).append("u * sizeof(V));\n");
+      if (!keepUpm) localFrees.add("UPM_" + id);
+      o.append("  for (int p = 0; p < np; p++) for (uint32_t m = 0; m < ").append(1 << u.n).append("u; m++) UPM_").append(id).append("[((size_t)p << ").append(u.n).append(") | m] = tl_pmask(UP_").append(id).append(" + (size_t)p * ").append(u.n).append(", m);\n");
     }
     if (nfilt > 0) {
       int c0 = symFiltCard(filt[0]), c1 = nfilt == 2 ? symFiltCard(filt[1]) : 1;
@@ -1896,9 +2016,9 @@ abstract class TlacTypes extends TlacFront {
         upUnivs.add(l.t.fixed);
         if (l.t.fixed.n <= 8) {
           pmUnivs.add(l.t.fixed);
-          expr = "UPM" + l.t.fixed.id + "[((size_t)p << " + l.t.fixed.n + ") | (" + src + ")[0]]";
+          expr = "UPM_" + l.t.fixed.hid + "[((size_t)p << " + l.t.fixed.n + ") | (" + src + ")[0]]";
         } else {
-          expr = "tl_pmask(UP" + l.t.fixed.id + " + (size_t)p * " + l.t.fixed.n + ", (" + src + ")[0])";
+          expr = "tl_pmask(UP_" + l.t.fixed.hid + " + (size_t)p * " + l.t.fixed.n + ", (" + src + ")[0])";
         }
       } else expr = "(" + src + ")[0]";
       if (first) o.append("    best[").append(dst).append("] = ").append(expr).append(";\n");
@@ -1909,13 +2029,13 @@ abstract class TlacTypes extends TlacFront {
       if (l.dom.hasMv()) upUnivs.add(l.dom);
       if (l.dom.n <= 8) {
         for (int q = 0; q < l.dom.n; q++) {
-          String k = l.dom.hasMv() ? "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]" : Integer.toString(q);
+          String k = l.dom.hasMv() ? "UPI_" + l.dom.hid + "[(size_t)p * " + l.dom.n + " + " + q + "]" : Integer.toString(q);
           permLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", "(" + dst + " + " + (q * l.el.n) + ")", o, first);
         }
         return;
       }
       String q = nm("_q"), k = q;
-      if (l.dom.hasMv()) k = "UPI" + l.dom.id + "[(size_t)p * " + l.dom.n + " + " + q + "]";
+      if (l.dom.hasMv()) k = "UPI_" + l.dom.hid + "[(size_t)p * " + l.dom.n + " + " + q + "]";
       o.append("    for (uint32_t ").append(q).append(" = 0; ").append(q).append(" < ").append(l.dom.n).append("u; ").append(q).append("++) {\n");
       permLay(l.el, "(" + src + " + (" + k + ") * " + l.el.n + ")", "(" + dst + " + " + q + " * " + l.el.n + ")", o, first);
       o.append("    }\n");
@@ -1934,25 +2054,25 @@ abstract class TlacTypes extends TlacFront {
 
   static void packSlotCheck(StringBuilder pk, int j, Ty t, PackU pu) {
     if (pu != null) {
-      pk.append("  { int _px = PU").append(pu.id).append("_idx(s[").append(j).append("]); if (_px < 0) return 0; V r = (V)_px; ");
+      pk.append("  { int _px = ").append(pu.hid).append("_idx(s[").append(j).append("]); if (_px < 0) return 0; V r = (V)_px; ");
       return;
     }
     pk.append("  { V r = s[").append(j).append("]; ");
     switch (t.k) {
     case TB: pk.append("if (r > 1u) return 0; "); break;
     case TI: pk.append("if (r > ").append(t.hi - t.lo).append("u) return 0; "); break;
-    case TE: pk.append("if (r >= NATOMS) return 0; r = (V)U").append(t.fixed.id).append("p[r]; if (r == VNONE) return 0; "); break;
+    case TE: pk.append("if (r >= NATOMS) return 0; r = (V)").append(t.fixed.hid).append("p[r]; if (r == VNONE) return 0; "); break;
     default: pk.append("if (r >> ").append(t.fixed.n).append(") return 0; ");
     }
   }
 
   static String unpackVal(Ty t, PackU pu, String rv) {
-    return pu != null ? "PU" + pu.id + "v[" + rv + "]" : (t.k == TE ? "U" + t.fixed.id + "a[" + rv + "]" : rv);
+    return pu != null ? pu.hid + "v[" + rv + "]" : (t.k == TE ? t.fixed.hid + "a[" + rv + "]" : rv);
   }
 
   int lastNw;
 
-  String typedPost(StringBuilder invbB, boolean sym, StringBuilder o) {
+  String typedPost(StringBuilder invbB, boolean sym, StringBuilder o, boolean sharded) {
     Ty[] st = new Ty[nslots];
     PackU[] sp = new PackU[nslots];
     boolean[] ag = new boolean[nslots];
@@ -2005,8 +2125,9 @@ abstract class TlacTypes extends TlacFront {
         nw = nb + 1;
       }
     }
-    StringBuilder pk = new StringBuilder("TL_HOT static int tl_pack(const V *s, uint32_t *w) {\n");
-    StringBuilder up = new StringBuilder("TL_HOT static void tl_unpack(const uint32_t *w, V *s) {\n");
+    String vPfx = sharded ? "" : "static ";
+    StringBuilder pk = new StringBuilder("TL_HOT " + vPfx + "int tl_pack(const V *s, uint32_t *w) {\n");
+    StringBuilder up = new StringBuilder("TL_HOT " + vPfx + "void tl_unpack(const uint32_t *w, V *s) {\n");
     int bw = 0;
     for (int j = 0; j < nslots; j++) {
       if (st[j] != null || sp[j] != null) continue;
@@ -2045,14 +2166,14 @@ abstract class TlacTypes extends TlacFront {
         up.append("  s[").append(j).append("] = ").append(unpackVal(st[j], sp[j], fld)).append(";\n");
       }
     }
-    StringBuilder bx = new StringBuilder("static void tl_boxall(const V *s, V *b) {\n");
+    StringBuilder bx = new StringBuilder(vPfx + "void tl_boxall(const V *s, V *b) {\n");
     for (int i = 0; i < vars.length; i++) {
       int sl = vbase[i];
       if (agg(i)) bx.append("  b[").append(i).append("] = s[").append(sl).append("] == VNONE ? VNONE : BXG(s, ").append(sl).append(", ").append(lb(vlay[i])).append(");\n");
       else if (typed(i)) bx.append("  b[").append(i).append("] = s[").append(sl).append("] == VNONE ? VNONE : BXV(s, ").append(sl).append(", ").append(boxRaw(i, "_v")).append(");\n");
       else bx.append("  b[").append(i).append("] = s[").append(sl).append("];\n");
     }
-    StringBuilder ru = new StringBuilder("static int tl_reunbox(V *s) {\n  int chg = 0;\n");
+    StringBuilder ru = new StringBuilder(vPfx + "int tl_reunbox(V *s) {\n  int chg = 0;\n");
     for (int i = 0; i < vars.length; i++) {
       int b = vbase[i];
       if (agg(i)) {
@@ -2064,7 +2185,7 @@ abstract class TlacTypes extends TlacFront {
         if (specHasLazyFcn) {
           ru.append("    if (VLAZYF(v)) {\n      V _d = tl_lazy_dom_force(v, ").append(n).append("u);\n      if (_d != VNONE) {\n        int _ok = 1;\n");
           if (l.kind == LFCN) {
-            String d = "U" + l.dom.id + "v";
+            String d = l.dom.hid + "v";
             ru.append("        for (uint32_t _i = 0; _i < ").append(n).append("u; _i++) if (VD(_d)[_i] != ").append(d).append("[_i]").append(l.dom.comps != null ? " && !veq_safe(VD(_d)[_i], " + d + "[_i])" : "").append(") { _ok = 0; break; }\n");
           } else {
             for (int fi = 0; fi < n; fi++)
@@ -2075,7 +2196,7 @@ abstract class TlacTypes extends TlacFront {
         } else {
           ru.append("    v = tl_force_fin_deep(v);\n");
         }
-        ru.append("    if (v != ov) {\n      s[NS + ").append(b).append("] = v;\n      V _lt[").append(l.n).append("];\n      if (LU").append(l.id).append("(v, _lt)) { memcpy(s + ").append(b).append(", _lt, ").append(l.n).append(" * sizeof(V)); s[NS + ").append(b).append("] = VNONE; chg = 1; }\n    }\n  }\n");
+        ru.append("    if (v != ov) {\n      s[NS + ").append(b).append("] = v;\n      V _lt[").append(l.n).append("];\n      if (LU_").append(l.hid).append("(v, _lt)) { memcpy(s + ").append(b).append(", _lt, ").append(l.n).append(" * sizeof(V)); s[NS + ").append(b).append("] = VNONE; chg = 1; }\n    }\n  }\n");
       } else if (vpack != null && vpack[i] != null) {
         ru.append("  if (VK(s[").append(b).append("]) == K_LAZY) {\n    V nv = tl_force_fin_lazy(s[").append(b).append("]);\n    if (nv != s[").append(b).append("]) { s[").append(b).append("] = tl_persist(nv); chg = 1; }\n  }\n");
       } else if (typed(i)) {
@@ -2084,11 +2205,11 @@ abstract class TlacTypes extends TlacFront {
       }
     }
     ru.append("  return chg;\n}\n");
-    o.append(layBodies);
+    o.append(renderLayBodies(sharded));
     o.append(pk).append("  return 1;\n}\n").append(up).append("}\n").append(bx).append("}\n").append(ru);
-    if (sym) o.append(symCanon(st, wi, sh, bits, nb, nw));
-    o.append("static int tl_invb(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invbB).append("  return -1;\n}\n");
-    o.append("static const unsigned char tl_typed[] = {");
+    if (sym) o.append(symCanon(st, wi, sh, bits, nb, nw, sharded));
+    o.append(vPfx).append("int tl_invb(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(invbB).append("  return -1;\n}\n");
+    o.append(vPfx).append("const unsigned char tl_typed[] = {");
     for (int j = 0; j < nslots; j++) o.append(st[j] != null || sp[j] != null ? "1, " : "0, ");
     o.append("};\n");
     lastNw = nw;
@@ -2110,6 +2231,7 @@ abstract class TlacTypes extends TlacFront {
     final boolean exact;
     final PackU packU;
     int id = -1;
+    String hid;
     Lay(int kind, Ty t, Univ dom, Lay el, List<String> fn, List<Lay> fl, int n, ExprOrOpArgNode src, boolean exact) {
       this(kind, t, dom, el, fn, fl, n, src, exact, null);
     }
@@ -2125,8 +2247,8 @@ abstract class TlacTypes extends TlacFront {
     }
     String key() {
       switch (kind) {
-      case LLEAF: return t == null ? (packU == null ? "B" : "P" + packU.id) : "T" + t.key();
-      case LFCN: return "F" + dom.id + "(" + el.key() + ")";
+      case LLEAF: return t == null ? (packU == null ? "B" : "P" + packU.hid) : "T" + t.key();
+      case LFCN: return "F" + dom.hid + "(" + el.key() + ")";
       default: {
         StringBuilder b = new StringBuilder("R(");
         for (int i = 0; i < fn.size(); i++) b.append(fn.get(i)).append(":").append(fl.get(i).key()).append(",");
@@ -2137,10 +2259,21 @@ abstract class TlacTypes extends TlacFront {
     String shapeKey() {
       switch (kind) {
       case LLEAF: return "L";
-      case LFCN: return "F" + dom.id + "(" + el.shapeKey() + ")";
+      case LFCN: return "F" + dom.hid + "(" + el.shapeKey() + ")";
       default: {
         StringBuilder b = new StringBuilder("R(");
         for (int i = 0; i < fn.size(); i++) b.append(fn.get(i)).append(":").append(fl.get(i).shapeKey()).append(",");
+        return b.append(")").toString();
+      }
+      }
+    }
+    String canonKey() {
+      switch (kind) {
+      case LLEAF: return key() + (exact ? "" : (packU != null ? ":P" : ":S" + astKey(src)));
+      case LFCN: return "F" + dom.hid + "(" + el.canonKey() + ")";
+      default: {
+        StringBuilder b = new StringBuilder("R(");
+        for (int i = 0; i < fn.size(); i++) b.append(fn.get(i)).append(":").append(fl.get(i).canonKey()).append(",");
         return b.append(")").toString();
       }
       }
@@ -2192,9 +2325,17 @@ abstract class TlacTypes extends TlacFront {
   Univ univTuples(List<Univ> cs) {
     StringBuilder k = new StringBuilder("t");
     int n = 1;
-    for (Univ c : cs) { k.append(c.id).append(","); n *= c.n; }
-    Univ u = univByKey.get(k.toString());
-    if (u == null) { u = new Univ(univs.size(), false, 0, n, null); u.comps = cs; univs.add(u); univByKey.put(k.toString(), u); }
+    for (Univ c : cs) { k.append(c.hid).append(","); n *= c.n; }
+    String ks = k.toString();
+    Univ u = univByKey.get(ks);
+    if (u == null) {
+      String hid = canonId(usedUnivSyms, "U_", ks);
+      u = new Univ(univs.size(), hid, false, 0, n, null);
+      u.comps = cs;
+      univs.add(u);
+      univByKey.put(ks, u);
+      univByHid.put(hid, u);
+    }
     return u;
   }
 
@@ -2332,7 +2473,7 @@ abstract class TlacTypes extends TlacFront {
         }
         return pc;
       }
-      return "tl_lpos(" + ev(e, x) + ", U" + u.id + "v, " + u.n + ")";
+      return "tl_lpos(" + ev(e, x) + ", " + u.hid + "v, " + u.n + ")";
     }
     if (x.subst == null && levelOfNode(e) == 0 && stateFree(e, new HashSet<>()) && pure(e, new HashSet<>())) {
       tlc2.value.impl.Value cv = constEval(e);
@@ -2341,13 +2482,12 @@ abstract class TlacTypes extends TlacFront {
         for (tlc2.value.impl.Value v : u.vals) if (v.equals(cv)) { found = true; break; }
         if (!found) return "-1";
         allIn[0] = true;
-        String key = u.id + ":" + cv.getClass().getSimpleName() + ":" + cv.toString();
+        String key = u.hid + ":" + cv.getClass().getSimpleName() + ":" + cv.toString();
         String nm = genPosConst.get(key);
         if (nm == null) {
-          nm = "GPC" + genPosConst.size();
+          nm = canonId(usedGpcSyms, "GPC_", key);
           genPosConst.put(key, nm);
-          protos.append("static int ").append(nm).append(";\n");
-          consts.append("  ").append(nm).append(" = tl_lpos(").append(emitConstSlot(cv, null)).append(", U").append(u.id).append("v, ").append(u.n).append(");\n");
+          consts.append("  ").append(nm).append(" = tl_lpos(").append(emitConstSlot(cv, null)).append(", ").append(u.hid).append("v, ").append(u.n).append(");\n");
         }
         return nm;
       }
@@ -2377,19 +2517,20 @@ abstract class TlacTypes extends TlacFront {
         } else ok = false;
       }
       if (ok && dyn >= 0) {
-        StringBuilder key = new StringBuilder().append(u.id).append(":").append(dynU.id).append(":").append(dyn).append(":");
+        StringBuilder key = new StringBuilder().append(u.hid).append(":").append(dynU.hid).append(":").append(dyn).append(":");
         for (int i = 0; i < nf; i++) key.append(fnames[i]).append("=").append(i == dyn ? "*" : cvals[i].toString()).append(",");
-        String tn = genPosTab.get(key.toString());
+        String ks = key.toString();
+        String tn = genPosTab.get(ks);
         if (tn == null) {
-          tn = "GPT" + genPosTab.size();
-          genPosTab.put(key.toString(), tn);
-          protos.append("static int ").append(tn).append("[").append(dynU.n).append("];\n");
+          tn = canonId(usedGptSyms, "GPT_", ks);
+          genPosTab.put(ks, tn);
+          gptSizes.put(tn, dynU.n);
           StringBuilder cb = new StringBuilder("  for (uint32_t _k = 0; _k < " + dynU.n + "u; _k++) { V _rk[" + nf + "], _rv[" + nf + "]; ");
           for (int i = 0; i < nf; i++) {
             cb.append("_rk[").append(i).append("] = ").append(str(UniqueString.uniqueStringOf(fnames[i]))).append("; ");
-            cb.append("_rv[").append(i).append("] = ").append(i == dyn ? "U" + dynU.id + "v[_k]" : emitConstSlot(cvals[i], null)).append("; ");
+            cb.append("_rv[").append(i).append("] = ").append(i == dyn ? dynU.hid + "v[_k]" : emitConstSlot(cvals[i], null)).append("; ");
           }
-          cb.append(tn).append("[_k] = tl_lpos(mk_rec_kv(_rk, _rv, ").append(nf).append("), U").append(u.id).append("v, ").append(u.n).append("); }\n");
+          cb.append(tn).append("[_k] = tl_lpos(mk_rec_kv(_rk, _rv, ").append(nf).append("), ").append(u.hid).append("v, ").append(u.n).append("); }\n");
           consts.append(cb);
         }
         Set<Object> matched = new HashSet<>();
@@ -2413,10 +2554,10 @@ abstract class TlacTypes extends TlacFront {
         if (dp != null) return tn + "[" + dp + "]";
         if (dynU.ints) return "({ int64_t _q = " + dynTx.c + " - " + dynU.lo + "ll; (_q >= 0 && _q < " + dynU.n + ") ? " + tn + "[_q] : -1; })";
         if (dynTx.c.startsWith("AT_")) return tn + "[" + dynU.pos(dynTx.c.substring(3)) + "]";
-        return "({ int _q = U" + dynU.id + "p[" + dynTx.c + "]; _q >= 0 ? " + tn + "[_q] : -1; })";
+        return "({ int _q = " + dynU.hid + "p[" + dynTx.c + "]; _q >= 0 ? " + tn + "[_q] : -1; })";
       }
     }
-    return "tl_lpos(" + ev(e, x) + ", U" + u.id + "v, " + u.n + ")";
+    return "tl_lpos(" + ev(e, x) + ", " + u.hid + "v, " + u.n + ")";
   }
 
   boolean layClosed(Lay l, Set<String> dom) {
@@ -2430,6 +2571,7 @@ abstract class TlacTypes extends TlacFront {
   void layIds(Lay l) {
     if (l.kind == LLEAF || l.id >= 0) return;
     l.id = lays.size();
+    l.hid = canonId(usedLaySyms, "", l.canonKey());
     lays.add(l);
     if (l.kind == LFCN) layIds(l.el); else for (Lay f : l.fl) layIds(f);
   }
@@ -2469,7 +2611,7 @@ abstract class TlacTypes extends TlacFront {
     case TB: return "tl_ubb(" + v + ", &" + side + ")";
     case TI: return "tl_ubi(" + v + ", " + t.lo + "ll, &" + side + ")";
     case TE: return "tl_ube(" + v + ", &" + side + ")";
-    default: return "tl_ubm(" + v + ", U" + t.fixed.id + "v, " + t.fixed.n + ", &" + side + ")";
+    default: return "tl_ubm(" + v + ", " + t.fixed.hid + "v, " + t.fixed.n + ", &" + side + ")";
     }
   }
 
@@ -2492,7 +2634,7 @@ abstract class TlacTypes extends TlacFront {
 
   String evNorm(ExprOrOpArgNode e, Ctx x) { return ev(e, x); }
 
-  String lb(Lay l) { layIds(l); return "LB" + l.id; }
+  String lb(Lay l) { layIds(l); return "LB_" + l.hid; }
 
   String posCode(Univ dom, ExprOrOpArgNode k, Ctx x) {
     String dp = directPos(dom, k, x);
@@ -2521,7 +2663,7 @@ abstract class TlacTypes extends TlacFront {
     if (t == null) return null;
     if (!dom.ints && t.t.k == TE) {
       if (t.c.startsWith("AT_")) return Integer.toString(dom.pos(t.c.substring(3)));
-      return "U" + dom.id + "p[" + t.c + "]";
+      return dom.hid + "p[" + t.c + "]";
     }
     if (dom.ints && t.t.k == TI) return "({ int64_t _q = " + t.c + " - " + dom.lo + "ll; (_q >= 0 && _q < " + dom.n + ") ? (int)_q : -1; })";
     return null;
@@ -2529,7 +2671,7 @@ abstract class TlacTypes extends TlacFront {
 
   String posAny(Univ dom, ExprOrOpArgNode k, Ctx x) {
     String p = posCode(dom, k, x);
-    return p != null ? p : "tl_lpos(" + ev(k, x) + ", U" + dom.id + "v, " + dom.n + ")";
+    return p != null ? p : "tl_lpos(" + ev(k, x) + ", " + dom.hid + "v, " + dom.n + ")";
   }
 
   final Set<Integer> demoted = new HashSet<>();
@@ -2610,16 +2752,18 @@ abstract class TlacTypes extends TlacFront {
     for (int i = 0; i < vars.length; i++) if (agg(i)) return true;
     return false;
   }
-  void genLay(Lay l, StringBuilder pre, StringBuilder body) {
-    String id = Integer.toString(l.id);
-    pre.append("static V LB").append(id).append("(const V *p);\nstatic int LU").append(id).append("(V v, V *p);\nstatic int MK").append(id).append("(const V *p);\n");
+  void genLay(Lay l) {
+    String id = l.hid;
+    layPreSigs.add("V LB_" + id + "(const V *p)");
+    layPreSigs.add("int LU_" + id + "(V v, V *p)");
+    layPreSigs.add("int MK_" + id + "(const V *p)");
     int n = l.kind == LFCN ? l.dom.n : l.fn.size();
-    StringBuilder b = new StringBuilder("static V LB" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
-    StringBuilder u = new StringBuilder("static int LU" + id + "(V v, V *p) {\n");
+    StringBuilder b = new StringBuilder("V LB_" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
+    StringBuilder u = new StringBuilder("int LU_" + id + "(V v, V *p) {\n");
     if (specHasLazyFcn) {
       u.append("  if (VLAZYF(v)) {\n    V _ld = tl_lazy_dom_set(v, ").append(n).append("u);\n    if (_ld == VNONE) return 0;\n");
       if (l.kind == LFCN) {
-        String d = "U" + l.dom.id + "v";
+        String d = l.dom.hid + "v";
         u.append("    for (uint32_t i = 0; i < ").append(n).append("u; i++) if (VD(_ld)[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(VD(_ld)[i], " + d + "[i])" : "").append(") return 0;\n");
       } else {
         for (int i = 0; i < n; i++) u.append("    if (VD(_ld)[").append(i).append("] != ").append(l.fn.get(i)).append(") return 0;\n");
@@ -2627,9 +2771,9 @@ abstract class TlacTypes extends TlacFront {
       u.append("    v = fcn_force(v);\n  }\n");
     }
     u.append("  if (VK(v) != K_FCN || VN(v) != ").append(n).append("u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
-    StringBuilder m = new StringBuilder("static int MK" + id + "(const V *p) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n");
+    StringBuilder m = new StringBuilder("int MK_" + id + "(const V *p) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n");
     if (l.kind == LFCN) {
-      String d = "U" + l.dom.id + "v";
+      String d = l.dom.hid + "v";
       int st = l.el.n;
       b.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) { k[i] = ").append(d).append("[i]; v[i] = ").append(elBox(l.el, "p + i * " + st)).append("; }\n");
       u.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) if (k[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(k[i], " + d + "[i])" : "").append(") return 0;\n");
@@ -2648,25 +2792,27 @@ abstract class TlacTypes extends TlacFront {
     b.append("  return ").append(l.kind == LFCN ? "mk_fcn" : "mk_rec_kv").append("(k, v, ").append(n).append(");\n}\n");
     u.append("  return 1;\n}\n");
     m.append("  return 1;\n}\n");
-    body.append(b).append(u).append(m);
+    layDefBodies.add(b.toString());
+    layDefBodies.add(u.toString());
+    layDefBodies.add(m.toString());
   }
 
   String elBox(Lay l, String p) {
     if (l.kind == LLEAF) return boxLeaf(l, "(" + p + ")[0]");
     layIds(l);
-    return "LB" + l.id + "(" + p + ")";
+    return "LB_" + l.hid + "(" + p + ")";
   }
 
   String elUnbox(Lay l, String v, String p) {
-    if (l.kind != LLEAF) { layIds(l); return "if (!LU" + l.id + "(" + v + ", " + p + ")) return 0;"; }
+    if (l.kind != LLEAF) { layIds(l); return "if (!LU_" + l.hid + "(" + v + ", " + p + ")) return 0;"; }
     if (l.t == null) return "(" + p + ")[0] = " + v + ";";
     return "V sd = VNONE; V r = " + unboxT(l.t, v, "sd") + "; if (r == VOOT) return 0; (" + p + ")[0] = r;";
   }
 
   String elCheck(Lay l, String p) {
-    if (l.kind != LLEAF) { layIds(l); return "MK" + l.id + "(" + p + ")"; }
+    if (l.kind != LLEAF) { layIds(l); return "MK_" + l.hid + "(" + p + ")"; }
     if (l.exact) return "1";
-    if (l.packU != null) return "(PU" + l.packU.id + "_idx((" + p + ")[0]) >= 0)";
+    if (l.packU != null) return "(" + l.packU.hid + "_idx((" + p + ")[0]) >= 0)";
     String s = ev(l.src, new Ctx(new Env(null), false, false, null, new ArrayList<>()));
     return "set_mem(" + s + ", " + boxLeaf(l, "(" + p + ")[0]") + ")";
   }

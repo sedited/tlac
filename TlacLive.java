@@ -115,11 +115,19 @@ abstract class TlacLive extends TlacAct {
   }
 
   String statePred(Leaf l) {
-    String f = "lp" + (nk++);
-    Ctx x = ctxOf(l.c(), l.e(), false);
-    protos.append("static int ").append(f).append("(V *s0);\n");
-    String b = bo(l.e(), x);
-    bodies.append("static int ").append(f).append("(V *s0) {\n  V *s1 = NULL; (void)s1;\n  return ").append(b).append(";\n}\n");
+    int svFresh = fresh;
+    fresh = 0;
+    String b;
+    try {
+      Ctx x = ctxOf(l.c(), l.e(), false);
+      b = bo(l.e(), x);
+    } finally {
+      fresh = svFresh;
+    }
+    String f = canonId(usedUnitNames, "lp_", "lp:" + b);
+    String sig = "int " + f + "(V *s0)";
+    String def = sig + " {\n  V *s1 = NULL; (void)s1;\n  return " + b + ";\n}\n";
+    addUnit(new CodeUnit(f, f, UnitKind.LIVE, sig, def));
     return f;
   }
 
@@ -183,33 +191,49 @@ abstract class TlacLive extends TlacAct {
       if ((Boolean) rf(ln, "isBox") && sub != null) return "1";
       return leafFn.computeIfAbsent(lnKey(ln), k0 -> {
         EnvPair ep = envPairOf((Context) rf(ln, "con"), pred);
-        String en = "ge" + (nk++);
         StringBuilder b = new StringBuilder();
         EnScope enScope = new EnScope();
         Env brSub = Env.branch(ep.subst());
-        act(pred, new Ctx(ep.env(), false, false, null, new ArrayList<>(), 0L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope), (oo, y) -> {
-          if (sub == null) { oo.append("tl_en_flag = 1;\n"); return; }
-          Ctx s0 = new Ctx(ep.env(), false, false, null, y.live, -1L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope);
-          oo.append("if (!(").append(unchangedBo(sub, s0, 0)).append(")) tl_en_flag = 1;\n");
-        }, b);
+        int svFresh = fresh;
+        fresh = 0;
+        try {
+          act(pred, new Ctx(ep.env(), false, false, null, new ArrayList<>(), 0L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope), (oo, y) -> {
+            if (sub == null) { oo.append("tl_en_flag = 1;\n"); return; }
+            Ctx s0 = new Ctx(ep.env(), false, false, null, y.live, -1L, 0L, 0, false, Map.of(), Map.of(), brSub, enScope);
+            oo.append("if (!(").append(unchangedBo(sub, s0, 0)).append(")) tl_en_flag = 1;\n");
+          }, b);
+        } finally {
+          fresh = svFresh;
+        }
         int ne = enScope.slots.size();
         String s1decl = ne == 0 ? "V s1b[2 * NS]; V *s1 = s1b; tl_unassigned(s1, NS);" : "V s1b[2 * NS + " + ne + "]; V *s1 = s1b; tl_unassigned(s1, NS); for (int _j = 0; _j < " + ne + "; _j++) s1[2 * NS + _j] = VNONE;";
-        protos.append("static int ").append(en).append("(V *s0);\n");
-        bodies.append("static int ").append(en).append("(V *s0) {\n  ").append(s1decl).append("\n  int saved = tl_en_flag; tl_en_flag = 0;\n").append(b).append("  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n");
+        String en = canonId(usedUnitNames, "ge_", "ge:" + s1decl + "\0" + b);
+        String sig = "int " + en + "(V *s0)";
+        String def = sig + " {\n  " + s1decl + "\n  int saved = tl_en_flag; tl_en_flag = 0;\n" + b + "  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n";
+        addUnit(new CodeUnit(en, en, UnitKind.LIVE, sig, def));
         return en;
       }) + "(s0)";
     }
     case "LNAction":
       return leafFn.computeIfAbsent(lnKey(ln), k0 -> {
         ExprNode body = (ExprNode) rf(ln, "body"), sub = (ExprNode) rf(ln, "subscript");
-        Ctx x = ctxOf((Context) rf(ln, "con"), body, false);
-        String f = "gx" + (nk++), r = bo(body, x);
-        if (sub != null) {
-          String chg = "!(" + unchangedBo(sub, x, 0) + ")";
-          r = (Boolean) rf(ln, "isBox") ? "!" + chg + " || " + r : chg + " && " + r;
+        int svFresh = fresh;
+        fresh = 0;
+        String r;
+        try {
+          Ctx x = ctxOf((Context) rf(ln, "con"), body, false);
+          r = bo(body, x);
+          if (sub != null) {
+            String chg = "!(" + unchangedBo(sub, x, 0) + ")";
+            r = (Boolean) rf(ln, "isBox") ? "!" + chg + " || " + r : chg + " && " + r;
+          }
+        } finally {
+          fresh = svFresh;
         }
-        protos.append("static int ").append(f).append("(V *s0, V *s1);\n");
-        bodies.append("static int ").append(f).append("(V *s0, V *s1) {\n  return ").append(r).append(";\n}\n");
+        String f = canonId(usedUnitNames, "gx_", "gx:" + r);
+        String sig = "int " + f + "(V *s0, V *s1)";
+        String def = sig + " {\n  return " + r + ";\n}\n";
+        addUnit(new CodeUnit(f, f, UnitKind.LIVE, sig, def));
         return f;
       }) + "(s0, s1)";
     default: throw new Refuse("liveness formula node " + k);
@@ -217,9 +241,11 @@ abstract class TlacLive extends TlacAct {
   }
 
   int gFn(String b, boolean action, List<String> to) {
-    String f = (action ? "ga" : "gs") + (nk++);
-    bodies.append("static int ").append(f).append(action ? "(V *s0, V *s1) {\n  return " : "(V *s0) {\n  V *s1 = NULL; (void)s1;\n  return ").append(b).append(";\n}\n");
-    protos.append("static int ").append(f).append(action ? "(V *s0, V *s1);\n" : "(V *s0);\n");
+    String pfx = action ? "ga_" : "gs_";
+    String f = canonId(usedUnitNames, pfx, pfx + ":" + b);
+    String sig = "int " + f + (action ? "(V *s0, V *s1)" : "(V *s0)");
+    String def = sig + (action ? " {\n  return " : " {\n  V *s1 = NULL; (void)s1;\n  return ") + b + ";\n}\n";
+    addUnit(new CodeUnit(f, f, UnitKind.LIVE, sig, def));
     to.add(f);
     return to.size() - 1;
   }
@@ -477,7 +503,7 @@ abstract class TlacLive extends TlacAct {
     for (int v : apStut) o.append(v).append(", ");
     o.append("-1};\nstatic const int tl_gos[] = {");
     for (int v : en) o.append(v).append(", ");
-    o.append("0};\nstatic const tl_glive tl_gl = {").append(sp.size()).append(", ").append(nci).append(", ").append(nc).append(", ")
+    o.append("0};\nconst tl_glive tl_gl = {").append(sp.size()).append(", ").append(nci).append(", ").append(nc).append(", ")
      .append(ap.size()).append(", ").append(nstut[0]).append(", tl_gsp, tl_gap, tl_gap_en, tl_gap_kind, tl_gap_stut, tl_gos};\n");
     return o.toString();
   }
