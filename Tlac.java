@@ -315,9 +315,17 @@ public class Tlac extends TlacLive {
     StringBuilder aconsbB = new StringBuilder();
     if (anyTyped) {
       Map<OpDefNode, String> saveOps = new HashMap<>(opFns);
-      opFns.clear();
+      opFns.keySet().removeIf(d -> {
+        if (d == null || d.getBody() == null) return true;
+        Set<Integer> rv = new HashSet<>();
+        if (!readVars(d.getBody(), new HashSet<>(), rv)) return true;
+        for (int v : rv)
+          if (typed(v) || agg(v) || (vpack != null && vpack[v] != null) || vbase[v] != v) return true;
+        return false;
+      });
       boxedMode = true;
-      for (int i = 0; i < invs.length; i++) {
+      int invbLim = canTruncateInvb() ? Math.min(invs.length, maxTypeInv + 1) : invs.length;
+      for (int i = 0; i < invbLim; i++) {
         Ctx c = ctxOf(invs[i].con, invs[i].pred, true);
         invbB.append("  if (!(").append(bo(unlabel(invs[i].pred), c)).append(")) return ").append(i).append(";\n");
       }
@@ -333,18 +341,20 @@ public class Tlac extends TlacLive {
       opFns.clear();
       opFns.putAll(saveOps);
     }
+    StringBuilder lpre = new StringBuilder(), tqB = new StringBuilder();
+    layPrepare(lpre, tqB);
+    StringBuilder postB = new StringBuilder();
+    String layout = anyTyped ? typedPost(invbB, !symInit.isEmpty(), postB) : null;
     for (String k : new ArrayList<>(strings))
       for (char ch : k.toCharArray()) if (ch < 128) str(UniqueString.uniqueStringOf(String.valueOf(ch)));
     List<String> sorted = new ArrayList<>(strings);
     sorted.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
-    StringBuilder strInit = new StringBuilder();
-    for (int r = 0; r < sorted.size(); r++)
-      strInit.append("  ").append(strVars.get(sorted.get(r))).append(" = v_str(").append(r).append(", ").append(cq(sorted.get(r))).append(");\n");
-    for (String k : sorted) if (k.length() == 1 && k.charAt(0) < 128) strInit.append("  tl_chr[").append((int) k.charAt(0)).append("] = ").append(strVars.get(k)).append(";\n");
     List<String> mvs = new ArrayList<>(mvVars.keySet());
     mvs.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
-    for (int r = 0; r < mvs.size(); r++)
-      strInit.append("  ").append(mvVars.get(mvs.get(r))).append(" = v_mv(").append(r).append(", ").append(cq(mvs.get(r))).append(");\n");
+
+    BitSet uv = new BitSet(), us = new BitSet(), up = new BitSet(), ua = new BitSet(), ub = new BitSet();
+    for (CharSequence cs : new CharSequence[]{protos, bodies, consts, initB, nextB, invB, invcB, actB, ipB, maxB, workB, viewB, assumePre, liveDefs, tqB, postB, consB, aconsB, consbB, aconsbB})
+      scanUsedUnivs(cs, uv, us, up, ua, ub);
 
     boolean emitLazy = specHasLazyFcn && (!lzfDescs.isEmpty() || !lztFns.isEmpty());
     StringBuilder out = new StringBuilder();
@@ -357,12 +367,13 @@ public class Tlac extends TlacLive {
     out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
     out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })\n");
     out.append("static __thread int tl_en_flag;\n");
-    for (String s : strVars.values()) out.append("static V ").append(s).append(";\n");
-    for (String s : mvVars.values()) out.append("static V ").append(s).append(";\n");
-    StringBuilder tcon = new StringBuilder();
-    out.append(typedPre(sorted, mvs, tcon));
+    Map<String, Integer> ax = new LinkedHashMap<>();
+    StringBuilder atomInit = new StringBuilder(), cprogDecl = new StringBuilder(), cprogInit = new StringBuilder(), tcon = new StringBuilder();
+    out.append(typedPre(sorted, mvs, ax, tqB, uv, us, up, ua, ub, atomInit, tcon));
+    emitConstProg(ax, cprogDecl, cprogInit);
+    out.append(cprogDecl);
     out.append(protos);
-    out.append("static void tl_consts(void) {\n").append(strInit).append(tcon).append(consts).append(assumePre).append(symInit).append("}\n");
+    out.append("static void tl_consts(void) {\n").append(atomInit).append(cprogInit).append(tcon).append(consts).append(assumePre).append(symInit).append("}\n");
     out.append(bodies);
     if (emitLazy) {
       out.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u, 0u}" : String.join(", ", lzfDescs)).append("};\n");
@@ -387,7 +398,7 @@ public class Tlac extends TlacLive {
     out.append("static const char *const tl_varnames[] = {");
     for (OpDeclNode v : vars) out.append(cq(v.getName().toString())).append(", ");
     out.append("NULL};\n");
-    String layout = anyTyped ? typedPost(invbB, !symInit.isEmpty(), out) : null;
+    out.append(postB);
     if (cons) {
       if (anyTyped && consbB.length() > 0) out.append("static int tl_consb(V *s0) {\n  V *s1 = NULL; (void)s1;\n").append(consbB).append("  return 1;\n}\n");
       if (anyTyped && aconsbB.length() > 0) out.append("static int tl_aconsb(V *s0, V *s1) {\n").append(aconsbB).append("  return 1;\n}\n");
