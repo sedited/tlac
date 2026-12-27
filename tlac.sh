@@ -231,7 +231,7 @@ gc_cache() {
         if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
           rm -rf "$f"
         fi
-      done < <(find "$CACHE" -maxdepth 1 -mindepth 1 -name "$p-*" -printf '%T@\t%p\n' 2>/dev/null | sort -t$'\t' -k1,1rn | cut -f2-)
+      done < <(find "$CACHE" -maxdepth 1 -mindepth 1 -name "$p-*" -printf '%T@\t%p\n' 2>/dev/null | LC_ALL=C sort -t$'\t' -k1,1rn | cut -f2-)
     done
     k=0
     while IFS= read -r f; do
@@ -251,7 +251,7 @@ gc_cache() {
       if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
         rm -rf "$f" "${f%.pch}.h"
       fi
-    done < <(find "$CACHE" -maxdepth 1 -mindepth 1 \( -name 'pch-*.pch' -o -name 'pch-*.tmp*' \) -printf '%T@\t%p\n' 2>/dev/null | sort -t$'\t' -k1,1rn | cut -f2-)
+    done < <(find "$CACHE" -maxdepth 1 -mindepth 1 \( -name 'pch-*.pch' -o -name 'pch-*.tmp*' \) -printf '%T@\t%p\n' 2>/dev/null | LC_ALL=C sort -t$'\t' -k1,1rn | cut -f2-)
     while IFS= read -r f; do
       [ -n "$f" ] || continue
       [ -e "${f%.h}.pch" ] && continue
@@ -308,10 +308,13 @@ daemon_paths() {
 }
 run_front() {
   classes
-  local wf_ok=1 f6="${TLAC_NOFAST:+1}"
+  local wf_ok=1 ns= f6="${TLAC_NOFAST:+1}"
+  [ -n "${TLAC_NO_SHARD:-}" ] && [ "$TLAC_NO_SHARD" != 0 ] && ns=1
   if [ -n "$WORK_ON" ]; then
     case "$TLAC_WORK_CYCLE$TLAC_WORK_MACRO$TLAC_WORK_ACTION" in *$'\x1f'*) wf_ok=0 ;; esac
-    f6="${TLAC_NOFAST:+1}"$'\x1f'"$TLAC_WORK_CYCLE"$'\x1f'"$TLAC_WORK_MACRO"$'\x1f'"$TLAC_WORK_ACTION"
+    f6="${TLAC_NOFAST:+1}"$'\x1f'"$TLAC_WORK_CYCLE"$'\x1f'"$TLAC_WORK_MACRO"$'\x1f'"$TLAC_WORK_ACTION"$'\x1f'"$ns"
+  elif [ -n "$ns" ]; then
+    f6="${TLAC_NOFAST:+1}"$'\x1f\x1f\x1f\x1f'"$ns"
   fi
   if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ -z "$TLAC_EAGER_FCN" ] && [ "$wf_ok" = 1 ] && client_bin; then
     daemon_paths
@@ -323,7 +326,9 @@ run_front() {
       [ $RC != 125 ] && return 0
     fi
   fi
-  java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
+  local -a tlac_cli=()
+  [ -n "$ns" ] && tlac_cli+=(--no-shard)
+  java "${JOPTS[@]}" -cp "$JAR:$CLS" Tlac "${tlac_cli[@]}" "$SPECS" "$M" "$C" "$O/model.c" > "$O/front.log" 2>&1 &
   wait $!
   RC=$?
 }
@@ -368,19 +373,19 @@ front_rc() {
 }
 rt_obj() {
   local any= lazy= sf= suf= _i _l _tok
+  local -a _toks=()
   if [ -r "$O/shards/manifest.txt" ]; then
     while IFS= read -r _l || [ -n "$_l" ]; do
       _l=${_l%$'\r'}
       case "$_l" in
         FLAGS=*)
-          set -f
-          for _tok in ${_l#FLAGS=}; do
+          IFS=$' \t' read -ra _toks <<< "${_l#FLAGS=}"
+          for _tok in "${_toks[@]}"; do
             case "$_tok" in
               -DTLAC_ANY|-DTLAC_ANY=*) any=1 ;;
               -DTLAC_LAZY_FCN|-DTLAC_LAZY_FCN=*) lazy=1 ;;
             esac
           done
-          set +f
           ;;
       esac
     done < "$O/shards/manifest.txt"

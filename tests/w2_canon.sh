@@ -974,10 +974,22 @@ compile_sharded "$SYMD/shards" "$W/sym_sh" ""
 "$W/sym_sh" 2>&1 | grep -q "4 distinct states found" || fail "BigSym sharded failed"
 echo "ok   sharded_SYMMETRY (typed + tl_sym_tables + tl_canon_t/pack, mono + sharded PCH+lld both report 4 states)"
 
-# 3i. M1: TLAC_NO_SHARD=1, --no-shard CLI flag, AND TlacDaemon no-shard request
+# 3i. M1: TLAC_NO_SHARD=1 (both with and without TlacDaemon + cache invalidation), --no-shard CLI flag, AND TlacDaemon no-shard request
 TLA_OUT="$W/o/sym" TLAC_NO_DAEMON=1 TLAC_NO_SHARD=1 TLAC_NO_CACHE=1 TLAC_BUILD_ONLY=1 "$T" "$W/sp/sym" BigSym BigSym 60 >/dev/null
-[ ! -f "$SYMD/shards/manifest.txt" ] || fail "TLAC_NO_SHARD=1 left shards/manifest.txt behind"
-"$SYMD/model" 2>&1 | grep -q "4 distinct states found" || fail "TLAC_NO_SHARD=1 binary failed"
+[ ! -f "$SYMD/shards/manifest.txt" ] || fail "TLAC_NO_SHARD=1 (no-daemon) left shards/manifest.txt behind"
+"$SYMD/model" 2>&1 | grep -q "4 distinct states found" || fail "TLAC_NO_SHARD=1 (no-daemon) binary failed"
+
+# Also verify TLAC_NO_SHARD=1 via tlac.sh WITH TlacDaemon and cache enabled (switching sharded <-> monolithic on same TLA_OUT)
+TLA_OUT="$W/o/sym_dm" TLAC_DAEMON_IDLE=10 TLAC_BUILD_ONLY=1 "$T" "$W/sp/sym" BigSym BigSym 60 >/dev/null
+SYMD_DM=$(out_dir "$W/o/sym_dm" BigSym)
+[ -f "$SYMD_DM/shards/manifest.txt" ] || fail "BigSym via TlacDaemon did not shard initially"
+TLA_OUT="$W/o/sym_dm" TLAC_DAEMON_IDLE=10 TLAC_NO_SHARD=1 TLAC_BUILD_ONLY=1 "$T" "$W/sp/sym" BigSym BigSym 60 >/dev/null
+[ ! -f "$SYMD_DM/shards/manifest.txt" ] || fail "TLAC_NO_SHARD=1 via TlacDaemon left shards/manifest.txt behind"
+[ -s "$SYMD_DM/model.c" ] && ! grep -q '^/\* SHARD_V1' "$SYMD_DM/model.c" || fail "TLAC_NO_SHARD=1 via TlacDaemon did not emit monolithic model.c"
+"$SYMD_DM/model" 2>&1 | grep -q "4 distinct states found" || fail "TLAC_NO_SHARD=1 via TlacDaemon binary failed"
+TLA_OUT="$W/o/sym_dm" TLAC_DAEMON_IDLE=10 TLAC_NO_SHARD=0 TLAC_BUILD_ONLY=1 "$T" "$W/sp/sym" BigSym BigSym 60 >/dev/null
+[ -f "$SYMD_DM/shards/manifest.txt" ] || fail "TLAC_NO_SHARD=0 via TlacDaemon did not re-enable sharding"
+"$SYMD_DM/model" 2>&1 | grep -q "4 distinct states found" || fail "TLAC_NO_SHARD=0 via TlacDaemon binary failed"
 
 CLS_DIR=$(find "$W/c" -maxdepth 1 -type d -name 'classes-*' | head -1)
 [ -n "$CLS_DIR" ] || fail "could not locate compiled classes dir in $W/c"

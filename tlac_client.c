@@ -1572,6 +1572,10 @@ static int cmd_prep(int argc, char **argv) {
     if (wa) { sha256_update_str(&kctx, " wa "); sha256_update_str(&kctx, wa); }
     if (work64_on) sha256_update_str(&kctx, " w64");
     if (env_nonempty("TLAC_NOFAST")) sha256_update_str(&kctx, " nofast");
+    {
+      const char *ns_env = env_nonempty("TLAC_NO_SHARD");
+      if (ns_env && strcmp(ns_env, "0") != 0) sha256_update_str(&kctx, " noshard");
+    }
     if (env_nonempty("TLAC_EAGER_FCN")) sha256_update_str(&kctx, " eagerfcn");
     if (env_nonempty("TLAC_ASSERT_LAZY")) sha256_update_str(&kctx, " assertlazy");
     if (env_nonempty("TLAC_ORACLE")) sha256_update_str(&kctx, " oracle");
@@ -2177,6 +2181,7 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
     }
     close_extra_fds();
     unsetenv("TLAC_NOFAST");
+    unsetenv("TLAC_NO_SHARD");
     unsetenv("TLAC_MAX");
     unsetenv("TLAC_WORK_CYCLE");
     unsetenv("TLAC_WORK_MACRO");
@@ -3136,53 +3141,60 @@ static int cmd_build_shards(int argc, char **argv) {
       use_pch = 1;
     } else if (n_compile > 0) {
       if (ensure_file_once(pch_h_path, header_data, header_len, mypid) == 0) {
-        /* Refresh orphan .h mtime before compiling a brand-new .pch so concurrent
-         * gc_cache cannot evict an old orphan .h mid-compile. */
-        (void)utimensat(AT_FDCWD, pch_h_path, NULL, 0);
-        char suf[64];
-        snprintf(suf, sizeof(suf), ".tmp.%ld", mypid);
-        sbuf pt, pl;
-        sb_init(&pt); sb_init(&pl);
-        sb_adds(&pt, pch_path); sb_adds(&pt, suf);
-        sb_adds(&pl, sb_str(&log_base)); sb_adds(&pl, ".tmp.");
-        char pids[32];
-        snprintf(pids, sizeof(pids), "%ld.pch.log", mypid);
-        sb_adds(&pl, pids);
-        pch_tmp = xstrdup(sb_str(&pt));
-        pch_log = xstrdup(sb_str(&pl));
-        sv_push(&tracked_tmps, pch_tmp);
-        sv_push(&tracked_tmps, pch_log);
-        sb_free(&pt); sb_free(&pl);
+        if (stat(pch_path, &pst) == 0 && S_ISREG(pst.st_mode) && pst.st_size > 0) {
+          /* Concurrent builder already published .pch: take PCH hit without touching .h */
+          (void)utimensat(AT_FDCWD, pch_path, NULL, 0);
+          pch_hit = 1;
+          use_pch = 1;
+        } else {
+          /* Refresh orphan .h mtime before compiling a brand-new .pch so concurrent
+           * gc_cache cannot evict an old orphan .h mid-compile. */
+          (void)utimensat(AT_FDCWD, pch_h_path, NULL, 0);
+          char suf[64];
+          snprintf(suf, sizeof(suf), ".tmp.%ld", mypid);
+          sbuf pt, pl;
+          sb_init(&pt); sb_init(&pl);
+          sb_adds(&pt, pch_path); sb_adds(&pt, suf);
+          sb_adds(&pl, sb_str(&log_base)); sb_adds(&pl, ".tmp.");
+          char pids[32];
+          snprintf(pids, sizeof(pids), "%ld.pch.log", mypid);
+          sb_adds(&pl, pids);
+          pch_tmp = xstrdup(sb_str(&pt));
+          pch_log = xstrdup(sb_str(&pl));
+          sv_push(&tracked_tmps, pch_tmp);
+          sv_push(&tracked_tmps, pch_log);
+          sb_free(&pt); sb_free(&pl);
 
-        svec pav;
-        sv_init(&pav);
-        for (size_t i = 0; i < cc_vec.len; i++) sv_push(&pav, cc_vec.items[i]);
-        for (size_t i = 0; i < mf_vec.len; i++) sv_push(&pav, mf_vec.items[i]);
-        for (size_t i = 0; i < mflags_vec.len; i++) sv_push(&pav, mflags_vec.items[i]);
-        /* Deliberately do NOT pass -I shard_dir here: common.h may only include
-         * rt headers (hashed into pch_key) and system headers, never shard-local files. */
-        if (rt_dir && *rt_dir) { sv_push(&pav, "-I"); sv_push(&pav, rt_dir); }
-        sv_push(&pav, "-x"); sv_push(&pav, "c-header");
-        sv_push(&pav, pch_h_path);
-        sv_push(&pav, "-o"); sv_push(&pav, pch_tmp);
-        char **avp = svec_to_argv(&pav);
-        int sig_hit = 0;
-        int prc = run_pg_cmd_wait(avp, pch_log, &sig_hit);
-        free(avp);
-        sv_free(&pav);
-        if (sig_hit) {
-          rc = 128 + sig_hit;
-          goto cleanup;
-        }
-        struct stat ptst;
-        if (prc == 0 && stat(pch_tmp, &ptst) == 0 && S_ISREG(ptst.st_mode) && ptst.st_size > 0) {
-          if (rename(pch_tmp, pch_path) == 0 ||
-              (stat(pch_path, &ptst) == 0 && S_ISREG(ptst.st_mode) && ptst.st_size > 0)) {
-            use_pch = 1;
+          svec pav;
+          sv_init(&pav);
+          for (size_t i = 0; i < cc_vec.len; i++) sv_push(&pav, cc_vec.items[i]);
+          for (size_t i = 0; i < mf_vec.len; i++) sv_push(&pav, mf_vec.items[i]);
+          for (size_t i = 0; i < mflags_vec.len; i++) sv_push(&pav, mflags_vec.items[i]);
+          /* Deliberately do NOT pass -I shard_dir here: common.h may only include
+           * rt headers (hashed into pch_key) and system headers, never shard-local files. */
+          if (rt_dir && *rt_dir) { sv_push(&pav, "-I"); sv_push(&pav, rt_dir); }
+          sv_push(&pav, "-x"); sv_push(&pav, "c-header");
+          sv_push(&pav, pch_h_path);
+          sv_push(&pav, "-o"); sv_push(&pav, pch_tmp);
+          char **avp = svec_to_argv(&pav);
+          int sig_hit = 0;
+          int prc = run_pg_cmd_wait(avp, pch_log, &sig_hit);
+          free(avp);
+          sv_free(&pav);
+          if (sig_hit) {
+            rc = 128 + sig_hit;
+            goto cleanup;
           }
+          struct stat ptst;
+          if (prc == 0 && stat(pch_tmp, &ptst) == 0 && S_ISREG(ptst.st_mode) && ptst.st_size > 0) {
+            if (rename(pch_tmp, pch_path) == 0 ||
+                (stat(pch_path, &ptst) == 0 && S_ISREG(ptst.st_mode) && ptst.st_size > 0)) {
+              use_pch = 1;
+            }
+          }
+          unlink(pch_tmp);
+          unlink(pch_log);
         }
-        unlink(pch_tmp);
-        unlink(pch_log);
       }
     }
   }
