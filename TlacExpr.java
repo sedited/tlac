@@ -3321,7 +3321,7 @@ abstract class TlacExpr extends TlacTypes {
         lv.add(c);
       } else if (!st[i] && !safe(g[i], x) && (t = thunk(g[i], x, o)) != null) {
         e.m.put(ps[i], new BThunk(t));
-        lv.add(t + "->memo");
+        if (!lv.contains(t + "->memo")) lv.add(t + "->memo");
       } else {
         String c = nm("_a");
         o.append("V ").append(c).append(" = ").append(ev(g[i], x)).append("; ");
@@ -4955,8 +4955,8 @@ abstract class TlacExpr extends TlacTypes {
       s0Unsure++;
       int rad = recActDepth;
       recActDepth = 0;
-      String svSite = curSite;
-      curSite = site("ENABLED");
+      String svSite = curSite, enSite = site("ENABLED");
+      curSite = enSite;
       int svFresh = fresh;
       fresh = maxLiveSuffix(lv);
       try {
@@ -4972,7 +4972,7 @@ abstract class TlacExpr extends TlacTypes {
       String enKey = params + "\0" + s1decl + "\0" + b;
       String f = canonId(usedUnitNames, "en_", "en:" + enKey);
       String sig = "int " + f + params;
-      String def = sig + " {\n  " + s1decl + "\n  int saved = tl_en_flag; tl_en_flag = 0;\n" + b + "  int r = tl_en_flag; tl_en_flag = saved; return r;\n}\n";
+      String def = sig + " {\n  TL_ENTER(" + enSite + ");\n  " + s1decl + "\n  int saved = tl_en_flag; tl_en_flag = 0;\n" + b + "  int r = tl_en_flag; tl_en_flag = saved; TL_LEAVE(); return r;\n}\n";
       addUnit(new CodeUnit(f, f, UnitKind.OP, sig, def));
       StringBuilder c = new StringBuilder("v_bool(" + f + "(" + (x.primed ? "s1" : "s0"));
       for (String v : lv) c.append(", ").append(v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v);

@@ -445,7 +445,7 @@ RECURSIVE RAct(_), MutA(_), MutB(_), RActC(_)
 RAct(n) == IF n = 0 THEN (a' = a + 1 /\ b' = b + 2) ELSE RAct(n - 1)
 MutA(n) == IF n = 0 THEN (a' = a + 1 /\ b' = b + 2) ELSE MutB(n - 1)
 MutB(n) == IF n = 0 THEN (a' = a + 1 /\ b' = b + 2) ELSE MutA(n - 1)
-RActC(n) == IF n = 0 THEN (a' = C /\ b' = b) ELSE (RActC(n - 1) /\ (b' = b \/ b' = b))
+RActC(n) == IF n = 0 THEN (a' = C /\ b' = b) ELSE (RActC(n - 1) /\ RActC(n - 1))
 En1 == ENABLED (RAct(2)) /\ ENABLED (MutA(2))
 En2 == ENABLED (b' = 10 /\ RAct(2)) /\ ENABLED (b' = 10 /\ MutA(2))
 ====
@@ -486,20 +486,23 @@ Depth2(Op(_), v) ==
                    IN G(1)
   IN F(2)
 
-\* (7) inHoist true vs false on LET RECURSIVE with hoistable constant subexpr + nested lzf_a_*
-HoistRec(v) ==
+\* (7) inHoist true vs false: higher-order param forces inlining, no lazy fcn so c actually hoists (ch_*),
+\*     and H contains nested recursive G calling H(n - 1) alongside hoistable {i \in 1..5 : i > 1}
+HoistRec(Op(_), v) ==
   LET RECURSIVE H(_)
-      H(n) == IF n = 0 THEN (IF 2 \in {i \in 1..5 : i > 1} THEN v ELSE 0)
-              ELSE [[k \in Nat |-> H(n - 1)] EXCEPT ![2] = 0][1]
+      H(n) == IF n = 0 THEN (IF 2 \in {i \in 1..5 : i > 1} THEN Op(v) ELSE 0)
+              ELSE LET RECURSIVE G(_)
+                       G(m) == IF m = 0 THEN H(n - 1) ELSE G(m - 1)
+                   IN G(1)
   IN H(1)
 HoistOuter(v) ==
-  LET c == {n \in 1..2 : HoistRec(n) = n}
-  IN (1 \in c) /\ (HoistRec(v) = v)
+  LET c == {n \in 1..2 : HoistRec(Id, n) = n}
+  IN (1 \in c) /\ (HoistRec(Id, v) = v)
 
 TypeOK == x \in 0..3 /\ y \in 6..8 /\ f \in [1..2 -> {10, 20}] /\ g \in [1..2 -> {90, 99}]
 Init == x = 1 /\ y = 6 /\ f = [i \in 1..2 |-> 10] /\ g = [i \in 1..2 |-> 99]
 Act1 == x < 3 /\ x' = x + 1 /\ y' = (IF y < 8 THEN y + 1 ELSE y) /\ UNCHANGED <<f, g>> /\ Depth2(Id, x) = x /\ HoistOuter(x)
-Act2 == y < 8 /\ y' = y + 1 /\ UNCHANGED <<x, f, g>> /\ Depth2(Id, x + 1) = x + 1 /\ HoistOuter(x)
+Act2 == y < 8 /\ y' = y + 1 /\ UNCHANGED <<x, f, g>> /\ Depth2(Id, x) = x /\ Depth2(Id, x + 1) = x + 1 /\ HoistOuter(x)
 ActInst == (J(1)!RActC(2) \/ J(2)!RActC(2)) /\ UNCHANGED <<f, g>>
 NextAB == Act1 \/ Act2 \/ ActInst
 NextBA == Act2 \/ Act1 \/ ActInst
@@ -529,10 +532,16 @@ R3AB=$(out_dir "$W/o/r3_ab" r3_ab)
 R3BA=$(out_dir "$W/o/r3_ba" r3_ba)
 r3ab_files=("$R3AB/model.c"); [ -d "$R3AB/shards" ] && r3ab_files=("$R3AB/shards"/*.c)
 r3ba_files=("$R3BA/model.c"); [ -d "$R3BA/shards" ] && r3ba_files=("$R3BA/shards"/*.c)
-# Verify ALL ENABLED functions allocated 2 abstract slots (V s1b[2 * NS + 2]), zero stack OOB!
+# Verify ALL ENABLED functions allocated 2 abstract slots (V s1b[2 * NS + 2]) AND emit TL_ENTER/TL_LEAVE!
 en_slots_cnt=$(grep -h '2 \* NS + 2' "${r3ab_files[@]}" | wc -l)
 [ "$en_slots_cnt" -ge 4 ] || fail "R3-1/R4-2: expected >=4 ENABLED functions with 2*NS+2 abstract slots (RAct + MutA in En1/En2), got $en_slots_cnt"
+en_enter_cnt=$(grep -h -A2 '^int en_[0-9a-f]' "${r3ab_files[@]}" | grep -c 'TL_ENTER(' || true)
+en_leave_cnt=$(grep -h 'tl_en_flag = saved; TL_LEAVE(); return r;' "${r3ab_files[@]}" | wc -l)
+[ "$en_enter_cnt" -ge 4 ] && [ "$en_leave_cnt" -ge 4 ] || fail "R5-1: en_* missing TL_ENTER/TL_LEAVE (enter=$en_enter_cnt leave=$en_leave_cnt)"
 ! grep -q 'op_Depth2' "${r3ab_files[@]}" || fail "R4-5: Depth2 was NOT inlined (op_Depth2 found)"
+! grep -q 'op_HoistRec' "${r3ab_files[@]}" || fail "R5-2: HoistRec was NOT inlined (op_HoistRec found)"
+grep -q 'ch_' "${r3ab_files[@]}" || fail "R5-2: HoistOuter did not emit hoisted ch_* (inHoist=true path not exercised)"
+grep -h -A12 '^void rk_[0-9a-f]' "${r3ab_files[@]}" | grep -q 'ra_RActC_' || fail "R5-2: no rk_* calls ra_RActC_* (nested ph in parameterized INSTANCE not exercised)"
 ! grep -q '__SELF_' "${r3ab_files[@]}" || fail "R3: unpatched __SELF_ leaked in r3_ab"
 ! grep -q '__SELF_' "${r3ba_files[@]}" || fail "R3: unpatched __SELF_ leaked in r3_ba"
 grep -hoE '\b(ra|rk|k|lr|rf|lzf_a|en)_[A-Za-z0-9_]+\b' "${r3ab_files[@]}" | sort -u > "$W/r3ab_syms"
@@ -541,7 +550,12 @@ diff -u "$W/r3ab_syms" "$W/r3ba_syms" || fail "R3-5: depth-2 nested rec symbols 
 r3ab_st=$("$R3AB/model" 2>&1 | grep -oE '[0-9,]+ distinct states found')
 r3ba_st=$("$R3BA/model" 2>&1 | grep -oE '[0-9,]+ distinct states found')
 [ -n "$r3ab_st" ] && [ "$r3ab_st" = "$r3ba_st" ] || fail "R3Main state count mismatch: ab='$r3ab_st' ba='$r3ba_st'"
-echo "ok   reg_R3_R4_recContextKey (ENABLED abstract slots x4 + MutA/MutB + param INSTANCE + inHoist + inlined depth-2: $r3ab_st)"
+# Also verify R3Main compiles & runs cleanly under sharded TLAC_COUNT (exercises en_* TL_ENTER/TL_LEAVE!)
+if [ -d "$R3AB/shards" ]; then
+  compile_sharded "$R3AB/shards" "$W/r3_count" "-DTLAC_COUNT"
+  "$W/r3_count" 2>&1 | grep -q "$r3ab_st" || fail "R3Main sharded TLAC_COUNT failed"
+fi
+echo "ok   reg_R3_R4_R5_recContextKey (en_* TL_ENTER/TL_LEAVE + MutA/MutB + rk->ra_RActC + inHoist ch_* + inlined depth-2: $r3ab_st)"
 
 # 3b. C2: Sound deduplication across lr_*, rf_*, ra_*, ENABLED(boxedMode=true) vs Next(boxedMode=false),
 #         and >80-node ops/layouts sharing an identical >80-node prefix
