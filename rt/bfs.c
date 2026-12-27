@@ -184,9 +184,8 @@ static __thread const uint64_t *rlate;
 static __thread uint32_t rnlate;
 static __thread unsigned char rseen[BK];
 static __thread int init_replaying;
-static int act_trunc(int64_t from, const V *to);
 static int act_trunc_vars(int64_t from, const V *want_vars);
-static int act_trunc_persist(int64_t from, const V *to, V *out_vars);
+static int act_trunc_persist(int64_t from, const V *to, V *out_vars, int *out_ok);
 static __thread jmp_buf rjb;
 static __thread uint8_t *dun;
 static __thread uint64_t dunn, dk;
@@ -2330,15 +2329,13 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
   int has_ph_vars = 0;
   int act_tr = 0;
   if (in_search && !is_so && tl_phase == PH_ACT && tl_phstate) {
-    act_tr = act_trunc_persist((int64_t)head_ix, tl_phstate, ph_vars);
-    has_ph_vars = 1;
+    act_tr = act_trunc_persist((int64_t)head_ix, tl_phstate, ph_vars, &has_ph_vars);
   }
   int inv_tr = 0;
   if (in_search && !is_so && tl_phase == PH_INV && tl_phstate) {
     if ((uint64_t)head_ix == trunc_ix && vact == trunc_act) inv_tr = 1;
     else if (!BATCH && !DISK && !FP_MODE) {
-      inv_tr = act_trunc_persist((int64_t)head_ix, tl_phstate, ph_vars);
-      has_ph_vars = 1;
+      inv_tr = act_trunc_persist((int64_t)head_ix, tl_phstate, ph_vars, &has_ph_vars);
     }
   }
   int c_show_tr = in_search && !is_so && tl_phase != PH_LIVE && tl_phase != PH_ACONS && tl_phase != PH_CONS && tl_phase != PH_VIEW && tl_phase != PH_MAX;
@@ -2468,11 +2465,18 @@ static _Noreturn void tl_fail_so(void) {
 
 static _Noreturn void violated_inv(int k, int64_t idx, const V *extra) {
   tl_err_lock();
-  int tr = ((uint64_t)idx == trunc_ix && vact == trunc_act) || (!BATCH && !DISK && extra && idx >= 0 && act_trunc(idx, extra));
+  V want[NV ? NV : 1];
+  int has_want = 0;
+  int tr = ((uint64_t)idx == trunc_ix && vact == trunc_act) || (!BATCH && !DISK && extra && idx >= 0 && act_trunc_persist(idx, extra, want, &has_want));
   printf("Error: Invariant %s is violated.\n", tl_spec.invnames[k]);
   printf("Error: The behavior up to this point is:\n");
-  print_trace(idx, tr ? NULL : extra);
-  if (ofp && !odone) { fprintf(ofp, "V\t%d", k); oslots(extra); fputc('\n', ofp); }
+  if (has_want) print_trace_vars(idx, tr ? NULL : want);
+  else print_trace(idx, tr ? NULL : extra);
+  if (ofp && !odone) {
+    fprintf(ofp, "V\t%d", k);
+    if (has_want) ovals(want); else oslots(extra);
+    fputc('\n', ofp);
+  }
   finish(12);
 }
 
@@ -2487,25 +2491,34 @@ static void ap_nested(int code) {
 static void ap_emit(V *s1, int chk) {
   if (chk) for (int i = 0; i < NS; i++) if (s1[i] == VNONE) return;
   if (ap_match_act && ap_match_act < tl_actseq) longjmp(rjb, 2);
-  V b[NV];
+  V b[NV ? NV : 1];
   if (tl_spec.boxall) tl_spec.boxall(s1, b);
-  else memcpy(b, s1, (size_t)NV * sizeof(V));
-  for (int i = 0; i < NV; i++) if (tl_persist(v_norm(b[i])) != ap_want[i]) return;
+  else if (NV) memcpy(b, s1, (size_t)NV * sizeof(V));
+  for (int i = 0; i < NV; i++) {
+    V bi = (b[i] != VNONE && b[i] != VOOT) ? tl_persist(b[i]) : b[i];
+    if (bi != ap_want[i]) return;
+  }
   if (!ap_match_act) ap_match_act = tl_actseq;
 }
 
 static int act_trunc_vars(int64_t from, const V *want_vars) {
   V want[NV ? NV : 1], cur[2 * NS + 1], s1[2 * NS + 1];
-  for (int i = 0; i < NV; i++) want[i] = tl_persist(v_norm(want_vars[i]));
   const uint32_t *pw = FP_MODE ? fp_buf[fp_cur] + (uint64_t)from * NW : DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW;
   uint64_t m = TL_MARK();
-  int sv_ocap = ocap, sv_ph = tl_phase;
+  size_t tm = tmp_mark();
+  int sv_ocap = ocap, sv_ph = tl_phase, sv_tr = tl_transient;
   void (*sv_nh)(int) = tl_nested_hook;
   void (*sv_fh)(void) = tl_flush_hook;
   uint32_t sv_aseq = tl_actseq;
+#ifdef TLAC_LAZY_FCN
+  int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
+  tl_keep_lazy = 0;
+  tl_no_cache = 0;
+#endif
   ap_want = want;
   ap_match_act = 0;
   ocap = 4;
+  tl_transient = 1;
   tl_nested_hook = ap_nested;
   tl_flush_hook = NULL;
   int r = setjmp(rjb);
@@ -2513,6 +2526,8 @@ static int act_trunc_vars(int64_t from, const V *want_vars) {
   if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
 #endif
   if (r == 0) {
+    for (int i = 0; i < NV; i++)
+      want[i] = (want_vars[i] != VNONE && want_vars[i] != VOOT) ? tl_persist(want_vars[i]) : want_vars[i];
     unpack(pw, cur);
     memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
     tl_actseq = 0;
@@ -2520,48 +2535,69 @@ static int act_trunc_vars(int64_t from, const V *want_vars) {
     tl_phase = PH_NEXT;
     tl_spec.next(cur, s1);
   }
+#ifdef TLAC_LAZY_FCN
+  tl_keep_lazy = sv_kl;
+  tl_no_cache = sv_nc;
+#endif
   tl_nested_hook = sv_nh;
   tl_flush_hook = sv_fh;
   ocap = sv_ocap;
   tl_phase = sv_ph;
+  tl_transient = sv_tr;
   tl_actseq = sv_aseq;
   ap_want = NULL;
+  tmp_release(tm);
   TL_REL0(m);
   return r == 2 ? 0 : r;
 }
 
-static int act_trunc_persist(int64_t from, const V *to, V *out_vars) {
+static int act_trunc_persist(int64_t from, const V *to, V *out_vars, int *out_ok) {
+  int ok = 0;
+  uint64_t m = TL_MARK();
+  size_t tm = tmp_mark();
+  int sv_tr = tl_transient;
+  void (*sv_nh)(int) = tl_nested_hook;
 #ifdef TLAC_LAZY_FCN
   int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
   tl_keep_lazy = 0;
   tl_no_cache = 0;
 #endif
-  if (tl_spec.boxall) tl_spec.boxall(to, out_vars);
-  else if (NV) memcpy(out_vars, to, (size_t)NV * sizeof(V));
-  for (int i = 0; i < NV; i++)
-    if (out_vars[i] != VNONE && out_vars[i] != VOOT)
-      out_vars[i] = tl_persist(v_norm(out_vars[i]));
-  int r = act_trunc_vars(from, out_vars);
+  tl_nested_hook = ser_abort;
+  if (!setjmp(ser_jb)) {
+    if (tl_spec.boxall) tl_spec.boxall(to, out_vars);
+    else if (NV) memcpy(out_vars, to, (size_t)NV * sizeof(V));
+    for (int i = 0; i < NV; i++)
+      if (out_vars[i] != VNONE && out_vars[i] != VOOT)
+        out_vars[i] = tl_persist(out_vars[i]);
+    ok = 1;
+  }
+  tl_nested_hook = sv_nh;
+  tl_transient = sv_tr;
 #ifdef TLAC_LAZY_FCN
   tl_keep_lazy = sv_kl;
   tl_no_cache = sv_nc;
 #endif
-  return r;
-}
-
-static int act_trunc(int64_t from, const V *to) {
-  V want[NV ? NV : 1];
-  return act_trunc_persist(from, to, want);
+  tmp_release(tm);
+  TL_REL0(m);
+  if (out_ok) *out_ok = ok;
+  return ok ? act_trunc_vars(from, out_vars) : 0;
 }
 
 static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   tl_err_lock();
   V want[NV ? NV : 1];
-  int tr = act_trunc_persist(from, to, want);
+  int has_want = 0;
+  int tr = act_trunc_persist(from, to, want, &has_want);
   printf("Error: Action property %s is violated.\n", tl_spec.actnames[k]);
   printf("Error: The behavior up to this point is:\n");
-  print_trace_vars(from, tr ? NULL : want);
-  if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW); ovals(want); fputc('\n', ofp); }
+  if (has_want) print_trace_vars(from, tr ? NULL : want);
+  else print_trace(from, tr ? NULL : to);
+  if (ofp && !odone) {
+    fprintf(ofp, "A\t%d", k);
+    opacked(DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW);
+    if (has_want) ovals(want); else oslots(to);
+    fputc('\n', ofp);
+  }
   finish(13);
 }
 
