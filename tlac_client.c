@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2247,25 +2248,69 @@ static int copy_stream(int fd, int out_fd, uint32_t len) {
 }
 
 /* =========================================================================
- * Mode: --build-shards
- *   argv[2]  = manifest_path
- *   argv[3]  = target_path
- *   argv[4]  = mode ("bin" | "fuzz_lib")
- *   argv[5]  = cache_dir
- *   argv[6]  = ccv (may be empty -> probed)
- *   argv[7]  = mf_flags
- *   argv[8]  = rt_dir
- *   argv[9]  = ldf_flags
- *   argv[10] = to_path (may be empty or "-")
- *   argv[11] = bo_or_fo_path (may be empty or "-")
- *   argv[12] = log_path (may be empty or "-" -> stderr)
- *   argv[13] = jobs ("0" -> min(nproc, 12))
+ * Modes: --hash-shards & --build-shards
+ *   --hash-shards <manifest_path> <mf_flags>
+ *   --build-shards
+ *     argv[2]  = manifest_path
+ *     argv[3]  = target_path
+ *     argv[4]  = mode ("bin" | "fuzz_lib")
+ *     argv[5]  = cache_dir
+ *     argv[6]  = ccv (may be empty -> probed)
+ *     argv[7]  = mf_flags
+ *     argv[8]  = rt_dir
+ *     argv[9]  = ldf_flags
+ *     argv[10] = to_path (may be empty or "-")
+ *     argv[11] = bo_or_fo_path (may be empty or "-")
+ *     argv[12] = log_path (may be empty or "-" -> stderr)
+ *     argv[13] = jobs ("0" -> min(nproc, 12))
  * ========================================================================= */
 
 static volatile sig_atomic_t g_shard_sig = 0;
+static int g_sig_pipe[2] = { -1, -1 };
 
 static void shard_sig_handler(int sig) {
-  g_shard_sig = sig;
+  int saved = errno;
+  if (sig != SIGCHLD && g_shard_sig == 0) {
+    g_shard_sig = sig;
+  }
+  if (g_sig_pipe[1] >= 0) {
+    unsigned char b = (unsigned char)(sig & 0xff);
+    ssize_t w = write(g_sig_pipe[1], &b, 1);
+    (void)w;
+  }
+  errno = saved;
+}
+
+static int setup_sig_pipe(void) {
+  if (pipe(g_sig_pipe) < 0) {
+    g_sig_pipe[0] = g_sig_pipe[1] = -1;
+    return -1;
+  }
+  for (int i = 0; i < 2; i++) {
+    int fl = fcntl(g_sig_pipe[i], F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(g_sig_pipe[i], F_SETFL, fl | O_NONBLOCK);
+    int fdfl = fcntl(g_sig_pipe[i], F_GETFD, 0);
+    if (fdfl >= 0) (void)fcntl(g_sig_pipe[i], F_SETFD, fdfl | FD_CLOEXEC);
+  }
+  return 0;
+}
+
+static void drain_sig_pipe(void) {
+  if (g_sig_pipe[0] < 0) return;
+  unsigned char buf[64];
+  for (;;) {
+    ssize_t r = read(g_sig_pipe[0], buf, sizeof(buf));
+    if (r <= 0) break;
+  }
+}
+
+static void teardown_sig_pipe(void) {
+  signal(SIGINT, SIG_DFL);
+  signal(SIGTERM, SIG_DFL);
+  signal(SIGHUP, SIG_DFL);
+  signal(SIGCHLD, SIG_DFL);
+  if (g_sig_pipe[0] >= 0) { close(g_sig_pipe[0]); g_sig_pipe[0] = -1; }
+  if (g_sig_pipe[1] >= 0) { close(g_sig_pipe[1]); g_sig_pipe[1] = -1; }
 }
 
 static int valid_rel_filename(const char *name) {
@@ -2298,7 +2343,82 @@ static void sha256_update_field(sha256_ctx *ctx, const char *tag, const char *va
   sha256_update(ctx, "\0", 1);
 }
 
-/* Create path with exact content once, never modifying mtime/inode of an existing copy. */
+static int sha256_update_file_framed(sha256_ctx *ctx, const char *path) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return -1;
+  uint8_t buf[65536];
+  uint64_t total = 0;
+  for (;;) {
+    ssize_t r = read(fd, buf, sizeof(buf));
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return -1;
+    }
+    if (r == 0) break;
+    sha256_update(ctx, buf, (size_t)r);
+    total += (uint64_t)r;
+  }
+  close(fd);
+  char lbuf[40];
+  int n = snprintf(lbuf, sizeof(lbuf), "%llu", (unsigned long long)total);
+  sha256_update(ctx, "\0LEN:", 5);
+  if (n > 0) sha256_update(ctx, lbuf, (size_t)n);
+  sha256_update(ctx, "\0", 1);
+  return 0;
+}
+
+/* Check whether a compiler flag string defines macro via -DMACRO[=...] or -D MACRO[=...]. */
+static int flags_define_macro(const char *s, const char *macro) {
+  if (!s || !*s || !macro || !*macro) return 0;
+  size_t mlen = strlen(macro);
+  const char *p = s;
+  int prev_bare_d = 0;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (!*p) break;
+    const char *q = p;
+    while (*q && *q != ' ' && *q != '\t' && *q != '\n' && *q != '\r') q++;
+    size_t tlen = (size_t)(q - p);
+    if (prev_bare_d) {
+      if (tlen >= mlen && memcmp(p, macro, mlen) == 0 && (tlen == mlen || p[mlen] == '=')) {
+        return 1;
+      }
+      prev_bare_d = 0;
+    } else if (tlen == 2 && p[0] == '-' && p[1] == 'D') {
+      prev_bare_d = 1;
+    } else if (tlen >= 2 + mlen && p[0] == '-' && p[1] == 'D' &&
+               memcmp(p + 2, macro, mlen) == 0 &&
+               (tlen == 2 + mlen || p[2 + mlen] == '=')) {
+      return 1;
+    }
+    p = q;
+  }
+  return 0;
+}
+
+static int compute_need_sites(int is_fuzz_lib, const char *mf_flags, const char *mflags_raw) {
+  if (is_fuzz_lib) return 1;
+  if (env_nonempty("TLAC_COUNT") || env_nonempty("TLAC_FUZZ_LIB") || env_nonempty("TLAC_LIB_ONLY")) {
+    return 1;
+  }
+  const char *sources[4] = {
+    mf_flags,
+    mflags_raw,
+    getenv("CFLAGS"),
+    getenv("NIX_CFLAGS_COMPILE")
+  };
+  for (int i = 0; i < 4; i++) {
+    if (flags_define_macro(sources[i], "TLAC_COUNT") ||
+        flags_define_macro(sources[i], "TLAC_FUZZ")) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Create path with exact content once, never modifying mtime/inode of an existing valid copy.
+ * If an existing copy is truncated/corrupt (size != len or non-regular), heal it atomically. */
 static int ensure_file_once(const char *path, const void *data, size_t len, long pid) {
   struct stat st;
   if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size == len) {
@@ -2316,7 +2436,12 @@ static int ensure_file_once(const char *path, const void *data, size_t len, long
     if (link(tmp, path) == 0) {
       unlink(tmp);
     } else if (errno == EEXIST) {
-      unlink(tmp);
+      if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size == len) {
+        unlink(tmp);
+      } else if (rename(tmp, path) < 0) {
+        unlink(tmp);
+        if (!(stat(path, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size == len)) ok = -1;
+      }
     } else {
       if (rename(tmp, path) < 0) {
         unlink(tmp);
@@ -2365,6 +2490,201 @@ static void append_file_to_log(const char *src_path, const char *log_path) {
   if (close_out) close(out);
 }
 
+static int parse_shard_manifest(const char *manifest_path, const char *log_path,
+                                char **raw_out, size_t *raw_len_out,
+                                sbuf *mflags_raw, svec *mflags_vec,
+                                char **header_name_out, svec *shard_names) {
+  size_t mlen = 0;
+  char *mdata = read_file_all(manifest_path, &mlen);
+  if (!mdata) {
+    if (log_path) log_msg_to(log_path, "build-shards: cannot read manifest");
+    return -1;
+  }
+  if (memchr(mdata, 0, mlen) != NULL) {
+    free(mdata);
+    if (log_path) log_msg_to(log_path, "build-shards: embedded NUL byte in manifest");
+    return -1;
+  }
+  int line_no = 0;
+  int seen_flags = 0;
+  char *hdr = NULL;
+  char *p = mdata;
+  while (*p) {
+    char *nl = strchr(p, '\n');
+    size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+    while (llen > 0 && p[llen - 1] == '\r') llen--;
+    char saved = p[llen];
+    p[llen] = 0;
+    line_no++;
+    if (line_no == 1) {
+      if (strcmp(p, "SHARD_V1") != 0) {
+        p[llen] = saved;
+        free(hdr); free(mdata);
+        if (log_path) log_msg_to(log_path, "build-shards: invalid manifest header (expected SHARD_V1)");
+        return -1;
+      }
+    } else if (llen > 0) {
+      if (strncmp(p, "FLAGS=", 6) == 0) {
+        if (seen_flags) {
+          p[llen] = saved;
+          free(hdr); free(mdata);
+          if (log_path) log_msg_to(log_path, "build-shards: duplicate FLAGS= line in manifest");
+          return -1;
+        }
+        seen_flags = 1;
+        if (mflags_raw) sb_adds(mflags_raw, p + 6);
+        svec tmpv;
+        sv_init(&tmpv);
+        split_words_into(p + 6, &tmpv);
+        int bad_tok = 0;
+        for (size_t i = 0; i < tmpv.len; i++) {
+          const char *tok = tmpv.items[i];
+          if (!(tok[0] == '-' && tok[1] == 'D' && tok[2] != 0)) {
+            bad_tok = 1;
+            break;
+          }
+          if (mflags_vec) sv_push(mflags_vec, tok);
+        }
+        sv_free(&tmpv);
+        if (bad_tok) {
+          p[llen] = saved;
+          free(hdr); free(mdata);
+          if (log_path) log_msg_to(log_path, "build-shards: invalid token in manifest FLAGS=");
+          return -1;
+        }
+      } else if (strncmp(p, "HEADER=", 7) == 0) {
+        const char *hn = p + 7;
+        if (hdr || !valid_rel_filename(hn)) {
+          p[llen] = saved;
+          free(hdr); free(mdata);
+          if (log_path) log_msg_to(log_path, "build-shards: invalid or duplicate HEADER= in manifest");
+          return -1;
+        }
+        hdr = xstrdup(hn);
+      } else if (strncmp(p, "SHARD=", 6) == 0) {
+        const char *sn = p + 6;
+        if (!valid_rel_filename(sn)) {
+          p[llen] = saved;
+          free(hdr); free(mdata);
+          if (log_path) log_msg_to(log_path, "build-shards: invalid SHARD= filename in manifest");
+          return -1;
+        }
+        for (size_t i = 0; i < shard_names->len; i++) {
+          if (strcmp(shard_names->items[i], sn) == 0) {
+            p[llen] = saved;
+            free(hdr); free(mdata);
+            if (log_path) log_msg_to(log_path, "build-shards: duplicate SHARD= filename in manifest");
+            return -1;
+          }
+        }
+        sv_push(shard_names, sn);
+      } else {
+        p[llen] = saved;
+        free(hdr); free(mdata);
+        if (log_path) log_msg_to(log_path, "build-shards: unknown directive in manifest");
+        return -1;
+      }
+    }
+    p[llen] = saved;
+    if (!nl) break;
+    p = nl + 1;
+  }
+  if (!hdr || shard_names->len == 0) {
+    free(hdr); free(mdata);
+    if (log_path) log_msg_to(log_path, "build-shards: manifest missing HEADER or SHARD entries");
+    return -1;
+  }
+  *header_name_out = hdr;
+  if (raw_out) *raw_out = mdata;
+  else free(mdata);
+  if (raw_len_out) *raw_len_out = mlen;
+  return 0;
+}
+
+static int cmd_hash_shards(int argc, char **argv) {
+  if (argc != 4) return 125;
+  const char *manifest_path = argv[2];
+  const char *mf_flags = argv[3];
+
+  char *shard_dir = dirname_of(manifest_path);
+  char *mdata = NULL;
+  size_t mlen = 0;
+  char *header_name = NULL;
+  sbuf mflags_raw;
+  sb_init(&mflags_raw);
+  svec shard_names;
+  sv_init(&shard_names);
+
+  int rc = 1;
+  if (parse_shard_manifest(manifest_path, NULL, &mdata, &mlen, &mflags_raw, NULL, &header_name, &shard_names) < 0) {
+    goto done;
+  }
+
+  sha256_ctx ctx;
+  sha256_init(&ctx);
+  sha256_update_str(&ctx, "shhash-v1|");
+  sha256_update(&ctx, "\0M:", 3);
+  sha256_update(&ctx, mdata, mlen);
+  {
+    char lbuf[40];
+    int n = snprintf(lbuf, sizeof(lbuf), "%zu", mlen);
+    sha256_update(&ctx, "\0LEN:", 5);
+    if (n > 0) sha256_update(&ctx, lbuf, (size_t)n);
+    sha256_update(&ctx, "\0", 1);
+  }
+
+  sha256_update(&ctx, "\0H:", 3);
+  sha256_update_str(&ctx, header_name);
+  sha256_update(&ctx, "\0", 1);
+  {
+    char *hp = path_join(shard_dir, header_name);
+    int frc = sha256_update_file_framed(&ctx, hp);
+    free(hp);
+    if (frc < 0) goto done;
+  }
+
+  for (size_t i = 0; i < shard_names.len; i++) {
+    sha256_update(&ctx, "\0S:", 3);
+    sha256_update_str(&ctx, shard_names.items[i]);
+    sha256_update(&ctx, "\0", 1);
+    char *sp = path_join(shard_dir, shard_names.items[i]);
+    int frc = sha256_update_file_framed(&ctx, sp);
+    free(sp);
+    if (frc < 0) goto done;
+  }
+
+  int need_sites = compute_need_sites(0, mf_flags, sb_str(&mflags_raw));
+  if (need_sites) {
+    char *sites_path = path_join(shard_dir, "sites.h");
+    if (is_reg(sites_path)) {
+      sha256_update(&ctx, "\0SITES:1\0", 9);
+      int frc = sha256_update_file_framed(&ctx, sites_path);
+      free(sites_path);
+      if (frc < 0) goto done;
+    } else {
+      free(sites_path);
+      sha256_update(&ctx, "\0SITES:absent\0", 14);
+    }
+  } else {
+    sha256_update(&ctx, "\0SITES:0\0", 9);
+  }
+
+  char hex[65];
+  sha256_final_hex(&ctx, hex);
+  fputs(hex, stdout);
+  fputc('\n', stdout);
+  fflush(stdout);
+  rc = 0;
+
+done:
+  free(mdata);
+  free(header_name);
+  free(shard_dir);
+  sb_free(&mflags_raw);
+  sv_free(&shard_names);
+  return rc;
+}
+
 static void unlink_tracked_tmps(const svec *tmps) {
   for (size_t i = 0; i < tmps->len; i++) {
     unlink(tmps->items[i]);
@@ -2379,7 +2699,10 @@ static pid_t spawn_pg_cmd(char *const argv[], const char *out_log_path) {
     signal(SIGINT, SIG_DFL);
     signal(SIGTERM, SIG_DFL);
     signal(SIGHUP, SIG_DFL);
+    signal(SIGCHLD, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
+    if (g_sig_pipe[0] >= 0) close(g_sig_pipe[0]);
+    if (g_sig_pipe[1] >= 0) close(g_sig_pipe[1]);
     int dn = open("/dev/null", O_RDONLY);
     if (dn >= 0) { dup2(dn, 0); if (dn > 2) close(dn); }
     int out_fd = -1;
@@ -2399,6 +2722,34 @@ static pid_t spawn_pg_cmd(char *const argv[], const char *out_log_path) {
   return pid;
 }
 
+/* Race-free wait for child exit or termination signal via self-pipe + poll().
+ * Returns >0 (reaped child PID), -2 (interrupted by g_shard_sig), or -1 (error/ECHILD). */
+static pid_t wait_child_or_sig(pid_t target_pid, int *st_out) {
+  for (;;) {
+    if (g_shard_sig) return (pid_t)-2;
+    pid_t r = waitpid(target_pid, st_out, WNOHANG);
+    if (r > 0) return r;
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      return (pid_t)-1;
+    }
+    if (g_shard_sig) return (pid_t)-2;
+    if (g_sig_pipe[0] >= 0) {
+      struct pollfd pfd;
+      pfd.fd = g_sig_pipe[0];
+      pfd.events = POLLIN;
+      pfd.revents = 0;
+      int pr = poll(&pfd, 1, 50);
+      if (pr > 0) drain_sig_pipe();
+    } else {
+      sleep_ms(5);
+    }
+  }
+}
+
+/* Kill and reap process groups cleanly without PID/PGID reuse or grandchild escape:
+ * Keep group leaders unreaped (waitid WNOWAIT) during SIGTERM grace window, then
+ * unconditionally SIGKILL every pinned PGID before final waitpid() reaping. */
 static void kill_and_reap_pgs(pid_t *pids, size_t n) {
   int any = 0;
   for (size_t i = 0; i < n; i++) {
@@ -2409,21 +2760,24 @@ static void kill_and_reap_pgs(pid_t *pids, size_t n) {
   }
   if (!any) return;
   for (int t = 0; t < 25; t++) {
-    int alive = 0;
+    int leader_alive = 0;
     for (size_t i = 0; i < n; i++) {
-      if (pids[i] > 0) {
-        int st = 0;
-        pid_t r = waitpid(pids[i], &st, WNOHANG);
-        if (r == pids[i] || (r < 0 && errno == ECHILD)) {
-          pids[i] = 0;
-        } else {
-          alive = 1;
-        }
+      if (pids[i] <= 0) continue;
+      siginfo_t si;
+      memset(&si, 0, sizeof(si));
+      int wr = waitid(P_PID, (id_t)pids[i], &si, WEXITED | WNOHANG | WNOWAIT);
+      if (wr == 0 && si.si_pid == pids[i]) {
+        /* Leader exited (still pinned as zombie so PGID cannot be reused) */
+      } else if (wr < 0 && errno == ECHILD) {
+        pids[i] = 0;
+      } else {
+        leader_alive = 1;
       }
     }
-    if (!alive) return;
+    if (!leader_alive) break;
     sleep_ms(10);
   }
+  /* Always SIGKILL every pinned PGID to terminate any SIGTERM-ignoring grandchildren */
   for (size_t i = 0; i < n; i++) {
     if (pids[i] > 0) {
       (void)kill(-pids[i], SIGKILL);
@@ -2444,23 +2798,18 @@ static int run_pg_cmd_wait(char *const argv[], const char *out_log_path, int *si
   pid_t pid = spawn_pg_cmd(argv, out_log_path);
   if (pid < 0) return -1;
   int st = 0;
-  for (;;) {
-    pid_t r = waitpid(pid, &st, 0);
-    if (r == pid) break;
-    if (r < 0 && errno == EINTR) {
-      if (g_shard_sig) {
-        pid_t one[1] = { pid };
-        kill_and_reap_pgs(one, 1);
-        *sig_out = (int)g_shard_sig;
-        return -1;
-      }
-      continue;
-    }
+  pid_t r = wait_child_or_sig(pid, &st);
+  if (r == (pid_t)-2 || g_shard_sig) {
+    pid_t one[1] = { pid };
+    kill_and_reap_pgs(one, 1);
+    *sig_out = (int)g_shard_sig;
+    return -1;
+  }
+  if (r != pid) {
     pid_t one[1] = { pid };
     kill_and_reap_pgs(one, 1);
     return -1;
   }
-  if (g_shard_sig) { *sig_out = (int)g_shard_sig; return -1; }
   return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 }
 
@@ -2480,7 +2829,6 @@ typedef struct {
   char *obj_tmp;
   int hit;
   int need_compile;
-  ssize_t dup_of;
 } shard_item;
 
 static int cmd_build_shards(int argc, char **argv) {
@@ -2509,19 +2857,21 @@ static int cmd_build_shards(int argc, char **argv) {
   }
 
   g_shard_sig = 0;
+  (void)setup_sig_pipe();
   struct sigaction sa;
   memset(&sa, 0, sizeof(sa));
   sa.sa_handler = shard_sig_handler;
   sigemptyset(&sa.sa_mask);
-  sa.sa_flags = 0; /* no SA_RESTART so waitpid interrupts immediately */
+  sa.sa_flags = 0;
   sigaction(SIGINT, &sa, NULL);
   sigaction(SIGTERM, &sa, NULL);
   sigaction(SIGHUP, &sa, NULL);
+  sa.sa_flags = SA_NOCLDSTOP;
+  sigaction(SIGCHLD, &sa, NULL);
 
   int rc = 5;
   long mypid = (long)getpid();
   char *shard_dir = dirname_of(manifest_path);
-  char *manifest_data = NULL;
   char *header_name = NULL;
   char *header_path = NULL;
   char *header_data = NULL;
@@ -2558,77 +2908,8 @@ static int cmd_build_shards(int argc, char **argv) {
   }
 
   /* 1. Parse and strictly validate manifest.txt */
-  {
-    size_t mlen = 0;
-    manifest_data = read_file_all(manifest_path, &mlen);
-    if (!manifest_data) {
-      log_msg_to(log_path, "build-shards: cannot read manifest");
-      goto cleanup;
-    }
-    int line_no = 0;
-    int seen_flags = 0;
-    char *p = manifest_data;
-    while (*p) {
-      char *nl = strchr(p, '\n');
-      size_t llen = nl ? (size_t)(nl - p) : strlen(p);
-      while (llen > 0 && p[llen - 1] == '\r') llen--;
-      char saved = p[llen];
-      p[llen] = 0;
-      line_no++;
-      if (line_no == 1) {
-        if (strcmp(p, "SHARD_V1") != 0) {
-          log_msg_to(log_path, "build-shards: invalid manifest header (expected SHARD_V1)");
-          goto cleanup;
-        }
-      } else if (llen > 0) {
-        if (strncmp(p, "FLAGS=", 6) == 0) {
-          if (seen_flags) {
-            log_msg_to(log_path, "build-shards: duplicate FLAGS= line in manifest");
-            goto cleanup;
-          }
-          seen_flags = 1;
-          sb_adds(&mflags_raw, p + 6);
-          split_words_into(p + 6, &mflags_vec);
-          for (size_t i = 0; i < mflags_vec.len; i++) {
-            const char *tok = mflags_vec.items[i];
-            if (!(tok[0] == '-' && tok[1] == 'D' && tok[2] != 0)) {
-              log_msg_to(log_path, "build-shards: invalid token in manifest FLAGS=");
-              goto cleanup;
-            }
-          }
-        } else if (strncmp(p, "HEADER=", 7) == 0) {
-          const char *hn = p + 7;
-          if (header_name || !valid_rel_filename(hn)) {
-            log_msg_to(log_path, "build-shards: invalid or duplicate HEADER= in manifest");
-            goto cleanup;
-          }
-          header_name = xstrdup(hn);
-        } else if (strncmp(p, "SHARD=", 6) == 0) {
-          const char *sn = p + 6;
-          if (!valid_rel_filename(sn)) {
-            log_msg_to(log_path, "build-shards: invalid SHARD= filename in manifest");
-            goto cleanup;
-          }
-          for (size_t i = 0; i < shard_names.len; i++) {
-            if (strcmp(shard_names.items[i], sn) == 0) {
-              log_msg_to(log_path, "build-shards: duplicate SHARD= filename in manifest");
-              goto cleanup;
-            }
-          }
-          sv_push(&shard_names, sn);
-        } else {
-          log_msg_to(log_path, "build-shards: unknown directive in manifest");
-          goto cleanup;
-        }
-      }
-      p[llen] = saved;
-      if (!nl) break;
-      p = nl + 1;
-    }
-    if (!header_name || shard_names.len == 0) {
-      log_msg_to(log_path, "build-shards: manifest missing HEADER or SHARD entries");
-      goto cleanup;
-    }
+  if (parse_shard_manifest(manifest_path, log_path, NULL, NULL, &mflags_raw, &mflags_vec, &header_name, &shard_names) < 0) {
+    goto cleanup;
   }
 
   /* 2. Resolve CC, CCV, cacheability */
@@ -2714,7 +2995,7 @@ static int cmd_build_shards(int argc, char **argv) {
         sha256_update_str(&ctx, rths.items[i]);
         sha256_update(&ctx, "\0", 1);
         char *fp = path_join(rt_dir, rths.items[i]);
-        int frc = sha256_update_file(&ctx, fp);
+        int frc = sha256_update_file_framed(&ctx, fp);
         free(fp);
         if (frc < 0) {
           sv_free(&rths);
@@ -2725,7 +3006,9 @@ static int cmd_build_shards(int argc, char **argv) {
       sv_free(&rths);
     }
     static const char *const env_keys[] = {
-      "CFLAGS", "NIX_CC", "NIX_CFLAGS_COMPILE", "NIX_LDFLAGS",
+      "CFLAGS", "CPATH", "C_INCLUDE_PATH", "COMPILER_PATH",
+      "NIX_CC", "NIX_CFLAGS_COMPILE", "NIX_LDFLAGS",
+      "NIX_HARDENING_ENABLE", "NIX_ENFORCE_NO_NATIVE",
       "TLAC_FUZZ_CFLAGS", "TLAC_LTO", "TLAC_COUNT", "TLAC_FUZZ_LIB",
       "TLAC_LIB_ONLY", "TLAC_NOFAST", "TLAC_STATS", "TLAC_DUMP_DOT",
       "TLAC_ASSERT_LAZY", "TLAC_ORACLE", "TLAC_LAZY_FCN", "TLAC_ANY",
@@ -2744,14 +3027,7 @@ static int cmd_build_shards(int argc, char **argv) {
   }
 
   /* 4. Check sites.h inclusion rule (ONLY when TLAC_COUNT or TLAC_FUZZ active) */
-  int need_sites = is_fuzz_lib ||
-    env_nonempty("TLAC_COUNT") != NULL ||
-    env_nonempty("TLAC_FUZZ_LIB") != NULL ||
-    env_nonempty("TLAC_LIB_ONLY") != NULL ||
-    strstr(mf_flags, "-DTLAC_COUNT") != NULL ||
-    strstr(mf_flags, "-DTLAC_FUZZ") != NULL ||
-    strstr(sb_str(&mflags_raw), "-DTLAC_COUNT") != NULL ||
-    strstr(sb_str(&mflags_raw), "-DTLAC_FUZZ") != NULL;
+  int need_sites = compute_need_sites(is_fuzz_lib, mf_flags, sb_str(&mflags_raw));
   char sites_tag[80] = "disabled";
   if (need_sites) {
     char *sites_path = path_join(shard_dir, "sites.h");
@@ -2773,7 +3049,6 @@ static int cmd_build_shards(int argc, char **argv) {
   for (size_t i = 0; i < nshards; i++) {
     shards[i].name = xstrdup(shard_names.items[i]);
     shards[i].src_path = path_join(shard_dir, shards[i].name);
-    shards[i].dup_of = -1;
     sha256_ctx octx;
     sha256_init(&octx);
     sha256_update_str(&octx, "obj-v1|");
@@ -2803,16 +3078,14 @@ static int cmd_build_shards(int argc, char **argv) {
       } else {
         n_misses++;
         /* Deduplicate identical content misses within the same manifest */
-        ssize_t dup = -1;
+        int is_dup = 0;
         for (size_t j = 0; j < i; j++) {
           if (shards[j].need_compile && strcmp(shards[j].obj_key, shards[i].obj_key) == 0) {
-            dup = (ssize_t)j;
+            is_dup = 1;
             break;
           }
         }
-        if (dup >= 0) {
-          shards[i].dup_of = dup;
-        } else {
+        if (!is_dup) {
           char suf[64];
           snprintf(suf, sizeof(suf), ".tmp.%ld.%zu", mypid, i);
           sbuf ot;
@@ -2857,12 +3130,15 @@ static int cmd_build_shards(int argc, char **argv) {
 
     struct stat pst;
     if (stat(pch_path, &pst) == 0 && S_ISREG(pst.st_mode) && pst.st_size > 0) {
-      /* Refresh ONLY .pch mtime (NEVER touch .h!) */
+      /* Refresh ONLY .pch mtime (NEVER touch .h while .pch exists!) */
       (void)utimensat(AT_FDCWD, pch_path, NULL, 0);
       pch_hit = 1;
       use_pch = 1;
     } else if (n_compile > 0) {
       if (ensure_file_once(pch_h_path, header_data, header_len, mypid) == 0) {
+        /* Refresh orphan .h mtime before compiling a brand-new .pch so concurrent
+         * gc_cache cannot evict an old orphan .h mid-compile. */
+        (void)utimensat(AT_FDCWD, pch_h_path, NULL, 0);
         char suf[64];
         snprintf(suf, sizeof(suf), ".tmp.%ld", mypid);
         sbuf pt, pl;
@@ -2883,8 +3159,9 @@ static int cmd_build_shards(int argc, char **argv) {
         for (size_t i = 0; i < cc_vec.len; i++) sv_push(&pav, cc_vec.items[i]);
         for (size_t i = 0; i < mf_vec.len; i++) sv_push(&pav, mf_vec.items[i]);
         for (size_t i = 0; i < mflags_vec.len; i++) sv_push(&pav, mflags_vec.items[i]);
+        /* Deliberately do NOT pass -I shard_dir here: common.h may only include
+         * rt headers (hashed into pch_key) and system headers, never shard-local files. */
         if (rt_dir && *rt_dir) { sv_push(&pav, "-I"); sv_push(&pav, rt_dir); }
-        sv_push(&pav, "-I"); sv_push(&pav, shard_dir);
         sv_push(&pav, "-x"); sv_push(&pav, "c-header");
         sv_push(&pav, pch_h_path);
         sv_push(&pav, "-o"); sv_push(&pav, pch_tmp);
@@ -2994,12 +3271,9 @@ static int cmd_build_shards(int argc, char **argv) {
       if (failed || g_shard_sig || active == 0) break;
 
       int st = 0;
-      pid_t done = waitpid(-1, &st, 0);
+      pid_t done = wait_child_or_sig(-1, &st);
+      if (done == (pid_t)-2 || g_shard_sig) break;
       if (done < 0) {
-        if (errno == EINTR) {
-          if (g_shard_sig) break;
-          continue;
-        }
         failed = 1;
         break;
       }
@@ -3013,7 +3287,12 @@ static int cmd_build_shards(int argc, char **argv) {
       active--;
 
       if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
-        if (cache_enabled) {
+        struct stat tst;
+        if (stat(shards[si].obj_tmp, &tst) != 0 || !S_ISREG(tst.st_mode) || tst.st_size <= 0) {
+          failed = 1;
+          log_msg_to(log_path, "build-shards: compiler produced empty or missing object file");
+          unlink(shards[si].obj_tmp);
+        } else if (cache_enabled) {
           if (rename(shards[si].obj_tmp, shards[si].obj_path) < 0) {
             struct stat ost;
             if (!(stat(shards[si].obj_path, &ost) == 0 && S_ISREG(ost.st_mode) && ost.st_size > 0)) {
@@ -3129,6 +3408,7 @@ static int cmd_build_shards(int argc, char **argv) {
   rc = 0;
 
 cleanup:
+  teardown_sig_pipe();
   unlink_tracked_tmps(&tracked_tmps);
   if (shards) {
     for (size_t i = 0; i < nshards; i++) {
@@ -3150,7 +3430,6 @@ cleanup:
   free(header_data);
   free(header_path);
   free(header_name);
-  free(manifest_data);
   free(shard_dir);
   sb_free(&log_base);
   sb_free(&ccv);
@@ -3170,6 +3449,7 @@ int main(int argc, char **argv) {
   if (argc >= 2 && strcmp(argv[1], "--prep") == 0) return cmd_prep(argc, argv);
   if (argc >= 2 && strcmp(argv[1], "--probe-lld") == 0) return cmd_probe_lld(argc, argv);
   if (argc >= 2 && strcmp(argv[1], "--snap") == 0) return cmd_snap(argc, argv);
+  if (argc >= 2 && strcmp(argv[1], "--hash-shards") == 0) return cmd_hash_shards(argc, argv);
   if (argc >= 2 && strcmp(argv[1], "--build-shards") == 0) return cmd_build_shards(argc, argv);
 
   int replay = (argc == 11 && strcmp(argv[1], "--replay") == 0);

@@ -231,7 +231,7 @@ gc_cache() {
         if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
           rm -rf "$f"
         fi
-      done < <(ls -1dt "$CACHE"/"$p"-* 2>/dev/null)
+      done < <(find "$CACHE" -maxdepth 1 -mindepth 1 -name "$p-*" -printf '%T@\t%p\n' 2>/dev/null | sort -t$'\t' -k1,1rn | cut -f2-)
     done
     k=0
     while IFS= read -r f; do
@@ -251,15 +251,15 @@ gc_cache() {
       if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
         rm -rf "$f" "${f%.pch}.h"
       fi
-    done < <(ls -1dt "$CACHE"/pch-*.pch "$CACHE"/pch-*.tmp* 2>/dev/null)
-    for f in "$CACHE"/pch-*.h; do
-      [ -e "$f" ] || continue
+    done < <(find "$CACHE" -maxdepth 1 -mindepth 1 \( -name 'pch-*.pch' -o -name 'pch-*.tmp*' \) -printf '%T@\t%p\n' 2>/dev/null | sort -t$'\t' -k1,1rn | cut -f2-)
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
       [ -e "${f%.h}.pch" ] && continue
       mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
       if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
         rm -rf "$f"
       fi
-    done
+    done < <(find "$CACHE" -maxdepth 1 -mindepth 1 -name 'pch-*.h' 2>/dev/null)
   ) 9>"$CACHE/.gc.lock" 2>/dev/null || true
 }
 [ "$_NEED_GC_CLIENT" = 1 ] && gc_cache
@@ -367,27 +367,34 @@ front_rc() {
   exit 6
 }
 rt_obj() {
-  local any= lazy= sf= suf= _i _l
-  if [ -r "$O/model.c" ]; then
+  local any= lazy= sf= suf= _i _l _tok
+  if [ -r "$O/shards/manifest.txt" ]; then
+    while IFS= read -r _l || [ -n "$_l" ]; do
+      _l=${_l%$'\r'}
+      case "$_l" in
+        FLAGS=*)
+          set -f
+          for _tok in ${_l#FLAGS=}; do
+            case "$_tok" in
+              -DTLAC_ANY|-DTLAC_ANY=*) any=1 ;;
+              -DTLAC_LAZY_FCN|-DTLAC_LAZY_FCN=*) lazy=1 ;;
+            esac
+          done
+          set +f
+          ;;
+      esac
+    done < "$O/shards/manifest.txt"
+  elif [ -r "$O/model.c" ]; then
     {
       for _i in 1 2 3 4; do
         IFS= read -r _l || break
+        _l=${_l%$'\r'}
         case "$_l" in
           "#define TLAC_ANY"*) any=1 ;;
           "#define TLAC_LAZY_FCN"*) lazy=1 ;;
         esac
       done
     } < "$O/model.c"
-  fi
-  if [ -r "$O/shards/manifest.txt" ]; then
-    while IFS= read -r _l; do
-      case "$_l" in
-        FLAGS=*)
-          case " ${_l#FLAGS=} " in *" -DTLAC_ANY "*|*" -DTLAC_ANY="*) any=1 ;; esac
-          case " ${_l#FLAGS=} " in *" -DTLAC_LAZY_FCN "*|*" -DTLAC_LAZY_FCN="*) lazy=1 ;; esac
-          ;;
-      esac
-    done < "$O/shards/manifest.txt"
   fi
   [ -n "$any" ] && { sf="$sf -DTLAC_ANY"; suf="${suf}_any"; }
   [ -n "$lazy" ] && { sf="$sf -DTLAC_LAZY_FCN"; suf="${suf}_lazy"; }
@@ -481,7 +488,7 @@ if [ "$NEED_BUILD" != 0 ]; then
     ) &
     RTP=$!
   fi
-  rm -rf "$O/shards"
+  rm -rf "$O/shards" "$O/model.c"
   run_front
   [ -z "$RTP" ] || wait $RTP
   front_rc
@@ -524,21 +531,30 @@ if [ "$NEED_BUILD" != 0 ]; then
     if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ]; then
       _clsk=
       [ -r "$CLS/cls.key" ] && IFS= read -r _clsk < "$CLS/cls.key" 2>/dev/null || true
-      BK=$( (
-        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\nnixcc=%s\nnixcf=%s\nnixld=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\nw64=%s\ncls=%s\nck=%s\njh=%s\nsh=%s\n' \
-          "$CC" "$CCV" "$CF" "$MF" "$SMF" "$LK" "$TO" "$BO" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
-          "${NIX_CC:-}" "${NIX_CFLAGS_COMPILE:-}" "${NIX_LDFLAGS:-}" \
-          "${TLAC_DISK:+1}" "${TLAC_DISK_MEM:+1}" "${TLAC_NOFAST:+1}" "${TLAC_STATS:+1}" \
-          "${TLAC_DUMP_DOT:+1}" "${TLAC_COUNT:+1}" "${TLAC_ASSERT_LAZY:+1}" "${TLAC_ORACLE:+1}" \
-          "${WORK64_ON:+1}" \
-          "${CLS##*/}" "$_clsk" "$JH" "$_SHARDED"
-        [ -r "$O/model.c" ] && cat "$O/model.c"
-        if [ "$_SHARDED" = 1 ]; then
-          cat "$O/shards/manifest.txt"
-          [ -n "${TLAC_COUNT:-}" ] && [ -r "$O/shards/sites.h" ] && cat "$O/shards/sites.h"
-        fi
-      ) | sha256sum | cut -d' ' -f1 )
-      BIN_CACHE="$CACHE/bin-$BK"
+      _sh_ok=1
+      _sh_digest=
+      if [ "$_SHARDED" = 1 ]; then
+        client_bin || true
+        _hcli=$CLIENT
+        [ -x "$_hcli" ] || _hcli=$_PREPC
+        _sh_digest=$("$_hcli" --hash-shards "$O/shards/manifest.txt" "$MF" 2>/dev/null) || _sh_ok=0
+        [ -n "$_sh_digest" ] || _sh_ok=0
+      fi
+      if [ "$_sh_ok" = 1 ]; then
+        BK=$( (
+          printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\ncpath=%s\ncinc=%s\ncomp=%s\nnixcc=%s\nnixcf=%s\nnixld=%s\nnixh=%s\nnixnn=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\nw64=%s\ncls=%s\nck=%s\njh=%s\nsh=%s\nshd=%s\n' \
+            "$CC" "$CCV" "$CF" "$MF" "$SMF" "$LK" "$TO" "$BO" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
+            "${CPATH:-}" "${C_INCLUDE_PATH:-}" "${COMPILER_PATH:-}" \
+            "${NIX_CC:-}" "${NIX_CFLAGS_COMPILE:-}" "${NIX_LDFLAGS:-}" \
+            "${NIX_HARDENING_ENABLE:-}" "${NIX_ENFORCE_NO_NATIVE:-}" \
+            "${TLAC_DISK:+1}" "${TLAC_DISK_MEM:+1}" "${TLAC_NOFAST:+1}" "${TLAC_STATS:+1}" \
+            "${TLAC_DUMP_DOT:+1}" "${TLAC_COUNT:+1}" "${TLAC_ASSERT_LAZY:+1}" "${TLAC_ORACLE:+1}" \
+            "${WORK64_ON:+1}" \
+            "${CLS##*/}" "$_clsk" "$JH" "$_SHARDED" "$_sh_digest"
+          [ "$_SHARDED" = 0 ] && [ -r "$O/model.c" ] && cat "$O/model.c"
+        ) | sha256sum | cut -d' ' -f1 )
+        BIN_CACHE="$CACHE/bin-$BK"
+      fi
     fi
     BIN_HIT=0
     if [ -n "$BIN_CACHE" ] && [ -s "$BIN_CACHE" ]; then
