@@ -147,10 +147,20 @@ abstract class TlacTypes extends TlacFront {
     return Integer.compare(UniqueString.uniqueStringOf(atomText.get(a)).getTok(), UniqueString.uniqueStringOf(atomText.get(b)).getTok());
   }
 
+  int atomTextCmp(String a, String b) {
+    boolean ma = a.startsWith("M"), mb = b.startsWith("M");
+    if (ma != mb) return ma ? -1 : 1;
+    String ta = atomText.get(a), tb = atomText.get(b);
+    if (ta != null && tb != null) return ta.compareTo(tb);
+    return a.compareTo(b);
+  }
+
   Univ univAtoms(Collection<String> names) {
     List<String> l = new ArrayList<>(new TreeSet<>(names));
     l.sort(this::atomCmp);
-    String k = "a" + l;
+    List<String> canon = new ArrayList<>(l);
+    canon.sort(this::atomTextCmp);
+    String k = "a" + canon;
     Univ u = univByKey.get(k);
     if (u == null) {
       String hid = canonId(usedUnivSyms, "U_", k);
@@ -209,9 +219,10 @@ abstract class TlacTypes extends TlacFront {
   }
 
   Univ univVals(List<tlc2.value.impl.Value> vs) {
-    StringBuilder k = new StringBuilder("v").append(vs.size()).append(":");
-    for (tlc2.value.impl.Value e : vs) k.append(e.getClass().getSimpleName()).append(":").append(e.toString()).append(";");
-    String ks = k.toString();
+    List<String> cks = new ArrayList<>(vs.size());
+    for (tlc2.value.impl.Value e : vs) cks.add(canonValKey(e));
+    Collections.sort(cks);
+    String ks = "v" + vs.size() + ":" + String.join(";", cks);
     Univ u = univByKey.get(ks);
     if (u == null) {
       List<String> ec = new ArrayList<>(vs.size());
@@ -281,7 +292,7 @@ abstract class TlacTypes extends TlacFront {
     int n = se.elems.size();
     if (n == 0 || n > 256) return null;
     TreeSet<Long> iset = new TreeSet<>();
-    TreeSet<String> aset = new TreeSet<>(this::atomCmp);
+    TreeSet<String> aset = new TreeSet<>(this::atomTextCmp);
     boolean hasF = false, hasT = false;
     for (int i = 0; i < n; i++) {
       tlc2.value.impl.Value e = se.elems.elementAt(i);
@@ -1501,9 +1512,20 @@ abstract class TlacTypes extends TlacFront {
     for (int i = 0; i < vars.length; i++) if (agg(i)) layIds(vlay[i]);
     List<Lay> sortedLays = new ArrayList<>(lays);
     sortedLays.sort(Comparator.comparing(l -> l.hid));
-    Set<String> seenLay = new HashSet<>();
+    Map<String, String[]> seenLay = new HashMap<>();
     for (Lay l : sortedLays) {
-      if (seenLay.add(l.hid)) genLay(l);
+      String[] bodies3 = buildLayBodies(l);
+      String[] prev = seenLay.putIfAbsent(l.hid, bodies3);
+      if (prev == null) {
+        layPreSigs.add("V LB_" + l.hid + "(const V *p)");
+        layPreSigs.add("int LU_" + l.hid + "(V v, V *p)");
+        layPreSigs.add("int MK_" + l.hid + "(const V *p)");
+        layDefBodies.add(bodies3[0]);
+        layDefBodies.add(bodies3[1]);
+        layDefBodies.add(bodies3[2]);
+      } else if (!Arrays.equals(prev, bodies3)) {
+        throw new IllegalStateException("tlac: duplicate layout id with differing body: " + l.hid);
+      }
     }
     for (int i = 0; i < vars.length; i++) {
       if (!typed(i)) continue;
@@ -1568,7 +1590,9 @@ abstract class TlacTypes extends TlacFront {
       hdrOut.append("static V AT[NATOMS + 1];\nstatic uint32_t AT_mv_ix[NMV + 1];\nstatic uint32_t AT_str_ix[NSTR + 1];\n");
     }
     for (String k : ax.keySet()) hdrOut.append("#define ").append(k).append(" AT[AT_").append(k).append("]\n");
-    hdrOut.append("static inline uint32_t AIX(V v) { uint32_t _i = v & VIDX; return ((v >> VKSHIFT) == K_MV) ? (_i < NMV ? AT_mv_ix[_i] : NATOMS) : (_i < NSTR ? AT_str_ix[_i] : NATOMS); }\n");
+    String mvBranch = mvs.isEmpty() ? "NATOMS" : "(_i < NMV ? AT_mv_ix[_i] : NATOMS)";
+    String strBranch = sorted.isEmpty() ? "NATOMS" : "(_i < NSTR ? AT_str_ix[_i] : NATOMS)";
+    hdrOut.append("static inline uint32_t AIX(V v) { uint32_t _i = v & VIDX; (void)_i; return ((v >> VKSHIFT) == K_MV) ? ").append(mvBranch).append(" : ").append(strBranch).append("; }\n");
     hdrOut.append("#define TRB(s, i) ({ V _tv = RV(s, i); _tv == VOOT ? truth((s)[NS + (i)]) : (int)_tv; })\n");
     hdrOut.append("#define TRI(s, i, lo) ({ V _tv = RV(s, i); _tv == VOOT ? int_of((s)[NS + (i)]) : (int64_t)_tv + (lo); })\n");
     hdrOut.append("#define TRC(s, i) ({ V _tv = RV(s, i); if (_tv == VOOT) tl_oot(tl_spec.slotnames[i]); _tv; })\n");
@@ -1950,7 +1974,7 @@ abstract class TlacTypes extends TlacFront {
       for (int k = 0; k < nfilt; k++) o.append("static V SYM_FB").append(k).append("[").append(nc).append("];\n");
       if (needFlist) o.append("static int *SYM_FLIST;\n");
     }
-    o.append("static inline V tl_pmask(const int *up, V m) { V r = 0; while (m) { r |= 1u << up[__builtin_ctz(m)]; m &= m - 1; } return r; }\n");
+    o.append("static inline __attribute__((unused)) V tl_pmask(const int *up, V m) { V r = 0; while (m) { r |= 1u << up[__builtin_ctz(m)]; m &= m - 1; } return r; }\n");
     o.append(sharded ? "void tl_sym_tables(void) {\n  int np = SYM_NP = tl_sym_nperms();\n" : "static void tl_sym_tables(void) {\n  int np = SYM_NP = tl_sym_nperms();\n");
     if (buildSpa) {
       o.append(keepSpa ? "  SPA" : "  uint32_t *SPA").append(" = malloc((size_t)(np > 0 ? np : 1) * NATOMS * sizeof(uint32_t));\n");
@@ -2250,8 +2274,11 @@ abstract class TlacTypes extends TlacFront {
       case LLEAF: return t == null ? (packU == null ? "B" : "P" + packU.hid) : "T" + t.key();
       case LFCN: return "F" + dom.hid + "(" + el.key() + ")";
       default: {
+        Integer[] ord = new Integer[fn.size()];
+        for (int i = 0; i < ord.length; i++) ord[i] = i;
+        Arrays.sort(ord, Comparator.comparing(i -> fn.get(i)));
         StringBuilder b = new StringBuilder("R(");
-        for (int i = 0; i < fn.size(); i++) b.append(fn.get(i)).append(":").append(fl.get(i).key()).append(",");
+        for (int i : ord) b.append(fn.get(i)).append(":").append(fl.get(i).key()).append(",");
         return b.append(")").toString();
       }
       }
@@ -2261,8 +2288,11 @@ abstract class TlacTypes extends TlacFront {
       case LLEAF: return "L";
       case LFCN: return "F" + dom.hid + "(" + el.shapeKey() + ")";
       default: {
+        Integer[] ord = new Integer[fn.size()];
+        for (int i = 0; i < ord.length; i++) ord[i] = i;
+        Arrays.sort(ord, Comparator.comparing(i -> fn.get(i)));
         StringBuilder b = new StringBuilder("R(");
-        for (int i = 0; i < fn.size(); i++) b.append(fn.get(i)).append(":").append(fl.get(i).shapeKey()).append(",");
+        for (int i : ord) b.append(fn.get(i)).append(":").append(fl.get(i).shapeKey()).append(",");
         return b.append(")").toString();
       }
       }
@@ -2272,8 +2302,11 @@ abstract class TlacTypes extends TlacFront {
       case LLEAF: return key() + (exact ? "" : (packU != null ? ":P" : ":S" + astKey(src)));
       case LFCN: return "F" + dom.hid + "(" + el.canonKey() + ")";
       default: {
+        Integer[] ord = new Integer[fn.size()];
+        for (int i = 0; i < ord.length; i++) ord[i] = i;
+        Arrays.sort(ord, Comparator.comparing(i -> fn.get(i)));
         StringBuilder b = new StringBuilder("R(");
-        for (int i = 0; i < fn.size(); i++) b.append(fn.get(i)).append(":").append(fl.get(i).canonKey()).append(",");
+        for (int i : ord) b.append(fn.get(i)).append(":").append(fl.get(i).canonKey()).append(",");
         return b.append(")").toString();
       }
       }
@@ -2287,6 +2320,13 @@ abstract class TlacTypes extends TlacFront {
   }
 
   record BLoc(Loc l) implements Bind {}
+
+  @Override
+  String bindKey(Bind b, IdentityHashMap<Env, Boolean> active, int depth) {
+    if (b instanceof BTyped bt) return "bt:" + (bt.v().t != null ? bt.v().t.key() : "") + ":" + (bt.v().c != null ? bt.v().c : "");
+    if (b instanceof BLoc bl) return "bl:" + bl.l().lay.canonKey() + ":" + bl.l().arr + ":" + bl.l().off + ":" + bl.l().var + ":" + bl.l().chk;
+    return super.bindKey(b, active, depth);
+  }
   static final class Loc {
     final Lay lay;
     final String arr, off;
@@ -2482,7 +2522,7 @@ abstract class TlacTypes extends TlacFront {
         for (tlc2.value.impl.Value v : u.vals) if (v.equals(cv)) { found = true; break; }
         if (!found) return "-1";
         allIn[0] = true;
-        String key = u.hid + ":" + cv.getClass().getSimpleName() + ":" + cv.toString();
+        String key = u.hid + ":" + canonValKey(cv);
         String nm = genPosConst.get(key);
         if (nm == null) {
           nm = canonId(usedGpcSyms, "GPC_", key);
@@ -2517,9 +2557,10 @@ abstract class TlacTypes extends TlacFront {
         } else ok = false;
       }
       if (ok && dyn >= 0) {
-        StringBuilder key = new StringBuilder().append(u.hid).append(":").append(dynU.hid).append(":").append(dyn).append(":");
-        for (int i = 0; i < nf; i++) key.append(fnames[i]).append("=").append(i == dyn ? "*" : cvals[i].toString()).append(",");
-        String ks = key.toString();
+        List<String> fparts = new ArrayList<>(nf);
+        for (int i = 0; i < nf; i++) fparts.add(fnames[i] + "=" + (i == dyn ? "*" : canonValKey(cvals[i])));
+        Collections.sort(fparts);
+        String ks = u.hid + ":" + dynU.hid + ":" + String.join(",", fparts);
         String tn = genPosTab.get(ks);
         if (tn == null) {
           tn = canonId(usedGptSyms, "GPT_", ks);
@@ -2752,11 +2793,8 @@ abstract class TlacTypes extends TlacFront {
     for (int i = 0; i < vars.length; i++) if (agg(i)) return true;
     return false;
   }
-  void genLay(Lay l) {
+  String[] buildLayBodies(Lay l) {
     String id = l.hid;
-    layPreSigs.add("V LB_" + id + "(const V *p)");
-    layPreSigs.add("int LU_" + id + "(V v, V *p)");
-    layPreSigs.add("int MK_" + id + "(const V *p)");
     int n = l.kind == LFCN ? l.dom.n : l.fn.size();
     StringBuilder b = new StringBuilder("V LB_" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
     StringBuilder u = new StringBuilder("int LU_" + id + "(V v, V *p) {\n");
@@ -2792,9 +2830,7 @@ abstract class TlacTypes extends TlacFront {
     b.append("  return ").append(l.kind == LFCN ? "mk_fcn" : "mk_rec_kv").append("(k, v, ").append(n).append(");\n}\n");
     u.append("  return 1;\n}\n");
     m.append("  return 1;\n}\n");
-    layDefBodies.add(b.toString());
-    layDefBodies.add(u.toString());
-    layDefBodies.add(m.toString());
+    return new String[] { b.toString(), u.toString(), m.toString() };
   }
 
   String elBox(Lay l, String p) {

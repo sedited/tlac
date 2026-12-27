@@ -200,7 +200,7 @@ public final class TlacDaemon {
       }
     }
     boolean isReplay = fields.size() == 6 && "REPLAY".equals(fields.get(0));
-    if (!isReplay && fields.size() != 7) return;
+    if (!isReplay && fields.size() != 7 && fields.size() != 8) return;
 
     ch.configureBlocking(false);
     ByteBuffer probe = ByteBuffer.allocate(1);
@@ -233,12 +233,16 @@ public final class TlacDaemon {
         reqArgs = new String[] { fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5) };
       } else {
         String f6 = fields.get(6);
+        String f7 = fields.size() > 7 ? fields.get(7) : "";
         if (f6.indexOf('\u001f') >= 0) {
           String[] wp = f6.split("\u001f", -1);
+          String ns = wp.length > 4 && !wp[4].isEmpty() ? wp[4] : f7;
           reqArgs = new String[] {
             fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5),
-            wp[0], wp.length > 1 ? wp[1] : "", wp.length > 2 ? wp[2] : "", wp.length > 3 ? wp[3] : ""
+            wp[0], wp.length > 1 ? wp[1] : "", wp.length > 2 ? wp[2] : "", wp.length > 3 ? wp[3] : "", ns
           };
+        } else if (!f7.isEmpty()) {
+          reqArgs = new String[] { fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5), f6, "", "", "", f7 };
         } else {
           reqArgs = new String[] { fields.get(0), fields.get(1), fields.get(2), fields.get(3), stdDir, fields.get(4), fields.get(5), f6 };
         }

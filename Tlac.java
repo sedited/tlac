@@ -129,7 +129,8 @@ public class Tlac extends TlacLive {
     }
     StringBuilder wb = new StringBuilder();
     wb.append(sig).append(" {\n");
-    if (lv <= 1) wb.append("  s0 = s1; s1 = NULL; (void)s1;\n");
+    if (lv <= 1) wb.append("  s0 = s1; s1 = NULL; (void)s0; (void)s1;\n");
+    else wb.append("  (void)s0; (void)s1;\n");
     wb.append("  TL_SITE(").append(site("work " + nm)).append(");\n");
     wb.append("  return ").append(expr).append(";\n}\n");
     workSigs.add(sig);
@@ -182,9 +183,13 @@ public class Tlac extends TlacLive {
     return out.toString();
   }
 
-  GenResult gen(String maxSpec) { return gen(maxSpec, null, null, null); }
+  GenResult gen(String maxSpec) { return gen(maxSpec, null, null, null, false); }
 
   GenResult gen(String maxSpec, String workCycle, String workMacro, String workAction) {
+    return gen(maxSpec, workCycle, workMacro, workAction, false);
+  }
+
+  GenResult gen(String maxSpec, String workCycle, String workMacro, String workAction, boolean noShardFlag) {
     checkCancel();
     checkDepth();
     tlc2.tool.impl.ModelConfig mc = tool.getModelConfig();
@@ -450,7 +455,7 @@ public class Tlac extends TlacLive {
     for (String d : gqDefBodies) estBytes += d.length();
     for (String d : workDefs) estBytes += d.length();
     String noShardEnv = System.getenv("TLAC_NO_SHARD");
-    boolean noShard = noShardEnv != null && !noShardEnv.isEmpty() && !"0".equals(noShardEnv);
+    boolean noShard = noShardFlag || (noShardEnv != null && !noShardEnv.isEmpty() && !"0".equals(noShardEnv));
     boolean sharded = !noShard && estBytes >= 40960L;
 
     StringBuilder postB = new StringBuilder();
@@ -1204,7 +1209,9 @@ public class Tlac extends TlacLive {
     String workCycle = a.length > 8 ? a[8] : null;
     String workMacro = a.length > 9 ? a[9] : null;
     String workAction = a.length > 10 ? a[10] : null;
+    String noShardArg = a.length > 11 ? a[11] : null;
     boolean nofastFlag = "1".equals(nofast);
+    boolean noShardFlag = "1".equals(noShardArg) || "--no-shard".equals(noShardArg);
     PrintStream psNull = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
     setOut.accept(psNull);
     if (cancel.getAsBoolean()) return 130;
@@ -1245,7 +1252,7 @@ public class Tlac extends TlacLive {
       Tlac t = new Tlac(tool, nofastFlag, inst);
       t.startupPrint = startupPrint;
       t.cancelled = cancel;
-      GenResult res = t.gen(tlacMax, workCycle, workMacro, workAction);
+      GenResult res = t.gen(tlacMax, workCycle, workMacro, workAction, noShardFlag);
       Set<Integer> dm = new HashSet<>();
       for (int i = 0; i < t.vars.length; i++)
         if (t.agg(i) && (t.boxCount[i] > 0 || (t.writes[i] == 0 && t.vlay[i].hasBox()))) dm.add(i);
@@ -1255,7 +1262,7 @@ public class Tlac extends TlacLive {
         t.startupPrint = startupPrint;
         t.cancelled = cancel;
         t.demoted.addAll(dm);
-        res = t.gen(tlacMax, workCycle, workMacro, workAction);
+        res = t.gen(tlacMax, workCycle, workMacro, workAction, noShardFlag);
       }
       if (cancel.getAsBoolean()) return 130;
       Path dst = Path.of(outPath);
@@ -1314,8 +1321,14 @@ public class Tlac extends TlacLive {
   }
 
   public static void main(String[] a) {
-    if (a.length != 4) {
-      System.err.println("usage: Tlac SPECDIR MODULE CFG OUT.c");
+    boolean noShardCli = false;
+    List<String> pos = new ArrayList<>();
+    for (String arg : a) {
+      if ("--no-shard".equals(arg)) noShardCli = true;
+      else pos.add(arg);
+    }
+    if (pos.size() != 4) {
+      System.err.println("usage: Tlac [--no-shard] SPECDIR MODULE CFG OUT.c");
       System.exit(2);
     }
     String lib = System.getProperty(SimpleFilenameToStream.TLA_LIBRARY);
@@ -1325,7 +1338,9 @@ public class Tlac extends TlacLive {
     String wc = System.getProperty("tlac.work.cycle", System.getenv("TLAC_WORK_CYCLE"));
     String wm = System.getProperty("tlac.work.macro", System.getenv("TLAC_WORK_MACRO"));
     String wa = System.getProperty("tlac.work.action", System.getenv("TLAC_WORK_ACTION"));
-    int rc = run(new String[] {a[0], a[1], a[2], a[3], "", lib, max, nf, wc, wm, wa}, System.out, System.err, System::setOut, () -> false, false);
+    String nsEnv = System.getProperty("tlac.no.shard", System.getenv("TLAC_NO_SHARD"));
+    String ns = (noShardCli || (nsEnv != null && !nsEnv.isEmpty() && !"0".equals(nsEnv))) ? "1" : "";
+    int rc = run(new String[] {pos.get(0), pos.get(1), pos.get(2), pos.get(3), "", lib, max, nf, wc, wm, wa, ns}, System.out, System.err, System::setOut, () -> false, false);
     if (rc != 0) System.exit(rc);
   }
 }

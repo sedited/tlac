@@ -97,7 +97,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     final Env up;
     final boolean branch;
     Env(Env up) { this(up, false); }
-    Env(Env up, boolean branch) { this.up = up; this.m = new HashMap<>(); this.branch = branch; }
+    Env(Env up, boolean branch) { this.up = up; this.m = new LinkedHashMap<>(); this.branch = branch; }
     static Env branch(Env up) { return up == null ? null : new Env(up, true); }
     Bind get(SymbolNode s) {
       for (Env e = this; e != null; e = e.up) {
@@ -260,6 +260,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return claimName(used, prefix + hash8(key), key);
   }
 
+  String canonUniqueId(Map<String, String> used, String prefix, String key) {
+    return claimUniqueName(used, prefix + hash8(key), key);
+  }
+
   static String claimName(Map<String, String> used, String base, String key) {
     String cur = base;
     int suf = 1;
@@ -267,6 +271,15 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       String prev = used.get(cur);
       if (prev == null) { used.put(cur, key); return cur; }
       if (prev.equals(key)) return cur;
+      cur = base + "_" + (suf++);
+    }
+  }
+
+  static String claimUniqueName(Map<String, String> used, String base, String key) {
+    String cur = base;
+    int suf = 1;
+    for (;;) {
+      if (!used.containsKey(cur)) { used.put(cur, key); return cur; }
       cur = base + "_" + (suf++);
     }
   }
@@ -279,50 +292,209 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   static String astKey(SemanticNode n) {
     StringBuilder sb = new StringBuilder();
-    astKeyRec(n, sb, 0, new int[]{80});
+    astKeyRec(n, sb, 0, new IdentityHashMap<>());
     return sb.toString();
   }
 
-  private static void astKeyRec(SemanticNode n, StringBuilder sb, int depth, int[] budget) {
-    if (n == null || depth > 20 || --budget[0] < 0) { sb.append('.'); return; }
-    if (n instanceof NumeralNode nn) { sb.append('N').append(nn.bigVal() != null ? nn.bigVal().toString() : nn.val()).append(';'); return; }
-    if (n instanceof StringNode sn) { sb.append('S').append(sn.getRep().toString().length()).append(':').append(sn.getRep().toString()).append(';'); return; }
-    if (n instanceof AtNode) { sb.append("@;"); return; }
-    if (n instanceof LabelNode l) { sb.append("L(").append(l.getName()).append(','); astKeyRec(l.getBody(), sb, depth + 1, budget); sb.append(')'); return; }
-    if (n instanceof OpArgNode oa) { sb.append("OA(").append(oa.getOp().getName()).append(')'); return; }
-    if (n instanceof SubstInNode s) {
-      sb.append("SI(");
-      for (Subst u : s.getSubsts()) { sb.append(u.getOp().getName()).append('='); astKeyRec(u.getExpr(), sb, depth + 1, budget); sb.append(','); }
-      astKeyRec(s.getBody(), sb, depth + 1, budget);
-      sb.append(')');
-      return;
-    }
-    if (n instanceof LetInNode l) {
-      sb.append("LET(");
-      for (OpDefNode d : l.getLets()) { sb.append(d.getName()).append('='); astKeyRec(d.getBody(), sb, depth + 1, budget); sb.append(','); }
-      astKeyRec(l.getBody(), sb, depth + 1, budget);
-      sb.append(')');
-      return;
-    }
-    if (n instanceof OpApplNode a) {
-      sb.append("A(").append(a.getOperator().getName());
-      FormalParamNode[][] qs = a.getBdedQuantSymbolLists();
-      ExprNode[] bs = a.getBdedQuantBounds();
-      if (qs != null && bs != null) {
-        sb.append('[');
-        for (int i = 0; i < qs.length; i++) {
-          for (FormalParamNode p : qs[i]) sb.append(p.getName()).append(',');
-          sb.append(':');
-          astKeyRec(bs[i], sb, depth + 1, budget);
-          sb.append(';');
-        }
-        sb.append(']');
+  private static void astKeyRec(SemanticNode n, StringBuilder sb, int depth, IdentityHashMap<SemanticNode, Boolean> active) {
+    if (n == null || depth > 500) { sb.append('.'); return; }
+    if (active.put(n, Boolean.TRUE) != null) { sb.append("CYC;"); return; }
+    try {
+      if (n instanceof NumeralNode nn) { sb.append('N').append(nn.bigVal() != null ? nn.bigVal().toString() : nn.val()).append(';'); return; }
+      if (n instanceof DecimalNode dn) { sb.append('D').append(dn.bigVal() != null ? dn.bigVal().toString() : (dn.mantissa() + "e" + dn.exponent())).append(';'); return; }
+      if (n instanceof StringNode sn) { sb.append('S').append(sn.getRep().toString().length()).append(':').append(sn.getRep().toString()).append(';'); return; }
+      if (n instanceof AtNode) { sb.append("@;"); return; }
+      if (n instanceof FormalParamNode fp) { sb.append("FP(").append(fp.getName()).append('/').append(fp.getArity()).append(')'); return; }
+      if (n instanceof OpDeclNode od) { sb.append("OD(").append(od.getName()).append('/').append(od.getKind()).append(')'); return; }
+      if (n instanceof OpDefNode df) {
+        ModuleNode m = df.getOriginallyDefinedInModuleNode();
+        sb.append("DF(").append(m != null ? m.getName() : "").append('!').append(df.getName()).append('/').append(df.getArity()).append(')');
+        return;
       }
-      for (ExprOrOpArgNode g : a.getArgs()) { sb.append(','); astKeyRec(g, sb, depth + 1, budget); }
-      sb.append(')');
-      return;
+      if (n instanceof LabelNode l) {
+        sb.append("L(").append(l.getName()).append('/').append(l.getArity()).append(',');
+        astKeyRec(l.getBody(), sb, depth + 1, active);
+        sb.append(')');
+        return;
+      }
+      if (n instanceof OpArgNode oa) {
+        sb.append("OA(");
+        astKeyRec(oa.getOp(), sb, depth + 1, active);
+        sb.append(')');
+        return;
+      }
+      if (n instanceof SubstInNode s) {
+        sb.append("SI(");
+        for (Subst u : s.getSubsts()) { sb.append(u.getOp().getName()).append('='); astKeyRec(u.getExpr(), sb, depth + 1, active); sb.append(','); }
+        astKeyRec(s.getBody(), sb, depth + 1, active);
+        sb.append(')');
+        return;
+      }
+      if (n instanceof LetInNode l) {
+        sb.append("LET(");
+        for (OpDefNode d : l.getLets()) {
+          sb.append(d.getName());
+          FormalParamNode[] dps = d.getParams();
+          if (dps != null && dps.length > 0) {
+            sb.append('(');
+            for (FormalParamNode p : dps) sb.append(p.getName()).append(',');
+            sb.append(')');
+          }
+          sb.append('=');
+          astKeyRec(d.getBody(), sb, depth + 1, active);
+          sb.append(',');
+        }
+        astKeyRec(l.getBody(), sb, depth + 1, active);
+        sb.append(')');
+        return;
+      }
+      if (n instanceof OpApplNode a) {
+        sb.append("A(");
+        SymbolNode op = a.getOperator();
+        if (op instanceof OpDefNode od) {
+          ModuleNode m = od.getOriginallyDefinedInModuleNode();
+          if (m != null) sb.append(m.getName()).append('!');
+          sb.append(od.getName());
+        } else {
+          sb.append(op.getName());
+        }
+        FormalParamNode[][] qs = a.getBdedQuantSymbolLists();
+        ExprNode[] bs = a.getBdedQuantBounds();
+        boolean[] qt = a.isBdedQuantATuple();
+        if (qs != null && bs != null) {
+          sb.append('[');
+          for (int i = 0; i < qs.length; i++) {
+            sb.append(qt != null && i < qt.length && qt[i] ? 'T' : 'V');
+            for (FormalParamNode p : qs[i]) sb.append(p.getName()).append(',');
+            sb.append(':');
+            astKeyRec(bs[i], sb, depth + 1, active);
+            sb.append(';');
+          }
+          sb.append(']');
+        }
+        FormalParamNode[] uq = a.getUnbdedQuantSymbols();
+        if (uq != null && uq.length > 0) {
+          sb.append('{');
+          for (FormalParamNode p : uq) sb.append(p.getName()).append(',');
+          sb.append('}');
+        }
+        for (ExprOrOpArgNode g : a.getArgs()) { sb.append(','); astKeyRec(g, sb, depth + 1, active); }
+        sb.append(')');
+        return;
+      }
+      sb.append(n.getClass().getSimpleName()).append(':').append(n.toString()).append(';');
+    } finally {
+      active.remove(n);
     }
-    sb.append(n.getClass().getSimpleName()).append(';');
+  }
+
+  static String canonValKey(tlc2.value.impl.Value v) {
+    if (v instanceof BoolValue bv) return bv.val ? "B1" : "B0";
+    if (v instanceof IntValue iv) return "I" + iv.val;
+    if (v instanceof StringValue sv) { String s = sv.getVal().toString(); return "S" + s.length() + ":" + s; }
+    if (v instanceof ModelValue mv) { String s = mv.val.toString(); return "M" + s.length() + ":" + s; }
+    if (v instanceof IntervalValue iv) return "V" + iv.low + ":" + iv.high;
+    if (v instanceof TupleValue tv) {
+      StringBuilder sb = new StringBuilder("Q(");
+      for (int i = 0; i < tv.elems.length; i++) { if (i > 0) sb.append(','); sb.append(canonValKey(tv.elems[i])); }
+      return sb.append(')').toString();
+    }
+    if (v instanceof SetEnumValue se) {
+      int n = se.elems.size();
+      List<String> ks = new ArrayList<>(n);
+      for (int i = 0; i < n; i++) ks.add(canonValKey(se.elems.elementAt(i)));
+      Collections.sort(ks);
+      return "E(" + String.join(",", ks) + ")";
+    }
+    if (v instanceof RecordValue rv) {
+      int n = rv.names.length;
+      List<String> ks = new ArrayList<>(n);
+      for (int i = 0; i < n; i++) { String fn = rv.names[i].toString(); ks.add(fn.length() + ":" + fn + "=" + canonValKey(rv.values[i])); }
+      Collections.sort(ks);
+      return "R(" + String.join(",", ks) + ")";
+    }
+    if (v instanceof FcnRcdValue fv) {
+      int n = fv.values.length;
+      List<String> ks = new ArrayList<>(n);
+      for (int i = 0; i < n; i++) {
+        String dk = fv.intv != null ? "I" + ((long) fv.intv.low + i) : canonValKey(fv.domain[i]);
+        ks.add(dk + "->" + canonValKey(fv.values[i]));
+      }
+      Collections.sort(ks);
+      return "F(" + String.join(",", ks) + ")";
+    }
+    return v.getClass().getSimpleName() + ":" + v.toString();
+  }
+
+  String bindKey(Bind b, IdentityHashMap<Env, Boolean> active, int depth) {
+    if (b instanceof BVal bv) return "v:" + bv.c();
+    if (b instanceof BLet l) return "l:" + defKey(l.def()) + ":" + (l.memo() != null ? l.memo() : "") + ":" + (l.th() != null ? l.th() : "") + ":" + (l.lzt() != null ? l.lzt() : "") + ":" + canonEnvKeyRec(l.env(), active, depth + 1) + ":" + canonEnvKeyRec(l.subst(), active, depth + 1);
+    if (b instanceof BLetFn lf) return "lf:" + defKey(lf.def()) + ":" + canonEnvKeyRec(lf.env(), active, depth + 1) + ":" + canonEnvKeyRec(lf.subst(), active, depth + 1);
+    if (b instanceof BOpArg oa) return "oa:" + astKey(oa.arg()) + ":" + canonEnvKeyRec(oa.env(), active, depth + 1) + ":" + canonEnvKeyRec(oa.subst(), active, depth + 1);
+    if (b instanceof BExpr be) return "e:" + astKey(be.e()) + ":" + (be.memo() != null ? be.memo() : "") + ":" + canonEnvKeyRec(be.env(), active, depth + 1) + ":" + canonEnvKeyRec(be.subst(), active, depth + 1);
+    if (b instanceof BSubst bs) return "s:" + astKey(bs.e()) + ":" + canonEnvKeyRec(bs.env(), active, depth + 1) + ":" + canonEnvKeyRec(bs.subst(), active, depth + 1);
+    if (b instanceof BSubstOp bso) return "so:" + astKey(bso.arg()) + ":" + canonEnvKeyRec(bso.env(), active, depth + 1) + ":" + canonEnvKeyRec(bso.subst(), active, depth + 1);
+    if (b instanceof BSubstOpDef bsd) return "sd:" + defKey(bsd.def()) + ":" + canonEnvKeyRec(bsd.env(), active, depth + 1) + ":" + canonEnvKeyRec(bsd.subst(), active, depth + 1);
+    if (b instanceof BLetRec lr) return "lr:" + lr.fn() + ":" + String.join(",", lr.live());
+    if (b instanceof BRecFn rf) return "rf:" + rf.fn() + ":" + String.join(",", rf.live()) + ":" + rf.np();
+    if (b instanceof BRecAct ra) return "ra:" + ra.fn() + ":" + String.join(",", ra.capLive());
+    if (b instanceof BThunk th) return "th:" + th.p();
+    if (b instanceof BLzt lz) return "lz:" + lz.v();
+    if (b instanceof BSetPred sp) return "sp:" + astKey(sp.spv().pred) + ":" + canonEnvKeyRec(sp.env(), active, depth + 1) + ":" + canonEnvKeyRec(sp.subst(), active, depth + 1);
+    if (b instanceof BFcnLambda fl) return "fl:" + astKey(fl.flv().body) + ":" + canonEnvKeyRec(fl.env(), active, depth + 1) + ":" + canonEnvKeyRec(fl.subst(), active, depth + 1);
+    return b.getClass().getSimpleName();
+  }
+
+  String canonEnvKey(Env e) {
+    return canonEnvKeyRec(e, new IdentityHashMap<>(), 0);
+  }
+
+  String canonEnvKeyRec(Env e, IdentityHashMap<Env, Boolean> active, int depth) {
+    if (e == null || depth > 64) return "";
+    if (active.put(e, Boolean.TRUE) != null) return "CYC";
+    try {
+      StringBuilder sb = new StringBuilder();
+      if (e.branch) sb.append('B');
+      if (!e.m.isEmpty()) {
+        List<Map.Entry<SymbolNode, Bind>> entries = new ArrayList<>(e.m.entrySet());
+        entries.sort((a, b) -> {
+          int c = a.getKey().getName().toString().compareTo(b.getKey().getName().toString());
+          if (c != 0) return c;
+          c = Integer.compare(a.getKey().getKind(), b.getKey().getKind());
+          if (c != 0) return c;
+          String la = a.getKey().getLocation() != null ? a.getKey().getLocation().toString() : "";
+          String lb = b.getKey().getLocation() != null ? b.getKey().getLocation().toString() : "";
+          return la.compareTo(lb);
+        });
+        for (Map.Entry<SymbolNode, Bind> me : entries) {
+          sb.append(me.getKey().getName()).append('=').append(bindKey(me.getValue(), active, depth + 1)).append(';');
+        }
+      }
+      sb.append('|').append(canonEnvKeyRec(e.up, active, depth + 1));
+      return sb.toString();
+    } finally {
+      active.remove(e);
+    }
+  }
+
+  final Map<String, String> usedSelfPh = new HashMap<>();
+
+  String allocSelfPh(String preKey) {
+    String base = "__SELF_" + hash8(preKey);
+    return claimUniqueName(usedSelfPh, base, preKey) + "__";
+  }
+
+  void patchNestedSelfPh(int unitStart, String ph, String fn) {
+    for (int i = unitStart; i < codeUnits.size(); i++) {
+      CodeUnit u = codeUnits.get(i);
+      if (u.sig().contains(ph) || u.def().contains(ph) || u.extraPre().contains(ph)) {
+        CodeUnit nu = new CodeUnit(u.name(), u.bucketKey(), u.kind(),
+            u.sig().replace(ph, fn), u.def().replace(ph, fn), u.extraPre().replace(ph, fn),
+            u.structName(), u.inlineHint());
+        codeUnits.set(i, nu);
+        codeUnitByName.put(nu.name(), nu);
+      }
+    }
   }
 
   static String defBucketKey(OpDefNode d) {
@@ -373,7 +545,12 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   final Map<List<String>, String> recShapes = new LinkedHashMap<>();
 
   void addUnit(CodeUnit u) {
-    if (codeUnitByName.putIfAbsent(u.name(), u) == null) codeUnits.add(u);
+    CodeUnit prev = codeUnitByName.putIfAbsent(u.name(), u);
+    if (prev == null) {
+      codeUnits.add(u);
+    } else if (!prev.sig().equals(u.sig()) || !prev.def().equals(u.def()) || !prev.extraPre().equals(u.extraPre())) {
+      throw new IllegalStateException("tlac: duplicate unit name with differing body: " + u.name());
+    }
   }
 
   boolean hasTypedMv() {
@@ -387,7 +564,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   String recShape(List<String> keys) {
     String r = recShapes.get(keys);
     if (r != null) return r;
-    r = canonId(usedRecShapes, "RS_", String.join(",", keys));
+    List<String> canon = new ArrayList<>(keys);
+    Collections.sort(canon);
+    r = canonId(usedRecShapes, "RS_", String.join(",", canon));
     recShapes.put(keys, r);
     consts.append("  { V _rk[] = {").append(String.join(", ", keys)).append("}; ").append(r).append(" = mk_rec_shape(_rk, ").append(keys.size()).append("); }\n");
     return r;
@@ -751,9 +930,21 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (v instanceof RecordValue rv) {
       int n = rv.names.length;
       if (n > 0x07FFFFFF) throw refuse("constant record too large", where);
-      for (int i = 0; i < n; i++) encodeStr(rv.names[i], b, ck);
-      for (int i = 0; i < n; i++) encodeValue(rv.values[i], where, b, ck);
+      String[] fks = new String[n];
+      for (int i = 0; i < n; i++) {
+        StringBuilder fk = new StringBuilder();
+        encodeStr(rv.names[i], b, fk);
+        fks[i] = fk.toString();
+      }
+      List<String> pairs = new ArrayList<>(n);
+      for (int i = 0; i < n; i++) {
+        StringBuilder vk = new StringBuilder();
+        encodeValue(rv.values[i], where, b, vk);
+        pairs.add(fks[i] + "=" + vk);
+      }
+      Collections.sort(pairs);
       b.add(CO_MK_REC | (n << 5));
+      for (String p : pairs) ck.append(p);
       ck.append("]R").append(n).append(';');
       return;
     }
@@ -762,8 +953,15 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       int n = se.elems.size();
       if (n == 0) { b.add(CO_EMPTY_SET); ck.append("ES;"); return; }
       if (n > 0x07FFFFFF) throw refuse("constant set too large", where);
-      for (int i = 0; i < n; i++) encodeValue(se.elems.elementAt(i), where, b, ck);
+      List<String> eks = new ArrayList<>(n);
+      for (int i = 0; i < n; i++) {
+        StringBuilder ek = new StringBuilder();
+        encodeValue(se.elems.elementAt(i), where, b, ek);
+        eks.add(ek.toString());
+      }
+      Collections.sort(eks);
       b.add(CO_MK_SET | (n << 5));
+      for (String ek : eks) ck.append(ek);
       ck.append("]S").append(n).append(';');
       return;
     }
@@ -771,14 +969,30 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       fv.normalize();
       int n = fv.values.length;
       if (n > 0x07FFFFFF) throw refuse("constant function too large", where);
+      String[] dks = new String[n];
       if (fv.intv != null) {
         long lo = fv.intv.low;
-        for (int i = 0; i < n; i++) encodeInt(lo + i, b, ck);
+        for (int i = 0; i < n; i++) {
+          StringBuilder dk = new StringBuilder();
+          encodeInt(lo + i, b, dk);
+          dks[i] = dk.toString();
+        }
       } else {
-        for (int i = 0; i < n; i++) encodeValue(fv.domain[i], where, b, ck);
+        for (int i = 0; i < n; i++) {
+          StringBuilder dk = new StringBuilder();
+          encodeValue(fv.domain[i], where, b, dk);
+          dks[i] = dk.toString();
+        }
       }
-      for (int i = 0; i < n; i++) encodeValue(fv.values[i], where, b, ck);
+      List<String> pairs = new ArrayList<>(n);
+      for (int i = 0; i < n; i++) {
+        StringBuilder vk = new StringBuilder();
+        encodeValue(fv.values[i], where, b, vk);
+        pairs.add(dks[i] + "->" + vk);
+      }
+      Collections.sort(pairs);
       b.add(CO_MK_FCN | (n << 5));
+      for (String p : pairs) ck.append(p);
       ck.append("]F").append(n).append(';');
       return;
     }
@@ -815,9 +1029,21 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       if (v instanceof SetOfRcdsValue sr) {
         int n = sr.names.length;
         if (n > 0x07FFFFFF) throw refuse("constant record set too large", where);
-        for (int i = 0; i < n; i++) encodeStr(sr.names[i], b, ck);
-        for (int i = 0; i < n; i++) encodeValue(sr.values[i], where, b, ck);
+        String[] fks = new String[n];
+        for (int i = 0; i < n; i++) {
+          StringBuilder fk = new StringBuilder();
+          encodeStr(sr.names[i], b, fk);
+          fks[i] = fk.toString();
+        }
+        List<String> pairs = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+          StringBuilder vk = new StringBuilder();
+          encodeValue(sr.values[i], where, b, vk);
+          pairs.add(fks[i] + "=" + vk);
+        }
+        Collections.sort(pairs);
         b.add(CO_SET_RCDS | (n << 5));
+        for (String p : pairs) ck.append(p);
         ck.append("]SR").append(n).append(';');
         return;
       }
@@ -1505,7 +1731,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     String c = cdefs.get(d);
     if (c != null) return c;
     String key = "cd:" + defKey(d);
-    c = canonId(usedUnitNames, "cd_" + safeShort(d.getName().toString()) + "_", key);
+    c = canonUniqueId(usedUnitNames, "cd_" + safeShort(d.getName().toString()) + "_", key);
     if (System.getenv("TLAC_DEBUG") != null) System.err.println("cdef " + d.getName() + " " + d.getLocation());
     cdefs.put(d, c);
     int svFresh = fresh;

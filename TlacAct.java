@@ -477,11 +477,11 @@ abstract class TlacAct extends TlacExpr {
     int[] valIdx = vl.stream().mapToInt(Integer::intValue).toArray();
     int[] staticIdx = sl.stream().mapToInt(Integer::intValue).toArray();
     List<String> capLive = (!sl.isEmpty() || base.up != null || !base.m.isEmpty()) ? new ArrayList<>(x.live) : List.of();
-    StringBuilder raKey = new StringBuilder("ra:").append(defKey(d)).append(":").append(Arrays.toString(valIdx)).append(":").append(Arrays.toString(staticIdx)).append(":").append(String.join(",", capLive)).append(":").append(canonSubstKey(baseSubst));
-    for (int si : staticIdx) raKey.append(":").append(astKey(g[si]));
-    String fn = canonId(usedUnitNames, "ra_" + safeShort(d.getName().toString()) + "_", raKey.toString());
-    BRecAct ra = new BRecAct(d, fn, valIdx, staticIdx, ps, capLive);
-    StringBuilder sig = new StringBuilder("void " + fn + "(V *s0, V *s1");
+    StringBuilder preKey = new StringBuilder("ra:").append(boxedMode ? "B:" : "T:").append(x.primed ? "P:" : "U:").append(x.init ? "I:" : "N:").append(x.en != null ? "E:" : "X:").append(defKey(d)).append(":").append(Arrays.toString(valIdx)).append(":").append(Arrays.toString(staticIdx)).append(":").append(String.join(",", capLive)).append(":").append(canonEnvKey(base)).append(":").append(canonSubstKey(baseSubst));
+    for (int si : staticIdx) preKey.append(":").append(astKey(g[si]));
+    String ph = allocSelfPh(preKey.toString());
+    BRecAct ra = new BRecAct(d, ph, valIdx, staticIdx, ps, capLive);
+    StringBuilder sig = new StringBuilder("void " + ph + "(V *s0, V *s1");
     for (String v : capLive) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
     Env be = new Env(base);
     be.m.put(d, ra);
@@ -492,6 +492,7 @@ abstract class TlacAct extends TlacExpr {
     List<String> blv = new ArrayList<>(capLive);
     int svFresh = fresh;
     fresh = maxLiveSuffix(capLive);
+    int unitStart = codeUnits.size();
     String outer = curSite, id = site("action " + d.getName());
     StringBuilder bb = new StringBuilder();
     try {
@@ -519,8 +520,14 @@ abstract class TlacAct extends TlacExpr {
     } finally {
       fresh = svFresh;
     }
-    String sigStr = sig.toString();
-    addUnit(new CodeUnit(fn, "ra:" + defBucketKey(d), UnitKind.OP, sigStr, sigStr + " {\n" + bb + "}\n"));
+    String rawSig = sig.toString();
+    String rawBb = bb.toString();
+    String normKey = "ra:" + (boxedMode ? "B:" : "T:") + rawSig.replace(ph, "__SELF__") + "\0" + rawBb.replace(ph, "__SELF__");
+    String fn = canonId(usedUnitNames, "ra_" + safeShort(d.getName().toString()) + "_", normKey);
+    patchNestedSelfPh(unitStart, ph, fn);
+    String sigStr = rawSig.replace(ph, fn);
+    String defStr = sigStr + " {\n" + rawBb.replace(ph, fn) + "}\n";
+    addUnit(new CodeUnit(fn, "ra:" + defBucketKey(d), UnitKind.OP, sigStr, defStr));
     emitRecActCall(fn, capLive, valIdx, g, x, k, o, outer);
   }
 
@@ -875,7 +882,7 @@ abstract class TlacAct extends TlacExpr {
             String actNm = actionStableName(b);
             String actBkt = actionStableBucket(b, actNm);
             String fnBase = "tl_next_act_" + safeShort(actNm) + "_" + hash8("actfn:" + astKey(b));
-            String fn = claimName(usedUnitNames, fnBase, "actfn:" + bb);
+            String fn = claimName(usedUnitNames, fnBase, "actfn:\0" + bb);
             String sig = "void " + fn + "(V *s0, V *s1)";
             String def = "__attribute__((noinline)) " + sig + " {\n" + bb + "}\n";
             addUnit(new CodeUnit(fn, actBkt, UnitKind.ACT, sig, def));
@@ -1858,7 +1865,7 @@ abstract class TlacAct extends TlacExpr {
     String key = dd.getName() + "@" + System.identityHashCode(dd) + ":" + L.key() + ":" + aggIdx;
     String fn = aggRecFns.get(key);
     if (fn != null) return fn;
-    fn = canonId(usedUnitNames, "opAgg_" + safeShort(dd.getName().toString()) + "_", "opAgg:" + defKey(dd) + ":" + aggIdx + ":" + L.key());
+    fn = canonUniqueId(usedUnitNames, "opAgg_" + safeShort(dd.getName().toString()) + "_", "opAgg:" + defKey(dd) + ":" + aggIdx + ":" + L.canonKey());
     aggRecFns.put(key, fn);
     FormalParamNode[] ps = dd.getParams();
     StringBuilder sig = new StringBuilder("int " + fn + "(V *s0, V *s1");
@@ -1880,7 +1887,7 @@ abstract class TlacAct extends TlacExpr {
     StringBuilder fb = new StringBuilder();
     fb.append(sigStr).append(" {\n  (void)s0; (void)s1;\n  int _af = 0;\n");
     int svFresh = fresh;
-    fresh = 0;
+    fresh = maxLiveSuffix(lv);
     Ctx bx = new Ctx(en, false, false, null, lv, -1L, 0L, ++fnScope, true);
     s0Unsure++;
     try {
