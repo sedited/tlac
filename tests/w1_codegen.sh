@@ -143,4 +143,73 @@ mc_pf="$(out_dir "$W/o/ps_f" BugPrescanDemote)/model.c"
 grep -q '^#define NS 4$' "$mc_pf" || fail "BugPrescanDemote falsely demoted aggregate f (expected #define NS 4)"
 echo "ok   bug_prescan_demote (aggregate written under P => [Step]_f stays unpacked: NS=4)"
 
+# 5. canSplitTop must transitively inspect x.subst and embedded closure envs (BOpArg / BExpr / etc.)
+mkdir -p "$W/sp/homemo" "$W/sp/hobloc"
+cat > "$W/sp/homemo/BugHoSplitMemo.tla" <<'EOF'
+---- MODULE BugHoSplitMemo ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Big(v) ==
+  /\ (v + 1 > 0) /\ (v + 2 > 0) /\ (v + 3 > 0) /\ (v + 4 > 0) /\ (v + 5 > 0)
+  /\ (v + 6 > 0) /\ (v + 7 > 0) /\ (v + 8 > 0) /\ (v + 9 > 0) /\ (v + 10 > 0)
+  /\ (v + 11 > 0) /\ (v + 12 > 0) /\ (v + 13 > 0) /\ (v + 14 > 0) /\ (v + 15 > 0)
+  /\ (v + 16 > 0) /\ (v + 17 > 0) /\ (v + 18 > 0) /\ (v + 19 > 0) /\ (v + 20 > 0)
+Op(v) ==
+  \/ (x = 0 /\ Big(0) /\ v + 1 > 0 /\ x' = 1)
+  \/ (x = 0 /\ Big(0) /\ v + 2 > 0 /\ x' = 2)
+Init == x = 0
+Next ==
+  LET a == Print("once", x + 1) IN
+  (x = 99 /\ x' = 99) \/ Op(a)
+====
+EOF
+cat > "$W/sp/homemo/BugHoSplitMemo.cfg" <<'EOF'
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+EOF
+
+rc_hm=0
+TLA_OUT="$W/o/homemo" TLAC_CACHE="$W/c" TLAC_NO_DAEMON=1 TLAC_THREADS=1 "$T" "$W/sp/homemo" BugHoSplitMemo BugHoSplitMemo 30 >/dev/null 2>&1 || rc_hm=$?
+[ "$rc_hm" = 0 ] || fail "BugHoSplitMemo failed: rc=$rc_hm"
+cnt_hm=$(grep -c '"once"' "$(out_dir "$W/o/homemo" BugHoSplitMemo)/BugHoSplitMemo.out" || true)
+[ "$cnt_hm" = 1 ] || fail "BugHoSplitMemo expected 1 print (buggy closure split printed 2), got $cnt_hm"
+if grep -q 'tl_next_act_' "$(out_dir "$W/o/homemo" BugHoSplitMemo)/model.c"; then
+  fail "BugHoSplitMemo erroneously split tl_next_act across closure-captured LET memo"
+fi
+
+# Also test BLoc captured via BOpArg across split disjuncts (previously caused undeclared _Lg* compile error)
+cat > "$W/sp/hobloc/BugHoSplitBLoc.tla" <<'EOF'
+---- MODULE BugHoSplitBLoc ----
+EXTENDS Naturals
+VARIABLES f, x
+TypeOK == f \in [{1, 2} -> [a: 0..2, b: 0..2]] /\ x \in 0..2
+Big(v) ==
+  /\ (v + 1 > 0) /\ (v + 2 > 0) /\ (v + 3 > 0) /\ (v + 4 > 0) /\ (v + 5 > 0)
+  /\ (v + 6 > 0) /\ (v + 7 > 0) /\ (v + 8 > 0) /\ (v + 9 > 0) /\ (v + 10 > 0)
+  /\ (v + 11 > 0) /\ (v + 12 > 0) /\ (v + 13 > 0) /\ (v + 14 > 0) /\ (v + 15 > 0)
+  /\ (v + 16 > 0) /\ (v + 17 > 0) /\ (v + 18 > 0) /\ (v + 19 > 0) /\ (v + 20 > 0)
+Op(P(_)) ==
+  \/ (x = 0 /\ Big(0) /\ P(1) /\ x' = 1 /\ f' = f)
+  \/ (x = 0 /\ Big(0) /\ P(2) /\ x' = 2 /\ f' = f)
+Init == f = [k \in {1, 2} |-> [a |-> 0, b |-> 0]] /\ x = 0
+Next ==
+  LET g == [f EXCEPT ![1].a = 1]
+      F(k) == (g[k].a + g[k].b >= 0)
+  IN (x = 99 /\ x' = 99 /\ f' = f) \/ Op(F)
+====
+EOF
+cat > "$W/sp/hobloc/BugHoSplitBLoc.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+EOF
+
+rc_hb=0
+out_hb=$(TLA_OUT="$W/o/hobloc" TLAC_CACHE="$W/c" TLAC_NO_DAEMON=1 TLAC_THREADS=1 "$T" "$W/sp/hobloc" BugHoSplitBLoc BugHoSplitBLoc 30 2>&1) || rc_hb=$?
+[ "$rc_hb" = 0 ] || fail "BugHoSplitBLoc failed: rc=$rc_hb ($out_hb)"
+echo "$out_hb" | grep -q "3 distinct states found" || fail "BugHoSplitBLoc unexpected output: $out_hb"
+echo "ok   bug_ho_split_closure (BOpArg capturing LET memo prints $cnt_hm time; BOpArg capturing BLoc compiles & passes)"
+
 echo "ALL W1 CODEGEN REGRESSION TESTS PASSED"

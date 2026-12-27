@@ -247,12 +247,51 @@ abstract class TlacAct extends TlacExpr {
     }
   }
 
-  static boolean envBlocksSplit(Env e) {
-    for (Env c = e; c != null; c = c.up)
-      for (Bind b : c.m.values())
-        if (b instanceof BLoc
-            || (b instanceof BLet bl && bl.memo() != null && bl.th() == null)
-            || (b instanceof BExpr be && be.memo() != null)) return true;
+  static boolean envBlocksSplit(Env e, Env subst) {
+    IdentityHashMap<Env, Boolean> seen = new IdentityHashMap<>();
+    ArrayDeque<Env> q = new ArrayDeque<>();
+    if (e != null && seen.put(e, Boolean.TRUE) == null) q.add(e);
+    if (subst != null && seen.put(subst, Boolean.TRUE) == null) q.add(subst);
+    while (!q.isEmpty()) {
+      Env c = q.poll();
+      if (c.up != null && seen.put(c.up, Boolean.TRUE) == null) q.add(c.up);
+      for (Bind b : c.m.values()) {
+        if (b instanceof BLoc) return true;
+        if (b instanceof BLet bl) {
+          if (bl.memo() != null && bl.th() == null) return true;
+          if (bl.env() != null && seen.put(bl.env(), Boolean.TRUE) == null) q.add(bl.env());
+          if (bl.subst() != null && seen.put(bl.subst(), Boolean.TRUE) == null) q.add(bl.subst());
+        } else if (b instanceof BExpr be) {
+          if (be.memo() != null) return true;
+          if (be.env() != null && seen.put(be.env(), Boolean.TRUE) == null) q.add(be.env());
+          if (be.subst() != null && seen.put(be.subst(), Boolean.TRUE) == null) q.add(be.subst());
+        } else if (b instanceof BOpArg ba) {
+          if (ba.env() != null && seen.put(ba.env(), Boolean.TRUE) == null) q.add(ba.env());
+          if (ba.subst() != null && seen.put(ba.subst(), Boolean.TRUE) == null) q.add(ba.subst());
+        } else if (b instanceof BLetFn bf) {
+          if (bf.env() != null && seen.put(bf.env(), Boolean.TRUE) == null) q.add(bf.env());
+          if (bf.subst() != null && seen.put(bf.subst(), Boolean.TRUE) == null) q.add(bf.subst());
+        } else if (b instanceof BSubst bs) {
+          if (bs.env() != null && seen.put(bs.env(), Boolean.TRUE) == null) q.add(bs.env());
+          if (bs.subst() != null && seen.put(bs.subst(), Boolean.TRUE) == null) q.add(bs.subst());
+        } else if (b instanceof BSubstOp bso) {
+          if (bso.env() != null && seen.put(bso.env(), Boolean.TRUE) == null) q.add(bso.env());
+          if (bso.subst() != null && seen.put(bso.subst(), Boolean.TRUE) == null) q.add(bso.subst());
+        } else if (b instanceof BSubstOpDef bsd) {
+          if (bsd.env() != null && seen.put(bsd.env(), Boolean.TRUE) == null) q.add(bsd.env());
+          if (bsd.subst() != null && seen.put(bsd.subst(), Boolean.TRUE) == null) q.add(bsd.subst());
+        } else if (b instanceof BSetPred bsp) {
+          if (bsp.env() != null && seen.put(bsp.env(), Boolean.TRUE) == null) q.add(bsp.env());
+          if (bsp.subst() != null && seen.put(bsp.subst(), Boolean.TRUE) == null) q.add(bsp.subst());
+        } else if (b instanceof BFcnLambda bfl) {
+          if (bfl.env() != null && seen.put(bfl.env(), Boolean.TRUE) == null) q.add(bfl.env());
+          if (bfl.subst() != null && seen.put(bfl.subst(), Boolean.TRUE) == null) q.add(bfl.subst());
+        } else if (b instanceof BVal bv) {
+          if (bv.domEnv() != null && seen.put(bv.domEnv(), Boolean.TRUE) == null) q.add(bv.domEnv());
+          if (bv.setEnv() != null && seen.put(bv.setEnv(), Boolean.TRUE) == null) q.add(bv.setEnv());
+        }
+      }
+    }
     return false;
   }
 
@@ -789,7 +828,7 @@ abstract class TlacAct extends TlacExpr {
       }
       boolean canSplitTop = !x.init && x.en == null && x.mayAssign == 0L && recActDepth == 0
           && kk.isSimple() && bs.size() > 1 && x.at == null && x.fcnCse.isEmpty() && x.recCse.isEmpty()
-          && x.live.size() <= 2 && !envBlocksSplit(x.env);
+          && x.live.size() <= 2 && !envBlocksSplit(x.env, x.subst);
       for (int bi = 0; bi < bs.size(); bi++) {
         ExprOrOpArgNode b = bs.get(bi);
         if (canSplitTop && x.live.isEmpty()) {
