@@ -1,6 +1,9 @@
+#define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,12 +13,2030 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
+
+#ifndef TLAC_CLIENT_SRC_HASH
+#define TLAC_CLIENT_SRC_HASH ""
+#endif
+
+/* =========================================================================
+ * Built-in FIPS 180-4 SHA-256 (zero external dependencies)
+ * ========================================================================= */
+
+typedef struct {
+  uint32_t h[8];
+  uint64_t total;
+  uint8_t buf[64];
+  size_t buflen;
+} sha256_ctx;
+
+static const uint32_t sha256_k[64] = {
+  0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+  0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+  0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+  0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+  0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+  0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+  0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+  0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+  0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+  0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+  0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+  0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+  0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+  0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+  0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+  0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
+
+static inline uint32_t rotr32(uint32_t x, unsigned n) {
+  return (x >> n) | (x << (32u - n));
+}
+
+static void sha256_compress(uint32_t h[8], const uint8_t b[64]) {
+  uint32_t w[64];
+  for (int i = 0; i < 16; i++) {
+    w[i] = ((uint32_t)b[i * 4] << 24) | ((uint32_t)b[i * 4 + 1] << 16) |
+           ((uint32_t)b[i * 4 + 2] << 8) | (uint32_t)b[i * 4 + 3];
+  }
+  for (int i = 16; i < 64; i++) {
+    uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+    uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+  uint32_t a = h[0], bb = h[1], c = h[2], d = h[3];
+  uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+  for (int i = 0; i < 64; i++) {
+    uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+    uint32_t ch = (e & f) ^ ((~e) & g);
+    uint32_t t1 = hh + S1 + ch + sha256_k[i] + w[i];
+    uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+    uint32_t maj = (a & bb) ^ (a & c) ^ (bb & c);
+    uint32_t t2 = S0 + maj;
+    hh = g; g = f; f = e; e = d + t1;
+    d = c; c = bb; bb = a; a = t1 + t2;
+  }
+  h[0] += a; h[1] += bb; h[2] += c; h[3] += d;
+  h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+static void sha256_init(sha256_ctx *ctx) {
+  ctx->h[0] = 0x6a09e667u; ctx->h[1] = 0xbb67ae85u;
+  ctx->h[2] = 0x3c6ef372u; ctx->h[3] = 0xa54ff53au;
+  ctx->h[4] = 0x510e527fu; ctx->h[5] = 0x9b05688cu;
+  ctx->h[6] = 0x1f83d9abu; ctx->h[7] = 0x5be0cd19u;
+  ctx->total = 0;
+  ctx->buflen = 0;
+}
+
+static void sha256_update(sha256_ctx *ctx, const void *data, size_t len) {
+  const uint8_t *p = (const uint8_t *)data;
+  ctx->total += (uint64_t)len;
+  if (ctx->buflen > 0) {
+    size_t take = 64 - ctx->buflen;
+    if (len < take) {
+      memcpy(ctx->buf + ctx->buflen, p, len);
+      ctx->buflen += len;
+      return;
+    }
+    memcpy(ctx->buf + ctx->buflen, p, take);
+    sha256_compress(ctx->h, ctx->buf);
+    p += take;
+    len -= take;
+    ctx->buflen = 0;
+  }
+  while (len >= 64) {
+    sha256_compress(ctx->h, p);
+    p += 64;
+    len -= 64;
+  }
+  if (len > 0) {
+    memcpy(ctx->buf, p, len);
+    ctx->buflen = len;
+  }
+}
+
+static void sha256_update_str(sha256_ctx *ctx, const char *s) {
+  if (s && *s) sha256_update(ctx, s, strlen(s));
+}
+
+static int sha256_update_file(sha256_ctx *ctx, const char *path) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return -1;
+  uint8_t buf[65536];
+  for (;;) {
+    ssize_t r = read(fd, buf, sizeof(buf));
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return -1;
+    }
+    if (r == 0) break;
+    sha256_update(ctx, buf, (size_t)r);
+  }
+  close(fd);
+  return 0;
+}
+
+static void sha256_final_hex(sha256_ctx *ctx, char hex[65]) {
+  static const char hx[] = "0123456789abcdef";
+  uint64_t bits = ctx->total * 8u;
+  uint8_t pad = 0x80u;
+  sha256_update(ctx, &pad, 1);
+  static const uint8_t zeros[64] = {0};
+  if (ctx->buflen > 56) {
+    sha256_update(ctx, zeros, 64 - ctx->buflen);
+  }
+  if (ctx->buflen < 56) {
+    sha256_update(ctx, zeros, 56 - ctx->buflen);
+  }
+  uint8_t lenbe[8];
+  for (int i = 0; i < 8; i++) lenbe[i] = (uint8_t)(bits >> (56 - i * 8));
+  /* Directly append length block without changing ctx->total */
+  memcpy(ctx->buf + 56, lenbe, 8);
+  sha256_compress(ctx->h, ctx->buf);
+  for (int i = 0; i < 8; i++) {
+    uint32_t v = ctx->h[i];
+    for (int j = 0; j < 8; j++) {
+      hex[i * 8 + j] = hx[(v >> (28 - j * 4)) & 0xfu];
+    }
+  }
+  hex[64] = 0;
+}
+
+static void sha256_mem_hex(const void *data, size_t len, char hex[65]) {
+  sha256_ctx ctx;
+  sha256_init(&ctx);
+  sha256_update(&ctx, data, len);
+  sha256_final_hex(&ctx, hex);
+}
+
+static int sha256_file_hex(const char *path, char hex[65]) {
+  sha256_ctx ctx;
+  sha256_init(&ctx);
+  if (sha256_update_file(&ctx, path) < 0) return -1;
+  sha256_final_hex(&ctx, hex);
+  return 0;
+}
+
+/* =========================================================================
+ * Dynamic string buffer & string vector
+ * ========================================================================= */
+
+typedef struct {
+  char *p;
+  size_t len;
+  size_t cap;
+} sbuf;
+
+static void sb_init(sbuf *b) {
+  b->p = NULL; b->len = 0; b->cap = 0;
+}
+
+static void sb_free(sbuf *b) {
+  free(b->p); b->p = NULL; b->len = 0; b->cap = 0;
+}
+
+static void sb_reserve(sbuf *b, size_t need) {
+  if (need <= b->cap) return;
+  size_t ncap = b->cap ? b->cap * 2 : 128;
+  while (ncap < need) ncap *= 2;
+  char *np = (char *)realloc(b->p, ncap);
+  if (!np) _exit(126);
+  b->p = np;
+  b->cap = ncap;
+}
+
+static void sb_addn(sbuf *b, const char *s, size_t n) {
+  sb_reserve(b, b->len + n + 1);
+  if (n > 0) memcpy(b->p + b->len, s, n);
+  b->len += n;
+  b->p[b->len] = 0;
+}
+
+static void sb_adds(sbuf *b, const char *s) {
+  if (s) sb_addn(b, s, strlen(s));
+}
+
+static void sb_addc(sbuf *b, char c) {
+  sb_reserve(b, b->len + 2);
+  b->p[b->len++] = c;
+  b->p[b->len] = 0;
+}
+
+static const char *sb_str(const sbuf *b) {
+  return b->p ? b->p : "";
+}
+
+typedef struct {
+  char **items;
+  size_t len;
+  size_t cap;
+} svec;
+
+static void sv_init(svec *v) {
+  v->items = NULL; v->len = 0; v->cap = 0;
+}
+
+static void sv_push(svec *v, const char *s) {
+  if (v->len == v->cap) {
+    size_t ncap = v->cap ? v->cap * 2 : 16;
+    char **ni = (char **)realloc(v->items, ncap * sizeof(char *));
+    if (!ni) _exit(126);
+    v->items = ni;
+    v->cap = ncap;
+  }
+  char *dup = strdup(s);
+  if (!dup) _exit(126);
+  v->items[v->len++] = dup;
+}
+
+static void sv_free(svec *v) {
+  for (size_t i = 0; i < v->len; i++) free(v->items[i]);
+  free(v->items);
+  v->items = NULL; v->len = 0; v->cap = 0;
+}
+
+static int cmp_cstr_ptr(const void *a, const void *b) {
+  const char *sa = *(const char *const *)a;
+  const char *sb = *(const char *const *)b;
+  return strcmp(sa, sb);
+}
+
+static char *xstrdup(const char *s) {
+  char *r = strdup(s ? s : "");
+  if (!r) _exit(126);
+  return r;
+}
+
+static char *path_join(const char *a, const char *b) {
+  size_t la = strlen(a), lb = strlen(b);
+  int need_slash = (la > 0 && a[la - 1] != '/');
+  char *r = (char *)malloc(la + (size_t)need_slash + lb + 1);
+  if (!r) _exit(126);
+  memcpy(r, a, la);
+  if (need_slash) r[la++] = '/';
+  memcpy(r + la, b, lb + 1);
+  return r;
+}
+
+/* =========================================================================
+ * Filesystem, stat, path, and subprocess utilities
+ * ========================================================================= */
+
+static int write_all(int fd, const void *buf, size_t n) {
+  const uint8_t *p = (const uint8_t *)buf;
+  while (n > 0) {
+    ssize_t w = write(fd, p, n);
+    if (w < 0) { if (errno == EINTR) continue; return -1; }
+    p += w; n -= (size_t)w;
+  }
+  return 0;
+}
+
+static int read_all(int fd, void *buf, size_t n) {
+  uint8_t *p = (uint8_t *)buf;
+  while (n > 0) {
+    ssize_t r = read(fd, p, n);
+    if (r < 0) { if (errno == EINTR) continue; return -1; }
+    if (r == 0) return -1;
+    p += r; n -= (size_t)r;
+  }
+  return 0;
+}
+
+static int is_dir(const char *p) {
+  struct stat st;
+  return p && *p && stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int is_reg(const char *p) {
+  struct stat st;
+  return p && *p && stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int is_elf(const char *p) {
+  int fd = open(p, O_RDONLY);
+  if (fd < 0) return 0;
+  uint8_t mag[4];
+  ssize_t r = read(fd, mag, 4);
+  close(fd);
+  return r == 4 && mag[0] == 0x7f && mag[1] == 'E' && mag[2] == 'L' && mag[3] == 'F';
+}
+
+static int ends_with(const char *s, const char *suf) {
+  size_t ls = strlen(s), lf = strlen(suf);
+  return ls >= lf && memcmp(s + ls - lf, suf, lf) == 0;
+}
+
+static int stat_sig(const char *path, char *out, size_t cap) {
+  struct stat st;
+  if (stat(path, &st) != 0) return -1;
+#ifdef __APPLE__
+  long long msec = (long long)st.st_mtimespec.tv_sec;
+  long mnsec = (long)st.st_mtimespec.tv_nsec;
+  long long csec = (long long)st.st_ctimespec.tv_sec;
+  long cnsec = (long)st.st_ctimespec.tv_nsec;
+#else
+  long long msec = (long long)st.st_mtim.tv_sec;
+  long mnsec = (long)st.st_mtim.tv_nsec;
+  long long csec = (long long)st.st_ctim.tv_sec;
+  long cnsec = (long)st.st_ctim.tv_nsec;
+#endif
+  int n = snprintf(out, cap, "%llu:%llu:%lld:%lld.%09ld:%lld.%09ld",
+                   (unsigned long long)st.st_dev,
+                   (unsigned long long)st.st_ino,
+                   (long long)st.st_size,
+                   msec, mnsec, csec, cnsec);
+  return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+static int mkdir_p(const char *path) {
+  if (!path || !*path) return -1;
+  if (is_dir(path)) return 0;
+  char *tmp = xstrdup(path);
+  size_t len = strlen(tmp);
+  while (len > 1 && tmp[len - 1] == '/') tmp[--len] = 0;
+  for (char *p = tmp + 1; *p; p++) {
+    if (*p == '/') {
+      *p = 0;
+      if (mkdir(tmp, 0777) < 0 && errno != EEXIST) {
+        if (!is_dir(tmp)) { free(tmp); return -1; }
+      }
+      *p = '/';
+    }
+  }
+  int rc = 0;
+  if (mkdir(tmp, 0777) < 0 && errno != EEXIST) {
+    if (!is_dir(tmp)) rc = -1;
+  }
+  free(tmp);
+  return rc;
+}
+
+static int rm_rf(const char *path) {
+  struct stat st;
+  if (lstat(path, &st) < 0) return (errno == ENOENT) ? 0 : -1;
+  if (!S_ISDIR(st.st_mode)) return unlink(path);
+  DIR *d = opendir(path);
+  if (!d) return -1;
+  struct dirent *de;
+  while ((de = readdir(d)) != NULL) {
+    if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+    char *child = path_join(path, de->d_name);
+    rm_rf(child);
+    free(child);
+  }
+  closedir(d);
+  return rmdir(path);
+}
+
+static int copy_file_follow(const char *src, const char *dst) {
+  int in = open(src, O_RDONLY);
+  if (in < 0) return -1;
+  struct stat st;
+  mode_t mode = 0644;
+  if (fstat(in, &st) == 0) mode = st.st_mode & 0777;
+  int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
+  if (out < 0) { close(in); return -1; }
+  uint8_t buf[65536];
+  int ok = 0;
+  for (;;) {
+    ssize_t r = read(in, buf, sizeof(buf));
+    if (r < 0) { if (errno == EINTR) continue; ok = -1; break; }
+    if (r == 0) break;
+    if (write_all(out, buf, (size_t)r) < 0) { ok = -1; break; }
+  }
+  close(in);
+  if (close(out) < 0) ok = -1;
+  return ok;
+}
+
+/* GNU realpath -m equivalent */
+static char *realpath_m(const char *path, const char *cwd) {
+  char *rp = realpath(path, NULL);
+  if (rp) return rp;
+  sbuf full;
+  sb_init(&full);
+  if (path[0] == '/') {
+    sb_adds(&full, path);
+  } else {
+    sb_adds(&full, cwd);
+    if (full.len == 0 || full.p[full.len - 1] != '/') sb_addc(&full, '/');
+    sb_adds(&full, path);
+  }
+  /* Walk up from full until realpath succeeds */
+  svec tail;
+  sv_init(&tail);
+  char *cur = xstrdup(sb_str(&full));
+  sb_free(&full);
+  char *base = NULL;
+  for (;;) {
+    base = realpath(cur, NULL);
+    if (base) break;
+    size_t l = strlen(cur);
+    while (l > 1 && cur[l - 1] == '/') cur[--l] = 0;
+    if (l <= 1) { base = xstrdup("/"); break; }
+    char *sl = strrchr(cur, '/');
+    if (!sl) { base = xstrdup("/"); break; }
+    sv_push(&tail, sl + 1);
+    if (sl == cur) {
+      cur[1] = 0;
+    } else {
+      *sl = 0;
+    }
+  }
+  free(cur);
+  /* Append tail components in reverse order, normalizing . and .. */
+  sbuf res;
+  sb_init(&res);
+  sb_adds(&res, base);
+  free(base);
+  for (size_t i = tail.len; i > 0; i--) {
+    const char *comp = tail.items[i - 1];
+    if (!*comp || strcmp(comp, ".") == 0) continue;
+    if (strcmp(comp, "..") == 0) {
+      while (res.len > 1 && res.p[res.len - 1] == '/') res.p[--res.len] = 0;
+      char *sl = strrchr(res.p, '/');
+      if (sl == res.p) { res.len = 1; res.p[1] = 0; }
+      else if (sl) { res.len = (size_t)(sl - res.p); res.p[res.len] = 0; }
+      continue;
+    }
+    if (res.len == 0 || res.p[res.len - 1] != '/') sb_addc(&res, '/');
+    sb_adds(&res, comp);
+    char *resolved = realpath(res.p, NULL);
+    if (resolved) {
+      res.len = 0;
+      sb_adds(&res, resolved);
+      free(resolved);
+    }
+  }
+  sv_free(&tail);
+  char *out = xstrdup(sb_str(&res));
+  sb_free(&res);
+  return out;
+}
+
+static char *find_in_path(const char *cmd) {
+  if (!cmd || !*cmd) return NULL;
+  if (strchr(cmd, '/')) {
+    if (access(cmd, X_OK) == 0 && !is_dir(cmd)) return xstrdup(cmd);
+    return NULL;
+  }
+  const char *envp = getenv("PATH");
+  if (!envp) return NULL;
+  const char *p = envp;
+  for (;;) {
+    const char *col = strchr(p, ':');
+    size_t dlen = col ? (size_t)(col - p) : strlen(p);
+    sbuf cand;
+    sb_init(&cand);
+    if (dlen == 0) sb_addc(&cand, '.');
+    else sb_addn(&cand, p, dlen);
+    if (cand.len > 0 && cand.p[cand.len - 1] != '/') sb_addc(&cand, '/');
+    sb_adds(&cand, cmd);
+    if (access(cand.p, X_OK) == 0 && !is_dir(cand.p)) {
+      char *r = xstrdup(cand.p);
+      sb_free(&cand);
+      return r;
+    }
+    sb_free(&cand);
+    if (!col) break;
+    p = col + 1;
+  }
+  return NULL;
+}
+
+static int dir_has_tla(const char *dir) {
+  DIR *d = opendir(dir);
+  if (!d) return 0;
+  struct dirent *de;
+  int found = 0;
+  while ((de = readdir(d)) != NULL) {
+    if (de->d_name[0] == '.') continue;
+    if (ends_with(de->d_name, ".tla")) { found = 1; break; }
+  }
+  closedir(d);
+  return found;
+}
+
+static void list_dir_reg_sorted(const char *dir, const char *suffix, svec *out) {
+  DIR *d = opendir(dir);
+  if (!d) return;
+  struct dirent *de;
+  while ((de = readdir(d)) != NULL) {
+    if (de->d_name[0] == '.') continue;
+    if (suffix && !ends_with(de->d_name, suffix)) continue;
+    char *fp = path_join(dir, de->d_name);
+    if (is_reg(fp)) sv_push(out, de->d_name);
+    free(fp);
+  }
+  closedir(d);
+  if (out->len > 1) qsort(out->items, out->len, sizeof(char *), cmp_cstr_ptr);
+}
+
+static char *read_file_all(const char *path, size_t *out_len) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return NULL;
+  struct stat st;
+  size_t cap = 4096;
+  if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < (64 << 20)) {
+    cap = (size_t)st.st_size + 1;
+  }
+  char *buf = (char *)malloc(cap);
+  if (!buf) { close(fd); return NULL; }
+  size_t len = 0;
+  for (;;) {
+    if (len + 1 >= cap) {
+      if (cap >= (64u << 20)) { free(buf); close(fd); return NULL; }
+      cap *= 2;
+      char *nb = (char *)realloc(buf, cap);
+      if (!nb) { free(buf); close(fd); return NULL; }
+      buf = nb;
+    }
+    ssize_t r = read(fd, buf + len, cap - len - 1);
+    if (r < 0) { if (errno == EINTR) continue; free(buf); close(fd); return NULL; }
+    if (r == 0) break;
+    len += (size_t)r;
+  }
+  close(fd);
+  buf[len] = 0;
+  if (out_len) *out_len = len;
+  return buf;
+}
+
+static int write_file_atomic(const char *path, const void *data, size_t len) {
+  size_t pl = strlen(path);
+  char *tmp = (char *)malloc(pl + 32);
+  if (!tmp) return -1;
+  snprintf(tmp, pl + 32, "%s.tmp.%ld", path, (long)getpid());
+  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0) { free(tmp); return -1; }
+  int ok = write_all(fd, data, len);
+  if (close(fd) < 0) ok = -1;
+  if (ok == 0) {
+    if (rename(tmp, path) < 0) { unlink(tmp); ok = -1; }
+  } else {
+    unlink(tmp);
+  }
+  free(tmp);
+  return ok;
+}
+
+/* Small multi-entry KV cache (max 16 entries, key\tvalue\n lines) */
+static int kv_valid_field(const char *s) {
+  for (const char *p = s; *p; p++) {
+    if (*p == '\n' || *p == '\r' || *p == '\t') return 0;
+  }
+  return 1;
+}
+
+static int kv_cache_get(const char *path, const char *key, sbuf *val_out) {
+  size_t len = 0;
+  char *data = read_file_all(path, &len);
+  if (!data) return 0;
+  size_t klen = strlen(key);
+  int found = 0;
+  char *p = data;
+  while (*p) {
+    char *nl = strchr(p, '\n');
+    size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+    if (llen > klen && memcmp(p, key, klen) == 0 && p[klen] == '\t') {
+      val_out->len = 0;
+      sb_addn(val_out, p + klen + 1, llen - klen - 1);
+      found = 1;
+      break;
+    }
+    if (!nl) break;
+    p = nl + 1;
+  }
+  free(data);
+  return found;
+}
+
+static void kv_cache_put(const char *path, const char *key, const char *val) {
+  if (!kv_valid_field(key) || !kv_valid_field(val)) return;
+  sbuf out;
+  sb_init(&out);
+  sb_adds(&out, key);
+  sb_addc(&out, '\t');
+  sb_adds(&out, val);
+  sb_addc(&out, '\n');
+  size_t len = 0;
+  char *old = read_file_all(path, &len);
+  if (old) {
+    size_t klen = strlen(key);
+    int kept = 0;
+    char *p = old;
+    while (*p && kept < 15) {
+      char *nl = strchr(p, '\n');
+      size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+      if (llen > 0 && !(llen > klen && memcmp(p, key, klen) == 0 && p[klen] == '\t')) {
+        sb_addn(&out, p, llen);
+        sb_addc(&out, '\n');
+        kept++;
+      }
+      if (!nl) break;
+      p = nl + 1;
+    }
+    free(old);
+  }
+  write_file_atomic(path, sb_str(&out), out.len);
+  sb_free(&out);
+}
+
+/* Split CC string (may contain spaces) + extra args into argv */
+static void split_words_into(const char *s, svec *v) {
+  const char *p = s;
+  while (*p) {
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) break;
+    const char *q = p;
+    while (*q && *q != ' ' && *q != '\t') q++;
+    char *w = (char *)malloc((size_t)(q - p) + 1);
+    if (!w) _exit(126);
+    memcpy(w, p, (size_t)(q - p));
+    w[q - p] = 0;
+    sv_push(v, w);
+    free(w);
+    p = q;
+  }
+}
+
+/* Run command and capture first line of stdout+stderr */
+static int run_cmd_first_line(char *const argv[], int unset_jto, sbuf *line_out) {
+  int pfd[2];
+  if (pipe(pfd) < 0) return -1;
+  pid_t pid = fork();
+  if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+  if (pid == 0) {
+    close(pfd[0]);
+    int dn = open("/dev/null", O_RDONLY);
+    if (dn >= 0) { dup2(dn, 0); if (dn > 2) close(dn); }
+    dup2(pfd[1], 1);
+    dup2(pfd[1], 2);
+    if (pfd[1] > 2) close(pfd[1]);
+    if (unset_jto) unsetenv("JAVA_TOOL_OPTIONS");
+    execvp(argv[0], argv);
+    _exit(127);
+  }
+  close(pfd[1]);
+  line_out->len = 0;
+  char buf[1024];
+  int got_nl = 0;
+  for (;;) {
+    ssize_t r = read(pfd[0], buf, sizeof(buf));
+    if (r < 0) { if (errno == EINTR) continue; break; }
+    if (r == 0) break;
+    if (!got_nl) {
+      for (ssize_t i = 0; i < r; i++) {
+        if (buf[i] == '\n') { got_nl = 1; break; }
+        if (buf[i] != '\r' && line_out->len < 4096) sb_addc(line_out, buf[i]);
+      }
+    }
+  }
+  close(pfd[0]);
+  int st = 0;
+  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+  return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* Run command with optional stdin content, silencing stdout/stderr */
+static int run_cmd_silent(char *const argv[], const char *stdin_data) {
+  int pfd[2] = {-1, -1};
+  if (stdin_data && pipe(pfd) < 0) return -1;
+  pid_t pid = fork();
+  if (pid < 0) {
+    if (stdin_data) { close(pfd[0]); close(pfd[1]); }
+    return -1;
+  }
+  if (pid == 0) {
+    if (stdin_data) {
+      close(pfd[1]);
+      dup2(pfd[0], 0);
+      if (pfd[0] > 2) close(pfd[0]);
+    } else {
+      int dn = open("/dev/null", O_RDONLY);
+      if (dn >= 0) { dup2(dn, 0); if (dn > 2) close(dn); }
+    }
+    int dn = open("/dev/null", O_WRONLY);
+    if (dn >= 0) {
+      dup2(dn, 1);
+      dup2(dn, 2);
+      if (dn > 2) close(dn);
+    }
+    execvp(argv[0], argv);
+    _exit(127);
+  }
+  if (stdin_data) {
+    close(pfd[0]);
+    write_all(pfd[1], stdin_data, strlen(stdin_data));
+    close(pfd[1]);
+  }
+  int st = 0;
+  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+  return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static int run_cc_compile_probe(const char *cc, const char *flag) {
+  svec av;
+  sv_init(&av);
+  split_words_into(cc, &av);
+  sv_push(&av, flag);
+  sv_push(&av, "-x");
+  sv_push(&av, "c");
+  sv_push(&av, "-");
+  sv_push(&av, "-c");
+  sv_push(&av, "-o");
+  sv_push(&av, "/dev/null");
+  char **argv = (char **)malloc((av.len + 1) * sizeof(char *));
+  if (!argv) _exit(126);
+  for (size_t i = 0; i < av.len; i++) argv[i] = av.items[i];
+  argv[av.len] = NULL;
+  int rc = run_cmd_silent(argv, NULL);
+  free(argv);
+  sv_free(&av);
+  return rc == 0;
+}
+
+static int run_cc_lld_probe(const char *cc, int with_lto, const char *tmpdir) {
+  char tmpbin[PATH_MAX];
+  snprintf(tmpbin, sizeof(tmpbin), "%s/tlac_lld_probe_%ld",
+           (tmpdir && *tmpdir) ? tmpdir : "/tmp", (long)getpid());
+  svec av;
+  sv_init(&av);
+  split_words_into(cc, &av);
+  if (with_lto) sv_push(&av, "-flto=auto");
+  sv_push(&av, "-fuse-ld=lld");
+  sv_push(&av, "-x");
+  sv_push(&av, "c");
+  sv_push(&av, "-");
+  sv_push(&av, "-o");
+  sv_push(&av, tmpbin);
+  char **argv = (char **)malloc((av.len + 1) * sizeof(char *));
+  if (!argv) _exit(126);
+  for (size_t i = 0; i < av.len; i++) argv[i] = av.items[i];
+  argv[av.len] = NULL;
+  int rc = run_cmd_silent(argv, "int main(void){return 0;}\n");
+  unlink(tmpbin);
+  free(argv);
+  sv_free(&av);
+  return rc == 0;
+}
+
+static void compute_lld_key(const char *cc, const char *cc_rp, const char *ccv,
+                            int with_lto, char key_out[65]) {
+  char *lld_path = find_in_path("ld.lld");
+  char *lld_rp = lld_path ? realpath(lld_path, NULL) : NULL;
+  char lld_st[128] = "none";
+  if (lld_rp) stat_sig(lld_rp, lld_st, sizeof(lld_st));
+  const char *nix_ld = getenv("NIX_LDFLAGS");
+  sha256_ctx ctx;
+  sha256_init(&ctx);
+  sha256_update_str(&ctx, "lld-v1|");
+  sha256_update_str(&ctx, cc);
+  sha256_update_str(&ctx, "|");
+  sha256_update_str(&ctx, cc_rp ? cc_rp : "");
+  sha256_update_str(&ctx, "|");
+  sha256_update_str(&ctx, ccv);
+  sha256_update_str(&ctx, with_lto ? "|lto1|" : "|lto0|");
+  sha256_update_str(&ctx, lld_rp ? lld_rp : "none");
+  sha256_update_str(&ctx, "|");
+  sha256_update_str(&ctx, lld_st);
+  sha256_update_str(&ctx, "|");
+  sha256_update_str(&ctx, nix_ld ? nix_ld : "");
+  sha256_final_hex(&ctx, key_out);
+  free(lld_rp);
+  free(lld_path);
+}
+
+static int read_lib_lld(const char *lib_dir, const char *lld_key, sbuf *ldf_out) {
+  char *p = path_join(lib_dir, "lld");
+  size_t len = 0;
+  char *data = read_file_all(p, &len);
+  free(p);
+  if (!data) return 0;
+  char *nl = strchr(data, '\n');
+  int hit = 0;
+  if (nl) {
+    *nl = 0;
+    if (strcmp(data, lld_key) == 0) {
+      char *v = nl + 1;
+      char *nl2 = strchr(v, '\n');
+      if (nl2) *nl2 = 0;
+      ldf_out->len = 0;
+      sb_adds(ldf_out, v);
+      hit = 1;
+    }
+  }
+  free(data);
+  return hit;
+}
+
+static int detect_cpu_tier(void) {
+  struct utsname u;
+  if (uname(&u) != 0 || strcmp(u.machine, "x86_64") != 0) return 0;
+  int fd = open("/proc/cpuinfo", O_RDONLY);
+  if (fd < 0) return 0;
+  char buf[16384];
+  ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  buf[n] = 0;
+  char *fl = NULL;
+  for (char *ln = buf; ln && *ln; ) {
+    if (strncmp(ln, "flags", 5) == 0 && (ln[5] == ' ' || ln[5] == '\t' || ln[5] == ':')) {
+      fl = ln;
+      break;
+    }
+    char *next = strchr(ln, '\n');
+    ln = next ? next + 1 : NULL;
+  }
+  if (!fl) return 0;
+  char *col = strchr(fl, ':');
+  if (!col) return 0;
+  char *nl = strchr(col, '\n');
+  if (nl) *nl = 0;
+  int f_avx512f = 0, f_avx512bw = 0, f_avx512vl = 0, f_avx512dq = 0;
+  int f_avx512cd = 0, f_avx2 = 0, f_bmi2 = 0, f_popcnt = 0;
+  char *p = col + 1;
+  while (*p) {
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) break;
+    char *q = p;
+    while (*q && *q != ' ' && *q != '\t') q++;
+    size_t l = (size_t)(q - p);
+    if (l == 7 && memcmp(p, "avx512f", 7) == 0) f_avx512f = 1;
+    else if (l == 8 && memcmp(p, "avx512bw", 8) == 0) f_avx512bw = 1;
+    else if (l == 8 && memcmp(p, "avx512vl", 8) == 0) f_avx512vl = 1;
+    else if (l == 8 && memcmp(p, "avx512dq", 8) == 0) f_avx512dq = 1;
+    else if (l == 8 && memcmp(p, "avx512cd", 8) == 0) f_avx512cd = 1;
+    else if (l == 4 && memcmp(p, "avx2", 4) == 0) f_avx2 = 1;
+    else if (l == 4 && memcmp(p, "bmi2", 4) == 0) f_bmi2 = 1;
+    else if (l == 6 && memcmp(p, "popcnt", 6) == 0) f_popcnt = 1;
+    p = q;
+  }
+  if (f_avx512f && f_avx512bw && f_avx512vl && f_avx512dq && f_avx512cd &&
+      f_avx2 && f_bmi2 && f_popcnt) return 3;
+  if (f_avx2 && f_bmi2 && f_popcnt) return 2;
+  if (f_popcnt) return 1;
+  return 0;
+}
+
+static void emit_z(const char *s) {
+  if (s && *s) fwrite(s, 1, strlen(s), stdout);
+  fputc(0, stdout);
+}
+
+static const char *env_nonempty(const char *name) {
+  const char *v = getenv(name);
+  return (v && *v) ? v : NULL;
+}
+
+/* =========================================================================
+ * Mode: --prep <HERE> <CACHE> <NAME_ARG> <M> <C> <JAR> <PWD>
+ * ========================================================================= */
+
+static int cmd_prep(int argc, char **argv) {
+  if (argc != 9) return 125;
+  const char *here = argv[2];
+  const char *cache = argv[3];
+  const char *name_arg = argv[4];
+  const char *mod = argv[5];
+  const char *cfg = argv[6];
+  const char *jar = argv[7];
+  const char *cwd = argv[8];
+
+  /* 1. Self-hash check against $HERE/tlac_client.c */
+  char *client_src_path = path_join(here, "tlac_client.c");
+  size_t client_src_len = 0;
+  char *client_src = read_file_all(client_src_path, &client_src_len);
+  free(client_src_path);
+  if (!client_src) return 124;
+  char cur_src_hash[65];
+  sha256_mem_hex(client_src, client_src_len, cur_src_hash);
+  size_t expected_hlen = strlen(TLAC_CLIENT_SRC_HASH);
+  if (expected_hlen == 0 || strncmp(cur_src_hash, TLAC_CLIENT_SRC_HASH, expected_hlen) != 0) {
+    free(client_src);
+    return 124;
+  }
+
+  int no_cache = env_nonempty("TLAC_NO_CACHE") != NULL;
+  int cache_writable = (!no_cache && is_dir(cache) && access(cache, W_OK) == 0);
+
+  /* 2. Resolve SPECS, NAME, OUTD, O */
+  const char *tlac_specs = env_nonempty("TLAC_SPECS");
+  char *name = xstrdup(name_arg);
+  sbuf raw_specs;
+  sb_init(&raw_specs);
+  if (tlac_specs) {
+    sb_adds(&raw_specs, tlac_specs);
+  } else {
+    sbuf cand1, cand2;
+    sb_init(&cand1);
+    sb_adds(&cand1, here); sb_adds(&cand1, "/../../"); sb_adds(&cand1, name); sb_adds(&cand1, "/specs");
+    sb_init(&cand2);
+    sb_adds(&cand2, here); sb_adds(&cand2, "/../../components/"); sb_adds(&cand2, name); sb_adds(&cand2, "/specs");
+    if (is_dir(sb_str(&cand1))) {
+      sb_adds(&raw_specs, sb_str(&cand1));
+    } else if (is_dir(sb_str(&cand2))) {
+      sb_adds(&raw_specs, sb_str(&cand2));
+    } else if (is_dir(name) && dir_has_tla(name)) {
+      sb_adds(&raw_specs, name);
+      char *nrp = realpath(name, NULL);
+      if (nrp) {
+        char *bn = strrchr(nrp, '/');
+        if (bn && strcmp(bn + 1, "specs") == 0) {
+          if (bn == nrp) nrp[1] = 0;
+          else *bn = 0;
+        }
+        bn = strrchr(nrp, '/');
+        free(name);
+        name = xstrdup((bn && bn[1]) ? (bn + 1) : nrp);
+        free(nrp);
+      }
+    } else {
+      sb_adds(&raw_specs, here); sb_adds(&raw_specs, "/../../models/"); sb_adds(&raw_specs, name); sb_adds(&raw_specs, "/specs");
+    }
+    sb_free(&cand1);
+    sb_free(&cand2);
+  }
+
+  sbuf raw_outd;
+  sb_init(&raw_outd);
+  const char *tla_out = env_nonempty("TLA_OUT");
+  if (tla_out) {
+    sb_adds(&raw_outd, tla_out);
+  } else {
+    sbuf mdir;
+    sb_init(&mdir);
+    sb_adds(&mdir, here); sb_adds(&mdir, "/../../models");
+    if (is_dir(sb_str(&mdir))) {
+      sb_adds(&raw_outd, here); sb_adds(&raw_outd, "/../../out");
+    } else {
+      sb_adds(&raw_outd, cwd); sb_adds(&raw_outd, "/out");
+    }
+    sb_free(&mdir);
+  }
+
+  char *specs = realpath_m(sb_str(&raw_specs), cwd);
+  char *outd = realpath_m(sb_str(&raw_outd), cwd);
+  sb_free(&raw_specs);
+  sb_free(&raw_outd);
+
+  if (!is_dir(specs)) {
+    sbuf err;
+    sb_init(&err);
+    sb_adds(&err, "no spec directory ");
+    sb_adds(&err, specs);
+    emit_z("ERR");
+    emit_z(sb_str(&err));
+    sb_free(&err);
+    free(specs); free(outd); free(name); free(client_src);
+    return 0;
+  }
+
+  /* Check $SPECS/$C.cfg (and run $SPECS/../cfgs.py if needed) */
+  sbuf cfg_path;
+  sb_init(&cfg_path);
+  sb_adds(&cfg_path, specs); sb_addc(&cfg_path, '/'); sb_adds(&cfg_path, cfg); sb_adds(&cfg_path, ".cfg");
+  if (!is_reg(sb_str(&cfg_path))) {
+    char *cfgs_py = path_join(specs, "../cfgs.py");
+    if (is_reg(cfgs_py)) {
+      char *py_argv[3] = { (char *)"python3", cfgs_py, NULL };
+      run_cmd_silent(py_argv, NULL);
+    }
+    free(cfgs_py);
+    if (!is_reg(sb_str(&cfg_path))) {
+      sbuf err;
+      sb_init(&err);
+      sb_adds(&err, "no ");
+      sb_adds(&err, sb_str(&cfg_path));
+      emit_z("ERR");
+      emit_z(sb_str(&err));
+      sb_free(&err);
+      sb_free(&cfg_path);
+      free(specs); free(outd); free(name); free(client_src);
+      return 0;
+    }
+  }
+
+  sbuf o_dir;
+  sb_init(&o_dir);
+  sb_adds(&o_dir, outd); sb_adds(&o_dir, "/tlac/"); sb_adds(&o_dir, name); sb_addc(&o_dir, '/'); sb_adds(&o_dir, cfg);
+  char *o_tmp = path_join(sb_str(&o_dir), "tmp");
+  mkdir_p(o_tmp);
+  free(o_tmp);
+
+  /* 3. CC & CCV (cached for ELF binaries and immutable /nix/store/ wrappers) */
+  const char *cc = env_nonempty("CC");
+  if (!cc) cc = "cc";
+  int cc_has_ws = (strchr(cc, ' ') != NULL || strchr(cc, '\t') != NULL);
+  char *cc_path = cc_has_ws ? NULL : find_in_path(cc);
+  char *cc_rp = cc_path ? realpath(cc_path, NULL) : NULL;
+  char cc_st[128] = "";
+  int cc_cacheable = 0;
+  if (!no_cache && cc_rp && stat_sig(cc_rp, cc_st, sizeof(cc_st)) == 0) {
+    if (is_elf(cc_rp) || strncmp(cc_rp, "/nix/store/", 11) == 0) {
+      cc_cacheable = 1;
+    }
+  }
+
+  sbuf ccv;
+  sb_init(&ccv);
+  char ccv_key[65] = "";
+  char *ccv_cache_path = path_join(cache, "ccv.cache");
+  int ccv_hit = 0;
+  if (cc_cacheable) {
+    sha256_ctx kctx;
+    sha256_init(&kctx);
+    sha256_update_str(&kctx, "ccv-v1|");
+    sha256_update_str(&kctx, cc_rp);
+    sha256_update_str(&kctx, "|");
+    sha256_update_str(&kctx, cc_st);
+    sha256_update_str(&kctx, "|");
+    const char *e1 = getenv("NIX_CC"), *e2 = getenv("NIX_CFLAGS_COMPILE"), *e3 = getenv("NIX_LDFLAGS");
+    sha256_update_str(&kctx, e1 ? e1 : "");
+    sha256_update_str(&kctx, "|");
+    sha256_update_str(&kctx, e2 ? e2 : "");
+    sha256_update_str(&kctx, "|");
+    sha256_update_str(&kctx, e3 ? e3 : "");
+    sha256_final_hex(&kctx, ccv_key);
+    ccv_hit = kv_cache_get(ccv_cache_path, ccv_key, &ccv);
+  }
+  if (!ccv_hit) {
+    svec av;
+    sv_init(&av);
+    split_words_into(cc, &av);
+    sv_push(&av, "--version");
+    char **avp = (char **)malloc((av.len + 1) * sizeof(char *));
+    if (!avp) _exit(126);
+    for (size_t i = 0; i < av.len; i++) avp[i] = av.items[i];
+    avp[av.len] = NULL;
+    run_cmd_first_line(avp, 0, &ccv);
+    free(avp);
+    sv_free(&av);
+    if (cc_cacheable && cache_writable && ccv.len > 0) {
+      kv_cache_put(ccv_cache_path, ccv_key, sb_str(&ccv));
+    }
+  }
+  free(ccv_cache_path);
+
+  /* 4. ARCHF (cached by CC + CCV + CPU tier) */
+  sbuf archf;
+  sb_init(&archf);
+  const char *tlac_arch = env_nonempty("TLAC_ARCH");
+  if (tlac_arch) {
+    if (strcmp(tlac_arch, "none") == 0) {
+      /* empty */
+    } else if (tlac_arch[0] == '-') {
+      sb_adds(&archf, tlac_arch);
+    } else {
+      sb_adds(&archf, "-march=");
+      sb_adds(&archf, tlac_arch);
+    }
+  } else {
+    int tier = detect_cpu_tier();
+    if (tier == 1) {
+      sb_adds(&archf, "-mpopcnt");
+    } else if (tier >= 2) {
+      char arch_key[65];
+      sha256_ctx actx;
+      sha256_init(&actx);
+      sha256_update_str(&actx, "arch-v1|");
+      sha256_update_str(&actx, cc_rp ? cc_rp : cc);
+      sha256_update_str(&actx, "|");
+      sha256_update_str(&actx, sb_str(&ccv));
+      sha256_update_str(&actx, tier == 3 ? "|t3" : "|t2");
+      sha256_final_hex(&actx, arch_key);
+      char *arch_cache_path = path_join(cache, "arch.cache");
+      int ahit = 0;
+      if (!no_cache) {
+        sbuf aval;
+        sb_init(&aval);
+        if (kv_cache_get(arch_cache_path, arch_key, &aval)) {
+          if (strcmp(sb_str(&aval), "NONE") != 0) sb_adds(&archf, sb_str(&aval));
+          ahit = 1;
+        }
+        sb_free(&aval);
+      }
+      if (!ahit) {
+        if (tier >= 3 && run_cc_compile_probe(cc, "-march=x86-64-v4")) {
+          sb_adds(&archf, "-march=x86-64-v4");
+        } else if (tier >= 2 && run_cc_compile_probe(cc, "-march=x86-64-v3")) {
+          sb_adds(&archf, "-march=x86-64-v3");
+        } else {
+          sb_adds(&archf, "-mpopcnt");
+        }
+        if (cache_writable) {
+          kv_cache_put(arch_cache_path, arch_key, archf.len ? sb_str(&archf) : "NONE");
+        }
+      }
+      free(arch_cache_path);
+    }
+  }
+
+  /* 5. CF, MF, FUZZ_LIB, TLAC_LTO, WORK_ON, WORK64_ON */
+  sbuf cf, mf;
+  sb_init(&cf); sb_init(&mf);
+  sb_adds(&cf, "-O3 "); sb_adds(&cf, sb_str(&archf)); sb_adds(&cf, " -std=gnu11 -pthread -w");
+  sb_adds(&mf, "-O1 "); sb_adds(&mf, sb_str(&archf)); sb_adds(&mf, " -std=gnu11 -pthread -w");
+
+  const char *fuzz_lib = env_nonempty("TLAC_FUZZ_LIB");
+  if (!fuzz_lib) fuzz_lib = env_nonempty("TLAC_LIB_ONLY");
+  const char *tlac_lto = env_nonempty("TLAC_LTO");
+  int lto_active = 0;
+  if (tlac_lto && !fuzz_lib) {
+    char lto_key[65];
+    sha256_ctx lctx;
+    sha256_init(&lctx);
+    sha256_update_str(&lctx, "ltoauto-v1|");
+    sha256_update_str(&lctx, cc_rp ? cc_rp : cc);
+    sha256_update_str(&lctx, "|");
+    sha256_update_str(&lctx, sb_str(&ccv));
+    sha256_final_hex(&lctx, lto_key);
+    char *lto_cache_path = path_join(cache, "ltoauto.cache");
+    int lhit = 0;
+    if (!no_cache) {
+      sbuf lval;
+      sb_init(&lval);
+      if (kv_cache_get(lto_cache_path, lto_key, &lval)) {
+        lto_active = (strcmp(sb_str(&lval), "1") == 0);
+        lhit = 1;
+      }
+      sb_free(&lval);
+    }
+    if (!lhit) {
+      lto_active = run_cc_compile_probe(cc, "-flto=auto");
+      if (cache_writable) kv_cache_put(lto_cache_path, lto_key, lto_active ? "1" : "0");
+    }
+    free(lto_cache_path);
+    if (lto_active) {
+      sb_adds(&cf, " -flto=auto");
+      mf.len = 0;
+      sb_adds(&mf, sb_str(&cf));
+    }
+  }
+
+  if (env_nonempty("TLAC_COUNT"))       { sb_adds(&cf, " -DTLAC_COUNT");       sb_adds(&mf, " -DTLAC_COUNT"); }
+  if (env_nonempty("TLAC_STATS"))       { sb_adds(&cf, " -DTLAC_STATS");       sb_adds(&mf, " -DTLAC_STATS"); }
+  if (env_nonempty("TLAC_DUMP_DOT"))    { sb_adds(&cf, " -DTLAC_DUMP_DOT");    sb_adds(&mf, " -DTLAC_DUMP_DOT"); }
+  if (env_nonempty("TLAC_NOFAST"))      { sb_adds(&cf, " -DTLAC_NOFAST");      sb_adds(&mf, " -DTLAC_NOFAST"); }
+  if (env_nonempty("TLAC_ASSERT_LAZY")) { sb_adds(&cf, " -DTLAC_ASSERT_LAZY"); sb_adds(&mf, " -DTLAC_ASSERT_LAZY"); }
+  if (env_nonempty("TLAC_ORACLE"))      { sb_adds(&cf, " -DTLAC_ORACLE");      sb_adds(&mf, " -DTLAC_ORACLE"); }
+
+  int work_on = 0, work64_on = 0;
+  const char *wc = env_nonempty("TLAC_WORK_CYCLE");
+  const char *wm = env_nonempty("TLAC_WORK_MACRO");
+  const char *wa = env_nonempty("TLAC_WORK_ACTION");
+  if (!fuzz_lib && (wc || wm || wa)) {
+    work_on = 1;
+    sb_adds(&cf, " -DTLAC_WORK");
+    sb_adds(&mf, " -DTLAC_WORK");
+    const char *w64 = env_nonempty("TLAC_WORK64");
+    if (w64 && strcmp(w64, "0") != 0) {
+      work64_on = 1;
+      sb_adds(&cf, " -DTLAC_WORK64");
+      sb_adds(&mf, " -DTLAC_WORK64");
+    }
+  }
+  if (fuzz_lib) {
+    const char *fc = env_nonempty("TLAC_FUZZ_CFLAGS");
+    sb_adds(&cf, " -DTLAC_FUZZ");
+    sb_adds(&mf, " -DTLAC_FUZZ");
+    if (fc) {
+      sb_addc(&cf, ' '); sb_adds(&cf, fc);
+      sb_addc(&mf, ' '); sb_adds(&mf, fc);
+    }
+  }
+
+  /* 6. LK & LIB (stat-cached over rt files) */
+  char *rt_dir = path_join(here, "rt");
+  svec rt_files;
+  sv_init(&rt_files);
+  list_dir_reg_sorted(rt_dir, NULL, &rt_files);
+
+  char lk[17] = "";
+  char rt_key[65];
+  {
+    sha256_ctx rctx;
+    sha256_init(&rctx);
+    sha256_update_str(&rctx, "rt-v1|");
+    sha256_update_str(&rctx, cc);
+    sha256_update_str(&rctx, "|");
+    sha256_update_str(&rctx, sb_str(&ccv));
+    sha256_update_str(&rctx, "|");
+    sha256_update_str(&rctx, sb_str(&cf));
+    sha256_update_str(&rctx, "|");
+    for (size_t i = 0; i < rt_files.len; i++) {
+      char *fp = path_join(rt_dir, rt_files.items[i]);
+      char st[128] = "";
+      stat_sig(fp, st, sizeof(st));
+      free(fp);
+      sha256_update_str(&rctx, rt_files.items[i]);
+      sha256_update_str(&rctx, "=");
+      sha256_update_str(&rctx, st);
+      sha256_update_str(&rctx, ";");
+    }
+    sha256_final_hex(&rctx, rt_key);
+  }
+  char *rt_cache_path = path_join(cache, "rt.cache");
+  int rt_hit = 0;
+  if (!no_cache) {
+    sbuf rval;
+    sb_init(&rval);
+    if (kv_cache_get(rt_cache_path, rt_key, &rval) && rval.len == 16) {
+      memcpy(lk, rval.p, 17);
+      rt_hit = 1;
+    }
+    sb_free(&rval);
+  }
+  if (!rt_hit) {
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    sha256_update_str(&ctx, cc);
+    sha256_update_str(&ctx, " ");
+    sha256_update_str(&ctx, sb_str(&ccv));
+    sha256_update_str(&ctx, " ");
+    sha256_update_str(&ctx, sb_str(&cf));
+    sha256_update_str(&ctx, "\n");
+    for (size_t i = 0; i < rt_files.len; i++) {
+      char *fp = path_join(rt_dir, rt_files.items[i]);
+      sha256_update_file(&ctx, fp);
+      free(fp);
+    }
+    char h[65];
+    sha256_final_hex(&ctx, h);
+    memcpy(lk, h, 16);
+    lk[16] = 0;
+    if (cache_writable) kv_cache_put(rt_cache_path, rt_key, lk);
+  }
+  free(rt_cache_path);
+  sv_free(&rt_files);
+  free(rt_dir);
+
+  sbuf lib_dir;
+  sb_init(&lib_dir);
+  sb_adds(&lib_dir, cache); sb_adds(&lib_dir, "/rt-"); sb_adds(&lib_dir, lk);
+
+  /* 7. JV (cached only when java realpath is an ELF binary) */
+  char *java_path = find_in_path("java");
+  char *java_rp = java_path ? realpath(java_path, NULL) : NULL;
+  char java_st[128] = "";
+  int java_cacheable = 0;
+  if (!no_cache && java_rp && stat_sig(java_rp, java_st, sizeof(java_st)) == 0 && is_elf(java_rp)) {
+    java_cacheable = 1;
+  }
+  sbuf jv;
+  sb_init(&jv);
+  char jv_key[65] = "";
+  char *jv_cache_path = path_join(cache, "jv.cache");
+  int jv_hit = 0;
+  if (java_cacheable) {
+    sha256_ctx jctx;
+    sha256_init(&jctx);
+    sha256_update_str(&jctx, "jv-v1|");
+    sha256_update_str(&jctx, java_rp);
+    sha256_update_str(&jctx, "|");
+    sha256_update_str(&jctx, java_st);
+    sha256_final_hex(&jctx, jv_key);
+    jv_hit = kv_cache_get(jv_cache_path, jv_key, &jv);
+  }
+  if (!jv_hit) {
+    char *jav[3] = { (char *)"java", (char *)"-version", NULL };
+    run_cmd_first_line(jav, 1, &jv);
+    if (java_cacheable && cache_writable && jv.len > 0) {
+      kv_cache_put(jv_cache_path, jv_key, sb_str(&jv));
+    }
+  }
+  free(jv_cache_path);
+  free(java_rp);
+  free(java_path);
+
+  /* 8. JH ($JAR hash, stat-cached) */
+  char *jar_rp = realpath_m(jar, cwd);
+  char jar_st[128] = "";
+  int jar_st_ok = (stat_sig(jar_rp, jar_st, sizeof(jar_st)) == 0);
+  char jh[17] = "";
+  char jh_key[65] = "";
+  char *jh_cache_path = path_join(cache, "jh.cache");
+  int jh_hit = 0;
+  if (!no_cache && jar_st_ok) {
+    sha256_ctx jctx;
+    sha256_init(&jctx);
+    sha256_update_str(&jctx, "jh-v1|");
+    sha256_update_str(&jctx, jar_rp);
+    sha256_update_str(&jctx, "|");
+    sha256_update_str(&jctx, jar_st);
+    sha256_final_hex(&jctx, jh_key);
+    sbuf jval;
+    sb_init(&jval);
+    if (kv_cache_get(jh_cache_path, jh_key, &jval) && jval.len == 16) {
+      memcpy(jh, jval.p, 17);
+      jh_hit = 1;
+    }
+    sb_free(&jval);
+  }
+  if (!jh_hit) {
+    char h[65];
+    if (sha256_file_hex(jar, h) == 0) {
+      memcpy(jh, h, 16);
+      jh[16] = 0;
+      if (jar_st_ok && cache_writable) kv_cache_put(jh_cache_path, jh_key, jh);
+    }
+  }
+  free(jh_cache_path);
+  free(jar_rp);
+
+  /* 9. CLS ($HERE java files hash, stat-cached) */
+  svec java_files;
+  sv_init(&java_files);
+  list_dir_reg_sorted(here, ".java", &java_files);
+
+  char clsh[17] = "";
+  char cls_key[65];
+  {
+    sha256_ctx cctx;
+    sha256_init(&cctx);
+    sha256_update_str(&cctx, "cls-v1|");
+    sha256_update_str(&cctx, sb_str(&jv));
+    sha256_update_str(&cctx, "|");
+    sha256_update_str(&cctx, jh);
+    sha256_update_str(&cctx, "|");
+    for (size_t i = 0; i < java_files.len; i++) {
+      char *fp = path_join(here, java_files.items[i]);
+      char st[128] = "";
+      stat_sig(fp, st, sizeof(st));
+      free(fp);
+      sha256_update_str(&cctx, java_files.items[i]);
+      sha256_update_str(&cctx, "=");
+      sha256_update_str(&cctx, st);
+      sha256_update_str(&cctx, ";");
+    }
+    sha256_final_hex(&cctx, cls_key);
+  }
+  char *cls_cache_path = path_join(cache, "cls.cache");
+  int cls_hit = 0;
+  if (!no_cache) {
+    sbuf cval;
+    sb_init(&cval);
+    if (kv_cache_get(cls_cache_path, cls_key, &cval) && cval.len == 16) {
+      memcpy(clsh, cval.p, 17);
+      cls_hit = 1;
+    }
+    sb_free(&cval);
+  }
+  if (!cls_hit) {
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    sha256_update_str(&ctx, sb_str(&jv));
+    sha256_update_str(&ctx, " ");
+    sha256_update_str(&ctx, jh);
+    sha256_update_str(&ctx, "\n");
+    for (size_t i = 0; i < java_files.len; i++) {
+      sha256_update_str(&ctx, java_files.items[i]);
+      sha256_update_str(&ctx, "\n");
+      char *fp = path_join(here, java_files.items[i]);
+      sha256_update_file(&ctx, fp);
+      free(fp);
+    }
+    char h[65];
+    sha256_final_hex(&ctx, h);
+    memcpy(clsh, h, 16);
+    clsh[16] = 0;
+    if (cache_writable) kv_cache_put(cls_cache_path, cls_key, clsh);
+  }
+  free(cls_cache_path);
+  sv_free(&java_files);
+
+  sbuf cls_dir;
+  sb_init(&cls_dir);
+  sb_adds(&cls_dir, cache); sb_adds(&cls_dir, "/classes-"); sb_adds(&cls_dir, clsh);
+
+  /* Optional DK (daemon key) if $CLS/cls.key already exists */
+  char dk[17] = "";
+  {
+    char *ckf = path_join(sb_str(&cls_dir), "cls.key");
+    size_t cklen = 0;
+    char *ckdata = read_file_all(ckf, &cklen);
+    free(ckf);
+    if (ckdata && cklen > 0) {
+      sha256_ctx dctx;
+      sha256_init(&dctx);
+      sha256_update_str(&dctx, jh);
+      sha256_update_str(&dctx, " ");
+      sha256_update_str(&dctx, sb_str(&jv));
+      sha256_update_str(&dctx, "\n");
+      sha256_update(&dctx, ckdata, cklen);
+      char h[65];
+      sha256_final_hex(&dctx, h);
+      memcpy(dk, h, 16);
+      dk[16] = 0;
+    }
+    free(ckdata);
+  }
+
+  /* 10. CLIENT path */
+  char client_h[17];
+  {
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    sha256_update_str(&ctx, cc);
+    sha256_update_str(&ctx, " ");
+    sha256_update_str(&ctx, sb_str(&ccv));
+    sha256_update_str(&ctx, "\n");
+    sha256_update(&ctx, client_src, client_src_len);
+    char h[65];
+    sha256_final_hex(&ctx, h);
+    memcpy(client_h, h, 16);
+    client_h[16] = 0;
+  }
+  free(client_src);
+  sbuf client_path;
+  sb_init(&client_path);
+  sb_adds(&client_path, cache); sb_adds(&client_path, "/client-"); sb_adds(&client_path, client_h);
+
+  /* 11. TLA_LIBRARY hashes (native SHA-256 directly on .tla files — zero stale stat bugs!) */
+  svec lib_dirs, lib_hashes;
+  sv_init(&lib_dirs);
+  sv_init(&lib_hashes);
+  char lh[33] = "";
+  const char *tla_lib = env_nonempty("TLA_LIBRARY");
+  if (tla_lib) {
+    const char *p = tla_lib;
+    for (;;) {
+      const char *col = strchr(p, ':');
+      size_t dlen = col ? (size_t)(col - p) : strlen(p);
+      if (dlen > 0) {
+        char *d = (char *)malloc(dlen + 1);
+        if (!d) _exit(126);
+        memcpy(d, p, dlen);
+        d[dlen] = 0;
+        if (is_dir(d)) {
+          sv_push(&lib_dirs, d);
+          svec lfs;
+          sv_init(&lfs);
+          list_dir_reg_sorted(d, ".tla", &lfs);
+          char dh[33];
+          if (lfs.len == 0) {
+            memcpy(dh, "e3b0c44298fc1c149afbf4c8996fb924", 33);
+          } else {
+            sha256_ctx dctx;
+            sha256_init(&dctx);
+            for (size_t i = 0; i < lfs.len; i++) {
+              char *fp = path_join(d, lfs.items[i]);
+              char fh[65];
+              if (sha256_file_hex(fp, fh) == 0) {
+                int esc = (strchr(lfs.items[i], '\\') != NULL || strchr(lfs.items[i], '\n') != NULL);
+                if (esc) sha256_update(&dctx, "\\", 1);
+                sha256_update(&dctx, fh, 64);
+                sha256_update(&dctx, "  ", 2);
+                if (esc) {
+                  for (const char *q = lfs.items[i]; *q; q++) {
+                    if (*q == '\\') sha256_update(&dctx, "\\\\", 2);
+                    else if (*q == '\n') sha256_update(&dctx, "\\n", 2);
+                    else sha256_update(&dctx, q, 1);
+                  }
+                } else {
+                  sha256_update_str(&dctx, lfs.items[i]);
+                }
+                sha256_update(&dctx, "\n", 1);
+              }
+              free(fp);
+            }
+            char h[65];
+            sha256_final_hex(&dctx, h);
+            memcpy(dh, h, 32);
+            dh[32] = 0;
+          }
+          sv_free(&lfs);
+          sv_push(&lib_hashes, dh);
+        }
+        free(d);
+      }
+      if (!col) break;
+      p = col + 1;
+    }
+    if (lib_hashes.len > 0) {
+      sha256_ctx lctx;
+      sha256_init(&lctx);
+      for (size_t i = 0; i < lib_hashes.len; i++) {
+        sha256_update_str(&lctx, lib_hashes.items[i]);
+        sha256_update(&lctx, "\n", 1);
+      }
+      char h[65];
+      sha256_final_hex(&lctx, h);
+      memcpy(lh, h, 32);
+      lh[32] = 0;
+    }
+  }
+
+  /* 12. K (model/fuzzlib build key) */
+  char k_hex[33];
+  {
+    sha256_ctx kctx;
+    sha256_init(&kctx);
+    sha256_update_str(&kctx, "k-v2|");
+    sha256_update_str(&kctx, mod); sha256_update_str(&kctx, " ");
+    sha256_update_str(&kctx, cc); sha256_update_str(&kctx, " ");
+    sha256_update_str(&kctx, sb_str(&ccv)); sha256_update_str(&kctx, " ");
+    sha256_update_str(&kctx, sb_str(&jv)); sha256_update_str(&kctx, " ");
+    sha256_update_str(&kctx, lk); sha256_update_str(&kctx, " ");
+    sha256_update_str(&kctx, jh); sha256_update_str(&kctx, " cls=");
+    sha256_update_str(&kctx, clsh);
+    const char *cflags = env_nonempty("CFLAGS");
+    if (cflags) { sha256_update_str(&kctx, " cflags "); sha256_update_str(&kctx, cflags); }
+    const char *tmax = env_nonempty("TLAC_MAX");
+    if (tmax) { sha256_update_str(&kctx, " max "); sha256_update_str(&kctx, tmax); }
+    if (wc) { sha256_update_str(&kctx, " wc "); sha256_update_str(&kctx, wc); }
+    if (wm) { sha256_update_str(&kctx, " wm "); sha256_update_str(&kctx, wm); }
+    if (wa) { sha256_update_str(&kctx, " wa "); sha256_update_str(&kctx, wa); }
+    if (work64_on) sha256_update_str(&kctx, " w64");
+    if (env_nonempty("TLAC_NOFAST")) sha256_update_str(&kctx, " nofast");
+    if (env_nonempty("TLAC_EAGER_FCN")) sha256_update_str(&kctx, " eagerfcn");
+    if (env_nonempty("TLAC_ASSERT_LAZY")) sha256_update_str(&kctx, " assertlazy");
+    if (env_nonempty("TLAC_ORACLE")) sha256_update_str(&kctx, " oracle");
+    if (fuzz_lib) sha256_update_str(&kctx, " fuzzlib");
+    if (tla_lib) {
+      sha256_update_str(&kctx, " lib ");
+      sha256_update_str(&kctx, tla_lib);
+      sha256_update_str(&kctx, " ");
+      sha256_update_str(&kctx, lh);
+    }
+    sha256_update_str(&kctx, "\n");
+    /* Hash tlac.sh directly (tiny ~25KB -> 0.05ms, zero stat-cache hazard) */
+    char *tlac_sh_path = path_join(here, "tlac.sh");
+    sha256_update_str(&kctx, "tlac.sh\n");
+    sha256_update_file(&kctx, tlac_sh_path);
+    free(tlac_sh_path);
+    /* Hash all $SPECS .tla files + $SPECS/$C.cfg directly (zero stat-cache hazard) */
+    svec spec_tlas;
+    sv_init(&spec_tlas);
+    list_dir_reg_sorted(specs, ".tla", &spec_tlas);
+    for (size_t i = 0; i < spec_tlas.len; i++) {
+      sha256_update(&kctx, "\0TLA:", 5);
+      sha256_update_str(&kctx, spec_tlas.items[i]);
+      sha256_update_str(&kctx, "\n");
+      char *fp = path_join(specs, spec_tlas.items[i]);
+      sha256_update_file(&kctx, fp);
+      free(fp);
+    }
+    sv_free(&spec_tlas);
+    sha256_update(&kctx, "\0CFG:", 5);
+    sha256_update_str(&kctx, cfg);
+    sha256_update_str(&kctx, "\n");
+    sha256_update_file(&kctx, sb_str(&cfg_path));
+    char h[65];
+    sha256_final_hex(&kctx, h);
+    memcpy(k_hex, h, 32);
+    k_hex[32] = 0;
+  }
+
+  /* 13. TARGET, KEYF, RT_B, RT_C, NEED_BUILD, BT */
+  sbuf target, keyf;
+  sb_init(&target); sb_init(&keyf);
+  const char *rt_b, *rt_c;
+  if (fuzz_lib) {
+    sb_adds(&target, sb_str(&o_dir)); sb_adds(&target, "/libtlac_model.a");
+    sb_adds(&keyf, sb_str(&o_dir)); sb_adds(&keyf, "/fuzzlib.key");
+    rt_b = "fuzz_rt.o"; rt_c = "fuzz_rt.c";
+  } else {
+    sb_adds(&target, sb_str(&o_dir)); sb_adds(&target, "/model");
+    sb_adds(&keyf, sb_str(&o_dir)); sb_adds(&keyf, "/model.key");
+    rt_b = "bfs.o"; rt_c = "bfs.c";
+  }
+
+  int need_build = 1;
+  sbuf bt;
+  sb_init(&bt);
+  if (!no_cache) {
+    size_t kflen = 0;
+    char *kfdata = read_file_all(sb_str(&keyf), &kflen);
+    if (kfdata) {
+      char *nl = strchr(kfdata, '\n');
+      if (nl) *nl = 0;
+      char *sp = strchr(kfdata, ' ');
+      if (sp) *sp = 0;
+      if (strcmp(kfdata, k_hex) == 0) {
+        if (fuzz_lib) {
+          char *frh = path_join(sb_str(&o_dir), "fuzz_rt.h");
+          if (is_reg(sb_str(&target)) && is_reg(frh)) {
+            need_build = 0;
+            if (sp) sb_adds(&bt, sp + 1);
+          }
+          free(frh);
+        } else {
+          sbuf rpf;
+          sb_init(&rpf);
+          sb_adds(&rpf, sb_str(&target)); sb_adds(&rpf, ".replay");
+          if (access(sb_str(&target), X_OK) == 0 && is_reg(sb_str(&rpf))) {
+            size_t rplen = 0;
+            char *rpdata = read_file_all(sb_str(&rpf), &rplen);
+            if (rpdata) {
+              char *lines[10] = {NULL};
+              int nlines = 0;
+              char *lp = rpdata;
+              while (nlines < 10 && lp) {
+                lines[nlines++] = lp;
+                char *lnl = strchr(lp, '\n');
+                if (lnl) { *lnl = 0; lp = lnl + 1; }
+                else lp = NULL;
+              }
+              if (nlines >= 7) {
+                const char *rcp = lines[5];
+                const char *rcls = strrchr(rcp, ':');
+                rcls = rcls ? (rcls + 1) : rcp;
+                const char *rsnap = lines[6];
+                const char *rlib = (nlines >= 10) ? lines[9] : "";
+                char *tr_cls = path_join(rcls, "TlacReplay.class");
+                sbuf rcfg;
+                sb_init(&rcfg);
+                sb_adds(&rcfg, rsnap); sb_addc(&rcfg, '/'); sb_adds(&rcfg, cfg); sb_adds(&rcfg, ".cfg");
+                if (*rcls && is_dir(rcls) && is_reg(tr_cls) &&
+                    *rsnap && is_dir(rsnap) && is_reg(sb_str(&rcfg))) {
+                  int libs_ok = 1;
+                  if (*rlib) {
+                    const char *rp = rlib;
+                    for (;;) {
+                      const char *col = strchr(rp, ':');
+                      size_t l = col ? (size_t)(col - rp) : strlen(rp);
+                      char *rd = (char *)malloc(l + 1);
+                      if (!rd) _exit(126);
+                      memcpy(rd, rp, l);
+                      rd[l] = 0;
+                      if (!is_dir(rd)) { free(rd); libs_ok = 0; break; }
+                      free(rd);
+                      if (!col) break;
+                      rp = col + 1;
+                    }
+                  }
+                  if (libs_ok) {
+                    need_build = 0;
+                    if (sp) sb_adds(&bt, sp + 1);
+                  }
+                }
+                sb_free(&rcfg);
+                free(tr_cls);
+              }
+              free(rpdata);
+            }
+          }
+          sb_free(&rpf);
+        }
+      }
+      free(kfdata);
+    }
+  }
+
+  /* 14. LDF (-fuse-ld=lld cache lookup; probe deferred until actual link if miss) */
+  sbuf ldf;
+  sb_init(&ldf);
+  if (!fuzz_lib && need_build) {
+    if (no_cache) {
+      sb_adds(&ldf, "__PROBE__");
+    } else {
+      char lld_key[65];
+      compute_lld_key(cc, cc_rp, sb_str(&ccv), lto_active, lld_key);
+      if (read_lib_lld(sb_str(&lib_dir), lld_key, &ldf)) {
+        /* hit in $LIB/lld */
+      } else {
+        char *lld_cache_path = path_join(cache, "lld.cache");
+        sbuf lval;
+        sb_init(&lval);
+        if (kv_cache_get(lld_cache_path, lld_key, &lval)) {
+          if (strcmp(sb_str(&lval), "NONE") != 0) sb_adds(&ldf, sb_str(&lval));
+        } else {
+          sb_adds(&ldf, "__PROBE__");
+        }
+        sb_free(&lval);
+        free(lld_cache_path);
+      }
+    }
+  }
+
+  /* Emit NUL-delimited output */
+  emit_z("OK");
+  emit_z(specs);
+  emit_z(name);
+  emit_z(outd);
+  emit_z(sb_str(&o_dir));
+  emit_z(sb_str(&ccv));
+  emit_z(sb_str(&archf));
+  emit_z(sb_str(&cf));
+  emit_z(sb_str(&mf));
+  emit_z(sb_str(&ldf));
+  emit_z(lk);
+  emit_z(sb_str(&lib_dir));
+  emit_z(sb_str(&jv));
+  emit_z(jh);
+  emit_z(sb_str(&cls_dir));
+  emit_z(dk);
+  emit_z(sb_str(&client_path));
+  emit_z(work_on ? "1" : "");
+  emit_z(work64_on ? "1" : "");
+  emit_z(lh);
+  emit_z(k_hex);
+  emit_z(sb_str(&target));
+  emit_z(sb_str(&keyf));
+  emit_z(rt_b);
+  emit_z(rt_c);
+  emit_z(need_build ? "1" : "0");
+  emit_z(sb_str(&bt));
+  char nlib_s[32];
+  snprintf(nlib_s, sizeof(nlib_s), "%zu", lib_dirs.len);
+  emit_z(nlib_s);
+  for (size_t i = 0; i < lib_dirs.len; i++) {
+    emit_z(lib_dirs.items[i]);
+    emit_z(lib_hashes.items[i]);
+  }
+  fflush(stdout);
+
+  /* Cleanup */
+  sv_free(&lib_dirs); sv_free(&lib_hashes);
+  sb_free(&ldf); sb_free(&bt); sb_free(&target); sb_free(&keyf);
+  sb_free(&client_path); sb_free(&cls_dir); sb_free(&jv); sb_free(&lib_dir);
+  sb_free(&cf); sb_free(&mf); sb_free(&archf); sb_free(&ccv);
+  sb_free(&o_dir); sb_free(&cfg_path);
+  free(cc_rp); free(cc_path);
+  free(specs); free(outd); free(name);
+  return 0;
+}
+
+/* =========================================================================
+ * Mode: --probe-lld <CACHE> <LIB> <CCV> <TMPDIR> <LTO_ACTIVE>
+ * ========================================================================= */
+
+static int cmd_probe_lld(int argc, char **argv) {
+  if (argc != 7) return 125;
+  const char *cache = argv[2];
+  const char *lib_dir = argv[3];
+  const char *ccv = argv[4];
+  const char *tmpdir = argv[5];
+  int with_lto = (strcmp(argv[6], "1") == 0);
+
+  const char *cc = env_nonempty("CC");
+  if (!cc) cc = "cc";
+  int cc_has_ws = (strchr(cc, ' ') != NULL || strchr(cc, '\t') != NULL);
+  char *cc_path = cc_has_ws ? NULL : find_in_path(cc);
+  char *cc_rp = cc_path ? realpath(cc_path, NULL) : NULL;
+  int no_cache = env_nonempty("TLAC_NO_CACHE") != NULL;
+
+  char lld_key[65];
+  compute_lld_key(cc, cc_rp, ccv, with_lto, lld_key);
+  int ok = run_cc_lld_probe(cc, with_lto, tmpdir);
+  const char *res = ok ? "-fuse-ld=lld" : "";
+
+  if (!no_cache) {
+    if (is_dir(lib_dir) && access(lib_dir, W_OK) == 0) {
+      sbuf fdata;
+      sb_init(&fdata);
+      sb_adds(&fdata, lld_key); sb_addc(&fdata, '\n');
+      sb_adds(&fdata, res); sb_addc(&fdata, '\n');
+      char *lp = path_join(lib_dir, "lld");
+      write_file_atomic(lp, sb_str(&fdata), fdata.len);
+      free(lp);
+      sb_free(&fdata);
+    }
+    if (is_dir(cache) && access(cache, W_OK) == 0) {
+      char *cp = path_join(cache, "lld.cache");
+      kv_cache_put(cp, lld_key, *res ? res : "NONE");
+      free(cp);
+    }
+  }
+
+  fputs(res, stdout);
+  fputc('\n', stdout);
+  fflush(stdout);
+  free(cc_rp);
+  free(cc_path);
+  return 0;
+}
+
+/* =========================================================================
+ * Mode: --snap <CACHE> <O> <SPECS> <C> <LH> [<LIB_DIR> <LIB_HASH>]...
+ * ========================================================================= */
+
+static int copy_tla_dir(const char *src_dir, const char *dst_dir) {
+  svec fs;
+  sv_init(&fs);
+  list_dir_reg_sorted(src_dir, ".tla", &fs);
+  int rc = 0;
+  for (size_t i = 0; i < fs.len; i++) {
+    char *s = path_join(src_dir, fs.items[i]);
+    char *d = path_join(dst_dir, fs.items[i]);
+    if (copy_file_follow(s, d) < 0) rc = -1;
+    free(s); free(d);
+    if (rc < 0) break;
+  }
+  sv_free(&fs);
+  return rc;
+}
+
+static int cmd_snap(int argc, char **argv) {
+  if (argc < 7 || ((argc - 7) % 2) != 0) return 125;
+  const char *cache = argv[2];
+  const char *o_dir = argv[3];
+  const char *specs = argv[4];
+  const char *cfg = argv[5];
+  const char *lh = argv[6];
+  int nlib = (argc - 7) / 2;
+  int no_cache = env_nonempty("TLAC_NO_CACHE") != NULL;
+
+  svec sfs;
+  sv_init(&sfs);
+  list_dir_reg_sorted(specs, ".tla", &sfs);
+
+  sbuf cfg_name, cfg_src;
+  sb_init(&cfg_name); sb_init(&cfg_src);
+  sb_adds(&cfg_name, cfg); sb_adds(&cfg_name, ".cfg");
+  sb_adds(&cfg_src, specs); sb_addc(&cfg_src, '/'); sb_adds(&cfg_src, sb_str(&cfg_name));
+
+  sbuf snap, snap_lib, slib;
+  sb_init(&snap); sb_init(&snap_lib); sb_init(&slib);
+  svec snap_libs;
+  sv_init(&snap_libs);
+  int new_cache = 0;
+  long pid = (long)getpid();
+
+  if (!no_cache && is_dir(cache) && access(cache, W_OK) == 0) {
+    for (int i = 0; i < nlib; i++) {
+      const char *ldir = argv[7 + i * 2];
+      const char *lhash = argv[7 + i * 2 + 1];
+      sbuf sl;
+      sb_init(&sl);
+      sb_adds(&sl, cache); sb_adds(&sl, "/snaplib-"); sb_adds(&sl, lhash);
+      if (!is_dir(sb_str(&sl))) {
+        sbuf ltmp;
+        sb_init(&ltmp);
+        sb_adds(&ltmp, sb_str(&sl));
+        char psuf[32];
+        snprintf(psuf, sizeof(psuf), ".tmp%ld", pid);
+        sb_adds(&ltmp, psuf);
+        rm_rf(sb_str(&ltmp));
+        if (mkdir(sb_str(&ltmp), 0777) == 0) {
+          if (copy_tla_dir(ldir, sb_str(&ltmp)) == 0 &&
+              rename(sb_str(&ltmp), sb_str(&sl)) == 0) {
+            new_cache = 1;
+          }
+          rm_rf(sb_str(&ltmp));
+        }
+        sb_free(&ltmp);
+      } else {
+        utimensat(AT_FDCWD, sb_str(&sl), NULL, 0);
+      }
+      sv_push(&snap_libs, sb_str(&sl));
+      if (slib.len > 0) sb_addc(&slib, ':');
+      sb_adds(&slib, sb_str(&sl));
+      sb_free(&sl);
+    }
+
+    /* Compute sk = sha256("cfg=<C>\nlib=<LH>\n" + sfs + $C.cfg)[:32] */
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    sha256_update_str(&ctx, "cfg="); sha256_update_str(&ctx, cfg); sha256_update_str(&ctx, "\n");
+    sha256_update_str(&ctx, "lib="); sha256_update_str(&ctx, lh); sha256_update_str(&ctx, "\n");
+    for (size_t i = 0; i < sfs.len; i++) {
+      sha256_update_str(&ctx, sfs.items[i]);
+      sha256_update_str(&ctx, "\n");
+      char *fp = path_join(specs, sfs.items[i]);
+      sha256_update_file(&ctx, fp);
+      free(fp);
+    }
+    if (is_reg(sb_str(&cfg_src))) {
+      sha256_update_str(&ctx, sb_str(&cfg_name));
+      sha256_update_str(&ctx, "\n");
+      sha256_update_file(&ctx, sb_str(&cfg_src));
+    }
+    char sk_full[65], sk[33];
+    sha256_final_hex(&ctx, sk_full);
+    memcpy(sk, sk_full, 32);
+    sk[32] = 0;
+
+    sb_adds(&snap, cache); sb_adds(&snap, "/snap-"); sb_adds(&snap, sk);
+    char *snap_cfg = path_join(sb_str(&snap), sb_str(&cfg_name));
+    if (!is_dir(sb_str(&snap)) || !is_reg(snap_cfg)) {
+      sbuf tmp;
+      sb_init(&tmp);
+      sb_adds(&tmp, sb_str(&snap));
+      char psuf[32];
+      snprintf(psuf, sizeof(psuf), ".tmp%ld", pid);
+      sb_adds(&tmp, psuf);
+      rm_rf(sb_str(&tmp));
+      if (mkdir(sb_str(&tmp), 0777) == 0) {
+        int ok = 1;
+        for (size_t i = 0; i < sfs.len; i++) {
+          char *s = path_join(specs, sfs.items[i]);
+          char *d = path_join(sb_str(&tmp), sfs.items[i]);
+          if (copy_file_follow(s, d) < 0) ok = 0;
+          free(s); free(d);
+          if (!ok) break;
+        }
+        if (ok) {
+          char *dcfg = path_join(sb_str(&tmp), sb_str(&cfg_name));
+          if (copy_file_follow(sb_str(&cfg_src), dcfg) < 0) ok = 0;
+          free(dcfg);
+        }
+        if (ok) {
+          char *dlib = path_join(sb_str(&tmp), ".lib");
+          sbuf libline;
+          sb_init(&libline);
+          sb_adds(&libline, sb_str(&slib)); sb_addc(&libline, '\n');
+          int fd = open(dlib, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+          if (fd < 0 || write_all(fd, sb_str(&libline), libline.len) < 0) ok = 0;
+          if (fd >= 0) close(fd);
+          sb_free(&libline);
+          free(dlib);
+        }
+        if (ok && rename(sb_str(&tmp), sb_str(&snap)) == 0) {
+          new_cache = 1;
+        }
+        rm_rf(sb_str(&tmp));
+      }
+      sb_free(&tmp);
+    } else {
+      utimensat(AT_FDCWD, sb_str(&snap), NULL, 0);
+    }
+    free(snap_cfg);
+
+    char *dotlib = path_join(sb_str(&snap), ".lib");
+    size_t dllen = 0;
+    char *dldata = read_file_all(dotlib, &dllen);
+    free(dotlib);
+    if (dldata) {
+      while (dllen > 0 && (dldata[dllen - 1] == '\n' || dldata[dllen - 1] == '\r')) dldata[--dllen] = 0;
+      sb_adds(&snap_lib, dldata);
+      free(dldata);
+    }
+  } else {
+    sb_adds(&snap, o_dir); sb_adds(&snap, "/snap");
+    sbuf tmp;
+    sb_init(&tmp);
+    sb_adds(&tmp, sb_str(&snap));
+    char psuf[32];
+    snprintf(psuf, sizeof(psuf), ".tmp%ld", pid);
+    sb_adds(&tmp, psuf);
+    rm_rf(sb_str(&tmp));
+    mkdir_p(sb_str(&tmp));
+    for (size_t i = 0; i < sfs.len; i++) {
+      char *s = path_join(specs, sfs.items[i]);
+      char *d = path_join(sb_str(&tmp), sfs.items[i]);
+      copy_file_follow(s, d);
+      free(s); free(d);
+    }
+    char *dcfg = path_join(sb_str(&tmp), sb_str(&cfg_name));
+    copy_file_follow(sb_str(&cfg_src), dcfg);
+    free(dcfg);
+    for (int i = 0; i < nlib; i++) {
+      const char *ldir = argv[7 + i * 2];
+      char sub[32];
+      snprintf(sub, sizeof(sub), "lib-%d", i);
+      char *ldst = path_join(sb_str(&tmp), sub);
+      mkdir(ldst, 0777);
+      copy_tla_dir(ldir, ldst);
+      free(ldst);
+      if (slib.len > 0) sb_addc(&slib, ':');
+      sb_adds(&slib, sb_str(&snap)); sb_addc(&slib, '/'); sb_adds(&slib, sub);
+    }
+    char *dlib = path_join(sb_str(&tmp), ".lib");
+    sbuf libline;
+    sb_init(&libline);
+    sb_adds(&libline, sb_str(&slib)); sb_addc(&libline, '\n');
+    int fd = open(dlib, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { write_all(fd, sb_str(&libline), libline.len); close(fd); }
+    sb_free(&libline);
+    free(dlib);
+    rm_rf(sb_str(&snap));
+    rename(sb_str(&tmp), sb_str(&snap));
+    sb_free(&tmp);
+    sb_adds(&snap_lib, sb_str(&slib));
+  }
+
+  emit_z("OK");
+  emit_z(sb_str(&snap));
+  emit_z(sb_str(&snap_lib));
+  emit_z(new_cache ? "1" : "0");
+  char nsl[32];
+  snprintf(nsl, sizeof(nsl), "%zu", snap_libs.len);
+  emit_z(nsl);
+  for (size_t i = 0; i < snap_libs.len; i++) emit_z(snap_libs.items[i]);
+  fflush(stdout);
+
+  sv_free(&snap_libs);
+  sb_free(&snap); sb_free(&snap_lib); sb_free(&slib);
+  sb_free(&cfg_name); sb_free(&cfg_src);
+  sv_free(&sfs);
+  return 0;
+}
+
+/* =========================================================================
+ * Daemon client & --replay (original protocol)
+ * ========================================================================= */
 
 static void ensure_dir0700(const char *path) {
   const char *slash = strrchr(path, '/');
@@ -52,27 +2073,6 @@ static int try_connect(const char *path) {
     return -1;
   }
   return -1;
-}
-
-static int write_all(int fd, const void *buf, size_t n) {
-  const uint8_t *p = (const uint8_t *)buf;
-  while (n > 0) {
-    ssize_t w = write(fd, p, n);
-    if (w < 0) { if (errno == EINTR) continue; return -1; }
-    p += w; n -= (size_t)w;
-  }
-  return 0;
-}
-
-static int read_all(int fd, void *buf, size_t n) {
-  uint8_t *p = (uint8_t *)buf;
-  while (n > 0) {
-    ssize_t r = read(fd, p, n);
-    if (r < 0) { if (errno == EINTR) continue; return -1; }
-    if (r == 0) return -1;
-    p += r; n -= (size_t)r;
-  }
-  return 0;
 }
 
 static void close_extra_fds(void) {
@@ -170,6 +2170,10 @@ static int copy_stream(int fd, int out_fd, uint32_t len) {
 
 int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
+  if (argc >= 2 && strcmp(argv[1], "--prep") == 0) return cmd_prep(argc, argv);
+  if (argc >= 2 && strcmp(argv[1], "--probe-lld") == 0) return cmd_probe_lld(argc, argv);
+  if (argc >= 2 && strcmp(argv[1], "--snap") == 0) return cmd_snap(argc, argv);
+
   int replay = (argc == 11 && strcmp(argv[1], "--replay") == 0);
   if (!replay && argc != 13) return 125;
   int off = replay ? 1 : 0;

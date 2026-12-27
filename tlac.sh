@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
 _d=${0%/*}; [ "$_d" = "$0" ] && _d=.; [ -z "$_d" ] && _d=/
-HERE=$(cd "$_d" && pwd)
+case "$_d" in
+  /*) case "$_d/" in */./*|*/../*) HERE=$(cd "$_d" && pwd) ;; *) HERE=$_d ;; esac ;;
+  *) HERE=$(cd "$_d" && pwd) ;;
+esac
 [ $# -ge 3 ] || { echo "usage: tlac.sh <specdir|model> <Module> <config> [cap s]"; exit 2; }
-NAME=$1; M=$2; _c=${3%.cfg}; _c=${_c%/}; C=${_c##*/}; CAP=${4:-300}
-if [ -n "$TLAC_SPECS" ]; then SPECS=$TLAC_SPECS
-elif [ -d "$HERE/../../$NAME/specs" ]; then SPECS=$HERE/../../$NAME/specs
-elif [ -d "$HERE/../../components/$NAME/specs" ]; then SPECS=$HERE/../../components/$NAME/specs
-elif [ -d "$NAME" ] && ls "$NAME"/*.tla > /dev/null 2>&1; then SPECS=$NAME; NAME=$(realpath "$NAME"); [ "$(basename "$NAME")" = specs ] && NAME=$(dirname "$NAME"); NAME=$(basename "$NAME")
-else SPECS=$HERE/../../models/$NAME/specs
-fi
-if [ -d "$HERE/../../models" ]; then OUTD=$HERE/../../out; else OUTD=$PWD/out; fi
-{ IFS= read -r SPECS; IFS= read -r OUTD; } < <(realpath -m "$SPECS" "${TLA_OUT:-$OUTD}")
-[ -d "$SPECS" ] || { echo "no spec directory $SPECS"; exit 2; }
-O=$OUTD/tlac/$NAME/$C
+NAME_ARG=$1; NAME=$1; M=$2; _c=${3%.cfg}; _c=${_c%/}; C=${_c##*/}; CAP=${4:-300}
 LIB=
 CLS=
 CLIENT=
@@ -26,13 +19,14 @@ SNAP_LIBS=()
 SNAP_LIB_TMP=
 LIBH_FILE=
 LIBH_TMP=
+DK=
 kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
 stop() {
   trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
   for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
   wait
-  [ -n "$LIB" ] && rm -rf "$LIB.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$LIB"/lto.tmp$$
-  [ -n "$CACHE" ] && rm -rf "$CACHE/jv.cache.tmp.$$" "$CACHE/jh.cache.tmp.$$" "$CACHE/cls.cache.tmp.$$"
+  [ -n "$LIB" ] && rm -rf "$LIB.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$LIB"/lto.tmp$$ "$LIB"/lld.tmp*
+  [ -n "$CACHE" ] && rm -rf "$CACHE"/*.cache.tmp.$$ "$CACHE/client.cur.tmp.$$"
   local -a _rm=()
   [ -n "$CLS" ] && _rm+=("$CLS.tmp$$")
   [ -n "$CLIENT" ] && _rm+=("$CLIENT.tmp$$")
@@ -76,151 +70,123 @@ run_model() {
   echo "$C | exit $RC | ${V:-?} | ${S:-?} | trace $T states | build ${BT}s search ${F:-?}s"
   exit $RC
 }
-if [ -n "${TLAC_RUN_ONLY:-}" ] && [ -z "${TLAC_BUILD_ONLY:-}" ] && [ -z "${TLAC_ORACLE:-}" ] && [ -z "${TLAC_FUZZ_LIB:-}" ] && [ -z "${TLAC_LIB_ONLY:-}" ] && [ -x "$O/model" ]; then
-  BT=0.0
-  if [ -r "$O/model.key" ]; then
-    read -r _ _bt < "$O/model.key" 2>/dev/null || true
-    [ -n "${_bt:-}" ] && BT=$_bt
+if [ -n "${TLAC_RUN_ONLY:-}" ] && [ -z "${TLAC_BUILD_ONLY:-}" ] && [ -z "${TLAC_ORACLE:-}" ] && [ -z "${TLAC_FUZZ_LIB:-}" ] && [ -z "${TLAC_LIB_ONLY:-}" ]; then
+  if [ -n "$TLAC_SPECS" ]; then SPECS=$TLAC_SPECS
+  elif [ -d "$HERE/../../$NAME/specs" ]; then SPECS=$HERE/../../$NAME/specs
+  elif [ -d "$HERE/../../components/$NAME/specs" ]; then SPECS=$HERE/../../components/$NAME/specs
+  elif [ -d "$NAME" ] && ls "$NAME"/*.tla > /dev/null 2>&1; then SPECS=$NAME; NAME=$(realpath "$NAME"); [ "$(basename "$NAME")" = specs ] && NAME=$(dirname "$NAME"); NAME=$(basename "$NAME")
+  else SPECS=$HERE/../../models/$NAME/specs
   fi
-  run_model
+  if [ -d "$HERE/../../models" ]; then OUTD=$HERE/../../out; else OUTD=$PWD/out; fi
+  { IFS= read -r SPECS; IFS= read -r OUTD; } < <(realpath -m "$SPECS" "${TLA_OUT:-$OUTD}")
+  [ -d "$SPECS" ] || { echo "no spec directory $SPECS"; exit 2; }
+  O=$OUTD/tlac/$NAME/$C
+  if [ -x "$O/model" ]; then
+    BT=0.0
+    if [ -r "$O/model.key" ]; then
+      read -r _ _bt < "$O/model.key" 2>/dev/null || true
+      [ -n "${_bt:-}" ] && BT=$_bt
+    fi
+    run_model
+  fi
+  NAME=$NAME_ARG
 fi
 JAR=$TLA2TOOLS
 [ -n "$JAR" ] || for J in "$HERE/tla2tools.jar" "$HERE/../tla2tools.jar"; do [ -f "$J" ] && { JAR=$J; break; }; done
 [ -f "$JAR" ] || { echo "no tla2tools.jar: run $HERE/fetch-tlc.sh or set TLA2TOOLS"; exit 2; }
 RT=$HERE/rt
 CC=${CC:-cc}
-CCV=$($CC --version 2>&1 | head -n 1)
-ARCHF=
-if [ -n "${TLAC_ARCH:-}" ]; then
-  case $TLAC_ARCH in
-    none) ARCHF= ;;
-    -*) ARCHF=$TLAC_ARCH ;;
-    *) ARCHF="-march=$TLAC_ARCH" ;;
-  esac
-elif [ "$(uname -m)" = x86_64 ] && [ -r /proc/cpuinfo ]; then
-  if grep -qE '\bavx512f\b' /proc/cpuinfo && grep -qE '\bavx512bw\b' /proc/cpuinfo && grep -qE '\bavx512vl\b' /proc/cpuinfo && grep -qE '\bavx512dq\b' /proc/cpuinfo && grep -qE '\bavx512cd\b' /proc/cpuinfo && grep -qE '\bavx2\b' /proc/cpuinfo && grep -qE '\bbmi2\b' /proc/cpuinfo && grep -qE '\bpopcnt\b' /proc/cpuinfo && $CC -march=x86-64-v4 -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
-    ARCHF="-march=x86-64-v4"
-  elif grep -qE '\bavx2\b' /proc/cpuinfo && grep -qE '\bbmi2\b' /proc/cpuinfo && grep -qE '\bpopcnt\b' /proc/cpuinfo && $CC -march=x86-64-v3 -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
-    ARCHF="-march=x86-64-v3"
-  elif grep -qE '\bpopcnt\b' /proc/cpuinfo; then
-    ARCHF="-mpopcnt"
-  fi
-fi
-CF="-O3 $ARCHF -std=gnu11 -pthread -w"
-MF="-O1 $ARCHF -std=gnu11 -pthread -w"
 FUZZ_LIB=${TLAC_FUZZ_LIB:-$TLAC_LIB_ONLY}
-[ -n "$TLAC_LTO" ] && [ -z "$FUZZ_LIB" ] && $CC -flto=auto -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1 && { CF="$CF -flto=auto"; MF="$CF"; }
 CJ=${TLAC_CC_JOBS:-8}
 case $CJ in ''|*[!0-9]*) echo "invalid TLAC_CC_JOBS: $CJ" >&2; exit 2 ;; esac
-[ -n "$TLAC_COUNT" ] && { CF="$CF -DTLAC_COUNT"; MF="$MF -DTLAC_COUNT"; }
-[ -n "$TLAC_STATS" ] && { CF="$CF -DTLAC_STATS"; MF="$MF -DTLAC_STATS"; }
-[ -n "$TLAC_DUMP_DOT" ] && { CF="$CF -DTLAC_DUMP_DOT"; MF="$MF -DTLAC_DUMP_DOT"; }
-[ -n "$TLAC_NOFAST" ] && { CF="$CF -DTLAC_NOFAST"; MF="$MF -DTLAC_NOFAST"; }
-[ -n "$TLAC_ASSERT_LAZY" ] && { CF="$CF -DTLAC_ASSERT_LAZY"; MF="$MF -DTLAC_ASSERT_LAZY"; }
-[ -n "$TLAC_ORACLE" ] && { CF="$CF -DTLAC_ORACLE"; MF="$MF -DTLAC_ORACLE"; }
-WORK_ON=
-WORK64_ON=
-if [ -z "$FUZZ_LIB" ] && { [ -n "$TLAC_WORK_CYCLE" ] || [ -n "$TLAC_WORK_MACRO" ] || [ -n "$TLAC_WORK_ACTION" ]; }; then
-  WORK_ON=1
-  CF="$CF -DTLAC_WORK"
-  MF="$MF -DTLAC_WORK"
-  if [ -n "${TLAC_WORK64:-}" ] && [ "$TLAC_WORK64" != 0 ]; then
-    WORK64_ON=1
-    CF="$CF -DTLAC_WORK64"
-    MF="$MF -DTLAC_WORK64"
-  fi
-fi
-[ -n "$FUZZ_LIB" ] && { CF="$CF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; MF="$MF -DTLAC_FUZZ${TLAC_FUZZ_CFLAGS:+ $TLAC_FUZZ_CFLAGS}"; }
-mkdir -p "$O/tmp"
-LK=$( (echo "$CC $CCV $CF"; cat "$RT"/*) | sha256sum | cut -c1-16)
 CACHE=${TLAC_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tlac}
-mkdir -p "$CACHE" 2> /dev/null && [ -w "$CACHE" ] || CACHE=$OUTD/tlac
-LIB=$CACHE/rt-$LK
-_jp=$(command -v java 2>/dev/null || true)
-_jrp=
-_jarrp=
-_jst=
-_jarst=
-_javast=
-_jm=
-_jfs=()
-_old_lc=${LC_ALL-}
-_had_lc=${LC_ALL+1}
-LC_ALL=C
-for _f in "$HERE"/*.java; do [ -f "$_f" ] && _jfs+=("$_f"); done
-if [ -n "$_had_lc" ]; then LC_ALL=$_old_lc; else unset LC_ALL; fi
-if [ -n "$_jp" ]; then
-  { IFS= read -r _jrp; IFS= read -r _jarrp; } < <(realpath -m "$_jp" "$JAR" 2>/dev/null)
-  IFS= read -r -n 4 _jm < "$_jrp" 2>/dev/null || true
-  _st_lines=()
-  mapfile -t _st_lines < <(stat -L -c '%s:%.Y:%.Z:%i' -- "$_jrp" "$_jarrp" "${_jfs[@]}" 2>/dev/null)
-  if [ "${#_st_lines[@]}" -eq $(( 2 + ${#_jfs[@]} )) ]; then
-    _jst=${_st_lines[0]}
-    _jarst=${_st_lines[1]}
-    if [ ${#_jfs[@]} -gt 0 ]; then
-      for _i in "${!_jfs[@]}"; do
-        _javast+="${_jfs[$_i]##*/}=${_st_lines[$((_i + 2))]};"
-      done
+if [ ! -d "$CACHE" ] || [ ! -w "$CACHE" ]; then
+  mkdir -p "$CACHE" 2> /dev/null && [ -w "$CACHE" ] || {
+    if [ -d "$HERE/../../models" ]; then _od=$HERE/../../out; else _od=$PWD/out; fi
+    _od=$(realpath -m "${TLA_OUT:-$_od}")
+    CACHE=$_od/tlac
+    mkdir -p "$CACHE" 2> /dev/null || true
+  }
+fi
+_CLIENT_SRCH=
+compile_client() {
+  local dst=$1
+  [ -n "$_CLIENT_SRCH" ] || _CLIENT_SRCH=$(sha256sum "$HERE/tlac_client.c" | cut -c1-64)
+  $CC -O2 -std=gnu11 -DTLAC_CLIENT_SRC_HASH="\"$_CLIENT_SRCH\"" "$HERE/tlac_client.c" -o "$dst.tmp$$" > /dev/null 2>&1 && mv -f "$dst.tmp$$" "$dst"
+  rm -f "$dst.tmp$$"
+  if [ -x "$dst" ]; then
+    if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
+      printf '%s\n' "$dst" > "$CACHE/client.cur.tmp.$$" 2>/dev/null && mv -f "$CACHE/client.cur.tmp.$$" "$CACHE/client.cur" 2>/dev/null || rm -f "$CACHE/client.cur.tmp.$$"
     fi
+    return 0
   fi
-else
-  _jarrp=$(realpath -m "$JAR" 2>/dev/null)
-  _st_lines=()
-  mapfile -t _st_lines < <(stat -L -c '%s:%.Y:%.Z:%i' -- "$_jarrp" "${_jfs[@]}" 2>/dev/null)
-  if [ "${#_st_lines[@]}" -eq $(( 1 + ${#_jfs[@]} )) ]; then
-    _jarst=${_st_lines[0]}
-    if [ ${#_jfs[@]} -gt 0 ]; then
-      for _i in "${!_jfs[@]}"; do
-        _javast+="${_jfs[$_i]##*/}=${_st_lines[$((_i + 1))]};"
-      done
+  return 1
+}
+_PREP_STATUS=
+_PREP_ERR=
+run_prep() {
+  _PREP_STATUS=
+  _PREP_ERR=
+  local -a _p=()
+  mapfile -d '' -t _p < <("$1" --prep "$HERE" "$CACHE" "$NAME_ARG" "$M" "$C" "$JAR" "$PWD" 2>/dev/null)
+  _PREP_STATUS=${_p[0]:-}
+  if [ "$_PREP_STATUS" = ERR ]; then
+    _PREP_ERR=${_p[1]:-}
+    return 0
+  elif [ "$_PREP_STATUS" = OK ] && [ "${#_p[@]}" -ge 28 ]; then
+    SPECS=${_p[1]}; NAME=${_p[2]}; OUTD=${_p[3]}; O=${_p[4]}
+    CCV=${_p[5]}; ARCHF=${_p[6]}; CF=${_p[7]}; MF=${_p[8]}; LDF=${_p[9]}
+    LK=${_p[10]}; LIB=${_p[11]}; JV=${_p[12]}; JH=${_p[13]}; CLS=${_p[14]}
+    DK=${_p[15]}; CLIENT=${_p[16]}; WORK_ON=${_p[17]}; WORK64_ON=${_p[18]}
+    LH=${_p[19]}; K=${_p[20]}; TARGET=${_p[21]}; KEYF=${_p[22]}
+    RT_B=${_p[23]}; RT_C=${_p[24]}; NEED_BUILD=${_p[25]}; BT=${_p[26]}
+    local _nlib=${_p[27]} _i
+    LIB_DIRS=()
+    LIB_HASHES=()
+    for ((_i = 0; _i < _nlib; _i++)); do
+      LIB_DIRS+=("${_p[$((28 + _i * 2))]}")
+      LIB_HASHES+=("${_p[$((29 + _i * 2))]}")
+    done
+    return 0
+  fi
+  return 1
+}
+_PREPC=
+_NEED_GC_CLIENT=0
+if [ -r "$CACHE/client.cur" ]; then
+  IFS= read -r _PREPC < "$CACHE/client.cur" 2>/dev/null || _PREPC=
+  if [ -x "$_PREPC" ] && [ -f "$_PREPC" ]; then
+    run_prep "$_PREPC" || _PREPC=
+  else
+    _PREPC=
+  fi
+fi
+if [ -z "$_PREPC" ]; then
+  for _f in "$CACHE"/client-*; do
+    if [ -x "$_f" ] && [ -f "$_f" ]; then
+      if run_prep "$_f"; then
+        _PREPC=$_f
+        if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
+          printf '%s\n' "$_PREPC" > "$CACHE/client.cur.tmp.$$" 2>/dev/null && mv -f "$CACHE/client.cur.tmp.$$" "$CACHE/client.cur" 2>/dev/null || rm -f "$CACHE/client.cur.tmp.$$"
+        fi
+        break
+      fi
     fi
-  fi
+  done
 fi
-JV=
-_jkey=
-if [ -z "$TLAC_NO_CACHE" ] && [ -n "$_jrp" ] && [ -n "$_jst" ] && [ "$_jm" = $'\x7fELF' ]; then
-  _jkey="$_jrp|$_jst"
-  if [ -r "$CACHE/jv.cache" ]; then
-    _ck= _cv=
-    { IFS= read -r _ck; IFS= read -r _cv; } < "$CACHE/jv.cache" 2>/dev/null || true
-    [ "$_ck" = "$_jkey" ] && [ -n "$_cv" ] && JV=$_cv
-  fi
+if [ -z "$_PREPC" ]; then
+  _bccv=$($CC --version 2>&1 | head -n 1)
+  _bck=$( (echo "$CC $_bccv"; cat "$HERE/tlac_client.c") | sha256sum | cut -c1-16)
+  CLIENT=$CACHE/client-$_bck
+  compile_client "$CLIENT" || { echo "failed to compile tlac_client.c" >&2; exit 5; }
+  _NEED_GC_CLIENT=1
+  _PREPC=$CLIENT
+  run_prep "$_PREPC" || { echo "tlac_client --prep failed" >&2; exit 5; }
 fi
-if [ -z "$JV" ]; then
-  JV=$(JAVA_TOOL_OPTIONS= java -version 2>&1 | head -n 1)
-  if [ -n "$_jkey" ] && [ -n "$JV" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
-    printf '%s\n%s\n' "$_jkey" "$JV" > "$CACHE/jv.cache.tmp.$$" 2>/dev/null && mv -f "$CACHE/jv.cache.tmp.$$" "$CACHE/jv.cache" 2>/dev/null || rm -f "$CACHE/jv.cache.tmp.$$"
-  fi
+if [ "$_PREP_STATUS" = ERR ]; then
+  echo "$_PREP_ERR"
+  exit 2
 fi
-_jh=
-_jarkey=
-if [ -z "$TLAC_NO_CACHE" ] && [ -n "$_jarrp" ] && [ -n "$_jarst" ]; then
-  _jarkey="$_jarrp|$_jarst"
-  if [ -r "$CACHE/jh.cache" ]; then
-    _ck= _cv=
-    { IFS= read -r _ck; IFS= read -r _cv; } < "$CACHE/jh.cache" 2>/dev/null || true
-    [ "$_ck" = "$_jarkey" ] && [ -n "$_cv" ] && _jh=$_cv
-  fi
-fi
-JH=${_jh:-$(sha256sum "$JAR" | cut -c1-16)}
-if [ -z "$_jh" ] && [ -n "$_jarkey" ] && [ -n "$JH" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
-  printf '%s\n%s\n' "$_jarkey" "$JH" > "$CACHE/jh.cache.tmp.$$" 2>/dev/null && mv -f "$CACHE/jh.cache.tmp.$$" "$CACHE/jh.cache" 2>/dev/null || rm -f "$CACHE/jh.cache.tmp.$$"
-fi
-_clsh=
-_clskey=
-if [ -z "$TLAC_NO_CACHE" ] && [ -n "$_javast" ]; then
-  _clskey="$JV|$JH|$_javast"
-  if [ -r "$CACHE/cls.cache" ]; then
-    _ck= _cv=
-    { IFS= read -r _ck; IFS= read -r _cv; } < "$CACHE/cls.cache" 2>/dev/null || true
-    [ "$_ck" = "$_clskey" ] && [ -n "$_cv" ] && _clsh=$_cv
-  fi
-fi
-CLS=$CACHE/classes-${_clsh:-$( (echo "$JV $JH"; for f in "$HERE"/*.java; do printf '%s\n' "${f##*/}"; cat "$f"; done) | sha256sum | cut -c1-16)}
-if [ -z "$_clsh" ] && [ -n "$_clskey" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
-  printf '%s\n%s\n' "$_clskey" "${CLS##*-}" > "$CACHE/cls.cache.tmp.$$" 2>/dev/null && mv -f "$CACHE/cls.cache.tmp.$$" "$CACHE/cls.cache" 2>/dev/null || rm -f "$CACHE/cls.cache.tmp.$$"
-fi
-CLIENT=$CACHE/client-$( (echo "$CC $CCV"; cat "$HERE/tlac_client.c") | sha256sum | cut -c1-16)
 gc_cache() {
   [ -n "${TLAC_SKIP_GC:-}" ] && return 0
   local grace=${TLAC_CACHE_GRACE_SEC:-300}
@@ -252,6 +218,7 @@ gc_cache() {
     done
   ) 9>"$CACHE/.gc.lock" 2>/dev/null || true
 }
+[ "$_NEED_GC_CLIENT" = 1 ] && gc_cache
 javac_cmd() {
   if command -v javac > /dev/null; then JC=(javac); else JC=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
 }
@@ -263,6 +230,7 @@ classes() {
     (LC_ALL=C cat "$CLS.tmp$$"/*.class | sha256sum | cut -c1-16 > "$CLS.tmp$$/cls.key") &&
     mv -T "$CLS.tmp$$" "$CLS" 2>/dev/null && gc_cache
   rm -rf "$CLS.tmp$$"
+  DK=
 }
 oracle_classes() {
   local src="$HERE/tests/Oracle.java"
@@ -276,13 +244,15 @@ oracle_classes() {
 }
 client_bin() {
   [ -x "$CLIENT" ] && return 0
-  $CC -O2 -std=gnu11 "$HERE/tlac_client.c" -o "$CLIENT.tmp$$" > /dev/null 2>&1 && mv -f "$CLIENT.tmp$$" "$CLIENT" && gc_cache
-  rm -f "$CLIENT.tmp$$"
+  compile_client "$CLIENT" && gc_cache
   [ -x "$CLIENT" ]
 }
 daemon_paths() {
-  local dk
-  dk=$( (echo "$JH $JV"; cat "$CLS/cls.key") | sha256sum | cut -c1-16)
+  local dk=$DK
+  if [ -z "$dk" ]; then
+    dk=$( (echo "$JH $JV"; cat "$CLS/cls.key") | sha256sum | cut -c1-16)
+    DK=$dk
+  fi
   DDIR=$CACHE/d-$dk
   SOCK=$DDIR/s
   LOCK=$DDIR/l
@@ -299,8 +269,7 @@ run_front() {
   if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ -z "$TLAC_EAGER_FCN" ] && [ "$wf_ok" = 1 ] && client_bin; then
     daemon_paths
     if [ ${#SOCK} -le 100 ]; then
-      mkdir -m 0700 -p "$DDIR" 2>/dev/null || true
-      chmod 0700 "$DDIR" 2>/dev/null || true
+      [ -d "$DDIR" ] || { mkdir -m 0700 -p "$DDIR" 2>/dev/null || true; chmod 0700 "$DDIR" 2>/dev/null || true; }
       "$CLIENT" "$SOCK" "$LOCK" "$STD" "$IDLE" "$JAR:$CLS" "$SPECS" "$M" "$C" "$O/model.c" "$TLA_LIBRARY" "$TLAC_MAX" "$f6" > "$O/front.log" 2>&1 &
       wait $!
       RC=$?
@@ -313,61 +282,22 @@ run_front() {
 }
 snapshot_spec() {
   SNAP_LIBS=()
-  local f i slib=""
-  local -a sfs=() lfs=()
-  for f in "$SPECS"/*.tla; do [ -f "$f" ] && sfs+=("$f"); done
-  if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
-    local new_cache=0
-    for i in "${!LIB_DIRS[@]}"; do
-      local sl="$CACHE/snaplib-${LIB_HASHES[$i]}"
-      if [ ! -d "$sl" ]; then
-        local ltmp="$sl.tmp$$"
-        SNAP_LIB_TMP="$ltmp"
-        rm -rf "$ltmp" && mkdir -p "$ltmp"
-        lfs=()
-        for f in "${LIB_DIRS[$i]}"/*.tla; do [ -f "$f" ] && lfs+=("$f"); done
-        [ ${#lfs[@]} -gt 0 ] && cp -L "${lfs[@]}" "$ltmp/"
-        mv -T "$ltmp" "$sl" 2>/dev/null && new_cache=1
-        rm -rf "$ltmp"
-        SNAP_LIB_TMP=
-      else
-        touch -c "$sl" 2>/dev/null || true
-      fi
-      SNAP_LIBS+=("$sl")
-      slib="${slib:+$slib:}$sl"
+  local _newc=0 _nsl=0 _i
+  local -a _sargs=() _s=()
+  for _i in "${!LIB_DIRS[@]}"; do
+    _sargs+=("${LIB_DIRS[$_i]}" "${LIB_HASHES[$_i]}")
+  done
+  mapfile -d '' -t _s < <("$_PREPC" --snap "$CACHE" "$O" "$SPECS" "$C" "$LH" "${_sargs[@]}" 2>/dev/null)
+  if [ "${_s[0]:-}" = OK ] && [ "${#_s[@]}" -ge 5 ]; then
+    SNAP=${_s[1]}
+    SNAP_LIB=${_s[2]}
+    _newc=${_s[3]}
+    _nsl=${_s[4]}
+    for ((_i = 0; _i < _nsl; _i++)); do
+      SNAP_LIBS+=("${_s[$((5 + _i))]}")
     done
-    local sk
-    sk=$( (printf 'cfg=%s\nlib=%s\n' "$C" "$LH"; for f in "${sfs[@]}" "$SPECS/$C.cfg"; do [ -f "$f" ] && { printf '%s\n' "${f##*/}"; cat "$f"; }; done) | sha256sum | cut -c1-32)
-    SNAP="$CACHE/snap-$sk"
-    if [ ! -d "$SNAP" ] || [ ! -f "$SNAP/$C.cfg" ]; then
-      local tmp="$SNAP.tmp$$"
-      rm -rf "$tmp" && mkdir -p "$tmp"
-      [ ${#sfs[@]} -gt 0 ] && cp -L "${sfs[@]}" "$tmp/"
-      cp -L "$SPECS/$C.cfg" "$tmp/$C.cfg"
-      printf '%s\n' "$slib" > "$tmp/.lib"
-      mv -T "$tmp" "$SNAP" 2>/dev/null && new_cache=1
-      rm -rf "$tmp"
-    else
-      touch -c "$SNAP" 2>/dev/null || true
-    fi
-    [ "$new_cache" = 1 ] && gc_cache
-  else
-    SNAP="$O/snap"
-    local tmp="$SNAP.tmp$$"
-    rm -rf "$tmp" && mkdir -p "$tmp"
-    [ ${#sfs[@]} -gt 0 ] && cp -L "${sfs[@]}" "$tmp/"
-    cp -L "$SPECS/$C.cfg" "$tmp/$C.cfg"
-    for i in "${!LIB_DIRS[@]}"; do
-      mkdir -p "$tmp/lib-$i"
-      lfs=()
-      for f in "${LIB_DIRS[$i]}"/*.tla; do [ -f "$f" ] && lfs+=("$f"); done
-      [ ${#lfs[@]} -gt 0 ] && cp -L "${lfs[@]}" "$tmp/lib-$i/"
-      slib="${slib:+$slib:}$SNAP/lib-$i"
-    done
-    printf '%s\n' "$slib" > "$tmp/.lib"
-    rm -rf "$SNAP" && mv "$tmp" "$SNAP"
   fi
-  SNAP_LIB=$(cat "$SNAP/.lib" 2>/dev/null || true)
+  [ "$_newc" = 1 ] && gc_cache
 }
 write_replay() {
   classes
@@ -376,8 +306,6 @@ write_replay() {
   snapshot_spec
   printf '%s\n' "$CLIENT" "$SOCK" "$LOCK" "$STD" "$IDLE" "$JAR:$CLS" "$SNAP" "$M" "$C" "$SNAP_LIB" > "$TARGET.replay"
 }
-[ -f "$SPECS/$C.cfg" ] || [ ! -f "$SPECS/../cfgs.py" ] || python3 "$SPECS/../cfgs.py" > /dev/null
-[ -f "$SPECS/$C.cfg" ] || { echo "no $SPECS/$C.cfg"; exit 2; }
 front_rc() {
   [ $RC = 0 ] && return 0
   if [ $RC = 3 ] || [ $RC = 4 ]; then
@@ -388,9 +316,16 @@ front_rc() {
   exit 6
 }
 rt_obj() {
-  local lazy= sf= suf=
-  head -4 "$O/model.c" | grep -q '^#define TLAC_ANY' && { sf="$sf -DTLAC_ANY"; suf="${suf}_any"; }
-  head -4 "$O/model.c" | grep -q '^#define TLAC_LAZY_FCN' && { lazy=1; sf="$sf -DTLAC_LAZY_FCN"; suf="${suf}_lazy"; }
+  local any= lazy= sf= suf= _i _l
+  {
+    for _i in 1 2 3 4; do
+      IFS= read -r _l || break
+      case "$_l" in
+        "#define TLAC_ANY"*) [ -z "$any" ] && { any=1; sf="$sf -DTLAC_ANY"; suf="${suf}_any"; } ;;
+        "#define TLAC_LAZY_FCN"*) [ -z "$lazy" ] && { lazy=1; sf="$sf -DTLAC_LAZY_FCN"; suf="${suf}_lazy"; } ;;
+      esac
+    done
+  } < "$O/model.c"
   TO="tlac${suf}.o"
   BO="bfs${lazy:+_lazy}.o"
   FO="fuzz_rt${lazy:+_lazy}.o"
@@ -407,115 +342,6 @@ rt_obj() {
     if [ ! -f "$LIB/$BO" ]; then
       $CC $CF ${lazy:+-DTLAC_LAZY_FCN} -c "$RT/bfs.c" -o "$LIB/$BO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$BO.tmp$$" "$LIB/$BO"
       rm -f "$LIB/$BO.tmp$$"
-    fi
-  fi
-}
-init_lib_hashes() {
-  LIB_DIRS=()
-  LIB_HASHES=()
-  LH=
-  LIBH_FILE=
-  [ -n "$TLA_LIBRARY" ] || return 0
-  local -a ds=() all_fs=() dir_cnt=()
-  local d f i j idx cnt dh
-  local _ng=0 _old_lc=${LC_ALL-} _had_lc=${LC_ALL+1}
-  shopt -q nullglob && _ng=1 || shopt -s nullglob
-  LC_ALL=C
-  IFS=: read -ra ds <<< "$TLA_LIBRARY"
-  for d in "${ds[@]}"; do
-    [ -d "$d" ] || continue
-    LIB_DIRS+=("$d")
-    cnt=0
-    for f in "$d"/*.tla; do
-      if [ -f "$f" ]; then
-        all_fs+=("$f")
-        cnt=$((cnt + 1))
-      fi
-    done
-    dir_cnt+=("$cnt")
-  done
-  if [ -n "$_had_lc" ]; then LC_ALL=$_old_lc; else unset LC_ALL; fi
-  [ "$_ng" = 1 ] || shopt -u nullglob
-  [ ${#LIB_DIRS[@]} -gt 0 ] || return 0
-
-  local _sig= _cf=
-  if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ]; then
-    local _st_ok=1 _st_out=
-    if [ ${#all_fs[@]} -gt 0 ]; then
-      _st_out=$(stat -L -c 'F %s:%.Y:%.Z:%i:%n' -- "${all_fs[@]}" 2>/dev/null) || _st_ok=0
-    fi
-    if [ "$_st_ok" = 1 ]; then
-      _sig=$( (
-        for i in "${!LIB_DIRS[@]}"; do printf 'D\t%d\t%s\n' "${dir_cnt[$i]}" "${LIB_DIRS[$i]}"; done
-        printf '%s\n' "$_st_out"
-      ) | sha256sum | cut -c1-32)
-      _cf="$CACHE/libh-$_sig"
-      if [ -r "$_cf" ]; then
-        local -a _lines=()
-        if mapfile -t _lines < "$_cf" 2>/dev/null && [ "${#_lines[@]}" -eq $(( ${#LIB_DIRS[@]} + 1 )) ] && [ -n "${_lines[0]}" ]; then
-          LH=${_lines[0]}
-          LIB_HASHES=("${_lines[@]:1}")
-          LIBH_FILE=$_cf
-          return 0
-        fi
-      fi
-    fi
-  fi
-
-  local -a _fhs=()
-  if [ ${#all_fs[@]} -gt 0 ]; then
-    mapfile -t _fhs < <(sha256sum -- "${all_fs[@]}" 2>/dev/null)
-  fi
-  local _batch_ok=0
-  [ "${#_fhs[@]}" -eq "${#all_fs[@]}" ] && _batch_ok=1
-  idx=0
-  for i in "${!LIB_DIRS[@]}"; do
-    d=${LIB_DIRS[$i]}
-    cnt=${dir_cnt[$i]}
-    if [ "$cnt" -eq 0 ]; then
-      dh=e3b0c44298fc1c149afbf4c8996fb924
-    elif [ "$_batch_ok" = 1 ]; then
-      local _esc=0
-      for ((j = 0; j < cnt; j++)); do
-        case "${_fhs[$((idx + j))]}" in \\*) _esc=1; break ;; esac
-      done
-      if [ "$_esc" = 0 ]; then
-        dh=$(for ((j = 0; j < cnt; j++)); do
-          f=${all_fs[$((idx + j))]}
-          printf '%s  %s\n' "${_fhs[$((idx + j))]%% *}" "${f##*/}"
-        done | sha256sum | cut -c1-32)
-      else
-        dh=$( (
-          LC_ALL=C
-          cd "$d" || exit 0
-          shopt -s nullglob
-          fs=()
-          for f in *.tla; do [ -f "$f" ] && fs+=("$f"); done
-          [ ${#fs[@]} -gt 0 ] && sha256sum -- "${fs[@]}"
-        ) | sha256sum | cut -c1-32)
-      fi
-    else
-      dh=$( (
-        LC_ALL=C
-        cd "$d" || exit 0
-        shopt -s nullglob
-        fs=()
-        for f in *.tla; do [ -f "$f" ] && fs+=("$f"); done
-        [ ${#fs[@]} -gt 0 ] && sha256sum -- "${fs[@]}"
-      ) | sha256sum | cut -c1-32)
-    fi
-    idx=$((idx + cnt))
-    LIB_HASHES+=("$dh")
-  done
-  LH=$(printf '%s\n' "${LIB_HASHES[@]}" | sha256sum | cut -c1-32)
-  if [ -n "$_cf" ] && [ -w "$CACHE" ]; then
-    LIBH_TMP="$_cf.tmp.$$"
-    if printf '%s\n' "$LH" "${LIB_HASHES[@]}" > "$LIBH_TMP" 2>/dev/null && mv -f "$LIBH_TMP" "$_cf" 2>/dev/null; then
-      LIBH_FILE=$_cf
-      LIBH_TMP=
-    else
-      rm -f "$LIBH_TMP"
-      LIBH_TMP=
     fi
   fi
 }
@@ -536,50 +362,40 @@ probe_lto() {
 }
 single_mf() {
   SMF=$MF
-  local sz
-  sz=$(stat -c '%s' "$O/model.c" 2>/dev/null || wc -c < "$O/model.c")
-  if [ -z "$TLAC_LTO" ] && [ -z "$FUZZ_LIB" ] && [ "$CJ" -gt 1 ] && [ "${sz:-0}" -ge 102400 ]; then
-    probe_lto
-    [ "$LTO_OK" = 1 ] && SMF="$MF -flto=$CJ -flto-partition=balanced"
+  LINK_LDF=$LDF
+  if [ -z "$TLAC_LTO" ] && [ -z "$FUZZ_LIB" ] && [ "$CJ" -gt 1 ]; then
+    if [ -r "$LIB/lto" ]; then
+      read -r LTO_OK < "$LIB/lto" 2>/dev/null || LTO_OK=0
+      [ "$LTO_OK" = 1 ] || return 0
+    fi
+    local sz
+    sz=$(stat -c '%s' "$O/model.c" 2>/dev/null || wc -c < "$O/model.c")
+    if [ "${sz:-0}" -ge 102400 ]; then
+      probe_lto
+      if [ "$LTO_OK" = 1 ]; then
+        SMF="$MF -flto=$CJ -flto-partition=balanced"
+        LINK_LDF=
+      fi
+    fi
+  fi
+}
+now_us() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    local _t=$EPOCHREALTIME
+    _NOW_US=${_t%.*}${_t#*.}
+  else
+    local _t _ns
+    _t=$(date +%s.%N)
+    _ns=${_t#*.}
+    _NOW_US=$(( ${_t%.*} * 1000000 + 10#${_ns:0:6} ))
   fi
 }
 JOPTS=(-Xss16m -Djava.io.tmpdir="$O/tmp")
 [ -n "$TLA_LIBRARY" ] && JOPTS+=(-DTLA-Library="$TLA_LIBRARY")
-init_lib_hashes
-K=$( (echo "$M $CC $CCV $JV $LK $JH${TLAC_MAX:+ max $TLAC_MAX}${TLAC_WORK_CYCLE:+ wc $TLAC_WORK_CYCLE}${TLAC_WORK_MACRO:+ wm $TLAC_WORK_MACRO}${TLAC_WORK_ACTION:+ wa $TLAC_WORK_ACTION}${WORK64_ON:+ w64}${TLAC_NOFAST:+ nofast}${TLAC_EAGER_FCN:+ eagerfcn}${TLAC_ASSERT_LAZY:+ assertlazy}${TLAC_ORACLE:+ oracle}${FUZZ_LIB:+ fuzzlib}${TLA_LIBRARY:+ lib $TLA_LIBRARY $LH}"; cat "$HERE"/*.java "$HERE/tlac.sh" "$SPECS"/*.tla "$SPECS/$C.cfg") | sha256sum | cut -c1-32)
-if [ -n "$FUZZ_LIB" ]; then
-  TARGET="$O/libtlac_model.a"; KEYF="$O/fuzzlib.key"; RT_B=fuzz_rt.o; RT_C=fuzz_rt.c
-else
-  TARGET="$O/model"; KEYF="$O/model.key"; RT_B=bfs.o; RT_C=bfs.c
-fi
-NEED_BUILD=1
-if [ -n "$TLAC_NO_CACHE" ]; then
-  :
-elif [ -n "$FUZZ_LIB" ]; then
-  [ -f "$TARGET" ] && [ -f "$O/fuzz_rt.h" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ] && NEED_BUILD=0
-else
-  if [ -x "$TARGET" ] && [ -f "$TARGET.replay" ] && [ "$(cut -d" " -f1 "$KEYF" 2>/dev/null)" = "$K" ]; then
-    RCP=$(sed -n '6p' "$TARGET.replay")
-    RCLS=${RCP##*:}
-    RSNAP=$(sed -n '7p' "$TARGET.replay")
-    RLIB=$(sed -n '10p' "$TARGET.replay")
-    if [ -n "$RCLS" ] && [ -d "$RCLS" ] && [ -f "$RCLS/TlacReplay.class" ] && [ -n "$RSNAP" ] && [ -d "$RSNAP" ] && [ -f "$RSNAP/$C.cfg" ]; then
-      NEED_BUILD=0
-      if [ -n "$RLIB" ]; then
-        IFS=: read -ra _rls <<< "$RLIB"
-        for _rd in "${_rls[@]}"; do
-          [ -d "$_rd" ] || { NEED_BUILD=1; break; }
-        done
-      fi
-    fi
-  fi
-fi
-if [ "$NEED_BUILD" = 0 ]; then
-  BT=$(cut -d" " -f2 "$KEYF")
-else
+if [ "$NEED_BUILD" != 0 ]; then
   rm -f "$KEYF"
   [ -n "$FUZZ_LIB" ] && rm -f "$TARGET"
-  T0=$(date +%s.%N)
+  now_us; _T0_US=$_NOW_US
   RTP=
   if [ ! -f "$LIB/$RT_B" ]; then
     (
@@ -603,8 +419,12 @@ else
   run_front
   [ -z "$RTP" ] || wait $RTP
   front_rc
-  cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
-  rm -f "$O"/rt?.log
+  if [ -n "$RTP" ]; then
+    cat "$O"/rt?.log > "$O/cc.log" 2> /dev/null
+    rm -f "$O"/rt?.log
+  else
+    : > "$O/cc.log"
+  fi
   rt_obj
   if [ -n "$FUZZ_LIB" ]; then
     $CC $MF -I "$RT" -c "$O/model.c" -o "$O/model.o" >> "$O/cc.log" 2>&1 &
@@ -618,13 +438,15 @@ else
     BK=
     BIN_CACHE=
     if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ]; then
+      _clsk=
+      [ -r "$CLS/cls.key" ] && IFS= read -r _clsk < "$CLS/cls.key" 2>/dev/null || true
       BK=$( (
         printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\nw64=%s\ncls=%s\nck=%s\njh=%s\n' \
           "$CC" "$CCV" "$CF" "$MF" "$SMF" "$LK" "$TO" "$BO" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
           "${TLAC_DISK:+1}" "${TLAC_DISK_MEM:+1}" "${TLAC_NOFAST:+1}" "${TLAC_STATS:+1}" \
           "${TLAC_DUMP_DOT:+1}" "${TLAC_COUNT:+1}" "${TLAC_ASSERT_LAZY:+1}" "${TLAC_ORACLE:+1}" \
           "${WORK64_ON:+1}" \
-          "$(basename "$CLS")" "$(cat "$CLS/cls.key" 2>/dev/null)" "$JH"
+          "${CLS##*/}" "$_clsk" "$JH"
         cat "$O/model.c"
       ) | sha256sum | cut -d' ' -f1 )
       BIN_CACHE="$CACHE/bin-$BK"
@@ -639,7 +461,13 @@ else
       fi
     fi
     if [ "$BIN_HIT" = 0 ]; then
-      $CC $SMF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET.tmp.$$" >> "$O/cc.log" 2>&1 &
+      if [ "$LINK_LDF" = "__PROBE__" ]; then
+        _lto_act=0
+        case "$CF" in *-flto=auto*) _lto_act=1 ;; esac
+        LINK_LDF=$("$_PREPC" --probe-lld "$CACHE" "$LIB" "$CCV" "$O/tmp" "$_lto_act" 2>/dev/null || true)
+        LDF=$LINK_LDF
+      fi
+      $CC $SMF $LINK_LDF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET.tmp.$$" >> "$O/cc.log" 2>&1 &
       wait $! || {
         rm -f "$TARGET.tmp.$$"
         echo "$C | compile error | $(head -c 300 "$O/cc.log" | tr '\n' ' ') | ? | trace 0 states"; exit 5; }
@@ -654,8 +482,10 @@ else
     fi
     write_replay
   fi
-  T1=$(date +%s.%N)
-  BT=$(awk "BEGIN{printf \"%.1f\", $T1 - $T0}")
+  now_us; _T1_US=$_NOW_US
+  _dt=$(( (_T1_US - _T0_US + 50000) / 100000 ))
+  [ "$_dt" -lt 0 ] && _dt=0
+  BT="$(( _dt / 10 )).$(( _dt % 10 ))"
   echo "$K $BT" > "$KEYF"
 fi
 [ -n "$FUZZ_LIB" ] && { echo "$C | fuzz-lib | $TARGET | build ${BT}s"; exit 0; }
