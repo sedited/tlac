@@ -116,7 +116,7 @@ fi
 # ============================================================================
 # 1. ConnectPipe (5 NS=57 siblings) + Serve (2 NS=43 siblings)
 #    + real TLAC_COUNT counter check + real TLAC_FUZZ driver link+run
-#    + sharded TLAC_FP, TLAC_NOFAST, TLAC_ASSERT_LAZY, TLAC_STATS, TLAC_DUMP_DOT
+#    + sharded TLAC_NOFAST, TLAC_ASSERT_LAZY, TLAC_STATS, TLAC_DUMP_DOT
 # ============================================================================
 if [ -d "$FM/models/connectpipe/specs" ] && [ -d "$FM/models/serve/specs" ]; then
   CP_LIB="$FM/lib:$FM/components/coinscache/specs:$FM/components/blockcheck/specs:$FM/components/msgflow/specs"
@@ -159,10 +159,10 @@ if [ -d "$FM/models/connectpipe/specs" ] && [ -d "$FM/models/serve/specs" ]; the
   echo "$shrd_out" | grep -q "1219 distinct states found" || fail "ConnectPipe sharded unexpected: $shrd_out"
   echo "ok   connectpipe_basic_f2c0 (monolithic + sharded PCH+lld both report 1219 distinct states)"
 
-  # Sharded TLAC_FP=1 run on ConnectPipe
-  fp_out=$(TLAC_FP=1 TLAC_THREADS=4 "$W/cp_sharded" 2>&1)
-  echo "$fp_out" | grep -q "1219 distinct states found" || fail "ConnectPipe sharded TLAC_FP=1 unexpected: $fp_out"
-  echo "ok   connectpipe_sharded_TLAC_FP (1219 distinct states)"
+  # Sharded multi-thread run on ConnectPipe
+  fp_out=$(TLAC_THREADS=8 "$W/cp_sharded" 2>&1)
+  echo "$fp_out" | grep -q "1219 distinct states found" || fail "ConnectPipe sharded 8-thread unexpected: $fp_out"
+  echo "ok   connectpipe_sharded_8t (1219 distinct states)"
 
   # Sharded TLAC_ASSERT_LAZY=1
   compile_sharded "$BASE_SD" "$W/cp_assert_lazy" "-DTLAC_ASSERT_LAZY"
