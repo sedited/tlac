@@ -15,6 +15,9 @@ fi
 [ -f "$TLA2TOOLS" ] || { echo "FAIL: no tla2tools.jar" >&2; exit 2; }
 export TLA2TOOLS
 
+command -v clang >/dev/null 2>&1 || { echo "FAIL: clang not found" >&2; exit 2; }
+command -v gcc >/dev/null 2>&1 || { echo "FAIL: gcc not found" >&2; exit 2; }
+
 W=$(mktemp -d)
 cleanup() {
   local p
@@ -40,20 +43,20 @@ if [ -d "$BASE_CACHE" ]; then
 fi
 
 # Verify a generated model (sharded or monolithic) compiles cleanly with:
-#   1. Clang -Wall -Wextra -Werror=unsequenced
-#   2. GCC   -Wall -Wextra -Werror=sequence-point
+#   1. Clang -Wall -Wextra -Werror=unsequenced -Werror=missing-prototypes
+#   2. GCC   -Wall -Wextra -Werror=sequence-point -Werror=missing-prototypes
 #   3. Clang -Werror=unsequenced -fsanitize=undefined -fno-sanitize-recover=undefined
-# Optional: run the UBSan binary and assert expected grep pattern.
-# Usage: verify_unseq <odir> <label> [extra_cflags] [run_mode: none|run|fuzz] [expect_regex]
+# Optional: run the UBSan binary and assert expected grep pattern (and optional exit code).
+# Usage: verify_unseq <odir> <label> [extra_cflags] [run_mode: none|run|fuzz] [expect_regex] [expect_rc]
 verify_unseq() {
-  local od=$1 label=$2 xflags=${3:-} rmode=${4:-none} expect=${5:-}
+  local od=$1 label=$2 xflags=${3:-} rmode=${4:-none} expect=${5:-} expect_rc=${6:-0}
   local tag odir
-  tag=$(echo "$od|$label|$xflags|$rmode" | sha256sum | cut -c1-12)
+  tag=$(echo "$od|$label|$xflags|$rmode|$expect_rc" | sha256sum | cut -c1-12)
   odir="$W/obj_$tag"
   mkdir -p "$odir/cl" "$odir/gc" "$odir/ub"
 
-  local cw="-Wall -Wextra -Werror=unsequenced -Wno-unused-parameter -Wno-unused-variable"
-  local gw="-Wall -Wextra -Werror=sequence-point -Wno-unused-parameter -Wno-unused-variable"
+  local cw="-Wall -Wextra -Werror=unsequenced -Werror=missing-prototypes -Wno-unused-parameter -Wno-unused-variable"
+  local gw="-Wall -Wextra -Werror=sequence-point -Werror=missing-prototypes -Wno-unused-parameter -Wno-unused-variable"
   local ub="-Werror=unsequenced -fsanitize=undefined -fno-sanitize-recover=undefined -Wno-unused-parameter -Wno-unused-variable"
 
   if [ -f "$od/shards/manifest.txt" ]; then
@@ -69,16 +72,16 @@ verify_unseq() {
     local -a ub_objs=()
     while IFS= read -r sh; do
       [ -n "$sh" ] || continue
+      local mp=""
+      case "$sh" in s_ops_*.c|s_act_*.c|live*.c) mp="-Werror=missing-prototypes" ;; esac
       # shellcheck disable=SC2086
-      clang -O1 -std=gnu11 $flags $xflags $cw -I "$RT" -include-pch "$odir/cl/$hdr.pch" \
+      clang -O1 -std=gnu11 $flags $xflags -Wall -Wextra -Werror=unsequenced $mp -Wno-unused-parameter -Wno-unused-variable -I "$RT" -include-pch "$odir/cl/$hdr.pch" \
         -c "$sdir/$sh" -o "$odir/cl/${sh%.c}.o" \
-        || fail "clang -Werror=unsequenced failed: $label/$sh ($xflags)"
-      if command -v gcc >/dev/null 2>&1; then
-        # shellcheck disable=SC2086
-        gcc -O1 -std=gnu11 $flags $xflags $gw -I "$RT" -include "$sdir/$hdr" \
-          -c "$sdir/$sh" -o "$odir/gc/${sh%.c}.o" \
-          || fail "gcc -Werror=sequence-point failed: $label/$sh ($xflags)"
-      fi
+        || fail "clang -Werror=unsequenced/-Werror=missing-prototypes failed: $label/$sh ($xflags)"
+      # shellcheck disable=SC2086
+      gcc -O1 -std=gnu11 $flags $xflags -Wall -Wextra -Werror=sequence-point $mp -Wno-unused-parameter -Wno-unused-variable -I "$RT" -include "$sdir/$hdr" \
+        -c "$sdir/$sh" -o "$odir/gc/${sh%.c}.o" \
+        || fail "gcc -Werror=sequence-point/-Werror=missing-prototypes failed: $label/$sh ($xflags)"
       # shellcheck disable=SC2086
       clang -O1 -std=gnu11 $flags $xflags $ub -I "$RT" -include-pch "$odir/ub/$hdr.pch" \
         -c "$sdir/$sh" -o "$odir/ub/${sh%.c}.o" \
@@ -94,12 +97,13 @@ verify_unseq() {
       clang -fsanitize=undefined -fno-sanitize-recover=undefined -pthread \
         "${ub_objs[@]}" "$odir/ub/tlac.o" "$odir/ub/bfs.o" -o "$odir/ub/model" \
         || fail "clang UBSan link failed: $label"
-      local out
-      out=$(UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" TLAC_THREADS=2 "$odir/ub/model" 2>&1) \
-        || fail "UBSan run failed: $label: $out"
+      local out rc=0
+      out=$(UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" TLAC_THREADS=2 "$odir/ub/model" 2>&1) || rc=$?
+      [ "$rc" = "$expect_rc" ] || fail "UBSan run rc=$rc (want $expect_rc) for $label: $out"
       if [ -n "$expect" ]; then
         echo "$out" | grep -qE "$expect" || fail "UBSan output mismatch for $label (want /$expect/): $out"
       fi
+      LAST_UB_OUT=$out
     elif [ "$rmode" = "fuzz" ]; then
       # shellcheck disable=SC2086
       clang -O1 -std=gnu11 $flags $xflags $ub -I "$RT" -c "$RT/tlac.c" -o "$odir/ub/tlac.o"
@@ -112,12 +116,10 @@ verify_unseq() {
     [ -f "$mc" ] || fail "missing model.c in $od ($label)"
     # shellcheck disable=SC2086
     clang -O1 -std=gnu11 $xflags $cw -I "$RT" -c "$mc" -o "$odir/cl/model.o" \
-      || fail "clang -Werror=unsequenced failed: $label ($xflags)"
-    if command -v gcc >/dev/null 2>&1; then
-      # shellcheck disable=SC2086
-      gcc -O1 -std=gnu11 $xflags $gw -I "$RT" -c "$mc" -o "$odir/gc/model.o" \
-        || fail "gcc -Werror=sequence-point failed: $label ($xflags)"
-    fi
+      || fail "clang -Werror=unsequenced/-Werror=missing-prototypes failed: $label ($xflags)"
+    # shellcheck disable=SC2086
+    gcc -O1 -std=gnu11 $xflags $gw -I "$RT" -c "$mc" -o "$odir/gc/model.o" \
+      || fail "gcc -Werror=sequence-point/-Werror=missing-prototypes failed: $label ($xflags)"
     # shellcheck disable=SC2086
     clang -O1 -std=gnu11 $xflags $ub -I "$RT" -c "$mc" -o "$odir/ub/model.o" \
       || fail "clang UBSan compile failed: $label ($xflags)"
@@ -133,12 +135,13 @@ verify_unseq() {
       clang -fsanitize=undefined -fno-sanitize-recover=undefined -pthread \
         "$odir/ub/model.o" "$odir/ub/tlac.o" "$odir/ub/bfs.o" -o "$odir/ub/model" \
         || fail "clang UBSan link failed: $label"
-      local out
-      out=$(UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" TLAC_THREADS=1 "$odir/ub/model" 2>&1) \
-        || fail "UBSan run failed: $label: $out"
+      local out rc=0
+      out=$(UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" TLAC_THREADS=1 "$odir/ub/model" 2>&1) || rc=$?
+      [ "$rc" = "$expect_rc" ] || fail "UBSan run rc=$rc (want $expect_rc) for $label: $out"
       if [ -n "$expect" ]; then
         echo "$out" | grep -qE "$expect" || fail "UBSan output mismatch for $label (want /$expect/): $out"
       fi
+      LAST_UB_OUT=$out
     elif [ "$rmode" = "fuzz" ]; then
       local mflags=""
       grep -q '^#define TLAC_LAZY_FCN 1$' "$mc" && mflags="$mflags -DTLAC_LAZY_FCN=1"
@@ -152,8 +155,10 @@ verify_unseq() {
   fi
 }
 
+LAST_UB_OUT=""
+
 # ============================================================================
-# 1. Real bitcoin-core-formal-methods models:
+# 1. Real bitcoin-core-formal-methods models (sharded):
 #    Serve/all_messages_full, Serve/limited_serving, ConnectPipe/basic_f2c0, chain/live
 # ============================================================================
 CP_LIB="$FM/lib:$FM/components/coinscache/specs:$FM/components/blockcheck/specs:$FM/components/msgflow/specs"
@@ -163,7 +168,7 @@ if [ -d "$FM/models/serve/specs" ]; then
     TLA_LIBRARY="$CP_LIB" TLA_OUT="$W/o/sv_$2" TLAC_BUILD_ONLY=1 "$T" "$FM/models/serve/specs" "$1" "$2" 60 >/dev/null
     sod=$(out_dir "$W/o/sv_$2" "$2")
     verify_unseq "$sod" "Serve/$2" "" none
-    echo "ok   Serve/$2 (0 -Wunsequenced clang, 0 -Wsequence-point gcc, UBSan clean compile)"
+    echo "ok   Serve/$2 (sharded: 0 clang/gcc seq/proto warnings, UBSan clean compile)"
   done
 fi
 
@@ -171,7 +176,7 @@ if [ -d "$FM/models/connectpipe/specs" ]; then
   TLA_LIBRARY="$CP_LIB" TLA_OUT="$W/o/cp_basic" TLAC_BUILD_ONLY=1 "$T" "$FM/models/connectpipe/specs" ConnectPipe basic_f2c0 60 >/dev/null
   cpod=$(out_dir "$W/o/cp_basic" basic_f2c0)
   verify_unseq "$cpod" "ConnectPipe/basic_f2c0" "" run "1219 distinct states found"
-  echo "ok   ConnectPipe/basic_f2c0 (0 -Wunsequenced clang, 0 -Wsequence-point gcc, UBSan run: 1219 states)"
+  echo "ok   ConnectPipe/basic_f2c0 (sharded: 0 clang/gcc seq/proto warnings, UBSan run: 1219 states)"
 fi
 
 if [ -d "$FM/components/chain/specs" ]; then
@@ -179,14 +184,14 @@ if [ -d "$FM/components/chain/specs" ]; then
   TLA_LIBRARY="$CHAIN_LIB" TLA_OUT="$W/o/chain_live" TLAC_BUILD_ONLY=1 "$T" "$FM/components/chain/specs" MCChainSelect live 60 >/dev/null
   chod=$(out_dir "$W/o/chain_live" live)
   verify_unseq "$chod" "chain/live" "" none
-  echo "ok   chain/live (0 -Wunsequenced clang, 0 -Wsequence-point gcc, UBSan clean compile)"
+  echo "ok   chain/live (sharded: 0 clang/gcc seq/proto warnings, UBSan clean compile)"
 fi
 
 # ============================================================================
 # 2. Stress Spec (a): 5-deep diamond LET chain
 #    - strict diamond (eager init)
 #    - lazy branching diamond (tl_th / tl_force)
-#    - lazy diamond under INSTANCE (x.subst != null -> tl_mset fallback)
+#    - lazy diamond under INSTANCE (x.subst != null -> mf_* memoFn)
 #    - BLetFn duplicating single-ref lazy LET
 # ============================================================================
 mkdir -p "$W/sp/diamond"
@@ -249,21 +254,16 @@ EOF
 TLA_OUT="$W/o/diamond" TLAC_BUILD_ONLY=1 "$T" "$W/sp/diamond" Diamond5 Diamond5 30 >/dev/null
 dod=$(out_dir "$W/o/diamond" Diamond5)
 grep -q 'tl_force(' "$dod/model.c" || fail "Diamond5 did not exercise tl_force thunk path"
-grep -q 'tl_mset(' "$dod/model.c" || fail "Diamond5 did not exercise tl_mset INSTANCE fallback path"
+grep -q 'mf_' "$dod/model.c" || fail "Diamond5 did not exercise mf_* INSTANCE memoFn path"
 verify_unseq "$dod" "Diamond5/default" "" run "9 distinct states found"
 verify_unseq "$dod" "Diamond5/TLAC_COUNT" "-DTLAC_COUNT" run "9 distinct states found"
 verify_unseq "$dod" "Diamond5/TLAC_FUZZ" "-DTLAC_FUZZ" fuzz
 TLA_OUT="$W/o/diamond_nf" TLAC_NOFAST=1 TLAC_BUILD_ONLY=1 "$T" "$W/sp/diamond" Diamond5 Diamond5 30 >/dev/null
 verify_unseq "$(out_dir "$W/o/diamond_nf" Diamond5)" "Diamond5/TLAC_NOFAST" "" run "9 distinct states found"
-echo "ok   stress_a_diamond5 (strict + lazy + INSTANCE + BLetFn + COUNT + FUZZ + NOFAST: 9 states)"
+echo "ok   stress_a_diamond5 (strict + lazy + INSTANCE mf_* + BLetFn + COUNT + FUZZ + NOFAST: 9 states)"
 
 # ============================================================================
 # 3. Stress Spec (b): Short-circuit error suppression
-#    - LET x == 1 \div 0 IN FALSE /\ (x = x)
-#    - LET x == 1 \div y IN y /= 0 /\ (x + x = 2)
-#    - TRUE \/ (x = x), FALSE => (x + x = 0), IF y = 0 THEN 0 ELSE x + x
-#    - [f EXCEPT ![99] = x + x] with x == 1 \div 0 (out-of-domain EXCEPT)
-#    - Chained lazy LET + INSTANCE lazy LET
 # ============================================================================
 mkdir -p "$W/sp/short"
 cat > "$W/sp/short/ShortSub.tla" <<'EOF'
@@ -317,13 +317,12 @@ verify_unseq "$(out_dir "$W/o/short_nf" ShortCircuitErr)" "ShortCircuitErr/TLAC_
 echo "ok   stress_b_short_circuit (div-by-0 suppressed across /\\, \\/, =>, IF, EXCEPT, chain, INSTANCE: 2 states)"
 
 # ============================================================================
-# 4. Stress Spec (c): BExpr multi-use memo (non-strict parameter passed twice
-#    to inlined action operator, plus nested BExpr + INSTANCE)
+# 4. Stress Spec (c): BExpr multi-use memo + single-evaluation across sibling args
 # ============================================================================
 mkdir -p "$W/sp/bexpr"
 cat > "$W/sp/bexpr/BExprMemo.tla" <<'EOF'
 ---- MODULE BExprMemo ----
-EXTENDS Integers, Sequences
+EXTENDS Integers, Sequences, TLC
 VARIABLES x, y
 Comb(a, b) == Head(a) + Head(b)
 ActInlined(p) ==
@@ -335,7 +334,7 @@ ActNested(p, q) ==
 
 Init == x = 0 /\ y = 0
 Next ==
-  \/ ActInlined(<<1 \div y, 2 \div y>>)
+  \/ ActInlined(Print("BEXPR_ONCE", <<1 \div y, 2 \div y>>))
   \/ ActNested(<<1 \div y>>, <<1 \div y>>)
 Inv == x \in {0, 2} /\ y \in {0, 1}
 ====
@@ -349,17 +348,19 @@ EOF
 
 TLA_OUT="$W/o/bexpr" TLAC_BUILD_ONLY=1 "$T" "$W/sp/bexpr" BExprMemo BExprMemo 30 >/dev/null
 beod=$(out_dir "$W/o/bexpr" BExprMemo)
-grep -q 'tl_mset(&' "$beod/model.c" || fail "BExprMemo did not exercise BExpr tl_mset path"
+grep -q 'mf_' "$beod/model.c" || fail "BExprMemo did not exercise BExpr mf_* path"
 verify_unseq "$beod" "BExprMemo/default" "" run "3 distinct states found"
+cnt_be=$(echo "$LAST_UB_OUT" | grep -c '"BEXPR_ONCE"' || true)
+[ "$cnt_be" = "1" ] || fail "BExprMemo evaluated Print(\"BEXPR_ONCE\", ...) $cnt_be times across sibling args (expected 1)"
 verify_unseq "$beod" "BExprMemo/TLAC_COUNT" "-DTLAC_COUNT" run "3 distinct states found"
 verify_unseq "$beod" "BExprMemo/TLAC_FUZZ" "-DTLAC_FUZZ" fuzz
 TLA_OUT="$W/o/bexpr_nf" TLAC_NOFAST=1 TLAC_BUILD_ONLY=1 "$T" "$W/sp/bexpr" BExprMemo BExprMemo 30 >/dev/null
 verify_unseq "$(out_dir "$W/o/bexpr_nf" BExprMemo)" "BExprMemo/TLAC_NOFAST" "" run "3 distinct states found"
-echo "ok   stress_c_bexpr_memo (inlined BExpr multi-use + COUNT + FUZZ + NOFAST: 3 states)"
+echo "ok   stress_c_bexpr_memo (BExpr mf_* single-eval prints=1 + COUNT + FUZZ + NOFAST: 3 states)"
 
 # ============================================================================
-# 5. Stress Spec (d): BLet inside TLAC_LAZY_FCN / lztArg + useBind in same call
-#    + remapLzEnv (_lm0) multi-use inside lazy function body
+# 5. Stress Spec (d): BLet inside TLAC_LAZY_FCN / lztArg + useBind + _lm0 +
+#    RedTeam Critical #2 (LazyThunkDeadBranch & LazyThunkGuarded with y=0!)
 # ============================================================================
 mkdir -p "$W/sp/lzf"
 cat > "$W/sp/lzf/LazyFcnMemo.tla" <<'EOF'
@@ -367,21 +368,31 @@ cat > "$W/sp/lzf/LazyFcnMemo.tla" <<'EOF'
 EXTENDS Integers
 VARIABLES x, y
 
-\* Param a is strict (evaluated via useBind), param b is lazy (only DOMAIN used -> lztArg)
 MixUse(a, b) == (IF a[1] > 0 THEN 1 \in DOMAIN b ELSE FALSE)
 
-Init == x = 0 /\ y = 1
+DeadBranchOk ==
+  LET base == 1 \div 0
+      f == [k \in 1..64 |-> IF k = 1 THEN 42 ELSE base + base]
+  IN f[1] = 42
+
+GuardedOk ==
+  LET base == 10 \div y
+      f == [k \in 1..64 |-> IF y = 0 THEN 0 ELSE k + base + base]
+  IN f[1] = (IF y = 0 THEN 0 ELSE 1 + 2 * (10 \div y))
+
+Init == x = 0 /\ y = 0
 Next ==
-  LET base == 10 \div y
-      f == [k \in 1..64 |-> IF k = 64 THEN 1 \div y ELSE k + base + base]
-  IN /\ y /= 0
-     /\ MixUse(f, f)
-     /\ x' = f[1] + f[2]
-     /\ y' = IF y = 1 THEN 2 ELSE 1
+  \/ (y = 0 /\ DeadBranchOk /\ GuardedOk /\ x' = 1 /\ y' = 1)
+  \/ (y /= 0 /\ DeadBranchOk /\ GuardedOk /\
+      (LET base == 10 \div y
+           f == [k \in 1..64 |-> IF k = 64 THEN 1 \div y ELSE k + base + base]
+       IN MixUse(f, f) /\ x' = f[1] + f[2] /\ y' = IF y = 1 THEN 2 ELSE 0))
 Inv ==
-  LET base == 10 \div y
-      f == [k \in 1..64 |-> IF k = 64 THEN 1 \div y ELSE k + base + base]
-  IN y /= 0 /\ MixUse(f, f) /\ (f[1] + f[1] = 2 * (1 + 2 * (10 \div y)))
+  /\ DeadBranchOk
+  /\ GuardedOk
+  /\ (y = 0 \/ (LET base == 10 \div y
+                    f == [k \in 1..64 |-> IF k = 64 THEN 1 \div y ELSE k + base + base]
+                IN MixUse(f, f) /\ (f[1] + f[1] = 2 * (1 + 2 * (10 \div y)))))
 ====
 EOF
 cat > "$W/sp/lzf/LazyFcnMemo.cfg" <<'EOF'
@@ -394,12 +405,178 @@ EOF
 TLA_OUT="$W/o/lzf" TLAC_BUILD_ONLY=1 "$T" "$W/sp/lzf" LazyFcnMemo LazyFcnMemo 30 >/dev/null
 lzod=$(out_dir "$W/o/lzf" LazyFcnMemo)
 grep -q 'TLAC_LAZY_FCN' "$lzod/model.c" || fail "LazyFcnMemo did not emit TLAC_LAZY_FCN"
-verify_unseq "$lzod" "LazyFcnMemo/default" "" run "3 distinct states found"
-verify_unseq "$lzod" "LazyFcnMemo/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "3 distinct states found"
-verify_unseq "$lzod" "LazyFcnMemo/TLAC_COUNT" "-DTLAC_COUNT" run "3 distinct states found"
+grep -q '_lm0' "$lzod/model.c" || fail "LazyFcnMemo did not exercise remapLzEnv _lm0 path"
+verify_unseq "$lzod" "LazyFcnMemo/default" "" run "4 distinct states found"
+verify_unseq "$lzod" "LazyFcnMemo/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "4 distinct states found"
+verify_unseq "$lzod" "LazyFcnMemo/TLAC_COUNT" "-DTLAC_COUNT" run "4 distinct states found"
 verify_unseq "$lzod" "LazyFcnMemo/TLAC_FUZZ" "-DTLAC_FUZZ" fuzz
 TLA_OUT="$W/o/lzf_nf" TLAC_NOFAST=1 TLAC_BUILD_ONLY=1 "$T" "$W/sp/lzf" LazyFcnMemo LazyFcnMemo 30 >/dev/null
-verify_unseq "$(out_dir "$W/o/lzf_nf" LazyFcnMemo)" "LazyFcnMemo/TLAC_NOFAST" "" run "3 distinct states found"
-echo "ok   stress_d_lazy_fcn (TLAC_LAZY_FCN lztArg+useBind + remapLzEnv + ASSERT_LAZY + COUNT + FUZZ + NOFAST: 3 states)"
+verify_unseq "$(out_dir "$W/o/lzf_nf" LazyFcnMemo)" "LazyFcnMemo/TLAC_NOFAST" "" run "4 distinct states found"
+echo "ok   stress_d_lazy_fcn (TLAC_LAZY_FCN + _lm0 + DeadBranch + Guarded(y=0) + ASSERT_LAZY + COUNT + FUZZ + NOFAST: 4 states)"
 
-echo "ALL UNSEQ UB TESTS PASSED (0 -Wunsequenced, 0 -Wsequence-point, 0 UBSan errors)"
+# ============================================================================
+# 6. RedTeam Critical #1: trivialSafe must NOT eager-eval failing constDef,
+#    primed unassigned variable, or .cfg-overridden CONSTANT
+# ============================================================================
+mkdir -p "$W/sp/tsafe"
+cat > "$W/sp/tsafe/TrivialSafeReg.tla" <<'EOF'
+---- MODULE TrivialSafeReg ----
+EXTENDS Integers
+VARIABLES x, y
+
+Boom == 1 \div 0
+BadOp == 0
+StateBoom == 1 \div x
+
+Init == x = 0 /\ y = 0
+Next ==
+  /\ x' = 1 - x
+  /\ (LET v == y IN TRUE \/ (v = 1))'
+  /\ y' = 1 - y
+Inv ==
+  /\ (LET b == Boom IN FALSE /\ (b = b)) = FALSE
+  /\ (LET c == BadOp IN FALSE /\ (c = c)) = FALSE
+====
+EOF
+cat > "$W/sp/tsafe/TrivialSafeReg.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CONSTANT BadOp <- StateBoom
+CHECK_DEADLOCK FALSE
+EOF
+
+TLA_OUT="$W/o/tsafe" TLAC_BUILD_ONLY=1 "$T" "$W/sp/tsafe" TrivialSafeReg TrivialSafeReg 30 >/dev/null
+verify_unseq "$(out_dir "$W/o/tsafe" TrivialSafeReg)" "TrivialSafeReg" "" run "2 distinct states found"
+echo "ok   reg_crit1_trivialSafe (failing constDef, primed unassigned var, cfg-overridden op all suppressed: 2 states)"
+
+# ============================================================================
+# 7. RedTeam Critical #3: assignInto() must handle letPrimed & rfsBody
+# ============================================================================
+mkdir -p "$W/sp/assignp"
+cat > "$W/sp/assignp/AssignIntoLetPrimed.tla" <<'EOF'
+---- MODULE AssignIntoLetPrimed ----
+EXTENDS Integers
+VARIABLES x, r
+
+TypeOK == x \in 0..2 /\ r \in [a: 1..4, b: 1..4]
+Init == x = 0 /\ r = [a |-> 1, b |-> 2]
+Next ==
+  /\ x' = (x + 1) % 3
+  /\ r' = (LET v == x + 1
+               rf[n \in 0..2] == IF n = 0 THEN 0 ELSE rf[n - 1] + 1
+           IN [a |-> v + rf[0], b |-> v'])
+Inv == r.b = ((r.a - 1 + 1) % 3) + 1
+====
+EOF
+cat > "$W/sp/assignp/AssignIntoLetPrimed.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANTS TypeOK Inv
+CHECK_DEADLOCK FALSE
+EOF
+
+TLA_OUT="$W/o/assignp" TLAC_BUILD_ONLY=1 "$T" "$W/sp/assignp" AssignIntoLetPrimed AssignIntoLetPrimed 30 >/dev/null
+verify_unseq "$(out_dir "$W/o/assignp" AssignIntoLetPrimed)" "AssignIntoLetPrimed" "" run "4 distinct states found"
+echo "ok   reg_crit3_assignInto_letPrimed (r' = LET v == x+1 IN [a |-> v, b |-> v'] preserves Inv: 4 states)"
+
+# ============================================================================
+# 8. RedTeam High #4 & #5: strict() .cfg override (F <- LazyF) &
+#    exprHasLazyFcnW OpArgNode (SelectSeq LAMBDA)
+# ============================================================================
+mkdir -p "$W/sp/high45"
+cat > "$W/sp/high45/High45Reg.tla" <<'EOF'
+---- MODULE High45Reg ----
+EXTENDS Integers, Sequences
+VARIABLE x
+
+F(a) == a + 1
+LazyF(a) == FALSE /\ (a = 1)
+
+Init == x = 0
+Next == x' = 1 - x
+Inv ==
+  /\ (LET bad == 1 \div 0 IN ~F(bad))
+  /\ (LET f == [i \in 1..64 |-> IF i = 1 THEN 1 ELSE 1 \div 0]
+          h == SelectSeq(<<1, 2>>, LAMBDA k : k \in DOMAIN f)
+      IN f[1] + Len(h) = 3)
+====
+EOF
+cat > "$W/sp/high45/High45Reg.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CONSTANT F <- LazyF
+CHECK_DEADLOCK FALSE
+EOF
+
+TLA_OUT="$W/o/high45" TLAC_BUILD_ONLY=1 "$T" "$W/sp/high45" High45Reg High45Reg 30 >/dev/null
+h45od=$(out_dir "$W/o/high45" High45Reg)
+verify_unseq "$h45od" "High45Reg/default" "" run "2 distinct states found"
+verify_unseq "$h45od" "High45Reg/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "2 distinct states found"
+echo "ok   reg_high45_cfg_override_and_lambda_lazy (F <- LazyF + SelectSeq LAMBDA lazy domain: 2 states)"
+
+# ============================================================================
+# 9. RedTeam Medium #6: Print / Assert / error precedence must NOT be reordered
+# ============================================================================
+mkdir -p "$W/sp/ord"
+cat > "$W/sp/ord/OrderPrint.tla" <<'EOF'
+---- MODULE OrderPrint ----
+EXTENDS Integers, TLC
+VARIABLE x
+Init == x = 0
+Next == x' = x
+Inv == LET a == Print("PRINT_A", 1) IN Print("PRINT_B", 2) + a = 3
+====
+EOF
+cat > "$W/sp/ord/OrderPrint.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/ord_p" TLAC_BUILD_ONLY=1 "$T" "$W/sp/ord" OrderPrint OrderPrint 30 >/dev/null
+verify_unseq "$(out_dir "$W/o/ord_p" OrderPrint)" "OrderPrint" "" run "1 distinct states found"
+pseq=$(echo "$LAST_UB_OUT" | grep -oE 'PRINT_[AB]' | tr '\n' ',')
+[ "$pseq" = "PRINT_B,PRINT_A," ] || fail "OrderPrint reordered prints: got '$pseq' (want 'PRINT_B,PRINT_A,')"
+
+cat > "$W/sp/ord/OrderAssert.tla" <<'EOF'
+---- MODULE OrderAssert ----
+EXTENDS Integers, TLC
+VARIABLE x
+Init == x = 0
+Next == x' = x
+Inv2 == LET a == Print("EVAL_A", Assert(FALSE, "ASSERT_A")) IN Assert(FALSE, "ASSERT_B") \/ (a = 1)
+Inv3 == LET a == 1 \div 0 IN <<Assert(FALSE, "ASSERT_EXPECTED"), a>> = <<1, 2>>
+====
+EOF
+cat > "$W/sp/ord/OrderAssert2.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv2
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/sp/ord/OrderAssert3.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv3
+CHECK_DEADLOCK FALSE
+EOF
+rc_a2=0
+TLA_OUT="$W/o/ord_a2" "$T" "$W/sp/ord" OrderAssert OrderAssert2 30 >/dev/null 2>&1 || rc_a2=$?
+[ "$rc_a2" = 75 ] || fail "OrderAssert2 expected rc=75, got $rc_a2"
+oa2_od=$(out_dir "$W/o/ord_a2" OrderAssert2)
+grep -q '"ASSERT_B"' "$oa2_od/OrderAssert2.out" || fail "OrderAssert2 did not report ASSERT_B: $(cat "$oa2_od/OrderAssert2.out")"
+! grep -q 'EVAL_A' "$oa2_od/OrderAssert2.out" || fail "OrderAssert2 eagerly evaluated a before Assert B"
+verify_unseq "$oa2_od" "OrderAssert2" "" run "Error:" 75
+! echo "$LAST_UB_OUT" | grep -q 'EVAL_A' || fail "OrderAssert2 UBSan eagerly printed EVAL_A"
+
+rc_a3=0
+TLA_OUT="$W/o/ord_a3" "$T" "$W/sp/ord" OrderAssert OrderAssert3 30 >/dev/null 2>&1 || rc_a3=$?
+[ "$rc_a3" = 75 ] || fail "OrderAssert3 expected rc=75, got $rc_a3"
+oa3_od=$(out_dir "$W/o/ord_a3" OrderAssert3)
+grep -q '"ASSERT_EXPECTED"' "$oa3_od/OrderAssert3.out" || fail "OrderAssert3 did not report ASSERT_EXPECTED: $(cat "$oa3_od/OrderAssert3.out")"
+verify_unseq "$oa3_od" "OrderAssert3" "" run "Error:" 75
+echo "ok   reg_med6_print_assert_order (PRINT_B before PRINT_A, ASSERT_B before ASSERT_A, ASSERT_EXPECTED before div0)"
+
+echo "ALL UNSEQ UB TESTS PASSED (0 -Wunsequenced, 0 -Wsequence-point, 0 -Wmissing-prototypes, 0 UBSan errors)"

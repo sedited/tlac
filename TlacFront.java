@@ -590,10 +590,22 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return sb.toString();
   }
 
+  static String liveParamDecl(String v) {
+    if (v.endsWith("->memo")) return "tl_th *" + v.substring(0, v.length() - 6);
+    if (v.endsWith("[0]")) return "V *" + v.substring(0, v.length() - 3);
+    return "V " + v;
+  }
+
+  static String liveArgExpr(String v) {
+    if (v.endsWith("->memo")) return v.substring(0, v.length() - 6);
+    if (v.endsWith("[0]")) return v.substring(0, v.length() - 3);
+    return v;
+  }
+
   static int maxLiveSuffix(List<String> live) {
     int max = -1;
     for (String v : live) {
-      String s = v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v;
+      String s = liveArgExpr(v);
       int i = s.length();
       while (i > 0 && Character.isDigit(s.charAt(i - 1))) i--;
       if (i < s.length()) {
