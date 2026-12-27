@@ -45,10 +45,11 @@ abstract class TlacAct extends TlacExpr {
     if (inRa) params.append(", void (*_kf)(V *, V *, void *), void *_kc");
     for (String v : captured) params.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
     String key = params + "\0" + b;
-    String f = liftedK.get(key);
+    boolean hasSelf = b.indexOf("__SELF_") >= 0;
+    String f = hasSelf ? null : liftedK.get(key);
     if (f == null) {
       f = canonId(usedUnitNames, "k_", "k:" + key);
-      liftedK.put(key, f);
+      if (!hasSelf) liftedK.put(key, f);
       String sig = "void " + f + "(" + params + ")";
       String def = sig + " {\n" + b + "}\n";
       addUnit(new CodeUnit(f, f, UnitKind.OP, sig, def));
@@ -478,8 +479,17 @@ abstract class TlacAct extends TlacExpr {
     int[] staticIdx = sl.stream().mapToInt(Integer::intValue).toArray();
     List<String> capLive = (!sl.isEmpty() || base.up != null || !base.m.isEmpty()) ? new ArrayList<>(x.live) : List.of();
     StringBuilder preKey = new StringBuilder("ra:").append(boxedMode ? "B:" : "T:").append(x.primed ? "P:" : "U:").append(x.init ? "I:" : "N:").append(x.en != null ? "E:" : "X:").append(defKey(d)).append(":").append(Arrays.toString(valIdx)).append(":").append(Arrays.toString(staticIdx)).append(":").append(String.join(",", capLive)).append(":").append(canonEnvKey(base)).append(":").append(canonSubstKey(baseSubst));
-    for (int si : staticIdx) preKey.append(":").append(astKey(g[si]));
-    String ph = allocSelfPh(preKey.toString());
+    if (staticIdx.length > 0) {
+      for (int si : staticIdx) preKey.append(":").append(astKey(g[si]));
+      preKey.append(":").append(canonEnvKey(x.env)).append(":").append(canonSubstKey(x.subst));
+    }
+    String preKeyStr = preKey.toString();
+    String cached = selfRecCache.get(preKeyStr);
+    if (cached != null) {
+      emitRecActCall(cached, capLive, valIdx, g, x, k, o, curSite);
+      return;
+    }
+    String ph = makeSelfPh(preKeyStr);
     BRecAct ra = new BRecAct(d, ph, valIdx, staticIdx, ps, capLive);
     StringBuilder sig = new StringBuilder("void " + ph + "(V *s0, V *s1");
     for (String v : capLive) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
@@ -495,6 +505,7 @@ abstract class TlacAct extends TlacExpr {
     int unitStart = codeUnits.size();
     String outer = curSite, id = site("action " + d.getName());
     StringBuilder bb = new StringBuilder();
+    selfPhDepth++;
     try {
       for (int vi : valIdx) {
         String pn = "_rp" + (fresh++);
@@ -518,6 +529,7 @@ abstract class TlacAct extends TlacExpr {
         if (top) { topRecActs.remove(d); topRecActSubst.remove(d); }
       }
     } finally {
+      selfPhDepth--;
       fresh = svFresh;
     }
     String rawSig = sig.toString();
@@ -528,6 +540,7 @@ abstract class TlacAct extends TlacExpr {
     String sigStr = rawSig.replace(ph, fn);
     String defStr = sigStr + " {\n" + rawBb.replace(ph, fn) + "}\n";
     addUnit(new CodeUnit(fn, "ra:" + defBucketKey(d), UnitKind.OP, sigStr, defStr));
+    selfRecCache.put(preKeyStr, fn);
     emitRecActCall(fn, capLive, valIdx, g, x, k, o, outer);
   }
 
@@ -1270,7 +1283,7 @@ abstract class TlacAct extends TlacExpr {
     int[] svW = writes.clone(), svB = boxCount.clone();
     List<Map<?, ?>> maps = List.of(opFns, cdefs, constVals, recShapes, substOpFns, topRecActs, topRecActSubst, liftedK,
         cvalDedup, codeUnitByName, usedUnitNames, usedConstSyms, usedRecShapes, lzfDedup, lztDedup, hoisted, thunkFns,
-        aggRecFns, genPosConst, genPosTab, gptSizes, usedGpcSyms, usedGptSyms, cprogStrIdx, cprogMvIdx, sites, siteSyms, usedSiteSyms);
+        aggRecFns, genPosConst, genPosTab, gptSizes, usedGpcSyms, usedGptSyms, cprogStrIdx, cprogMvIdx, sites, siteSyms, usedSiteSyms, selfRecCache);
     List<HashSet<Object>> svKeys = maps.stream().map(m -> new HashSet<Object>(m.keySet())).toList();
     Set<Integer> svSo = new HashSet<>(subsetOrders);
     try {

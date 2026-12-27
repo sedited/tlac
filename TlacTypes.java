@@ -2794,43 +2794,49 @@ abstract class TlacTypes extends TlacFront {
     return false;
   }
   String[] buildLayBodies(Lay l) {
-    String id = l.hid;
-    int n = l.kind == LFCN ? l.dom.n : l.fn.size();
-    StringBuilder b = new StringBuilder("V LB_" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
-    StringBuilder u = new StringBuilder("int LU_" + id + "(V v, V *p) {\n");
-    if (specHasLazyFcn) {
-      u.append("  if (VLAZYF(v)) {\n    V _ld = tl_lazy_dom_set(v, ").append(n).append("u);\n    if (_ld == VNONE) return 0;\n");
+    int svFresh = fresh;
+    fresh = 0;
+    try {
+      String id = l.hid;
+      int n = l.kind == LFCN ? l.dom.n : l.fn.size();
+      StringBuilder b = new StringBuilder("V LB_" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
+      StringBuilder u = new StringBuilder("int LU_" + id + "(V v, V *p) {\n");
+      if (specHasLazyFcn) {
+        u.append("  if (VLAZYF(v)) {\n    V _ld = tl_lazy_dom_set(v, ").append(n).append("u);\n    if (_ld == VNONE) return 0;\n");
+        if (l.kind == LFCN) {
+          String d = l.dom.hid + "v";
+          u.append("    for (uint32_t i = 0; i < ").append(n).append("u; i++) if (VD(_ld)[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(VD(_ld)[i], " + d + "[i])" : "").append(") return 0;\n");
+        } else {
+          for (int i = 0; i < n; i++) u.append("    if (VD(_ld)[").append(i).append("] != ").append(l.fn.get(i)).append(") return 0;\n");
+        }
+        u.append("    v = fcn_force(v);\n  }\n");
+      }
+      u.append("  if (VK(v) != K_FCN || VN(v) != ").append(n).append("u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
+      StringBuilder m = new StringBuilder("int MK_" + id + "(const V *p) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n");
       if (l.kind == LFCN) {
         String d = l.dom.hid + "v";
-        u.append("    for (uint32_t i = 0; i < ").append(n).append("u; i++) if (VD(_ld)[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(VD(_ld)[i], " + d + "[i])" : "").append(") return 0;\n");
+        int st = l.el.n;
+        b.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) { k[i] = ").append(d).append("[i]; v[i] = ").append(elBox(l.el, "p + i * " + st)).append("; }\n");
+        u.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) if (k[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(k[i], " + d + "[i])" : "").append(") return 0;\n");
+        u.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) { ").append(elUnbox(l.el, "x[i]", "p + i * " + st)).append(" }\n");
+        if (l.el.checks()) m.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) if (!(").append(elCheck(l.el, "p + i * " + st)).append(")) return 0;\n");
       } else {
-        for (int i = 0; i < n; i++) u.append("    if (VD(_ld)[").append(i).append("] != ").append(l.fn.get(i)).append(") return 0;\n");
+        for (int i = 0; i < n; i++) {
+          Lay f = l.fl.get(i);
+          String fp = "p + " + l.foff(i);
+          b.append("  k[").append(i).append("] = ").append(l.fn.get(i)).append("; v[").append(i).append("] = ").append(elBox(f, fp)).append(";\n");
+          u.append("  if (k[").append(i).append("] != ").append(l.fn.get(i)).append(") return 0;\n");
+          u.append("  { ").append(elUnbox(f, "x[" + i + "]", fp)).append(" }\n");
+          if (f.checks()) m.append("  if (!(").append(elCheck(f, fp)).append(")) return 0;\n");
+        }
       }
-      u.append("    v = fcn_force(v);\n  }\n");
+      b.append("  return ").append(l.kind == LFCN ? "mk_fcn" : "mk_rec_kv").append("(k, v, ").append(n).append(");\n}\n");
+      u.append("  return 1;\n}\n");
+      m.append("  return 1;\n}\n");
+      return new String[] { b.toString(), u.toString(), m.toString() };
+    } finally {
+      fresh = svFresh;
     }
-    u.append("  if (VK(v) != K_FCN || VN(v) != ").append(n).append("u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
-    StringBuilder m = new StringBuilder("int MK_" + id + "(const V *p) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n");
-    if (l.kind == LFCN) {
-      String d = l.dom.hid + "v";
-      int st = l.el.n;
-      b.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) { k[i] = ").append(d).append("[i]; v[i] = ").append(elBox(l.el, "p + i * " + st)).append("; }\n");
-      u.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) if (k[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(k[i], " + d + "[i])" : "").append(") return 0;\n");
-      u.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) { ").append(elUnbox(l.el, "x[i]", "p + i * " + st)).append(" }\n");
-      if (l.el.checks()) m.append("  for (uint32_t i = 0; i < ").append(n).append("u; i++) if (!(").append(elCheck(l.el, "p + i * " + st)).append(")) return 0;\n");
-    } else {
-      for (int i = 0; i < n; i++) {
-        Lay f = l.fl.get(i);
-        String fp = "p + " + l.foff(i);
-        b.append("  k[").append(i).append("] = ").append(l.fn.get(i)).append("; v[").append(i).append("] = ").append(elBox(f, fp)).append(";\n");
-        u.append("  if (k[").append(i).append("] != ").append(l.fn.get(i)).append(") return 0;\n");
-        u.append("  { ").append(elUnbox(f, "x[" + i + "]", fp)).append(" }\n");
-        if (f.checks()) m.append("  if (!(").append(elCheck(f, fp)).append(")) return 0;\n");
-      }
-    }
-    b.append("  return ").append(l.kind == LFCN ? "mk_fcn" : "mk_rec_kv").append("(k, v, ").append(n).append(");\n}\n");
-    u.append("  return 1;\n}\n");
-    m.append("  return 1;\n}\n");
-    return new String[] { b.toString(), u.toString(), m.toString() };
   }
 
   String elBox(Lay l, String p) {

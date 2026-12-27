@@ -249,6 +249,18 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return new String(out);
   }
 
+  String hash16(String s) {
+    byte[] d = sha256Bytes(s);
+    char[] hex = "0123456789abcdef".toCharArray();
+    char[] out = new char[16];
+    for (int i = 0; i < 8; i++) {
+      int v = d[i] & 0xFF;
+      out[i * 2] = hex[v >>> 4];
+      out[i * 2 + 1] = hex[v & 0xF];
+    }
+    return new String(out);
+  }
+
   int hashBucket(String key, int nBuckets) {
     if (nBuckets <= 1) return 0;
     byte[] d = sha256Bytes(key);
@@ -427,7 +439,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   }
 
   String bindKey(Bind b, IdentityHashMap<Env, Boolean> active, int depth) {
-    if (b instanceof BVal bv) return "v:" + bv.c();
+    if (b instanceof BVal bv) return "v:" + bv.c() + ":" + (bv.t() != null ? bv.t().key() : "") + ":" + (bv.domV() != null ? bv.domV() : "") + ":" + (bv.setV() != null ? bv.setV() : "") + ":" + (bv.idxVar() != null ? bv.idxVar() : "");
     if (b instanceof BLet l) return "l:" + defKey(l.def()) + ":" + (l.memo() != null ? l.memo() : "") + ":" + (l.th() != null ? l.th() : "") + ":" + (l.lzt() != null ? l.lzt() : "") + ":" + canonEnvKeyRec(l.env(), active, depth + 1) + ":" + canonEnvKeyRec(l.subst(), active, depth + 1);
     if (b instanceof BLetFn lf) return "lf:" + defKey(lf.def()) + ":" + canonEnvKeyRec(lf.env(), active, depth + 1) + ":" + canonEnvKeyRec(lf.subst(), active, depth + 1);
     if (b instanceof BOpArg oa) return "oa:" + astKey(oa.arg()) + ":" + canonEnvKeyRec(oa.env(), active, depth + 1) + ":" + canonEnvKeyRec(oa.subst(), active, depth + 1);
@@ -477,11 +489,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
   }
 
-  final Map<String, String> usedSelfPh = new HashMap<>();
+  final Map<String, String> selfRecCache = new HashMap<>();
+  int selfPhDepth = 0;
 
-  String allocSelfPh(String preKey) {
-    String base = "__SELF_" + hash8(preKey);
-    return claimUniqueName(usedSelfPh, base, preKey) + "__";
+  String makeSelfPh(String preKey) {
+    return "__SELF_" + selfPhDepth + "_" + hash16(preKey) + "__";
   }
 
   void patchNestedSelfPh(int unitStart, String ph, String fn) {
@@ -493,6 +505,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
             u.structName(), u.inlineHint());
         codeUnits.set(i, nu);
         codeUnitByName.put(nu.name(), nu);
+        String oldKey = usedUnitNames.get(nu.name());
+        if (oldKey != null && oldKey.contains(ph)) {
+          usedUnitNames.put(nu.name(), oldKey.replace(ph, fn));
+        }
       }
     }
   }

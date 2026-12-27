@@ -6,6 +6,14 @@ R=$(dirname "$D")
 T=$R/tlac.sh
 RT=$R/rt
 FM=${FM:-/home/dev/bitcoin-core-formal-methods}
+TLA2TOOLS=${TLA2TOOLS:-}
+if [ -z "$TLA2TOOLS" ]; then
+  for _j in "$R/tla2tools.jar" "$R/../tla2tools.jar"; do
+    [ -f "$_j" ] && { TLA2TOOLS=$_j; break; }
+  done
+fi
+[ -f "$TLA2TOOLS" ] || { echo "FAIL: no tla2tools.jar: set TLA2TOOLS or place tla2tools.jar in $R" >&2; exit 2; }
+export TLA2TOOLS
 
 W=$(mktemp -d)
 cleanup() {
@@ -305,22 +313,23 @@ EOF
   printf '\n'
 }
 
-# 3a. C1: CHOOSE inside lzf AND lzt referencing captured variable _c0 (must NOT shadow!)
+# 3a. C1: CHOOSE inside BOTH lzf AND lzt referencing captured variable _c0 (must NOT shadow!)
 mkdir -p "$W/sp/c1"
 cat > "$W/sp/c1/C1LazyChoose.tla" <<'EOF'
 ---- MODULE C1LazyChoose ----
 EXTENDS Naturals, TLC
 VARIABLES x, r1, r2
-MakeLazy(v) == [k \in 1..20 |-> CHOOSE z \in 1..5 : z = v]
+MakeLazy(v) == [k \in Nat |-> CHOOSE z \in 1..5 : z = v]
 UseThunk(f, b) == IF b THEN f[1] ELSE 0
 Init == x = 1 /\ r1 = 0 /\ r2 = 0
 Step ==
   /\ x < 4
   /\ x' = x + 1
-  /\ LET f == MakeLazy(x)
-         t == CHOOSE z \in 1..5 : z = x
+  /\ LET v == x + 0
+         f == MakeLazy(v)
+         t == IF (CHOOSE z \in 1..5 : z = v) = v THEN [k \in Nat |-> v] ELSE [k \in Nat |-> 0]
      IN /\ r1' = UseThunk(f, TRUE)
-        /\ r2' = UseThunk([k \in 1..20 |-> t + k - k], TRUE)
+        /\ r2' = UseThunk(t, TRUE)
 Next == Step
 InvC1 == (x > 1) => (r1 = x - 1 /\ r2 = x - 1)
 ====
@@ -333,8 +342,90 @@ CHECK_DEADLOCK FALSE
 EOF
 TLA_OUT="$W/o/c1" TLAC_BUILD_ONLY=1 "$T" "$W/sp/c1" C1LazyChoose C1LazyChoose 60 >/dev/null
 C1OD=$(out_dir "$W/o/c1" C1LazyChoose)
+grep -q 'lzf_a_' "$C1OD/model.c" || fail "C1LazyChoose did not emit lzf_a_*"
+grep -q 'lzt_' "$C1OD/model.c" || fail "C1LazyChoose did not emit lzt_*"
 "$C1OD/model" 2>&1 | grep -q "4 distinct states found" || fail "C1LazyChoose failed (captured _c0 shadowed?)"
-echo "ok   reg_C1_lzf_lzt_choose_capture (zero _c0 shadowing, 4 states, InvC1 holds)"
+echo "ok   reg_C1_lzf_lzt_choose_capture (both lzf_a_* and lzt_* emitted with CHOOSE+_c0, 4 states, InvC1 holds)"
+
+# 3a2. R2-H: Two variables sharing a non-exact LET-based layout (buildLayBodies must reset fresh = 0)
+mkdir -p "$W/sp/r2lay"
+cat > "$W/sp/r2lay/SharedLetLay.tla" <<'EOF'
+---- MODULE SharedLetLay ----
+EXTENDS Naturals
+VARIABLES x, y
+TypeOK == x \in [a : LET S == {1, 3, 5} IN S] /\ y \in [a : LET S == {1, 3, 5} IN S]
+Init == x = [a |-> 1] /\ y = [a |-> 3]
+Next == /\ x' = [a |-> IF x.a = 1 THEN 3 ELSE 5]
+        /\ y' = [a |-> IF y.a = 3 THEN 5 ELSE 1]
+====
+EOF
+cat > "$W/sp/r2lay/SharedLetLay.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/r2lay" TLAC_BUILD_ONLY=1 "$T" "$W/sp/r2lay" SharedLetLay SharedLetLay 60 >/dev/null
+R2LOD=$(out_dir "$W/o/r2lay" SharedLetLay)
+"$R2LOD/model" 2>&1 | grep -q "3 distinct states found" || fail "SharedLetLay default failed"
+TLA_OUT="$W/o/r2lay_nf" TLAC_NOFAST=1 TLAC_BUILD_ONLY=1 "$T" "$W/sp/r2lay" SharedLetLay SharedLetLay 60 >/dev/null
+R2LNF=$(out_dir "$W/o/r2lay_nf" SharedLetLay)
+"$R2LNF/model" 2>&1 | grep -q "3 distinct states found" || fail "SharedLetLay TLAC_NOFAST=1 failed"
+echo "ok   reg_R2_shared_let_layout (buildLayBodies resets fresh=0, default + TLAC_NOFAST=1 both report 3 states)"
+
+# 3a3. R2-M: Order-independent recursive self-placeholders with nested rk_*/k_*/lzf_* across Act1\/Act2 vs Act2\/Act1
+mkdir -p "$W/sp/r2self"
+cat > "$W/sp/r2self/SelfPhOrd.tla" <<'EOF'
+---- MODULE SelfPhOrd ----
+EXTENDS Naturals
+VARIABLES x, y
+RECURSIVE StepRec(_)
+StepRec(n) ==
+  IF n = 0 THEN (x < 3 /\ (x' = x + 1 \/ x' = x + 2))
+  ELSE StepRec(n - 1)
+OpWithLz(v) ==
+  LET RECURSIVE F(_)
+      F(n) == IF n = 0 THEN v ELSE [[k \in Nat |-> F(n - 1)] EXCEPT ![2] = 0][1]
+  IN F(2)
+TypeOK == x \in 0..5 /\ y \in 0..5
+Init == x = 0 /\ y = 0
+Act1 == StepRec(2) /\ y' = OpWithLz(x)
+Act2 == StepRec(2) /\ y' = OpWithLz(x + 1)
+NextAB == Act1 \/ Act2
+NextBA == Act2 \/ Act1
+====
+EOF
+cat > "$W/sp/r2self/ord_ab.cfg" <<'EOF'
+INIT Init
+NEXT NextAB
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/sp/r2self/ord_ba.cfg" <<'EOF'
+INIT Init
+NEXT NextBA
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/r2self_ab" TLAC_BUILD_ONLY=1 "$T" "$W/sp/r2self" SelfPhOrd ord_ab 60 >/dev/null
+TLA_OUT="$W/o/r2self_ba" TLAC_BUILD_ONLY=1 "$T" "$W/sp/r2self" SelfPhOrd ord_ba 60 >/dev/null
+R2AB=$(out_dir "$W/o/r2self_ab" ord_ab)
+R2BA=$(out_dir "$W/o/r2self_ba" ord_ba)
+# Extract canonical helper names (ra_*, rk_*, k_*, lr_*, lzf_a_*) — must match identically between Act1\/Act2 and Act2\/Act1!
+grep -oE '\b(ra|rk|k|lr|lzf_a)_[A-Za-z0-9_]+\b' "$R2AB/model.c" | sort -u > "$W/r2ab_syms"
+grep -oE '\b(ra|rk|k|lr|lzf_a)_[A-Za-z0-9_]+\b' "$R2BA/model.c" | sort -u > "$W/r2ba_syms"
+grep -q '^ra_StepRec_' "$W/r2ab_syms" || fail "SelfPhOrd missing ra_StepRec_*"
+grep -q '^rk_' "$W/r2ab_syms" || fail "SelfPhOrd missing rk_*"
+grep -q '^lr_F_' "$W/r2ab_syms" || fail "SelfPhOrd missing lr_F_*"
+grep -q '^lzf_a_' "$W/r2ab_syms" || fail "SelfPhOrd missing lzf_a_*"
+diff -u "$W/r2ab_syms" "$W/r2ba_syms" || fail "R2-M regression: Act1\\/Act2 vs Act2\\/Act1 produced different canonical symbols!"
+# Also ensure NO unpatched __SELF_ placeholder leaked into generated C
+! grep -q '__SELF_' "$R2AB/model.c" || fail "Unpatched __SELF_ placeholder leaked into ord_ab/model.c"
+! grep -q '__SELF_' "$R2BA/model.c" || fail "Unpatched __SELF_ placeholder leaked into ord_ba/model.c"
+r2ab_st=$("$R2AB/model" 2>&1 | grep -oE '[0-9,]+ distinct states found')
+r2ba_st=$("$R2BA/model" 2>&1 | grep -oE '[0-9,]+ distinct states found')
+[ -n "$r2ab_st" ] && [ "$r2ab_st" = "$r2ba_st" ] || fail "SelfPhOrd state count mismatch: ab='$r2ab_st' ba='$r2ba_st'"
+echo "ok   reg_R2_self_ph_order_invariance (Act1\\/Act2 vs Act2\\/Act1 identical ra_*/rk_*/k_*/lr_*/lzf_a_* syms, $r2ab_st)"
 
 # 3b. C2: Sound deduplication across lr_*, rf_*, ra_*, ENABLED(boxedMode=true) vs Next(boxedMode=false),
 #         and >80-node ops/layouts sharing an identical >80-node prefix

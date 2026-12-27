@@ -1963,13 +1963,16 @@ abstract class TlacExpr extends TlacTypes {
       fresh = svFresh;
     }
     String lztKey = hdr + "\0" + body;
-    String idSym = lztDedup.get(lztKey);
+    boolean hasSelf = lztKey.contains("__SELF_");
+    String idSym = hasSelf ? null : lztDedup.get(lztKey);
     if (idSym == null) {
       String fn = canonId(usedUnitNames, "lzt_", "lzt:" + lztKey);
       idSym = "LZT_ID_" + fn.substring(4);
-      lztDedup.put(lztKey, idSym);
-      lztFns.add(fn);
-      lztIdSyms.add(idSym);
+      if (!hasSelf) lztDedup.put(lztKey, idSym);
+      if (!lztIdSyms.contains(idSym)) {
+        lztFns.add(fn);
+        lztIdSyms.add(idSym);
+      }
       String sig = "V " + fn + "(V _t)";
       String def = "TL_HOT " + sig + " {\n  V *s0 = lzf_s0(_t), *s1 = lzf_s1(_t); (void)s0; (void)s1;\n" + hdr + "  return " + body + ";\n}\n";
       addUnit(new CodeUnit(fn, fn, UnitKind.OP, sig, def));
@@ -2194,16 +2197,19 @@ abstract class TlacExpr extends TlacTypes {
       fresh = svFresh;
     }
     String lzfKey = hdr + "\0" + abBody + "\0" + fbody + "\0" + capExprs.size() + "\0" + lzfPure;
-    String idSym = lzfDedup.get(lzfKey);
+    boolean hasSelf = lzfKey.contains("__SELF_");
+    String idSym = hasSelf ? null : lzfDedup.get(lzfKey);
     if (idSym == null) {
       String afn = canonId(usedUnitNames, "lzf_a_", "lzf_a:" + lzfKey);
       String suf = afn.substring(6);
       String ffn = "lzf_f_" + suf;
       usedUnitNames.put(ffn, "lzf_f:" + lzfKey);
       idSym = "LZF_ID_" + suf;
-      lzfDedup.put(lzfKey, idSym);
-      lzfDescs.add("{" + afn + ", " + ffn + ", " + capExprs.size() + "u, " + (lzfPure ? "1u" : "0u") + "}");
-      lzfIdSyms.add(idSym);
+      if (!hasSelf) lzfDedup.put(lzfKey, idSym);
+      if (!lzfIdSyms.contains(idSym)) {
+        lzfDescs.add("{" + afn + ", " + ffn + ", " + capExprs.size() + "u, " + (lzfPure ? "1u" : "0u") + "}");
+        lzfIdSyms.add(idSym);
+      }
       String asig = "V " + afn + "(V _f, V _arg, int _sel)";
       String fsig = "V " + ffn + "(V _f)";
       String adef = "TL_HOT " + asig + " {\n  V *s0 = lzf_s0(_f), *s1 = lzf_s1(_f); (void)s0; (void)s1; (void)_sel;\n  V _dom = lzf_dom(_f);\n" + hdr + abBody;
@@ -3443,7 +3449,7 @@ abstract class TlacExpr extends TlacTypes {
         if (body.length() < minLen) { thunkFns.put(key.toString(), ""); return null; }
         String thKey = hdr + "\0" + body;
         tn = canonId(usedUnitNames, "th_", "th:" + thKey);
-        thunkFns.put(key.toString(), tn);
+        if (!thKey.contains("__SELF_")) thunkFns.put(key.toString(), tn);
         thunkS1.put(tn, mentions(new StringBuilder(body), "s1") || mentions(new StringBuilder(body), "TL_TH") || mentions(new StringBuilder(body), "TL_THP") || caps.values().stream().anyMatch(b -> b instanceof BThunk || b instanceof BLet bl && bl.s1()));
         String sig = "V " + tn + "(tl_th *t)";
         String def = sig + " {\n  V *s0 = t->s0, *s1 = t->s1; (void)s0; (void)s1;\n" + hdr + "  return " + body + ";\n}\n";
@@ -3945,18 +3951,23 @@ abstract class TlacExpr extends TlacTypes {
     if (d.getArity() == 0) throw refuse("recursive LET definition without arguments " + d.getName(), d);
     for (FormalParamNode p : d.getParams()) if (p.getArity() > 0) throw refuse("recursive higher-order LET definition " + d.getName(), d);
     List<String> lv = new ArrayList<>(c.live);
-    String preKey = "lr:" + (boxedMode ? "B:" : "T:") + defKey(d) + ":" + String.join(",", lv) + ":" + canonEnvKey(c.env) + ":" + canonSubstKey(c.subst);
-    String ph = allocSelfPh(preKey);
+    FormalParamNode[] ps = d.getParams();
+    StringBuilder lzBits = new StringBuilder();
+    for (FormalParamNode p : ps) lzBits.append(isLazyParam(p) ? '1' : '0');
+    String preKey = "lr:" + (boxedMode ? "B:" : "T:") + (c.en != null ? "E:" : "X:") + lzBits + ":" + defKey(d) + ":" + String.join(",", lv) + ":" + canonEnvKey(c.env) + ":" + canonSubstKey(c.subst);
+    String cached = selfRecCache.get(preKey);
+    if (cached != null) return c.env(c.env.with(d, new BLetRec(d, cached, lv)));
+    String ph = makeSelfPh(preKey);
     Env e = c.env.with(d, new BLetRec(d, ph, lv));
     StringBuilder sig = new StringBuilder("V " + ph + "(V *s0, V *s1");
     for (String v : lv) sig.append(v.endsWith("->memo") ? ", tl_th *" + v.substring(0, v.length() - 6) : ", V " + v);
     Env be = new Env(e);
     List<String> blv = new ArrayList<>(lv);
-    FormalParamNode[] ps = d.getParams();
     int svFresh = fresh;
     fresh = maxLiveSuffix(lv);
     int unitStart = codeUnits.size();
     String body;
+    selfPhDepth++;
     try {
       for (int i = 0; i < ps.length; i++) {
         String pn = "_rp" + (fresh++);
@@ -3967,6 +3978,7 @@ abstract class TlacExpr extends TlacTypes {
       sig.append(")");
       body = evFnBody(d.getBody(), new Ctx(be, false, false, null, blv, -1L, 0L, ++fnScope, false, Map.of(), Map.of(), c.subst, c.en));
     } finally {
+      selfPhDepth--;
       fresh = svFresh;
     }
     String rawSig = sig.toString();
@@ -3977,6 +3989,7 @@ abstract class TlacExpr extends TlacTypes {
     String sigStr = rawSig.replace(ph, fn);
     String def = rawDef.replace(ph, fn);
     addUnit(new CodeUnit(fn, "lr:" + defBucketKey(d), UnitKind.OP, sigStr, def));
+    selfRecCache.put(preKey, fn);
     return c.env(c.env.with(d, new BLetRec(d, fn, lv)));
   }
 
@@ -4027,8 +4040,10 @@ abstract class TlacExpr extends TlacTypes {
     for (FormalParamNode[] pl : ps) own.addAll(List.of(pl));
     if (innerFcnRefers(r.getArgs()[0], self, own, false, new HashSet<>(), 0)) throw refuse("recursive function " + d.getName() + " building a function that refers to it", d);
     List<String> lv = new ArrayList<>(c.live);
-    String preKey = "rf:" + (boxedMode ? "B:" : "T:") + defKey(d) + ":" + String.join(",", lv) + ":" + canonEnvKey(c.env) + ":" + canonSubstKey(c.subst);
-    String ph = allocSelfPh(preKey);
+    String preKey = "rf:" + (boxedMode ? "B:" : "T:") + (c.en != null ? "E:" : "X:") + defKey(d) + ":" + String.join(",", lv) + ":" + canonEnvKey(c.env) + ":" + canonSubstKey(c.subst);
+    String cached = selfRecCache.get(preKey);
+    if (cached != null) return new BRecFn(d, cached, lv, np);
+    String ph = makeSelfPh(preKey);
     BRecFn phRb = new BRecFn(d, ph, lv, np);
     Env e = c.env.with(d, phRb);
     for (SymbolNode u : r.getUnbdedQuantSymbols()) e.m.put(u, phRb);
@@ -4042,6 +4057,7 @@ abstract class TlacExpr extends TlacTypes {
     fresh = maxLiveSuffix(lv);
     int unitStart = codeUnits.size();
     String body;
+    selfPhDepth++;
     try {
       for (int i = 0; i < ps.length; i++) {
         String dm = nm("_rd");
@@ -4057,6 +4073,7 @@ abstract class TlacExpr extends TlacTypes {
       sig.append(")");
       body = evFnBody(r.getArgs()[0], new Ctx(be, false, false, null, blv, -1L, 0L, scope, false, Map.of(), Map.of(), c.subst, c.en));
     } finally {
+      selfPhDepth--;
       fresh = svFresh;
     }
     String rawSig = sig.toString();
@@ -4067,6 +4084,7 @@ abstract class TlacExpr extends TlacTypes {
     String sigStr = rawSig.replace(ph, fn);
     String def = rawDef.replace(ph, fn);
     addUnit(new CodeUnit(fn, "rf:" + defBucketKey(d), UnitKind.OP, sigStr, def));
+    selfRecCache.put(preKey, fn);
     return new BRecFn(d, fn, lv, np);
   }
 
