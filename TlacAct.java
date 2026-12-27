@@ -247,10 +247,12 @@ abstract class TlacAct extends TlacExpr {
     }
   }
 
-  static boolean envHasLoc(Env e) {
+  static boolean envBlocksSplit(Env e) {
     for (Env c = e; c != null; c = c.up)
       for (Bind b : c.m.values())
-        if (b instanceof BLoc) return true;
+        if (b instanceof BLoc
+            || (b instanceof BLet bl && bl.memo() != null && bl.th() == null)
+            || (b instanceof BExpr be && be.memo() != null)) return true;
     return false;
   }
 
@@ -787,7 +789,7 @@ abstract class TlacAct extends TlacExpr {
       }
       boolean canSplitTop = !x.init && x.en == null && x.mayAssign == 0L && recActDepth == 0
           && kk.isSimple() && bs.size() > 1 && x.at == null && x.fcnCse.isEmpty() && x.recCse.isEmpty()
-          && x.live.size() <= 2 && !envHasLoc(x.env);
+          && x.live.size() <= 2 && !envBlocksSplit(x.env);
       for (int bi = 0; bi < bs.size(); bi++) {
         ExprOrOpArgNode b = bs.get(bi);
         if (canSplitTop && x.live.isEmpty()) {
@@ -1151,8 +1153,9 @@ abstract class TlacAct extends TlacExpr {
 
   void emitInit(ExprOrOpArgNode[] ig, Ctx ix, StringBuilder initB) {
     int pLen = protos.length(), bLen = bodies.length(), cLen = consts.length();
+    int cpLen = cprog.len, cvCnt = cvalCount;
     int[] svW = writes.clone(), svB = boxCount.clone();
-    List<Map<?, ?>> maps = List.of(opFns, cdefs, constVals, recShapes, substOpFns, topRecActs, topRecActSubst, liftedK, unchSlotArrays);
+    List<Map<?, ?>> maps = List.of(opFns, cdefs, constVals, recShapes, substOpFns, topRecActs, topRecActSubst, liftedK, unchSlotArrays, cvalDedup);
     List<HashSet<Object>> svKeys = maps.stream().map(m -> new HashSet<Object>(m.keySet())).toList();
     try {
       conj(ig, 0, ix, simpleK((o, y) -> o.append("tl_emit_init(s0);\n")), initB);
@@ -1160,6 +1163,7 @@ abstract class TlacAct extends TlacExpr {
     } catch (InitForallRefuse r) {
       initB.setLength(0);
       protos.setLength(pLen); bodies.setLength(bLen); consts.setLength(cLen);
+      cprog.len = cpLen; cvalCount = cvCnt;
       System.arraycopy(svW, 0, writes, 0, writes.length);
       System.arraycopy(svB, 0, boxCount, 0, boxCount.length);
       for (int i = 0; i < maps.size(); i++) maps.get(i).keySet().retainAll(svKeys.get(i));

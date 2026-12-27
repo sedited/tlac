@@ -466,6 +466,10 @@ public final class TlacReplay {
     return run(a, out, err, setOut, cancel, true);
   }
 
+  public static int runDaemonUnpooled(String[] a, PrintStream out, PrintStream err, Consumer<PrintStream> setOut, BooleanSupplier cancel) {
+    return run(a, out, err, setOut, cancel, false);
+  }
+
   private static int run(String[] a, PrintStream out, PrintStream err, Consumer<PrintStream> setOut, BooleanSupplier cancel, boolean pooled) {
     PrintStream psNull = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
     setOut.accept(psNull);

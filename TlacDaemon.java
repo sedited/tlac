@@ -55,7 +55,14 @@ public final class TlacDaemon {
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
-      byte[] b = CACHE.computeIfAbsent(name, this::loadBytes);
+      byte[] b = CACHE.get(name);
+      if (b == null) {
+        b = loadBytes(name);
+        if (b != MISSING || !name.startsWith("tlc2.module.")) {
+          byte[] prev = CACHE.putIfAbsent(name, b);
+          if (prev != null) b = prev;
+        }
+      }
       if (b == MISSING) throw new ClassNotFoundException(name);
       int dot = name.lastIndexOf('.');
       if (dot > 0) {
@@ -72,15 +79,18 @@ public final class TlacDaemon {
   }
 
   private static final int MAX_SLOT_USES = 256;
+  private static final long SLOT_IDLE_EVICT_NANOS = 15_000_000_000L;
 
   static final class ReqSlot implements Closeable {
     final ReqLoader cl;
     Method tlacRun;
     Method replayRun;
     int uses;
+    long lastUsedNanos;
 
     ReqSlot(URLClassLoader res) {
       this.cl = new ReqLoader(res);
+      this.lastUsedNanos = System.nanoTime();
     }
 
     Method method(boolean isReplay) throws ReflectiveOperationException {
@@ -142,8 +152,42 @@ public final class TlacDaemon {
     while (bb.hasRemaining()) ch.write(bb);
   }
 
+  static final class SlotPool {
+    private final int maxIdle;
+    private final PriorityQueue<ReqSlot> q = new PriorityQueue<>((a, b) -> Integer.compare(b.uses, a.uses));
+
+    SlotPool(int maxIdle) { this.maxIdle = maxIdle; }
+
+    synchronized ReqSlot poll() { return q.poll(); }
+
+    boolean offer(ReqSlot s) {
+      s.lastUsedNanos = System.nanoTime();
+      synchronized (this) {
+        if (q.size() >= maxIdle) return false;
+        q.offer(s);
+        return true;
+      }
+    }
+
+    void evictIdle(long nowNanos, long maxAgeNanos) {
+      List<ReqSlot> expired = null;
+      synchronized (this) {
+        Iterator<ReqSlot> it = q.iterator();
+        while (it.hasNext()) {
+          ReqSlot s = it.next();
+          if (nowNanos - s.lastUsedNanos >= maxAgeNanos) {
+            it.remove();
+            if (expired == null) expired = new ArrayList<>();
+            expired.add(s);
+          }
+        }
+      }
+      if (expired != null) for (ReqSlot s : expired) s.close();
+    }
+  }
+
   private static void handleClient(SocketChannel ch, URLClassLoader res, String stdDir,
-      Semaphore sem, BlockingQueue<ReqSlot> pool, MuxOut muxOut, MuxOut muxErr) throws IOException {
+      Semaphore sem, SlotPool pool, MuxOut muxOut, MuxOut muxErr) throws IOException {
     int len = ByteBuffer.wrap(readExact(ch, 4)).getInt();
     if (len < 0 || len > 64 << 20) return;
     byte[] payload = readExact(ch, len);
@@ -219,7 +263,7 @@ public final class TlacDaemon {
             try (ReqLoader freshCl = new ReqLoader(res)) {
               Thread.currentThread().setContextClassLoader(freshCl);
               Class<?> c = Class.forName("TlacReplay", true, freshCl);
-              Method fm = c.getMethod("runDaemon",
+              Method fm = c.getMethod("runDaemonUnpooled",
                   String[].class, PrintStream.class, PrintStream.class,
                   Consumer.class, BooleanSupplier.class);
               rc = (int) fm.invoke(null, reqArgs, psOut, psErr, setOut, (BooleanSupplier) cancelled::get);
@@ -271,7 +315,7 @@ public final class TlacDaemon {
 
       slot.uses++;
       int rc = rcBox.get();
-      recycle = cancelled.get() || crashed.get() || rc == 6 || (isReplay && rc == 125) || slot.uses >= MAX_SLOT_USES;
+      recycle = cancelled.get() || crashed.get() || rc == 3 || rc == 6 || (isReplay && rc == 125) || slot.uses >= MAX_SLOT_USES;
 
       if (!cancelled.get()) {
         ch.configureBlocking(true);
@@ -338,13 +382,16 @@ public final class TlacDaemon {
     AtomicLong lastActive = new AtomicLong(System.nanoTime());
     AtomicInteger inFlight = new AtomicInteger(0);
     int poolSize = Math.max(4, Math.min(Runtime.getRuntime().availableProcessors(), 32));
+    int maxIdleSlots = Math.min(poolSize, 8);
     Semaphore sem = new Semaphore(poolSize);
-    BlockingQueue<ReqSlot> pool = new PriorityBlockingQueue<>(poolSize, (a, b) -> Integer.compare(b.uses, a.uses));
+    SlotPool pool = new SlotPool(maxIdleSlots);
 
     Thread watchdog = new Thread(() -> {
       while (true) {
         try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
-        if (inFlight.get() == 0 && System.nanoTime() - lastActive.get() >= idleNanos) {
+        long now = System.nanoTime();
+        pool.evictIdle(now, SLOT_IDLE_EVICT_NANOS);
+        if (inFlight.get() == 0 && now - lastActive.get() >= idleNanos) {
           try { srv.close(); } catch (IOException ignored) {}
           System.exit(0);
         }

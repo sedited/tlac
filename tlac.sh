@@ -17,15 +17,13 @@ SNAP=
 SNAP_LIB=
 SNAP_LIBS=()
 SNAP_LIB_TMP=
-LIBH_FILE=
-LIBH_TMP=
 DK=
 kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2> /dev/null); do kill_tree "$c" "$2"; done; kill -"$2" "$1" 2> /dev/null; }
 stop() {
   trap 'for c in $(ps -o pid= --ppid $$); do kill_tree "$c" KILL; done; exit "$1"' INT TERM HUP
   for c in $(ps -o pid= --ppid $$); do kill_tree "$c" TERM; done
   wait
-  [ -n "$LIB" ] && rm -rf "$LIB.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$LIB"/lto.tmp$$ "$LIB"/lld.tmp*
+  [ -n "$LIB" ] && rm -rf "$LIB.tmp$$" "$LIB"/tlac_*.o.tmp$$ "$LIB"/bfs_*.o.tmp$$ "$LIB"/fuzz_rt_*.o.tmp$$ "$LIB"/lto.tmp$$
   [ -n "$CACHE" ] && rm -rf "$CACHE"/*.cache.tmp.$$ "$CACHE/client.cur.tmp.$$"
   local -a _rm=()
   [ -n "$CLS" ] && _rm+=("$CLS.tmp$$")
@@ -35,7 +33,6 @@ stop() {
   [ -n "$BIN_CACHE" ] && _rm+=("$BIN_CACHE.tmp.$$")
   [ -n "$SNAP" ] && _rm+=("$SNAP.tmp$$")
   [ -n "$SNAP_LIB_TMP" ] && _rm+=("$SNAP_LIB_TMP")
-  [ -n "$LIBH_TMP" ] && _rm+=("$LIBH_TMP")
   [ ${#_rm[@]} -gt 0 ] && rm -rf "${_rm[@]}"
   echo "$C | interrupted"
   exit "$1"
@@ -155,17 +152,24 @@ _PREPC=
 _NEED_GC_CLIENT=0
 if [ -r "$CACHE/client.cur" ]; then
   IFS= read -r _PREPC < "$CACHE/client.cur" 2>/dev/null || _PREPC=
-  if [ -x "$_PREPC" ] && [ -f "$_PREPC" ]; then
-    run_prep "$_PREPC" || _PREPC=
+  case "$_PREPC" in *.tmp*) _PREPC= ;; esac
+  if [ -n "$_PREPC" ] && [ -x "$_PREPC" ] && [ -f "$_PREPC" ]; then
+    if run_prep "$_PREPC"; then
+      touch -c "$_PREPC" 2>/dev/null || true
+    else
+      _PREPC=
+    fi
   else
     _PREPC=
   fi
 fi
 if [ -z "$_PREPC" ]; then
   for _f in "$CACHE"/client-*; do
+    case "$_f" in *.tmp*) continue ;; esac
     if [ -x "$_f" ] && [ -f "$_f" ]; then
       if run_prep "$_f"; then
         _PREPC=$_f
+        touch -c "$_PREPC" 2>/dev/null || true
         if [ -z "$TLAC_NO_CACHE" ] && [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
           printf '%s\n' "$_PREPC" > "$CACHE/client.cur.tmp.$$" 2>/dev/null && mv -f "$CACHE/client.cur.tmp.$$" "$CACHE/client.cur" 2>/dev/null || rm -f "$CACHE/client.cur.tmp.$$"
         fi
@@ -201,10 +205,18 @@ gc_cache() {
       k=0
       while IFS= read -r f; do
         [ -n "$f" ] || continue
-        case "$f" in *.tmp*) continue ;; esac
+        case "$f" in
+          *.tmp*)
+            mt=$(stat -c '%Y' "$f" 2>/dev/null) || continue
+            if [ "$grace" -eq 0 ] || [ $((now - mt)) -gt "$grace" ]; then
+              rm -rf "$f"
+            fi
+            continue
+            ;;
+        esac
         k=$((k + 1))
         [ "$k" -le "$lim" ] && continue
-        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$ORACLE_CLS" ] || [ "$f" = "$BIN_CACHE" ] || [ "$f" = "$SNAP" ] || [ "$f" = "$LIBH_FILE" ] && continue
+        [ "$f" = "$CLS" ] || [ "$f" = "$LIB" ] || [ "$f" = "$CLIENT" ] || [ "$f" = "$_PREPC" ] || [ "$f" = "$ORACLE_CLS" ] || [ "$f" = "$BIN_CACHE" ] || [ "$f" = "$SNAP" ] && continue
         keep=0
         for _sl in "${SNAP_LIBS[@]}"; do
           [ "$f" = "$_sl" ] && { keep=1; break; }
@@ -243,7 +255,10 @@ oracle_classes() {
   rm -rf "$ORACLE_CLS.tmp$$"
 }
 client_bin() {
-  [ -x "$CLIENT" ] && return 0
+  if [ -x "$CLIENT" ]; then
+    touch -c "$CLIENT" 2>/dev/null || true
+    return 0
+  fi
   compile_client "$CLIENT" && gc_cache
   [ -x "$CLIENT" ]
 }
@@ -282,13 +297,14 @@ run_front() {
 }
 snapshot_spec() {
   SNAP_LIBS=()
+  client_bin || { echo "$C | snapshot failed: cannot build tlac_client" >&2; exit 5; }
   local _newc=0 _nsl=0 _i
   local -a _sargs=() _s=()
   for _i in "${!LIB_DIRS[@]}"; do
     _sargs+=("${LIB_DIRS[$_i]}" "${LIB_HASHES[$_i]}")
   done
-  mapfile -d '' -t _s < <("$_PREPC" --snap "$CACHE" "$O" "$SPECS" "$C" "$LH" "${_sargs[@]}" 2>/dev/null)
-  if [ "${_s[0]:-}" = OK ] && [ "${#_s[@]}" -ge 5 ]; then
+  mapfile -d '' -t _s < <("$CLIENT" --snap "$CACHE" "$O" "$SPECS" "$C" "$LH" "${_sargs[@]}" 2>/dev/null)
+  if [ "${_s[0]:-}" = OK ] && [ "${#_s[@]}" -ge 5 ] && [ -n "${_s[1]}" ]; then
     SNAP=${_s[1]}
     SNAP_LIB=${_s[2]}
     _newc=${_s[3]}
@@ -296,6 +312,9 @@ snapshot_spec() {
     for ((_i = 0; _i < _nsl; _i++)); do
       SNAP_LIBS+=("${_s[$((5 + _i))]}")
     done
+  else
+    echo "$C | snapshot failed" >&2
+    exit 5
   fi
   [ "$_newc" = 1 ] && gc_cache
 }
@@ -441,8 +460,9 @@ if [ "$NEED_BUILD" != 0 ]; then
       _clsk=
       [ -r "$CLS/cls.key" ] && IFS= read -r _clsk < "$CLS/cls.key" 2>/dev/null || true
       BK=$( (
-        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\nw64=%s\ncls=%s\nck=%s\njh=%s\n' \
+        printf 'cc=%s\nccv=%s\ncf=%s\nmf=%s\nsmf=%s\nlk=%s\nto=%s\nbo=%s\nlto=%s\ncflags=%s\nnixcc=%s\nnixcf=%s\nnixld=%s\ndisk=%s\ndm=%s\nnf=%s\nst=%s\ndot=%s\ncnt=%s\nal=%s\nor=%s\nw64=%s\ncls=%s\nck=%s\njh=%s\n' \
           "$CC" "$CCV" "$CF" "$MF" "$SMF" "$LK" "$TO" "$BO" "${TLAC_LTO:+1}" "${CFLAGS:-}" \
+          "${NIX_CC:-}" "${NIX_CFLAGS_COMPILE:-}" "${NIX_LDFLAGS:-}" \
           "${TLAC_DISK:+1}" "${TLAC_DISK_MEM:+1}" "${TLAC_NOFAST:+1}" "${TLAC_STATS:+1}" \
           "${TLAC_DUMP_DOT:+1}" "${TLAC_COUNT:+1}" "${TLAC_ASSERT_LAZY:+1}" "${TLAC_ORACLE:+1}" \
           "${WORK64_ON:+1}" \
@@ -464,7 +484,10 @@ if [ "$NEED_BUILD" != 0 ]; then
       if [ "$LINK_LDF" = "__PROBE__" ]; then
         _lto_act=0
         case "$CF" in *-flto=auto*) _lto_act=1 ;; esac
-        LINK_LDF=$("$_PREPC" --probe-lld "$CACHE" "$LIB" "$CCV" "$O/tmp" "$_lto_act" 2>/dev/null || true)
+        client_bin || true
+        _pbin=$CLIENT
+        [ -x "$_pbin" ] || _pbin=$_PREPC
+        LINK_LDF=$("$_pbin" --probe-lld "$CACHE" "$LIB" "$CCV" "$O/tmp" "$_lto_act" 2>/dev/null || true)
         LDF=$LINK_LDF
       fi
       $CC $SMF $LINK_LDF -I "$RT" "$O/model.c" "$LIB/$TO" "$LIB/$BO" -o "$TARGET.tmp.$$" >> "$O/cc.log" 2>&1 &

@@ -357,6 +357,33 @@ static int stat_sig(const char *path, char *out, size_t cap) {
   return (n > 0 && (size_t)n < cap) ? 0 : -1;
 }
 
+/* Returns 1 if stat succeeded and file is at least min_age_sec old (racy-clean safe),
+ * 0 if stat succeeded but file was modified too recently, -1 on stat failure. */
+static int stat_sig_aged(const char *path, char *out, size_t cap, int min_age_sec) {
+  struct stat st;
+  if (stat(path, &st) != 0) return -1;
+#ifdef __APPLE__
+  long long msec = (long long)st.st_mtimespec.tv_sec;
+  long mnsec = (long)st.st_mtimespec.tv_nsec;
+  long long csec = (long long)st.st_ctimespec.tv_sec;
+  long cnsec = (long)st.st_ctimespec.tv_nsec;
+#else
+  long long msec = (long long)st.st_mtim.tv_sec;
+  long mnsec = (long)st.st_mtim.tv_nsec;
+  long long csec = (long long)st.st_ctim.tv_sec;
+  long cnsec = (long)st.st_ctim.tv_nsec;
+#endif
+  int n = snprintf(out, cap, "%llu:%llu:%lld:%lld.%09ld:%lld.%09ld",
+                   (unsigned long long)st.st_dev,
+                   (unsigned long long)st.st_ino,
+                   (long long)st.st_size,
+                   msec, mnsec, csec, cnsec);
+  if (n <= 0 || (size_t)n >= cap) return -1;
+  long long now = (long long)time(NULL);
+  long long latest = msec > csec ? msec : csec;
+  return (now - latest >= (long long)min_age_sec) ? 1 : 0;
+}
+
 static int mkdir_p(const char *path) {
   if (!path || !*path) return -1;
   if (is_dir(path)) return 0;
@@ -542,11 +569,12 @@ static void list_dir_reg_sorted(const char *dir, const char *suffix, svec *out) 
 }
 
 static char *read_file_all(const char *path, size_t *out_len) {
+  const size_t max_bytes = 64u << 20;
   int fd = open(path, O_RDONLY);
   if (fd < 0) return NULL;
   struct stat st;
   size_t cap = 4096;
-  if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < (64 << 20)) {
+  if (fstat(fd, &st) == 0 && st.st_size > 0 && (size_t)st.st_size <= max_bytes) {
     cap = (size_t)st.st_size + 1;
   }
   char *buf = (char *)malloc(cap);
@@ -554,11 +582,13 @@ static char *read_file_all(const char *path, size_t *out_len) {
   size_t len = 0;
   for (;;) {
     if (len + 1 >= cap) {
-      if (cap >= (64u << 20)) { free(buf); close(fd); return NULL; }
-      cap *= 2;
-      char *nb = (char *)realloc(buf, cap);
+      if (len >= max_bytes) { free(buf); close(fd); return NULL; }
+      size_t ncap = (cap > max_bytes / 2) ? (max_bytes + 1) : (cap * 2);
+      if (ncap <= cap) { free(buf); close(fd); return NULL; }
+      char *nb = (char *)realloc(buf, ncap);
       if (!nb) { free(buf); close(fd); return NULL; }
       buf = nb;
+      cap = ncap;
     }
     ssize_t r = read(fd, buf + len, cap - len - 1);
     if (r < 0) { if (errno == EINTR) continue; free(buf); close(fd); return NULL; }
@@ -748,6 +778,7 @@ static int run_cc_compile_probe(const char *cc, const char *flag) {
   svec av;
   sv_init(&av);
   split_words_into(cc, &av);
+  if (av.len == 0) { sv_free(&av); return 0; }
   sv_push(&av, flag);
   sv_push(&av, "-x");
   sv_push(&av, "c");
@@ -766,12 +797,17 @@ static int run_cc_compile_probe(const char *cc, const char *flag) {
 }
 
 static int run_cc_lld_probe(const char *cc, int with_lto, const char *tmpdir) {
-  char tmpbin[PATH_MAX];
-  snprintf(tmpbin, sizeof(tmpbin), "%s/tlac_lld_probe_%ld",
-           (tmpdir && *tmpdir) ? tmpdir : "/tmp", (long)getpid());
   svec av;
   sv_init(&av);
   split_words_into(cc, &av);
+  if (av.len == 0) { sv_free(&av); return 0; }
+  char tmpbin[PATH_MAX];
+  int n = snprintf(tmpbin, sizeof(tmpbin), "%s/tlac_lld_probe_XXXXXX",
+                   (tmpdir && *tmpdir) ? tmpdir : "/tmp");
+  if (n <= 0 || (size_t)n >= sizeof(tmpbin)) { sv_free(&av); return 0; }
+  int tfd = mkstemp(tmpbin);
+  if (tfd < 0) { sv_free(&av); return 0; }
+  close(tfd);
   if (with_lto) sv_push(&av, "-flto=auto");
   sv_push(&av, "-fuse-ld=lld");
   sv_push(&av, "-x");
@@ -790,25 +826,33 @@ static int run_cc_lld_probe(const char *cc, int with_lto, const char *tmpdir) {
   return rc == 0;
 }
 
-static void compute_lld_key(const char *cc, const char *cc_rp, const char *ccv,
+static void compute_lld_key(const char *cc, const char *cc_rp, const char *cc_st, const char *ccv,
                             int with_lto, char key_out[65]) {
   char *lld_path = find_in_path("ld.lld");
   char *lld_rp = lld_path ? realpath(lld_path, NULL) : NULL;
   char lld_st[128] = "none";
   if (lld_rp) stat_sig(lld_rp, lld_st, sizeof(lld_st));
+  const char *nix_cc = getenv("NIX_CC");
+  const char *nix_cf = getenv("NIX_CFLAGS_COMPILE");
   const char *nix_ld = getenv("NIX_LDFLAGS");
   sha256_ctx ctx;
   sha256_init(&ctx);
-  sha256_update_str(&ctx, "lld-v1|");
+  sha256_update_str(&ctx, "lld-v2|");
   sha256_update_str(&ctx, cc);
   sha256_update_str(&ctx, "|");
   sha256_update_str(&ctx, cc_rp ? cc_rp : "");
+  sha256_update_str(&ctx, "|");
+  sha256_update_str(&ctx, cc_st ? cc_st : "");
   sha256_update_str(&ctx, "|");
   sha256_update_str(&ctx, ccv);
   sha256_update_str(&ctx, with_lto ? "|lto1|" : "|lto0|");
   sha256_update_str(&ctx, lld_rp ? lld_rp : "none");
   sha256_update_str(&ctx, "|");
   sha256_update_str(&ctx, lld_st);
+  sha256_update_str(&ctx, "|");
+  sha256_update_str(&ctx, nix_cc ? nix_cc : "");
+  sha256_update_str(&ctx, "|");
+  sha256_update_str(&ctx, nix_cf ? nix_cf : "");
   sha256_update_str(&ctx, "|");
   sha256_update_str(&ctx, nix_ld ? nix_ld : "");
   sha256_final_hex(&ctx, key_out);
@@ -1036,7 +1080,15 @@ static int cmd_prep(int argc, char **argv) {
 
   /* 3. CC & CCV (cached for ELF binaries and immutable /nix/store/ wrappers) */
   const char *cc = env_nonempty("CC");
+  if (cc) {
+    const char *p = cc;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) cc = NULL;
+  }
   if (!cc) cc = "cc";
+  const char *nix_cc = getenv("NIX_CC");
+  const char *nix_cf = getenv("NIX_CFLAGS_COMPILE");
+  const char *nix_ld = getenv("NIX_LDFLAGS");
   int cc_has_ws = (strchr(cc, ' ') != NULL || strchr(cc, '\t') != NULL);
   char *cc_path = cc_has_ws ? NULL : find_in_path(cc);
   char *cc_rp = cc_path ? realpath(cc_path, NULL) : NULL;
@@ -1061,12 +1113,11 @@ static int cmd_prep(int argc, char **argv) {
     sha256_update_str(&kctx, "|");
     sha256_update_str(&kctx, cc_st);
     sha256_update_str(&kctx, "|");
-    const char *e1 = getenv("NIX_CC"), *e2 = getenv("NIX_CFLAGS_COMPILE"), *e3 = getenv("NIX_LDFLAGS");
-    sha256_update_str(&kctx, e1 ? e1 : "");
+    sha256_update_str(&kctx, nix_cc ? nix_cc : "");
     sha256_update_str(&kctx, "|");
-    sha256_update_str(&kctx, e2 ? e2 : "");
+    sha256_update_str(&kctx, nix_cf ? nix_cf : "");
     sha256_update_str(&kctx, "|");
-    sha256_update_str(&kctx, e3 ? e3 : "");
+    sha256_update_str(&kctx, nix_ld ? nix_ld : "");
     sha256_final_hex(&kctx, ccv_key);
     ccv_hit = kv_cache_get(ccv_cache_path, ccv_key, &ccv);
   }
@@ -1074,13 +1125,15 @@ static int cmd_prep(int argc, char **argv) {
     svec av;
     sv_init(&av);
     split_words_into(cc, &av);
-    sv_push(&av, "--version");
-    char **avp = (char **)malloc((av.len + 1) * sizeof(char *));
-    if (!avp) _exit(126);
-    for (size_t i = 0; i < av.len; i++) avp[i] = av.items[i];
-    avp[av.len] = NULL;
-    run_cmd_first_line(avp, 0, &ccv);
-    free(avp);
+    if (av.len > 0) {
+      sv_push(&av, "--version");
+      char **avp = (char **)malloc((av.len + 1) * sizeof(char *));
+      if (!avp) _exit(126);
+      for (size_t i = 0; i < av.len; i++) avp[i] = av.items[i];
+      avp[av.len] = NULL;
+      run_cmd_first_line(avp, 0, &ccv);
+      free(avp);
+    }
     sv_free(&av);
     if (cc_cacheable && cache_writable && ccv.len > 0) {
       kv_cache_put(ccv_cache_path, ccv_key, sb_str(&ccv));
@@ -1088,7 +1141,7 @@ static int cmd_prep(int argc, char **argv) {
   }
   free(ccv_cache_path);
 
-  /* 4. ARCHF (cached by CC + CCV + CPU tier) */
+  /* 4. ARCHF (cached only when cc_cacheable) */
   sbuf archf;
   sb_init(&archf);
   const char *tlac_arch = env_nonempty("TLAC_ARCH");
@@ -1106,18 +1159,26 @@ static int cmd_prep(int argc, char **argv) {
     if (tier == 1) {
       sb_adds(&archf, "-mpopcnt");
     } else if (tier >= 2) {
-      char arch_key[65];
-      sha256_ctx actx;
-      sha256_init(&actx);
-      sha256_update_str(&actx, "arch-v1|");
-      sha256_update_str(&actx, cc_rp ? cc_rp : cc);
-      sha256_update_str(&actx, "|");
-      sha256_update_str(&actx, sb_str(&ccv));
-      sha256_update_str(&actx, tier == 3 ? "|t3" : "|t2");
-      sha256_final_hex(&actx, arch_key);
+      char arch_key[65] = "";
       char *arch_cache_path = path_join(cache, "arch.cache");
       int ahit = 0;
-      if (!no_cache) {
+      if (cc_cacheable) {
+        sha256_ctx actx;
+        sha256_init(&actx);
+        sha256_update_str(&actx, "arch-v2|");
+        sha256_update_str(&actx, cc_rp);
+        sha256_update_str(&actx, "|");
+        sha256_update_str(&actx, cc_st);
+        sha256_update_str(&actx, "|");
+        sha256_update_str(&actx, sb_str(&ccv));
+        sha256_update_str(&actx, "|");
+        sha256_update_str(&actx, nix_cc ? nix_cc : "");
+        sha256_update_str(&actx, "|");
+        sha256_update_str(&actx, nix_cf ? nix_cf : "");
+        sha256_update_str(&actx, "|");
+        sha256_update_str(&actx, nix_ld ? nix_ld : "");
+        sha256_update_str(&actx, tier == 3 ? "|t3" : "|t2");
+        sha256_final_hex(&actx, arch_key);
         sbuf aval;
         sb_init(&aval);
         if (kv_cache_get(arch_cache_path, arch_key, &aval)) {
@@ -1134,7 +1195,7 @@ static int cmd_prep(int argc, char **argv) {
         } else {
           sb_adds(&archf, "-mpopcnt");
         }
-        if (cache_writable) {
+        if (cc_cacheable && cache_writable) {
           kv_cache_put(arch_cache_path, arch_key, archf.len ? sb_str(&archf) : "NONE");
         }
       }
@@ -1153,17 +1214,25 @@ static int cmd_prep(int argc, char **argv) {
   const char *tlac_lto = env_nonempty("TLAC_LTO");
   int lto_active = 0;
   if (tlac_lto && !fuzz_lib) {
-    char lto_key[65];
-    sha256_ctx lctx;
-    sha256_init(&lctx);
-    sha256_update_str(&lctx, "ltoauto-v1|");
-    sha256_update_str(&lctx, cc_rp ? cc_rp : cc);
-    sha256_update_str(&lctx, "|");
-    sha256_update_str(&lctx, sb_str(&ccv));
-    sha256_final_hex(&lctx, lto_key);
+    char lto_key[65] = "";
     char *lto_cache_path = path_join(cache, "ltoauto.cache");
     int lhit = 0;
-    if (!no_cache) {
+    if (cc_cacheable) {
+      sha256_ctx lctx;
+      sha256_init(&lctx);
+      sha256_update_str(&lctx, "ltoauto-v2|");
+      sha256_update_str(&lctx, cc_rp);
+      sha256_update_str(&lctx, "|");
+      sha256_update_str(&lctx, cc_st);
+      sha256_update_str(&lctx, "|");
+      sha256_update_str(&lctx, sb_str(&ccv));
+      sha256_update_str(&lctx, "|");
+      sha256_update_str(&lctx, nix_cc ? nix_cc : "");
+      sha256_update_str(&lctx, "|");
+      sha256_update_str(&lctx, nix_cf ? nix_cf : "");
+      sha256_update_str(&lctx, "|");
+      sha256_update_str(&lctx, nix_ld ? nix_ld : "");
+      sha256_final_hex(&lctx, lto_key);
       sbuf lval;
       sb_init(&lval);
       if (kv_cache_get(lto_cache_path, lto_key, &lval)) {
@@ -1174,7 +1243,7 @@ static int cmd_prep(int argc, char **argv) {
     }
     if (!lhit) {
       lto_active = run_cc_compile_probe(cc, "-flto=auto");
-      if (cache_writable) kv_cache_put(lto_cache_path, lto_key, lto_active ? "1" : "0");
+      if (cc_cacheable && cache_writable) kv_cache_put(lto_cache_path, lto_key, lto_active ? "1" : "0");
     }
     free(lto_cache_path);
     if (lto_active) {
@@ -1216,48 +1285,14 @@ static int cmd_prep(int argc, char **argv) {
     }
   }
 
-  /* 6. LK & LIB (stat-cached over rt files) */
+  /* 6. LK & LIB (hash rt files directly in C — zero racy-clean stat-cache hazard) */
   char *rt_dir = path_join(here, "rt");
   svec rt_files;
   sv_init(&rt_files);
   list_dir_reg_sorted(rt_dir, NULL, &rt_files);
 
   char lk[17] = "";
-  char rt_key[65];
   {
-    sha256_ctx rctx;
-    sha256_init(&rctx);
-    sha256_update_str(&rctx, "rt-v1|");
-    sha256_update_str(&rctx, cc);
-    sha256_update_str(&rctx, "|");
-    sha256_update_str(&rctx, sb_str(&ccv));
-    sha256_update_str(&rctx, "|");
-    sha256_update_str(&rctx, sb_str(&cf));
-    sha256_update_str(&rctx, "|");
-    for (size_t i = 0; i < rt_files.len; i++) {
-      char *fp = path_join(rt_dir, rt_files.items[i]);
-      char st[128] = "";
-      stat_sig(fp, st, sizeof(st));
-      free(fp);
-      sha256_update_str(&rctx, rt_files.items[i]);
-      sha256_update_str(&rctx, "=");
-      sha256_update_str(&rctx, st);
-      sha256_update_str(&rctx, ";");
-    }
-    sha256_final_hex(&rctx, rt_key);
-  }
-  char *rt_cache_path = path_join(cache, "rt.cache");
-  int rt_hit = 0;
-  if (!no_cache) {
-    sbuf rval;
-    sb_init(&rval);
-    if (kv_cache_get(rt_cache_path, rt_key, &rval) && rval.len == 16) {
-      memcpy(lk, rval.p, 17);
-      rt_hit = 1;
-    }
-    sb_free(&rval);
-  }
-  if (!rt_hit) {
     sha256_ctx ctx;
     sha256_init(&ctx);
     sha256_update_str(&ctx, cc);
@@ -1265,19 +1300,26 @@ static int cmd_prep(int argc, char **argv) {
     sha256_update_str(&ctx, sb_str(&ccv));
     sha256_update_str(&ctx, " ");
     sha256_update_str(&ctx, sb_str(&cf));
+    sha256_update_str(&ctx, "|");
+    sha256_update_str(&ctx, nix_cc ? nix_cc : "");
+    sha256_update_str(&ctx, "|");
+    sha256_update_str(&ctx, nix_cf ? nix_cf : "");
+    sha256_update_str(&ctx, "|");
+    sha256_update_str(&ctx, nix_ld ? nix_ld : "");
     sha256_update_str(&ctx, "\n");
     for (size_t i = 0; i < rt_files.len; i++) {
+      sha256_update_str(&ctx, rt_files.items[i]);
+      sha256_update_str(&ctx, "\n");
       char *fp = path_join(rt_dir, rt_files.items[i]);
-      sha256_update_file(&ctx, fp);
+      int rc = sha256_update_file(&ctx, fp);
       free(fp);
+      if (rc < 0) _exit(125);
     }
     char h[65];
     sha256_final_hex(&ctx, h);
     memcpy(lk, h, 16);
     lk[16] = 0;
-    if (cache_writable) kv_cache_put(rt_cache_path, rt_key, lk);
   }
-  free(rt_cache_path);
   sv_free(&rt_files);
   free(rt_dir);
 
@@ -1319,15 +1361,15 @@ static int cmd_prep(int argc, char **argv) {
   free(java_rp);
   free(java_path);
 
-  /* 8. JH ($JAR hash, stat-cached) */
+  /* 8. JH ($JAR hash, stat-cached with 2s racy-clean guard) */
   char *jar_rp = realpath_m(jar, cwd);
   char jar_st[128] = "";
-  int jar_st_ok = (stat_sig(jar_rp, jar_st, sizeof(jar_st)) == 0);
+  int jar_aged = stat_sig_aged(jar_rp, jar_st, sizeof(jar_st), 2);
   char jh[17] = "";
   char jh_key[65] = "";
   char *jh_cache_path = path_join(cache, "jh.cache");
   int jh_hit = 0;
-  if (!no_cache && jar_st_ok) {
+  if (!no_cache && jar_aged == 1) {
     sha256_ctx jctx;
     sha256_init(&jctx);
     sha256_update_str(&jctx, "jh-v1|");
@@ -1345,54 +1387,21 @@ static int cmd_prep(int argc, char **argv) {
   }
   if (!jh_hit) {
     char h[65];
-    if (sha256_file_hex(jar, h) == 0) {
-      memcpy(jh, h, 16);
-      jh[16] = 0;
-      if (jar_st_ok && cache_writable) kv_cache_put(jh_cache_path, jh_key, jh);
-    }
+    if (sha256_file_hex(jar, h) < 0) _exit(125);
+    memcpy(jh, h, 16);
+    jh[16] = 0;
+    if (jar_aged == 1 && cache_writable) kv_cache_put(jh_cache_path, jh_key, jh);
   }
   free(jh_cache_path);
   free(jar_rp);
 
-  /* 9. CLS ($HERE java files hash, stat-cached) */
+  /* 9. CLS ($HERE java files hash directly in C — zero racy-clean stat-cache hazard) */
   svec java_files;
   sv_init(&java_files);
   list_dir_reg_sorted(here, ".java", &java_files);
 
   char clsh[17] = "";
-  char cls_key[65];
   {
-    sha256_ctx cctx;
-    sha256_init(&cctx);
-    sha256_update_str(&cctx, "cls-v1|");
-    sha256_update_str(&cctx, sb_str(&jv));
-    sha256_update_str(&cctx, "|");
-    sha256_update_str(&cctx, jh);
-    sha256_update_str(&cctx, "|");
-    for (size_t i = 0; i < java_files.len; i++) {
-      char *fp = path_join(here, java_files.items[i]);
-      char st[128] = "";
-      stat_sig(fp, st, sizeof(st));
-      free(fp);
-      sha256_update_str(&cctx, java_files.items[i]);
-      sha256_update_str(&cctx, "=");
-      sha256_update_str(&cctx, st);
-      sha256_update_str(&cctx, ";");
-    }
-    sha256_final_hex(&cctx, cls_key);
-  }
-  char *cls_cache_path = path_join(cache, "cls.cache");
-  int cls_hit = 0;
-  if (!no_cache) {
-    sbuf cval;
-    sb_init(&cval);
-    if (kv_cache_get(cls_cache_path, cls_key, &cval) && cval.len == 16) {
-      memcpy(clsh, cval.p, 17);
-      cls_hit = 1;
-    }
-    sb_free(&cval);
-  }
-  if (!cls_hit) {
     sha256_ctx ctx;
     sha256_init(&ctx);
     sha256_update_str(&ctx, sb_str(&jv));
@@ -1403,16 +1412,15 @@ static int cmd_prep(int argc, char **argv) {
       sha256_update_str(&ctx, java_files.items[i]);
       sha256_update_str(&ctx, "\n");
       char *fp = path_join(here, java_files.items[i]);
-      sha256_update_file(&ctx, fp);
+      int rc = sha256_update_file(&ctx, fp);
       free(fp);
+      if (rc < 0) _exit(125);
     }
     char h[65];
     sha256_final_hex(&ctx, h);
     memcpy(clsh, h, 16);
     clsh[16] = 0;
-    if (cache_writable) kv_cache_put(cls_cache_path, cls_key, clsh);
   }
-  free(cls_cache_path);
   sv_free(&java_files);
 
   sbuf cls_dir;
@@ -1492,7 +1500,8 @@ static int cmd_prep(int argc, char **argv) {
             for (size_t i = 0; i < lfs.len; i++) {
               char *fp = path_join(d, lfs.items[i]);
               char fh[65];
-              if (sha256_file_hex(fp, fh) == 0) {
+              if (sha256_file_hex(fp, fh) < 0) { free(fp); _exit(125); }
+              {
                 int esc = (strchr(lfs.items[i], '\\') != NULL || strchr(lfs.items[i], '\n') != NULL);
                 if (esc) sha256_update(&dctx, "\\", 1);
                 sha256_update(&dctx, fh, 64);
@@ -1542,7 +1551,7 @@ static int cmd_prep(int argc, char **argv) {
   {
     sha256_ctx kctx;
     sha256_init(&kctx);
-    sha256_update_str(&kctx, "k-v2|");
+    sha256_update_str(&kctx, "k-v3|");
     sha256_update_str(&kctx, mod); sha256_update_str(&kctx, " ");
     sha256_update_str(&kctx, cc); sha256_update_str(&kctx, " ");
     sha256_update_str(&kctx, sb_str(&ccv)); sha256_update_str(&kctx, " ");
@@ -1550,6 +1559,9 @@ static int cmd_prep(int argc, char **argv) {
     sha256_update_str(&kctx, lk); sha256_update_str(&kctx, " ");
     sha256_update_str(&kctx, jh); sha256_update_str(&kctx, " cls=");
     sha256_update_str(&kctx, clsh);
+    sha256_update_str(&kctx, " nixcc="); sha256_update_str(&kctx, nix_cc ? nix_cc : "");
+    sha256_update_str(&kctx, " nixcf="); sha256_update_str(&kctx, nix_cf ? nix_cf : "");
+    sha256_update_str(&kctx, " nixld="); sha256_update_str(&kctx, nix_ld ? nix_ld : "");
     const char *cflags = env_nonempty("CFLAGS");
     if (cflags) { sha256_update_str(&kctx, " cflags "); sha256_update_str(&kctx, cflags); }
     const char *tmax = env_nonempty("TLAC_MAX");
@@ -1573,7 +1585,7 @@ static int cmd_prep(int argc, char **argv) {
     /* Hash tlac.sh directly (tiny ~25KB -> 0.05ms, zero stat-cache hazard) */
     char *tlac_sh_path = path_join(here, "tlac.sh");
     sha256_update_str(&kctx, "tlac.sh\n");
-    sha256_update_file(&kctx, tlac_sh_path);
+    if (sha256_update_file(&kctx, tlac_sh_path) < 0) _exit(125);
     free(tlac_sh_path);
     /* Hash all $SPECS .tla files + $SPECS/$C.cfg directly (zero stat-cache hazard) */
     svec spec_tlas;
@@ -1584,14 +1596,15 @@ static int cmd_prep(int argc, char **argv) {
       sha256_update_str(&kctx, spec_tlas.items[i]);
       sha256_update_str(&kctx, "\n");
       char *fp = path_join(specs, spec_tlas.items[i]);
-      sha256_update_file(&kctx, fp);
+      int rc = sha256_update_file(&kctx, fp);
       free(fp);
+      if (rc < 0) _exit(125);
     }
     sv_free(&spec_tlas);
     sha256_update(&kctx, "\0CFG:", 5);
     sha256_update_str(&kctx, cfg);
     sha256_update_str(&kctx, "\n");
-    sha256_update_file(&kctx, sb_str(&cfg_path));
+    if (sha256_update_file(&kctx, sb_str(&cfg_path)) < 0) _exit(125);
     char h[65];
     sha256_final_hex(&kctx, h);
     memcpy(k_hex, h, 32);
@@ -1649,6 +1662,7 @@ static int cmd_prep(int argc, char **argv) {
                 else lp = NULL;
               }
               if (nlines >= 7) {
+                const char *rclient = lines[0];
                 const char *rcp = lines[5];
                 const char *rcls = strrchr(rcp, ':');
                 rcls = rcls ? (rcls + 1) : rcp;
@@ -1658,7 +1672,8 @@ static int cmd_prep(int argc, char **argv) {
                 sbuf rcfg;
                 sb_init(&rcfg);
                 sb_adds(&rcfg, rsnap); sb_addc(&rcfg, '/'); sb_adds(&rcfg, cfg); sb_adds(&rcfg, ".cfg");
-                if (*rcls && is_dir(rcls) && is_reg(tr_cls) &&
+                if (*rclient && strcmp(rclient, sb_str(&client_path)) == 0 && access(rclient, X_OK) == 0 &&
+                    *rcls && is_dir(rcls) && is_reg(tr_cls) &&
                     *rsnap && is_dir(rsnap) && is_reg(sb_str(&rcfg))) {
                   int libs_ok = 1;
                   if (*rlib) {
@@ -1698,11 +1713,11 @@ static int cmd_prep(int argc, char **argv) {
   sbuf ldf;
   sb_init(&ldf);
   if (!fuzz_lib && need_build) {
-    if (no_cache) {
+    if (!cc_cacheable) {
       sb_adds(&ldf, "__PROBE__");
     } else {
       char lld_key[65];
-      compute_lld_key(cc, cc_rp, sb_str(&ccv), lto_active, lld_key);
+      compute_lld_key(cc, cc_rp, cc_st, sb_str(&ccv), lto_active, lld_key);
       if (read_lib_lld(sb_str(&lib_dir), lld_key, &ldf)) {
         /* hit in $LIB/lld */
       } else {
@@ -1781,18 +1796,30 @@ static int cmd_probe_lld(int argc, char **argv) {
   int with_lto = (strcmp(argv[6], "1") == 0);
 
   const char *cc = env_nonempty("CC");
+  if (cc) {
+    const char *p = cc;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) cc = NULL;
+  }
   if (!cc) cc = "cc";
   int cc_has_ws = (strchr(cc, ' ') != NULL || strchr(cc, '\t') != NULL);
   char *cc_path = cc_has_ws ? NULL : find_in_path(cc);
   char *cc_rp = cc_path ? realpath(cc_path, NULL) : NULL;
   int no_cache = env_nonempty("TLAC_NO_CACHE") != NULL;
+  char cc_st[128] = "";
+  int cc_cacheable = 0;
+  if (!no_cache && cc_rp && stat_sig(cc_rp, cc_st, sizeof(cc_st)) == 0) {
+    if (is_elf(cc_rp) || strncmp(cc_rp, "/nix/store/", 11) == 0) {
+      cc_cacheable = 1;
+    }
+  }
 
-  char lld_key[65];
-  compute_lld_key(cc, cc_rp, ccv, with_lto, lld_key);
   int ok = run_cc_lld_probe(cc, with_lto, tmpdir);
   const char *res = ok ? "-fuse-ld=lld" : "";
 
-  if (!no_cache) {
+  if (cc_cacheable) {
+    char lld_key[65];
+    compute_lld_key(cc, cc_rp, cc_st, ccv, with_lto, lld_key);
     if (is_dir(lib_dir) && access(lib_dir, W_OK) == 0) {
       sbuf fdata;
       sb_init(&fdata);
@@ -1864,6 +1891,7 @@ static int cmd_snap(int argc, char **argv) {
   int new_cache = 0;
   long pid = (long)getpid();
 
+  int snap_ok = 1;
   if (!no_cache && is_dir(cache) && access(cache, W_OK) == 0) {
     for (int i = 0; i < nlib; i++) {
       const char *ldir = argv[7 + i * 2];
@@ -1879,14 +1907,20 @@ static int cmd_snap(int argc, char **argv) {
         snprintf(psuf, sizeof(psuf), ".tmp%ld", pid);
         sb_adds(&ltmp, psuf);
         rm_rf(sb_str(&ltmp));
+        int lok = 0;
         if (mkdir(sb_str(&ltmp), 0777) == 0) {
-          if (copy_tla_dir(ldir, sb_str(&ltmp)) == 0 &&
-              rename(sb_str(&ltmp), sb_str(&sl)) == 0) {
-            new_cache = 1;
+          if (copy_tla_dir(ldir, sb_str(&ltmp)) == 0) {
+            if (rename(sb_str(&ltmp), sb_str(&sl)) == 0) {
+              new_cache = 1;
+              lok = 1;
+            } else if (is_dir(sb_str(&sl))) {
+              lok = 1;
+            }
           }
           rm_rf(sb_str(&ltmp));
         }
         sb_free(&ltmp);
+        if (!lok) { sb_free(&sl); snap_ok = 0; break; }
       } else {
         utimensat(AT_FDCWD, sb_str(&sl), NULL, 0);
       }
@@ -1896,125 +1930,166 @@ static int cmd_snap(int argc, char **argv) {
       sb_free(&sl);
     }
 
-    /* Compute sk = sha256("cfg=<C>\nlib=<LH>\n" + sfs + $C.cfg)[:32] */
-    sha256_ctx ctx;
-    sha256_init(&ctx);
-    sha256_update_str(&ctx, "cfg="); sha256_update_str(&ctx, cfg); sha256_update_str(&ctx, "\n");
-    sha256_update_str(&ctx, "lib="); sha256_update_str(&ctx, lh); sha256_update_str(&ctx, "\n");
-    for (size_t i = 0; i < sfs.len; i++) {
-      sha256_update_str(&ctx, sfs.items[i]);
-      sha256_update_str(&ctx, "\n");
-      char *fp = path_join(specs, sfs.items[i]);
-      sha256_update_file(&ctx, fp);
-      free(fp);
-    }
-    if (is_reg(sb_str(&cfg_src))) {
-      sha256_update_str(&ctx, sb_str(&cfg_name));
-      sha256_update_str(&ctx, "\n");
-      sha256_update_file(&ctx, sb_str(&cfg_src));
-    }
-    char sk_full[65], sk[33];
-    sha256_final_hex(&ctx, sk_full);
-    memcpy(sk, sk_full, 32);
-    sk[32] = 0;
-
-    sb_adds(&snap, cache); sb_adds(&snap, "/snap-"); sb_adds(&snap, sk);
-    char *snap_cfg = path_join(sb_str(&snap), sb_str(&cfg_name));
-    if (!is_dir(sb_str(&snap)) || !is_reg(snap_cfg)) {
-      sbuf tmp;
-      sb_init(&tmp);
-      sb_adds(&tmp, sb_str(&snap));
-      char psuf[32];
-      snprintf(psuf, sizeof(psuf), ".tmp%ld", pid);
-      sb_adds(&tmp, psuf);
-      rm_rf(sb_str(&tmp));
-      if (mkdir(sb_str(&tmp), 0777) == 0) {
-        int ok = 1;
-        for (size_t i = 0; i < sfs.len; i++) {
-          char *s = path_join(specs, sfs.items[i]);
-          char *d = path_join(sb_str(&tmp), sfs.items[i]);
-          if (copy_file_follow(s, d) < 0) ok = 0;
-          free(s); free(d);
-          if (!ok) break;
-        }
-        if (ok) {
-          char *dcfg = path_join(sb_str(&tmp), sb_str(&cfg_name));
-          if (copy_file_follow(sb_str(&cfg_src), dcfg) < 0) ok = 0;
-          free(dcfg);
-        }
-        if (ok) {
-          char *dlib = path_join(sb_str(&tmp), ".lib");
-          sbuf libline;
-          sb_init(&libline);
-          sb_adds(&libline, sb_str(&slib)); sb_addc(&libline, '\n');
-          int fd = open(dlib, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-          if (fd < 0 || write_all(fd, sb_str(&libline), libline.len) < 0) ok = 0;
-          if (fd >= 0) close(fd);
-          sb_free(&libline);
-          free(dlib);
-        }
-        if (ok && rename(sb_str(&tmp), sb_str(&snap)) == 0) {
-          new_cache = 1;
-        }
-        rm_rf(sb_str(&tmp));
+    if (snap_ok) {
+      /* Compute sk = sha256("cfg=<C>\nlib=<LH>\n" + sfs + $C.cfg)[:32] */
+      sha256_ctx ctx;
+      sha256_init(&ctx);
+      sha256_update_str(&ctx, "cfg="); sha256_update_str(&ctx, cfg); sha256_update_str(&ctx, "\n");
+      sha256_update_str(&ctx, "lib="); sha256_update_str(&ctx, lh); sha256_update_str(&ctx, "\n");
+      for (size_t i = 0; i < sfs.len; i++) {
+        sha256_update_str(&ctx, sfs.items[i]);
+        sha256_update_str(&ctx, "\n");
+        char *fp = path_join(specs, sfs.items[i]);
+        int rc = sha256_update_file(&ctx, fp);
+        free(fp);
+        if (rc < 0) { snap_ok = 0; break; }
       }
-      sb_free(&tmp);
-    } else {
-      utimensat(AT_FDCWD, sb_str(&snap), NULL, 0);
-    }
-    free(snap_cfg);
+      if (snap_ok) {
+        if (!is_reg(sb_str(&cfg_src))) {
+          snap_ok = 0;
+        } else {
+          sha256_update_str(&ctx, sb_str(&cfg_name));
+          sha256_update_str(&ctx, "\n");
+          if (sha256_update_file(&ctx, sb_str(&cfg_src)) < 0) snap_ok = 0;
+        }
+      }
+      if (snap_ok) {
+        char sk_full[65], sk[33];
+        sha256_final_hex(&ctx, sk_full);
+        memcpy(sk, sk_full, 32);
+        sk[32] = 0;
 
-    char *dotlib = path_join(sb_str(&snap), ".lib");
-    size_t dllen = 0;
-    char *dldata = read_file_all(dotlib, &dllen);
-    free(dotlib);
-    if (dldata) {
-      while (dllen > 0 && (dldata[dllen - 1] == '\n' || dldata[dllen - 1] == '\r')) dldata[--dllen] = 0;
-      sb_adds(&snap_lib, dldata);
-      free(dldata);
+        sb_adds(&snap, cache); sb_adds(&snap, "/snap-"); sb_adds(&snap, sk);
+        char *snap_cfg = path_join(sb_str(&snap), sb_str(&cfg_name));
+        if (!is_dir(sb_str(&snap)) || !is_reg(snap_cfg)) {
+          sbuf tmp;
+          sb_init(&tmp);
+          sb_adds(&tmp, sb_str(&snap));
+          char psuf[32];
+          snprintf(psuf, sizeof(psuf), ".tmp%ld", pid);
+          sb_adds(&tmp, psuf);
+          rm_rf(sb_str(&tmp));
+          int ok = (mkdir(sb_str(&tmp), 0777) == 0);
+          for (size_t i = 0; ok && i < sfs.len; i++) {
+            char *s = path_join(specs, sfs.items[i]);
+            char *d = path_join(sb_str(&tmp), sfs.items[i]);
+            if (copy_file_follow(s, d) < 0) ok = 0;
+            free(s); free(d);
+          }
+          if (ok) {
+            char *dcfg = path_join(sb_str(&tmp), sb_str(&cfg_name));
+            if (copy_file_follow(sb_str(&cfg_src), dcfg) < 0) ok = 0;
+            free(dcfg);
+          }
+          if (ok) {
+            char *dlib = path_join(sb_str(&tmp), ".lib");
+            sbuf libline;
+            sb_init(&libline);
+            sb_adds(&libline, sb_str(&slib)); sb_addc(&libline, '\n');
+            int fd = open(dlib, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0 || write_all(fd, sb_str(&libline), libline.len) < 0) ok = 0;
+            if (fd >= 0 && close(fd) < 0) ok = 0;
+            sb_free(&libline);
+            free(dlib);
+          }
+          if (ok) {
+            if (rename(sb_str(&tmp), sb_str(&snap)) == 0) {
+              new_cache = 1;
+            } else if (!(is_dir(sb_str(&snap)) && is_reg(snap_cfg))) {
+              ok = 0;
+            }
+          }
+          rm_rf(sb_str(&tmp));
+          sb_free(&tmp);
+          if (!ok) snap_ok = 0;
+        } else {
+          utimensat(AT_FDCWD, sb_str(&snap), NULL, 0);
+        }
+        free(snap_cfg);
+      }
+      if (snap_ok) {
+        char *dotlib = path_join(sb_str(&snap), ".lib");
+        size_t dllen = 0;
+        char *dldata = read_file_all(dotlib, &dllen);
+        free(dotlib);
+        if (!dldata) {
+          snap_ok = 0;
+        } else {
+          while (dllen > 0 && (dldata[dllen - 1] == '\n' || dldata[dllen - 1] == '\r')) dldata[--dllen] = 0;
+          sb_adds(&snap_lib, dldata);
+          free(dldata);
+        }
+      }
     }
   } else {
     sb_adds(&snap, o_dir); sb_adds(&snap, "/snap");
-    sbuf tmp;
-    sb_init(&tmp);
-    sb_adds(&tmp, sb_str(&snap));
+    sbuf tmp, old;
+    sb_init(&tmp); sb_init(&old);
     char psuf[32];
     snprintf(psuf, sizeof(psuf), ".tmp%ld", pid);
-    sb_adds(&tmp, psuf);
+    sb_adds(&tmp, sb_str(&snap)); sb_adds(&tmp, psuf);
+    snprintf(psuf, sizeof(psuf), ".old%ld", pid);
+    sb_adds(&old, sb_str(&snap)); sb_adds(&old, psuf);
     rm_rf(sb_str(&tmp));
-    mkdir_p(sb_str(&tmp));
-    for (size_t i = 0; i < sfs.len; i++) {
+    int ok = (mkdir_p(sb_str(&tmp)) == 0);
+    for (size_t i = 0; ok && i < sfs.len; i++) {
       char *s = path_join(specs, sfs.items[i]);
       char *d = path_join(sb_str(&tmp), sfs.items[i]);
-      copy_file_follow(s, d);
+      if (copy_file_follow(s, d) < 0) ok = 0;
       free(s); free(d);
     }
-    char *dcfg = path_join(sb_str(&tmp), sb_str(&cfg_name));
-    copy_file_follow(sb_str(&cfg_src), dcfg);
-    free(dcfg);
-    for (int i = 0; i < nlib; i++) {
+    if (ok) {
+      char *dcfg = path_join(sb_str(&tmp), sb_str(&cfg_name));
+      if (copy_file_follow(sb_str(&cfg_src), dcfg) < 0) ok = 0;
+      free(dcfg);
+    }
+    for (int i = 0; ok && i < nlib; i++) {
       const char *ldir = argv[7 + i * 2];
       char sub[32];
       snprintf(sub, sizeof(sub), "lib-%d", i);
       char *ldst = path_join(sb_str(&tmp), sub);
-      mkdir(ldst, 0777);
-      copy_tla_dir(ldir, ldst);
+      if (mkdir(ldst, 0777) < 0 || copy_tla_dir(ldir, ldst) < 0) ok = 0;
       free(ldst);
       if (slib.len > 0) sb_addc(&slib, ':');
       sb_adds(&slib, sb_str(&snap)); sb_addc(&slib, '/'); sb_adds(&slib, sub);
     }
-    char *dlib = path_join(sb_str(&tmp), ".lib");
-    sbuf libline;
-    sb_init(&libline);
-    sb_adds(&libline, sb_str(&slib)); sb_addc(&libline, '\n');
-    int fd = open(dlib, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) { write_all(fd, sb_str(&libline), libline.len); close(fd); }
-    sb_free(&libline);
-    free(dlib);
-    rm_rf(sb_str(&snap));
-    rename(sb_str(&tmp), sb_str(&snap));
-    sb_free(&tmp);
+    if (ok) {
+      char *dlib = path_join(sb_str(&tmp), ".lib");
+      sbuf libline;
+      sb_init(&libline);
+      sb_adds(&libline, sb_str(&slib)); sb_addc(&libline, '\n');
+      int fd = open(dlib, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      if (fd < 0 || write_all(fd, sb_str(&libline), libline.len) < 0) ok = 0;
+      if (fd >= 0 && close(fd) < 0) ok = 0;
+      sb_free(&libline);
+      free(dlib);
+    }
+    if (ok) {
+      rm_rf(sb_str(&old));
+      int moved_old = (rename(sb_str(&snap), sb_str(&old)) == 0);
+      if (!moved_old && errno != ENOENT) {
+        ok = 0;
+      } else if (rename(sb_str(&tmp), sb_str(&snap)) < 0) {
+        if (moved_old) (void)rename(sb_str(&old), sb_str(&snap));
+        ok = 0;
+      } else if (moved_old) {
+        rm_rf(sb_str(&old));
+      }
+    }
+    if (!ok) {
+      rm_rf(sb_str(&tmp));
+      snap_ok = 0;
+    }
+    sb_free(&tmp); sb_free(&old);
     sb_adds(&snap_lib, sb_str(&slib));
+  }
+
+  if (!snap_ok) {
+    sv_free(&snap_libs);
+    sb_free(&snap); sb_free(&snap_lib); sb_free(&slib);
+    sb_free(&cfg_name); sb_free(&cfg_src);
+    sv_free(&sfs);
+    return 1;
   }
 
   emit_z("OK");
@@ -2106,8 +2181,11 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
     unsetenv("TLAC_WORK_MACRO");
     unsetenv("TLAC_WORK_ACTION");
     unsetenv("TLAC_DEBUG");
+    unsetenv("TLAC_EAGER_FCN");
     unsetenv("TLA_LIBRARY");
-    execlp("java", "java", "-Xmx2g", "-XX:SoftRefLRUPolicyMSPerMB=0", "-Xss16m", "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
+    execlp("java", "java", "-Xmx2g", "-XX:MetaspaceSize=128m", "-XX:MaxMetaspaceSize=512m",
+           "-XX:-OmitStackTraceInFastThrow", "-XX:SoftRefLRUPolicyMSPerMB=0", "-Xss16m",
+           "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
     _exit(127);
   }
   int st = 0;

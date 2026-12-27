@@ -291,6 +291,8 @@ run_replay_cmp() {
   local dc dw
   dc=$(out_dir "$oc" "$cfg")
   dw=$(out_dir "$ow" "$cfg")
+  [ -f "$dc/$cfg.out" ] || fail "replay $id missing cold $cfg.out (rc=$rc_c)"
+  [ -f "$dw/$cfg.out" ] || fail "replay $id missing warm $cfg.out (rc=$rc_w)"
   diff -u <(norm_out "$dc/$cfg.out") <(norm_out "$dw/$cfg.out") > "$W/rep.diff" || {
     head -30 "$W/rep.diff" >&2
     fail "replay $id .out differs"
@@ -340,5 +342,131 @@ for i in $(seq 1 264); do
 done
 [ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died across 264-use slot recycle boundary"
 echo "ok   slot_recycle_264 (264 sequential mixed builds across MAX_SLOT_USES=256 boundary, 100% byte-identical, pid=$DPID)"
+
+# Step 6: Regression checks for C1 (TLC.EXIT/DURATION UniqueString == identity across pooled requests),
+#         H2 (UnnamedAction/--unknown-- UniqueString token ordering vs cold),
+#         and M5 (TLAC_EAGER_FCN does not leak into spawned daemon).
+mkdir -p "$W/sp/c1_a" "$W/sp/c1_b" "$W/sp/h2" "$W/sp/c1_rep"
+cat > "$W/sp/c1_a/TlcWarm.tla" <<'EOF'
+---- MODULE TlcWarm ----
+EXTENDS TLC
+ASSUME Assert(TRUE, "warm")
+VARIABLE x
+Init == x = 0
+Next == x' = x
+====
+EOF
+cat > "$W/sp/c1_a/TlcWarm.cfg" <<'EOF'
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/sp/c1_b/TlcExit.tla" <<'EOF'
+---- MODULE TlcExit ----
+EXTENDS Naturals, TLC
+CONSTANT C
+InitC == IF TLCSet("exit", FALSE) /\ TLCGet("duration") >= 0 THEN 42 ELSE 0
+VARIABLE x
+Init == x = 0
+Next == x' = x
+====
+EOF
+cat > "$W/sp/c1_b/TlcExit.cfg" <<'EOF'
+CONSTANT C <- InitC
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/sp/c1_rep/TlcExitRep.tla" <<'EOF'
+---- MODULE TlcExitRep ----
+EXTENDS Naturals, TLC
+CONSTANT C
+InitC == IF TLCSet("exit", FALSE) /\ TLCGet("duration") >= 0 THEN 42 ELSE 0
+VARIABLE x
+Init == x = 0
+Next == x' = 1
+Inv == IF x = 1 THEN (1 \div 0 = 0) ELSE TRUE
+====
+EOF
+cat > "$W/sp/c1_rep/TlcExitRep.cfg" <<'EOF'
+CONSTANT C <- InitC
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/sp/h2/H2Order.tla" <<'EOF'
+---- MODULE H2Order ----
+VARIABLE x
+Init == x \in {"aaa", "UnnamedAction", "--unknown--"}
+Next == x' = x
+====
+EOF
+cat > "$W/sp/h2/H2Order.cfg" <<'EOF'
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/sp/h2/H2OrderTlc.tla" <<'EOF'
+---- MODULE H2OrderTlc ----
+VARIABLE v
+Init == v \in {"aaa", "UnnamedAction", "--unknown--", "exit", "duration"}
+Next == v' = v
+====
+EOF
+cat > "$W/sp/h2/H2OrderTlc.cfg" <<'EOF'
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+EOF
+
+# Cold baselines for C1 & H2
+run_build cold c1_b "$W/sp/c1_b" TlcExit TlcExit -
+run_build cold h2 "$W/sp/h2" H2Order H2Order -
+run_build cold h2_tlc "$W/sp/h2" H2OrderTlc H2OrderTlc -
+
+# Run C1 request 1 (loads tlc2.module.TLC) then request 2 (uses TLCSet("exit", FALSE) & TLCGet("duration")) on SAME daemon/slot
+run_build c1_1 c1_a "$W/sp/c1_a" TlcWarm TlcWarm -
+run_build c1_2 c1_b "$W/sp/c1_b" TlcExit TlcExit -
+[ "$(cat "$W/o/c1_2/c1_b/rc")" = 0 ] || fail "c1_2 TlcExit failed (expected rc=0, got $(cat "$W/o/c1_2/c1_b/rc"))"
+compare_build "c1-pooled" c1_b c1_2 c1_b TlcExit
+
+# Run C1 replay (ASSUME TLCSet("exit", FALSE) + Inv div0 replay through pooled daemon)
+run_replay_cmp c1_rep "$W/sp/c1_rep" TlcExitRep TlcExitRep
+
+# Run H2 twice sequentially on pooled daemon and compare both against cold
+run_build h2_1 h2 "$W/sp/h2" H2Order H2Order -
+run_build h2_2 h2 "$W/sp/h2" H2Order H2Order -
+compare_build "h2-req1" h2 h2_1 h2 H2Order
+compare_build "h2-req2" h2 h2_2 h2 H2Order
+run_build h2t_1 h2_tlc "$W/sp/h2" H2OrderTlc H2OrderTlc -
+run_build h2t_2 h2_tlc "$W/sp/h2" H2OrderTlc H2OrderTlc -
+compare_build "h2tlc-req1" h2_tlc h2t_1 h2_tlc H2OrderTlc
+compare_build "h2tlc-req2" h2_tlc h2t_2 h2_tlc H2OrderTlc
+[ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died during C1/H2 regression checks"
+echo "ok   c1_h2_regressions (TLCSet(\"exit\", FALSE) + TLCGet(\"duration\") pooled/replay + UnnamedAction/exit tok order byte-identical)"
+
+# Step 7: Verify M5 (TLAC_EAGER_FCN=1 does not leak into a newly spawned TlacDaemon)
+mkdir -p "$W/c_m5" "$W/o/m5_1" "$W/o/m5_2"
+for p in "$W"/c/classes-* "$W"/c/client-*; do
+  [ -e "$p" ] && ln -s "$p" "$W/c_m5/" 2>/dev/null || true
+done
+for d in "$W"/c/rt-*; do
+  [ -d "$d" ] || continue
+  b=$(basename "$d")
+  mkdir -p "$W/c_m5/$b"
+  for f in "$d"/*.o; do [ -f "$f" ] && ln -s "$f" "$W/c_m5/$b/" 2>/dev/null || true; done
+done
+# Trigger daemon spawn via replay while TLAC_EAGER_FCN=1 is set in caller env
+TLA_OUT="$W/o/m5_1" TLAC_CACHE="$W/c_m5" TLAC_DAEMON_IDLE=20 TLAC_EAGER_FCN=1 TLAC_THREADS=1 "$T" "$R/tests/specs/sharp" SArith ar_div0 30 >/dev/null 2>&1 || true
+M5_SOCK=$(ls "$W"/c_m5/d-*/s 2>/dev/null | head -1 || true)
+[ -n "$M5_SOCK" ] && [ -S "$M5_SOCK" ] || fail "M5 daemon socket not created"
+M5_PID=$(daemon_pid "$M5_SOCK")
+[ -n "$M5_PID" ] || fail "M5 daemon pid not found"
+if tr '\0' '\n' < "/proc/$M5_PID/environ" 2>/dev/null | grep -q '^TLAC_EAGER_FCN='; then
+  fail "M5: TLAC_EAGER_FCN leaked into TlacDaemon environment"
+fi
+kill -9 "$M5_PID" 2>/dev/null || true
+echo "ok   m5_eager_fcn_isolation (TLAC_EAGER_FCN unset in spawned TlacDaemon)"
 
 echo "ALL DAEMON POOL TESTS PASSED"

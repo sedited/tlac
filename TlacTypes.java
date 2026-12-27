@@ -288,14 +288,6 @@ abstract class TlacTypes extends TlacFront {
     return u;
   }
 
-  int[] vtypeInv;
-  int curTypeInv = -1;
-  int maxTypeInv = -1;
-
-  boolean canTruncateInvb() {
-    return maxTypeInv >= 0 && !anyUsed && !hasTypedMv();
-  }
-
   void deriveTypes() {
     boxCount = new int[vars.length];
     writes = new int[vars.length];
@@ -304,9 +296,6 @@ abstract class TlacTypes extends TlacFront {
     vlay = new Lay[vars.length];
     vsrc = new ExprOrOpArgNode[vars.length];
     vbase = new int[vars.length];
-    vtypeInv = new int[vars.length];
-    Arrays.fill(vtypeInv, -1);
-    maxTypeInv = -1;
     for (int i = 0; i < vars.length; i++) vbase[i] = i;
     nslots = vars.length;
     hasCons = tool.getModelConstraints().length > 0 || tool.getActionConstraints().length > 0;
@@ -315,13 +304,7 @@ abstract class TlacTypes extends TlacFront {
     Action[] invs = tool.getInvariants();
     if (NOFAST || tool.getImpliedTemporals().length > 0 && st != null) return;
     try {
-      for (int ii = 0; ii < invs.length; ii++) {
-        Action a = invs[ii];
-        if (a.con == Context.Empty) {
-          curTypeInv = ii;
-          collectTypes(unlabel(a.pred), new HashSet<>());
-        }
-      }
+      for (Action a : invs) if (a.con == Context.Empty) collectTypes(unlabel(a.pred), new HashSet<>());
     } catch (Refuse r) {
       throw r;
     } catch (RuntimeException e) {
@@ -343,11 +326,7 @@ abstract class TlacTypes extends TlacFront {
     }
     prescanDemote();
     int b = 0;
-    for (int i = 0; i < vars.length; i++) {
-      if (typed(i) || agg(i) || (vpack != null && vpack[i] != null))
-        maxTypeInv = Math.max(maxTypeInv, vtypeInv[i]);
-      vbase[i] = b; b += agg(i) ? vlay[i].n : 1;
-    }
+    for (int i = 0; i < vars.length; i++) { vbase[i] = b; b += agg(i) ? vlay[i].n : 1; }
     nslots = b;
   }
 
@@ -635,6 +614,17 @@ abstract class TlacTypes extends TlacFront {
       return;
     case OPCODE_unchanged:
       return;
+    case OPCODE_nop: case OPCODE_aa: case OPCODE_sa:
+      psAct(g[0], env, init, mustBox, hasWrite, complete, seen, depth + 1);
+      return;
+    case OPCODE_implies:
+      psExpr(g[0], env, mustBox, seen, depth + 1, false);
+      psAct(g[1], env, init, mustBox, hasWrite, complete, seen, depth + 1);
+      return;
+    case OPCODE_fa:
+      complete[0] = false;
+      psExpr(a, env, mustBox, seen, depth + 1, false);
+      return;
     case OPCODE_eq: {
       Integer vi = psAssignVar(g[0], init);
       if (vi != null && agg(vi)) {
@@ -642,6 +632,7 @@ abstract class TlacTypes extends TlacFront {
         psExpr(g[1], env, mustBox, seen, depth + 1, true);
         return;
       }
+      if (!init && vi == null && g[0].getLevel() >= 2) complete[0] = false;
       psExpr(a, env, mustBox, seen, depth + 1, false);
       return;
     }
@@ -652,6 +643,7 @@ abstract class TlacTypes extends TlacFront {
         psExpr(g[1], env, mustBox, seen, depth + 1, false);
         return;
       }
+      if (!init && vi == null && g[0].getLevel() >= 2) complete[0] = false;
       psExpr(a, env, mustBox, seen, depth + 1, false);
       return;
     }
@@ -681,6 +673,7 @@ abstract class TlacTypes extends TlacFront {
       psExpr(a, env, mustBox, seen, depth + 1, false);
       return;
     default:
+      if (!init && a.getLevel() >= 2) complete[0] = false;
       psExpr(a, env, mustBox, seen, depth + 1, false);
     }
   }
@@ -755,11 +748,9 @@ abstract class TlacTypes extends TlacFront {
       if (oc == OPCODE_in) {
         deriveScalar(i, g[1], false);
         if (vty[i] == null && vpack[i] == null && !demoted.contains(i)) { Lay ly = layOf(g[1], 0); if (ly.kind != LLEAF) { vlay[i] = ly; vsrc[i] = g[1]; } }
-        if (vty[i] != null || vpack[i] != null || vlay[i] != null) vtypeInv[i] = curTypeInv;
         return;
       }
       deriveScalar(i, g[1], true);
-      if (vty[i] != null || vpack[i] != null) vtypeInv[i] = curTypeInv;
       return;
     }
     if (oc != 0 || g.length > 0 || d.getKind() != UserDefinedOpKind || isStd(d)) return;
@@ -1431,24 +1422,42 @@ abstract class TlacTypes extends TlacFront {
     return Character.isLetterOrDigit(ch) || ch == '_';
   }
 
-  static void scanUsedUnivs(CharSequence cs, BitSet uv, BitSet us, BitSet up, BitSet ua, BitSet ub) {
+  static void scanUsedUnivs(CharSequence cs, int maxUniv, BitSet uv, BitSet us, BitSet up, BitSet ua, BitSet ub) {
+    if (maxUniv <= 0) return;
     int n = cs.length();
     for (int i = 0; i < n; i++) {
-      if (cs.charAt(i) != 'U') continue;
+      char c = cs.charAt(i);
+      if (c == '"' || c == '\'') {
+        i++;
+        while (i < n) {
+          char sc = cs.charAt(i);
+          if (sc == '\\') { i += 2; continue; }
+          if (sc == c) break;
+          i++;
+        }
+        continue;
+      }
+      if (c != 'U') continue;
       if (i > 0 && isIdentChar(cs.charAt(i - 1))) continue;
       int j = i + 1;
       if (j >= n || !Character.isDigit(cs.charAt(j))) continue;
-      int id = 0;
-      while (j < n && Character.isDigit(cs.charAt(j))) { id = id * 10 + (cs.charAt(j) - '0'); j++; }
-      if (j >= n) continue;
+      long id = 0;
+      boolean oob = false;
+      while (j < n && Character.isDigit(cs.charAt(j))) {
+        id = id * 10 + (cs.charAt(j) - '0');
+        j++;
+        if (id >= maxUniv) { oob = true; break; }
+      }
+      if (oob || j >= n) continue;
       char sf = cs.charAt(j);
       if (j + 1 < n && isIdentChar(cs.charAt(j + 1))) continue;
+      int uid = (int) id;
       switch (sf) {
-      case 'v': uv.set(id); break;
-      case 's': us.set(id); break;
-      case 'p': up.set(id); break;
-      case 'a': ua.set(id); break;
-      case 'b': ub.set(id); break;
+      case 'v': uv.set(uid); break;
+      case 's': us.set(uid); break;
+      case 'p': up.set(uid); break;
+      case 'a': ua.set(uid); break;
+      case 'b': ub.set(uid); break;
       default: break;
       }
     }

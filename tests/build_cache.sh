@@ -574,7 +574,7 @@ seed_cache() {
 
 cat > "$W/vcc/countcc" <<EOF
 #!/usr/bin/env bash
-if [ "\$1" = "--version" ]; then exec "$REAL_CC" "\$@"; fi
+if [ "\$1" = "--version" ] || [ "\$*" = "-march=x86-64-v4 -x c - -c -o /dev/null" ] || [ "\$*" = "-march=x86-64-v3 -x c - -c -o /dev/null" ]; then exec "$REAL_CC" "\$@"; fi
 if [ -n "\${COUNTCC_FAIL:-}" ]; then echo "unexpected CC call: \$*" >&2; exit 99; fi
 [ -n "\${COUNTCC_LOG:-}" ] && echo "\$*" >> "\$COUNTCC_LOG"
 exec "$REAL_CC" "\$@"

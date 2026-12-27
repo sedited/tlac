@@ -9,6 +9,7 @@ import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
 import tlc2.tool.TLCState;
 import tlc2.tool.TLCStateMut;
+import tlc2.tool.distributed.InternRMI;
 import tlc2.tool.impl.FastTool;
 import tlc2.tool.impl.ModelConfig;
 import tlc2.util.Context;
@@ -23,8 +24,10 @@ import util.ToolIO;
 import util.UniqueString;
 
 import java.io.*;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -348,8 +351,7 @@ public class Tlac extends TlacLive {
         return false;
       });
       boxedMode = true;
-      int invbLim = canTruncateInvb() ? Math.min(invs.length, maxTypeInv + 1) : invs.length;
-      for (int i = 0; i < invbLim; i++) {
+      for (int i = 0; i < invs.length; i++) {
         Ctx c = ctxOf(invs[i].con, invs[i].pred, true);
         invbB.append("  if (!(").append(bo(unlabel(invs[i].pred), c)).append(")) return ").append(i).append(";\n");
       }
@@ -377,8 +379,9 @@ public class Tlac extends TlacLive {
     mvs.sort(Comparator.comparingInt(s -> UniqueString.uniqueStringOf(s).getTok()));
 
     BitSet uv = new BitSet(), us = new BitSet(), up = new BitSet(), ua = new BitSet(), ub = new BitSet();
+    int maxUniv = univs.size();
     for (CharSequence cs : new CharSequence[]{protos, bodies, consts, initB, nextB, invB, invcB, actB, ipB, maxB, workB, viewB, assumePre, liveDefs, tqB, postB, consB, aconsB, consbB, aconsbB})
-      scanUsedUnivs(cs, uv, us, up, ua, ub);
+      scanUsedUnivs(cs, maxUniv, uv, us, up, ua, ub);
 
     boolean emitLazy = specHasLazyFcn && (!lzfDescs.isEmpty() || !lztFns.isEmpty());
     StringBuilder out = new StringBuilder();
@@ -499,13 +502,27 @@ public class Tlac extends TlacLive {
     private static boolean inited;
     private static Field fCount, fLength, fThresh, fTable, fTokenCnt;
     private static Method mInternPut;
+    private static Constructor<UniqueString> ctorUniqueString;
     private static Field fTok, fLoc, fVarCount, fSemUid, fBracketCount, fOpCodeTable;
     private static Field fStateVars, fMutTool, fMutView, fMutPerms;
     private static Field fRandSeed, fRandTl, fIdState;
+    private static Field fMpInstance, fMpWarnHist;
     private static UniqueString[] snapOrder;
     private static Map<String, UniqueString> pinnedMap;
+    private static Map<String, UniqueString> lazyPinned;
     private static UniqueString[] opUs;
     private static int[] opCodes;
+    private static InternRMI internSource;
+
+    private static void captureStaticUniqueStrings(Class<?> cls, Map<String, UniqueString> dst) throws Exception {
+      for (Field f : cls.getDeclaredFields()) {
+        if (Modifier.isStatic(f.getModifiers()) && f.getType() == UniqueString.class) {
+          f.setAccessible(true);
+          UniqueString u = (UniqueString) f.get(null);
+          if (u != null) dst.putIfAbsent(u.toString(), u);
+        }
+      }
+    }
 
     static void ensureInit(PrintStream sink) throws Exception {
       if (inited) return;
@@ -515,6 +532,7 @@ public class Tlac extends TlacLive {
       fTable = InternTable.class.getDeclaredField("table"); fTable.setAccessible(true);
       fTokenCnt = InternTable.class.getDeclaredField("tokenCnt"); fTokenCnt.setAccessible(true);
       mInternPut = InternTable.class.getDeclaredMethod("put", UniqueString.class); mInternPut.setAccessible(true);
+      ctorUniqueString = UniqueString.class.getDeclaredConstructor(String.class, int.class); ctorUniqueString.setAccessible(true);
       fTok = UniqueString.class.getDeclaredField("tok"); fTok.setAccessible(true);
       fLoc = UniqueString.class.getDeclaredField("loc"); fLoc.setAccessible(true);
       fVarCount = UniqueString.class.getDeclaredField("varCount"); fVarCount.setAccessible(true);
@@ -528,6 +546,8 @@ public class Tlac extends TlacLive {
       fRandSeed = RandomEnumerableValues.class.getDeclaredField("randomSeed"); fRandSeed.setAccessible(true);
       fRandTl = RandomEnumerableValues.class.getDeclaredField("RANDOMS"); fRandTl.setAccessible(true);
       fIdState = IdThread.class.getDeclaredField("currentState"); fIdState.setAccessible(true);
+      fMpInstance = MP.class.getDeclaredField("instance"); fMpInstance.setAccessible(true);
+      fMpWarnHist = MP.class.getDeclaredField("warningHistory"); fMpWarnHist.setAccessible(true);
 
       SpecObj so = new SpecObj("dummy", new SimpleFilenameToStream());
       SANY.frontEndInitialize(so, sink);
@@ -538,7 +558,6 @@ public class Tlac extends TlacLive {
       Class.forName("tla2sany.semantic.Generator");
       Class.forName("tlc2.tool.ToolGlobals");
       Class.forName("tlc2.tool.BuiltInOPs");
-      Class.forName("tlc2.tool.Action");
 
       InternTable it = UniqueString.internTbl;
       UniqueString[] tbl = (UniqueString[]) fTable.get(it);
@@ -569,10 +588,36 @@ public class Tlac extends TlacLive {
       opUs = ou.toArray(new UniqueString[0]);
       opCodes = new int[oc.size()];
       for (int i = 0; i < oc.size(); i++) opCodes[i] = oc.get(i);
+
+      // Post-parse classes holding static final UniqueString constants compared by ==.
+      // Captured into lazyPinned (NOT snapOrder) so they are reused by identity on first
+      // intern without perturbing token ordering before .tla parsing.
+      lazyPinned = new HashMap<>();
+      captureStaticUniqueStrings(Class.forName("tlc2.tool.Action"), lazyPinned);
+      captureStaticUniqueStrings(Class.forName("tlc2.module.TLC"), lazyPinned);
+      for (String k : pinnedMap.keySet()) lazyPinned.remove(k);
+
+      internSource = s -> {
+        try {
+          InternTable cur = UniqueString.internTbl;
+          int tok = fTokenCnt.getInt(cur) + 1;
+          fTokenCnt.setInt(cur, tok);
+          UniqueString u = lazyPinned.get(s);
+          if (u != null) {
+            fTok.setInt(u, tok);
+            fLoc.setInt(u, -1);
+            return u;
+          }
+          return ctorUniqueString.newInstance(s, tok);
+        } catch (Exception e) {
+          throw new RuntimeException(e);
+        }
+      };
       inited = true;
     }
 
     private static void clearInternTable() throws Exception {
+      UniqueString.setSource(null);
       InternTable it = UniqueString.internTbl;
       fCount.setInt(it, 0);
       fLength.setInt(it, 1024);
@@ -591,6 +636,7 @@ public class Tlac extends TlacLive {
         for (String s : cfgStrings) {
           if (!seen.add(s)) continue;
           UniqueString u = pinnedMap.get(s);
+          if (u == null) u = lazyPinned.get(s);
           if (u != null) {
             fTok.setInt(u, ++tok);
             fLoc.setInt(u, -1);
@@ -618,6 +664,7 @@ public class Tlac extends TlacLive {
       int[] opTbl = new int[maxTok];
       for (int i = 0; i < opUs.length; i++) opTbl[opUs[i].getTok()] = opCodes[i];
       fOpCodeTable.set(null, opTbl);
+      UniqueString.setSource(internSource);
     }
 
     private static List<String> collectCfgStrings(String cfgAbs, SimpleFilenameToStream res, PrintStream sink) throws Exception {
@@ -674,6 +721,9 @@ public class Tlac extends TlacLive {
       fRandSeed.setLong(null, 0L);
       ((ThreadLocal<?>) fRandTl.get(null)).remove();
       ((ThreadLocal<?>) fIdState.get(null)).remove();
+      Object mp = fMpInstance.get(null);
+      if (mp != null) ((util.Set) fMpWarnHist.get(mp)).clear();
+      tlc2.module.TLC.OUTPUT = null;
     }
 
     static void prepare(String cfgAbs, SimpleFilenameToStream res, PrintStream sink) throws Exception {
@@ -732,6 +782,9 @@ public class Tlac extends TlacLive {
             toolBox[0] = new FastTool(specDir, mod, cfgAbs, resolver(specDir, tlaLib, stdDir));
           } catch (RuntimeException ex) {
             throw ex;
+          } catch (Error ex) {
+            if (ex instanceof StackOverflowError) throw new RuntimeException(ex);
+            throw ex;
           } catch (Throwable ex) {
             throw new RuntimeException(ex);
           }
@@ -739,6 +792,7 @@ public class Tlac extends TlacLive {
       } catch (Throwable t) {
         if (cancel.getAsBoolean()) return 130;
         setOut.accept(out);
+        if (t instanceof Error && !(t instanceof StackOverflowError)) throw (Error) t;
         err.println("tlac: TLC front end failed: " + t);
         return 3;
       }

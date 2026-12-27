@@ -185,7 +185,8 @@ for p in "$W"/c/classes-* "$W"/c/client-*; do
   [ -e "$p" ] && ln -s "$p" "$W/c_nolld/" 2>/dev/null || true
 done
 
-# 1. Verify lld flag is probed once & cached when available, and works with TLAC_LTO=1
+# 1. Verify lld flag is probed & used when available (wrapper CC must NOT pollute lld.cache/rt-*/lld),
+#    and real CC DOES cache lld.cache & rt-*/lld, and works with TLAC_LTO=1
 : > "$W/lld_cc.log"
 CC="$W/bin/logcc" LOGCC_FILE="$W/lld_cc.log" TLA_OUT="$W/o/lld1" TLAC_CACHE="$W/c_lld" TLAC_NO_DAEMON=1 "$T" "$SP_TP" TwoPhase TwoPhase 30 >/dev/null
 grep -q -- "-fuse-ld=lld" "$W/lld_cc.log" || fail "lld was not used when available"
@@ -193,8 +194,13 @@ grep -q -- "-fuse-ld=lld" "$W/lld_cc.log" || fail "lld was not used when availab
 if grep -E -- '(^| )-c( |$)' "$W/lld_cc.log" | grep -q -- '-fuse-ld=lld'; then
   fail "-fuse-ld=lld was erroneously passed during -c compilation"
 fi
-[ -f "$W/c_lld/lld.cache" ] || fail "lld.cache not created"
-[ "$(ls "$W/c_lld"/rt-*/lld 2>/dev/null | wc -l)" -ge 1 ] || fail "rt-*/lld not created"
+[ ! -f "$W/c_lld/lld.cache" ] || fail "non-cacheable wrapper CC should not write lld.cache"
+[ ! -f "$W/c_lld/arch.cache" ] || fail "non-cacheable wrapper CC should not write arch.cache"
+
+# Now run with real CC and verify lld.cache & rt-*/lld ARE created
+TLA_OUT="$W/o/lld_real" TLAC_CACHE="$W/c_lld" TLAC_NO_DAEMON=1 "$T" "$SP_TP" TwoPhase TwoPhase 30 >/dev/null
+[ -f "$W/c_lld/lld.cache" ] || fail "lld.cache not created for real CC"
+[ "$(ls "$W/c_lld"/rt-*/lld 2>/dev/null | wc -l)" -ge 1 ] || fail "rt-*/lld not created for real CC"
 
 # Verify TLAC_LTO=1 works cleanly
 out_lto=$(TLA_OUT="$W/o/lld_lto" TLAC_CACHE="$W/c_lld" TLAC_LTO=1 TLAC_NO_DAEMON=1 "$T" "$SP_TP" TwoPhase TwoPhase 30)
@@ -267,5 +273,54 @@ TLAC_NO_CACHE=1 "$W/client_san" --snap "$W/c_san" "$W/o_san" "$W/sym_spec" EditT
 [ -f "$W/o_san/snap/EditTest.tla" ] && [ ! -L "$W/o_san/snap/EditTest.tla" ] || fail "--snap did not dereference symlinked .tla"
 [ -f "$W/o_san/snap/lib-0/LibV.tla" ] || fail "--snap TLAC_NO_CACHE missing lib-0/LibV.tla"
 echo "ok   asan_ubsan_tlac_client (0 ASan/LSan/UBSan findings across --prep, --probe-lld, --snap)"
+
+# -------------------------------------------------------------------------
+# (g) Red-team driver regressions: C2 (*.tmp* glob skip), H3 (replay client path validation),
+#     H4 (NIX_CFLAGS_COMPILE/NIX_LDFLAGS key isolation), H5 (same-tick rt/tlac.c overwrite)
+# -------------------------------------------------------------------------
+# C2: stray client-*.tmp* file in cache must be skipped
+mkdir -p "$W/c_c2" "$W/o/c2"
+cat > "$W/c_c2/client-0000000000000000.tmp999999" <<'EOF'
+#!/bin/sh
+echo "BROKEN_TMP_CLIENT" >&2
+exit 99
+EOF
+chmod +x "$W/c_c2/client-0000000000000000.tmp999999"
+TLA_OUT="$W/o/c2" TLAC_CACHE="$W/c_c2" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null || fail "C2: stray client-*.tmp* broke tlac.sh"
+
+# H3: stale/missing client binary on line 1 of .replay must force NEED_BUILD=1 and refresh .replay
+d_c2=$(out_dir "$W/o/c2" TwoPhase)
+sed -i '1s|.*|/nonexistent/old-client|' "$d_c2/model.replay"
+TLA_OUT="$W/o/c2" TLAC_CACHE="$W/c_c2" TLAC_NO_DAEMON=1 TLAC_BUILD_ONLY=1 "$T" "$SP_TP" TwoPhase TwoPhase >/dev/null
+new_cl=$(head -n 1 "$d_c2/model.replay")
+[ -x "$new_cl" ] && [ "$new_cl" != "/nonexistent/old-client" ] || fail "H3: .replay line 1 was not refreshed (got '$new_cl')"
+
+# H4: NIX_CFLAGS_COMPILE and NIX_LDFLAGS must change LK and K
+prep_lk_k() {
+  local -a p=()
+  mapfile -d '' -t p < <(env "$@" "$W/client_san" --prep "$R" "$W/c_san" "$W/spec" EditTest EditTest "$JAR" "$PWD" 2>/dev/null)
+  printf '%s|%s\n' "${p[10]}" "${p[20]}"
+}
+nk0=$(prep_lk_k NIX_CFLAGS_COMPILE="" NIX_LDFLAGS="")
+nk1=$(prep_lk_k NIX_CFLAGS_COMPILE="-DTEST_NIX_CF=1" NIX_LDFLAGS="")
+nk2=$(prep_lk_k NIX_CFLAGS_COMPILE="" NIX_LDFLAGS="-L/tmp/test-nix-ld")
+[ "$nk0" != "$nk1" ] || fail "H4: NIX_CFLAGS_COMPILE did not isolate LK/K"
+[ "$nk0" != "$nk2" ] || fail "H4: NIX_LDFLAGS did not isolate LK/K"
+[ "${nk0%|*}" != "${nk1%|*}" ] || fail "H4: NIX_CFLAGS_COMPILE did not isolate LK"
+[ "${nk0%|*}" != "${nk2%|*}" ] || fail "H4: NIX_LDFLAGS did not isolate LK"
+
+# H5: same-tick, same-size overwrite of rt/tlac.c must immediately change LK (no rt.cache racy-clean bug)
+mkdir -p "$W/fake_tlac/rt"
+cp "$R/tlac.sh" "$R/tlac_client.c" "$W/fake_tlac/"
+cp "$R"/*.java "$W/fake_tlac/"
+cp "$R"/rt/* "$W/fake_tlac/rt/"
+printf '/* AAAA */\n' >> "$W/fake_tlac/rt/tlac.c"
+touch -r "$R/rt/tlac.c" "$W/fake_tlac/rt/tlac.c"
+mapfile -d '' -t hp1 < <("$W/client_san" --prep "$W/fake_tlac" "$W/c_san" "$W/spec" EditTest EditTest "$JAR" "$PWD" 2>/dev/null)
+sed -i 's|/\* AAAA \*/|/* BBBB */|' "$W/fake_tlac/rt/tlac.c"
+touch -r "$R/rt/tlac.c" "$W/fake_tlac/rt/tlac.c"
+mapfile -d '' -t hp2 < <("$W/client_san" --prep "$W/fake_tlac" "$W/c_san" "$W/spec" EditTest EditTest "$JAR" "$PWD" 2>/dev/null)
+[ "${hp1[10]}" != "${hp2[10]}" ] || fail "H5: same-tick same-size edit to rt/tlac.c produced identical LK=${hp1[10]}"
+echo "ok   redteam_driver_regressions (C2 *.tmp* skip, H3 .replay client refresh, H4 NIX_* LK/K isolation, H5 same-tick rt/tlac.c hash)"
 
 echo "ALL FAST DRIVER TESTS PASSED"
