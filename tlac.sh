@@ -98,9 +98,9 @@ if [ -n "${TLAC_ARCH:-}" ]; then
     *) ARCHF="-march=$TLAC_ARCH" ;;
   esac
 elif [ "$(uname -m)" = x86_64 ] && [ -r /proc/cpuinfo ]; then
-  if grep -qE '\bavx512f\b' /proc/cpuinfo && grep -qE '\bavx512bw\b' /proc/cpuinfo && grep -qE '\bavx512vl\b' /proc/cpuinfo && grep -qE '\bavx512dq\b' /proc/cpuinfo && grep -qE '\bavx512cd\b' /proc/cpuinfo; then
+  if grep -qE '\bavx512f\b' /proc/cpuinfo && grep -qE '\bavx512bw\b' /proc/cpuinfo && grep -qE '\bavx512vl\b' /proc/cpuinfo && grep -qE '\bavx512dq\b' /proc/cpuinfo && grep -qE '\bavx512cd\b' /proc/cpuinfo && grep -qE '\bavx2\b' /proc/cpuinfo && grep -qE '\bbmi2\b' /proc/cpuinfo && grep -qE '\bpopcnt\b' /proc/cpuinfo && $CC -march=x86-64-v4 -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
     ARCHF="-march=x86-64-v4"
-  elif grep -qE '\bavx2\b' /proc/cpuinfo && grep -qE '\bbmi2\b' /proc/cpuinfo && grep -qE '\bpopcnt\b' /proc/cpuinfo; then
+  elif grep -qE '\bavx2\b' /proc/cpuinfo && grep -qE '\bbmi2\b' /proc/cpuinfo && grep -qE '\bpopcnt\b' /proc/cpuinfo && $CC -march=x86-64-v3 -x c - -c -o /dev/null < /dev/null > /dev/null 2>&1; then
     ARCHF="-march=x86-64-v3"
   elif grep -qE '\bpopcnt\b' /proc/cpuinfo; then
     ARCHF="-mpopcnt"

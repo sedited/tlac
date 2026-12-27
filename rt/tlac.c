@@ -7,10 +7,10 @@
 #include <stdatomic.h>
 #include <pthread.h>
 #include <unistd.h>
-#if defined(__AVX512F__) && defined(__AVX512VL__) && defined(__AVX512BW__)
+#if defined(__AVX512F__) && defined(__AVX512VL__) && defined(__AVX512BW__) && !defined(TLAC_NO_SIMD)
 #include <immintrin.h>
 #define TLAC_SIMD_AVX512 1
-#elif defined(__AVX2__)
+#elif defined(__AVX2__) && !defined(TLAC_NO_SIMD)
 #include <immintrin.h>
 #define TLAC_SIMD_AVX2 1
 #endif
@@ -2389,12 +2389,12 @@ static int fcn_find(V f, V x, uint32_t *pos) {
     }
   }
 #else
-  if (n <= 8 && (kx == K_MV || kx == K_STR || kx == K_BOOL)) {
+  if (n <= 8 && ((kx == K_MV && !mv_any_typed) || kx == K_STR || kx == K_BOOL)) {
     for (uint32_t i = 0; i < n; i++) if (d[i] == x) { *pos = i; return 1; }
     return 0;
   }
 #endif
-  if (kx == K_MV) {
+  if (kx == K_MV && !mv_any_typed) {
     uint32_t lo = 0, hi = n;
     while (lo < hi) {
       uint32_t mid = (lo + hi) / 2;
@@ -2519,6 +2519,8 @@ static __attribute__((noinline)) int set_mem_memo(V s, V x) {
 }
 #endif
 
+static int set_mem_kset_bsearch(V s, V x);
+
 int set_mem(V s, V x) {
   if (__builtin_expect(VK(x) == K_LAZY, 0)) {
     if (VK(s) == K_LAZY && VSUB(s) == L_ANY) return 1;
@@ -2547,8 +2549,9 @@ int set_mem(V s, V x) {
         int r = simd_find_v(se + 4, n, x);
         if (r >= 0) { TLC(TLC_SETMEM); return 1; }
         if (r == -1) { TLC(TLC_SETMEM); return 0; }
+        return set_mem_kset_bsearch(s, x);
       }
-      return set_mem_e(s, x);
+      return set_mem_kset_bsearch(s, x);
     }
     uint32_t kx = VK(x);
     if (!((s | x) & VT) && (kx == K_FCN || kx == K_SET)) return set_mem_memo(s, x);
@@ -2589,7 +2592,7 @@ int set_mem_v(V s, V x) {
     if (r >= 0) return 1;
     if (r == -1) return 0;
     uint32_t lo = 0, xk = x >> VKSHIFT;
-    int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL), fasti = (x >> 27) == (K_INT << 1);
+    int fast = (xk == K_STR || (xk == K_MV && !mv_any_typed) || xk == K_BOOL), fasti = (x >> 27) == (K_INT << 1);
     int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
     while (lo < hi) {
       uint32_t mid = (lo + hi) >> 1;
@@ -2610,7 +2613,7 @@ int set_mem_v(V s, V x) {
 #endif
   TLC(TLC_SETMEM);
   uint32_t lo = 0, xk = x >> VKSHIFT;
-  int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL), fasti = (x >> 27) == (K_INT << 1), b = 0;
+  int fast = (xk == K_STR || (xk == K_MV && !mv_any_typed) || xk == K_BOOL), fasti = (x >> 27) == (K_INT << 1), b = 0;
   int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
 #ifdef TLAC_LAZY_FCN
   int xhl = VHASLAZY(x);
@@ -2667,61 +2670,75 @@ static inline int set_mem_all_kset(V rset, const V *xv, uint32_t nx) {
       int r = simd_find_v(rd, rn, xi);
       if (r >= 0) { TLC(TLC_SETMEM); continue; }
       if (r == -1) { TLC(TLC_SETMEM); return 0; }
-      if (!set_mem_e(rset, xi)) return 0;
+      if (!set_mem_kset_bsearch(rset, xi)) return 0;
       continue;
     }
-    if (!set_mem_e(rset, xi)) return 0;
+    if (!set_mem_kset_bsearch(rset, xi)) return 0;
   }
   return 1;
 }
 #endif
 
-static int set_mem_e(V s, V x) {
+static int set_mem_kset_bsearch(V s, V x) {
   TLC(TLC_SETMEM);
-  if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "membership");
+  uint32_t lo = 0, hi = VN(s);
+  if (hi == 0) return 0;
+  uint32_t *d = VD(s);
+#ifdef TLAC_LAZY_FCN
+  int xhl = VHASLAZY(x);
+#endif
+  uint32_t xk = x >> VKSHIFT;
+  int fast = (xk == K_STR || (xk == K_MV && !mv_any_typed) || xk == K_BOOL);
+  int fasti = (x >> 27) == (K_INT << 1);
+  int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) >> 1;
+    V dm = d[mid];
+#ifdef TLAC_NOFAST
+    (void)fast; (void)fasti; (void)xi;
+#ifdef TLAC_LAZY_FCN
+    (void)xhl;
+#endif
+    if (VK(dm) != VK(x)) mem_kind(s, x, dm);
+    int c = -vcmp(x, dm);
+#else
+#ifdef TLAC_LAZY_FCN
+    if (dm == x && !xhl) return 1;
+#else
+    if (dm == x) return 1;
+#endif
+    if (__builtin_expect((dm >> VKSHIFT) != xk, 0)) mem_kind(s, x, dm);
+    int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1)
+          : (__builtin_expect(fasti && (dm >> 27) == (K_INT << 1), 1)) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1)
+          : -vcmp(x, dm);
+#endif
+    if (c == 0) return 1;
+    if (c < 0) lo = mid + 1; else hi = mid;
+  }
+  return 0;
+}
+
+static int set_mem_e(V s, V x) {
+  if (VK(s) != K_SET && VK(s) != K_LAZY) { TLC(TLC_SETMEM); tl_fail(75, "membership"); }
   if (VK(s) == K_SET) {
-    uint32_t lo = 0, hi = VN(s);
-    if (hi == 0) return 0;
+    uint32_t hi = VN(s);
+    if (hi == 0) { TLC(TLC_SETMEM); return 0; }
+#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
     uint32_t *d = VD(s);
 #ifdef TLAC_LAZY_FCN
     int xhl = VHASLAZY(x);
 #else
     const int xhl = 0;
 #endif
-#if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
     if (hi <= TLAC_SIMD_MAX && !xhl && ((s & VT) || !(x & VT))) {
       int r = simd_find_v(d, hi, x);
-      if (r >= 0) return 1;
-      if (r == -1) return 0;
+      if (r >= 0) { TLC(TLC_SETMEM); return 1; }
+      if (r == -1) { TLC(TLC_SETMEM); return 0; }
     }
 #endif
-    uint32_t xk = x >> VKSHIFT;
-    int fast = (xk == K_STR || xk == K_MV || xk == K_BOOL);
-    int fasti = (x >> 27) == (K_INT << 1);
-    int32_t xi = fasti ? ((int32_t)((x & 0x07FFFFFFu) << 5) >> 5) : 0;
-    while (lo < hi) {
-      uint32_t mid = (lo + hi) >> 1;
-      V dm = d[mid];
-#ifdef TLAC_NOFAST
-      (void)fast; (void)fasti; (void)xi; (void)xhl;
-      if (VK(dm) != VK(x)) mem_kind(s, x, dm);
-      int c = -vcmp(x, dm);
-#else
-#ifdef TLAC_LAZY_FCN
-      if (dm == x && !xhl) return 1;
-#else
-      if (dm == x) return 1;
-#endif
-      if (__builtin_expect((dm >> VKSHIFT) != xk, 0)) mem_kind(s, x, dm);
-      int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1)
-            : (__builtin_expect(fasti && (dm >> 27) == (K_INT << 1), 1)) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1)
-            : -vcmp(x, dm);
-#endif
-      if (c == 0) return 1;
-      if (c < 0) lo = mid + 1; else hi = mid;
-    }
-    return 0;
+    return set_mem_kset_bsearch(s, x);
   }
+  TLC(TLC_SETMEM);
   uint32_t n = VN(s);
   uint32_t *a = VD(s);
   uint32_t xk = VK(x);
