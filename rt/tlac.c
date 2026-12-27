@@ -44,8 +44,9 @@ static __thread uint32_t *tl_ev;
 static __thread V *tmp_base;
 static __thread size_t tmp_top;
 static pthread_mutex_t err_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+#define STR_CAP (1u << 24)
 static const char **strnames;
-static uint32_t nstrnames;
+static _Atomic uint32_t nstrnames;
 static const char **mvnames;
 static char *mvtypes;
 int tl_mv_any_typed;
@@ -936,6 +937,7 @@ V *tmp_alloc(size_t n) { V *p = tmp_base + tmp_top; tmp_top += n; return p; }
 void tl_rt_init(void) {
   tl_heap = reserve((size_t)1 << 37);
   tl_off = reserve((size_t)1 << 34);
+  strnames = reserve((size_t)STR_CAP * sizeof(char *));
   atomic_store(&nvals[K_INT], VINT_HEAP);
   tl_thread_init();
   uint32_t f = 0, t = 1;
@@ -971,18 +973,23 @@ int truth_slow(V v) {
   tl_fail(75, "not a boolean");
 }
 
-#define STR_CAP (1u << 24)
 typedef struct str_blk { struct str_blk *next; size_t used, cap; char data[]; } str_blk;
 static str_blk *str_blks;
 static _Atomic uint32_t nstr;
 static uint32_t *stab, stab_cap, stab_n;
 static atomic_int stab_lk;
 
+static inline const char *str_name_acq(uint32_t r) {
+  return r < atomic_load_explicit(&nstrnames, memory_order_acquire) && strnames[r] ? strnames[r] : NULL;
+}
+
 V v_str(uint32_t rank, const char *name) {
   if (!strnames) strnames = reserve((size_t)STR_CAP * sizeof(char *));
   strnames[rank] = name;
-  if (rank >= nstrnames) nstrnames = rank + 1;
-  if (rank >= atomic_load(&nstr)) atomic_store(&nstr, rank + 1);
+  if (rank >= atomic_load_explicit(&nstrnames, memory_order_relaxed))
+    atomic_store_explicit(&nstrnames, rank + 1, memory_order_release);
+  if (rank >= atomic_load_explicit(&nstr, memory_order_relaxed))
+    atomic_store_explicit(&nstr, rank + 1, memory_order_release);
   return (K_STR << VKSHIFT) | rank;
 }
 
@@ -1003,15 +1010,14 @@ static void stab_put(uint32_t r) {
 V tl_str_of(const char *s, size_t n) {
   if (n == 1 && (unsigned char)s[0] < 128 && tl_chr[(unsigned char)s[0]]) return tl_chr[(unsigned char)s[0]];
   spin_lock(&stab_lk);
-  if (!strnames) strnames = reserve((size_t)STR_CAP * sizeof(char *));
   if (!stab || (stab_n + 1) * 2 > stab_cap) {
     free(stab);
     stab_cap = stab_cap ? stab_cap * 2 : 1024;
-    while (stab_cap < 2 * (atomic_load(&nstr) + 1)) stab_cap *= 2;
+    while (stab_cap < 2 * (atomic_load_explicit(&nstr, memory_order_relaxed) + 1)) stab_cap *= 2;
     stab = calloc(stab_cap, sizeof(uint32_t));
     if (!stab) { perror("calloc"); exit(75); }
     stab_n = 0;
-    uint32_t m = atomic_load(&nstr);
+    uint32_t m = atomic_load_explicit(&nstr, memory_order_relaxed);
     for (uint32_t r = 0; r < m; r++) if (strnames[r]) stab_put(r);
   }
   uint64_t j = str_hash(s, n) & (stab_cap - 1);
@@ -1019,8 +1025,8 @@ V tl_str_of(const char *s, size_t n) {
     const char *t = strnames[stab[j] - 1];
     if (strlen(t) == n && !memcmp(t, s, n)) { V v = (K_STR << VKSHIFT) | (stab[j] - 1); spin_unlock(&stab_lk); return v; }
   }
-  uint32_t r = atomic_load(&nstr);
-  if (r >= STR_CAP) tl_fail(75 | TL_LOCAL, "string table full");
+  uint32_t r = atomic_load_explicit(&nstr, memory_order_relaxed);
+  if (r >= STR_CAP) { spin_unlock(&stab_lk); tl_fail(75 | TL_LOCAL, "string table full"); }
   size_t need = n + 1;
   if (!str_blks || str_blks->cap - str_blks->used < need) {
     size_t cap = need > 4096 ? need : 4096;
@@ -1038,13 +1044,16 @@ V tl_str_of(const char *s, size_t n) {
   strnames[r] = c;
   stab[j] = r + 1;
   stab_n++;
-  nstrnames = r + 1;
-  atomic_store(&nstr, r + 1);
+  atomic_store_explicit(&nstrnames, r + 1, memory_order_release);
+  atomic_store_explicit(&nstr, r + 1, memory_order_release);
   spin_unlock(&stab_lk);
   return (K_STR << VKSHIFT) | r;
 }
 
-static const char *str_txt(V v) { return strnames[v & VIDX]; }
+static const char *str_txt(V v) {
+  const char *s = str_name_acq(v & VIDX);
+  return s ? s : "";
+}
 
 V v_mv(uint32_t rank, const char *name) {
   if (rank >= nmvnames) {
@@ -1348,7 +1357,7 @@ static int ts_rel(V a, const char *s, size_t n, int eq) {
 }
 
 static int ts_str(V a, V b, int eq) {
-  const char *t = strnames[b & VIDX];
+  const char *t = str_txt(b);
   return ts_rel(a, t, strlen(t), eq);
 }
 
@@ -2086,12 +2095,16 @@ static V set_force_raw(V s) {
   for (uint32_t i = 0; i < n && i < 8; i++) a[i] = VD(s)[i];
   switch (VSUB(s)) {
   case L_FCNS: {
+    if (VK(a[0]) == K_SET && VN(a[0]) == 0) { V ef = VEMPTY_SEQ; return mk_set_sorted(&ef, 1); }
+    if (VK(a[1]) == K_SET && VN(a[1]) == 0 && (VK(a[0]) == K_SET ? VN(a[0]) > 0 : !is_fin(a[0]))) return VEMPTY_SET;
     if (!can_enum(a[0]) || !can_enum(a[1])) tl_fail(75, "non-enumerable");
     V d = set_force(a[0]), r = set_force(a[1]);
     return force_fcns(d, r, VD(d), VN(d), NULL, 0);
   }
   case L_RCDS: {
-    size_t nf = n / 2, m = tmp_mark();
+    size_t nf = n / 2;
+    for (size_t i = 0; i < nf; i++) if (VK(VD(s)[nf + i]) == K_SET && VN(VD(s)[nf + i]) == 0) return VEMPTY_SET;
+    size_t m = tmp_mark();
     V *keys = tmp_alloc(nf), *rs = tmp_alloc(nf);
     for (size_t i = 0; i < nf; i++) {
       if (!can_enum(VD(s)[nf + i])) tl_fail(75, "non-enumerable");
@@ -2102,6 +2115,7 @@ static V set_force_raw(V s) {
     return res;
   }
   case L_PROD: {
+    for (uint32_t i = 0; i < n; i++) if (VK(VD(s)[i]) == K_SET && VN(VD(s)[i]) == 0) return VEMPTY_SET;
     size_t m = tmp_mark();
     V *keys = tmp_alloc(n), *rs = tmp_alloc(n);
     for (uint32_t i = 0; i < n; i++) {
@@ -2131,7 +2145,12 @@ static V set_force_raw(V s) {
   }
   case L_CUP: if (!can_enum(a[0]) || !can_enum(a[1])) tl_fail(75, "non-enumerable"); return set_union(set_force(a[0]), set_force(a[1]));
   case L_DIFF: return set_diff(set_force(a[0]), a[1]);
-  case L_CAP: return VK(a[0]) == K_SET ? set_inter(a[0], a[1]) : VK(a[1]) == K_SET ? set_inter(a[1], a[0]) : set_inter(set_force(a[0]), a[1]);
+  case L_CAP:
+    if (VK(a[0]) == K_SET) return set_inter(a[0], a[1]);
+    if (VK(a[1]) == K_SET) return set_inter(a[1], a[0]);
+    if (can_enum(a[0]) && !(VK(a[0]) == K_LAZY && VSUB(a[0]) == L_INTV)) return set_inter(set_force(a[0]), a[1]);
+    if (can_enum(a[1]) && !(VK(a[1]) == K_LAZY && VSUB(a[1]) == L_INTV)) return set_inter(set_force(a[1]), a[0]);
+    tl_fail(75, "non-enumerable");
   case L_ENUM: {
     size_t m = tmp_mark(), c = 1;
     V *o = tmp_alloc(n);
@@ -3743,8 +3762,8 @@ V tl_tostring_rec(const V *k, const V *v, size_t n) {
   fputc('[', f);
   for (size_t i = 0; i < n; i++) {
     if (i) fputs(", ", f);
-    uint32_t r = k[i] & VIDX;
-    const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
+    const char *nm = str_name_acq(k[i] & VIDX);
+    if (!nm) nm = "?";
     fputs(nm, f);
     fputs(" |-> ", f);
     tl_print(f, v[i]);
@@ -3821,8 +3840,8 @@ static void pr(FILE *f, V v, int q) {
   case K_BOOL: fputs(v == VTRUE ? "TRUE" : "FALSE", f); return;
   case K_INT: fprintf(f, "%lld", (long long)ival(v)); return;
   case K_STR: {
-    uint32_t r = v & VIDX;
-    const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
+    const char *nm = str_name_acq(v & VIDX);
+    if (!nm) nm = "?";
     if (q == 2) pstr_dot(f, nm); else pstr(f, nm);
     return;
   }
@@ -3853,16 +3872,16 @@ static void pr(FILE *f, V v, int q) {
       int ok = 1;
       if (q != 1) {
         for (uint32_t i = 0; i < n; i++) {
-          uint32_t r = k[i] & VIDX;
-          if (!is_tla_name(r < nstrnames && strnames[r] ? strnames[r] : "?")) { ok = 0; break; }
+          const char *nm = str_name_acq(k[i] & VIDX);
+          if (!is_tla_name(nm ? nm : "?")) { ok = 0; break; }
         }
       }
       if (ok) {
         fputc('[', f);
         for (uint32_t i = 0; i < n; i++) {
           if (i) fputs(", ", f);
-          uint32_t r = k[i] & VIDX;
-          const char *nm = r < nstrnames && strnames[r] ? strnames[r] : "?";
+          const char *nm = str_name_acq(k[i] & VIDX);
+          if (!nm) nm = "?";
           if (q == 1 && !is_ident(nm)) pstr(f, nm); else fputs(nm, f);
           fputs(" |-> ", f);
           pr(f, x[i], q);
@@ -3959,8 +3978,8 @@ void tl_vhash(V v, uint64_t *h0, uint64_t *h1) {
     return;
   case K_STR: {
     vhash_mix(h0, h1, 3u);
-    uint32_t r = v & VIDX;
-    vhash_str(h0, h1, r < nstrnames && strnames[r] ? strnames[r] : "");
+    const char *s = str_name_acq(v & VIDX);
+    vhash_str(h0, h1, s ? s : "");
     return;
   }
   case K_MV: {
@@ -4029,17 +4048,118 @@ static inline uint64_t vhash_mix64(uint64_t k) {
   return k ^ (k >> 31);
 }
 
-static int lazy_small_ok(V v, uint32_t maxn);
+typedef struct { uint64_t e0, e1; } vh_pair_t;
 
-static int vhash_can_force(V v, uint32_t maxn) {
-  if (VK(v) == K_SET) return VN(v) <= maxn;
-  if (VK(v) != K_LAZY) return 0;
-  uint32_t sub = VSUB(v), *a = VD(v);
-  if (sub == L_CUP) return vhash_can_force(a[0], maxn) && vhash_can_force(a[1], maxn);
-  if (sub == L_DIFF) return vhash_can_force(a[0], maxn);
-  if (sub == L_CAP) return vhash_can_force(a[0], maxn) || vhash_can_force(a[1], maxn);
-  if (sub == L_ENUM) return 0;
-  return lazy_small_ok(v, maxn);
+static int vh_pair_cmp(const void *pa, const void *pb) {
+  const vh_pair_t *a = (const vh_pair_t *)pa, *b = (const vh_pair_t *)pb;
+  if (a->e0 != b->e0) return a->e0 < b->e0 ? -1 : 1;
+  if (a->e1 != b->e1) return a->e1 < b->e1 ? -1 : 1;
+  return 0;
+}
+
+static int vhash_is_empty(V v) {
+  if (VK(v) == K_SET) return VN(v) == 0;
+  if (VK(v) == K_LAZY && VSUB(v) == L_ENUM) return VN(v) == 0;
+  return 0;
+}
+
+static V vhash_try_force(V v) {
+#ifdef TLAC_LAZY_FCN
+  if (VLAZYT(v)) v = tl_lzt_force(v, 1);
+#endif
+  if (VK(v) == K_SET) return v;
+  if (VK(v) != K_LAZY) return VNONE;
+  uint32_t sub = VSUB(v), n = VN(v), *a = VD(v);
+  switch (sub) {
+  case L_ENUM:
+    return VNONE;
+  case L_INTV: {
+    int64_t lo = ival(a[0]), hi = ival(a[1]);
+    if (hi < lo) return VEMPTY_SET;
+    return VNONE;
+  }
+  case L_SUBSET: {
+    V b = vhash_try_force(a[0]);
+    if (b == VNONE || VK(b) != K_SET) return VNONE;
+    if (VN(b) > 20u) return VNONE;
+    return set_force(v);
+  }
+  case L_PROD: {
+    uint64_t tot = 1;
+    int all_fin = 1;
+    for (uint32_t i = 0; i < n; i++) {
+      V fi = vhash_try_force(a[i]);
+      if (fi == VNONE || VK(fi) != K_SET) {
+        if (vhash_is_empty(a[i])) return VEMPTY_SET;
+        all_fin = 0;
+      } else {
+        uint32_t c = VN(fi);
+        if (c == 0) return VEMPTY_SET;
+        if (tot <= 1048576u) tot *= c;
+      }
+    }
+    if (!all_fin || tot > 1048576u) return VNONE;
+    return set_force(v);
+  }
+  case L_RCDS: {
+    uint32_t nf = n / 2;
+    uint64_t tot = 1;
+    int all_fin = 1;
+    for (uint32_t i = 0; i < nf; i++) {
+      V fi = vhash_try_force(a[nf + i]);
+      if (fi == VNONE || VK(fi) != K_SET) {
+        if (vhash_is_empty(a[nf + i])) return VEMPTY_SET;
+        all_fin = 0;
+      } else {
+        uint32_t c = VN(fi);
+        if (c == 0) return VEMPTY_SET;
+        if (tot <= 1048576u) tot *= c;
+      }
+    }
+    if (!all_fin || tot > 1048576u) return VNONE;
+    return set_force(v);
+  }
+  case L_FCNS: {
+    V d = vhash_try_force(a[0]);
+    if (d != VNONE && VK(d) == K_SET && VN(d) == 0) {
+      V ef = VEMPTY_SEQ;
+      return mk_set_sorted(&ef, 1);
+    }
+    V r = vhash_try_force(a[1]);
+    if (r != VNONE && VK(r) == K_SET && VN(r) == 0 && d != VNONE && VK(d) == K_SET && VN(d) > 0)
+      return VEMPTY_SET;
+    if (d == VNONE || VK(d) != K_SET || r == VNONE || VK(r) != K_SET) return VNONE;
+    uint32_t nd = VN(d), nr = VN(r);
+    uint64_t tot = 1;
+    for (uint32_t i = 0; i < nd; i++) {
+      tot *= nr;
+      if (tot > 1048576u) return VNONE;
+    }
+    return set_force(v);
+  }
+  case L_CUP: {
+    V x = vhash_try_force(a[0]);
+    if (x == VNONE) return VNONE;
+    V y = vhash_try_force(a[1]);
+    if (y == VNONE) return VNONE;
+    if (VK(x) == K_SET && VK(y) == K_SET) return set_union(x, y);
+    return VNONE;
+  }
+  case L_DIFF: {
+    V x = vhash_try_force(a[0]);
+    if (x == VNONE || VK(x) != K_SET) return VNONE;
+    return set_diff(x, a[1]);
+  }
+  case L_CAP: {
+    V x = vhash_try_force(a[0]);
+    if (x != VNONE && VK(x) == K_SET) return set_inter(x, a[1]);
+    V y = vhash_try_force(a[1]);
+    if (y != VNONE && VK(y) == K_SET) return set_inter(y, a[0]);
+    return VNONE;
+  }
+  default:
+    return VNONE;
+  }
 }
 
 static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
@@ -4060,8 +4180,8 @@ static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
     return;
   case K_STR: {
     vhash_mix(h0, h1, 3u);
-    uint32_t r = v & VIDX;
-    vhash_str(h0, h1, r < nstrnames && strnames[r] ? strnames[r] : "");
+    const char *s = str_name_acq(v & VIDX);
+    vhash_str(h0, h1, s ? s : "");
     return;
   }
   case K_MV: {
@@ -4072,9 +4192,19 @@ static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
   }
   case K_SET: {
     uint32_t n = VN(v), *d = VD(v);
+    uint64_t s0 = 0, s1 = 0;
+    for (uint32_t i = 0; i < n; i++) {
+      uint64_t e0 = 0x243f6a8885a308d3ull, e1 = 0x13198a2e03707344ull;
+      vhash128_rec(d[i], &e0, &e1);
+      e0 = vhash_mix64(e0 ^ (e1 >> 31));
+      e1 = vhash_mix64(e1 ^ (e0 * 0xc4ceb9fe1a85ec53ull));
+      s0 += e0;
+      s1 ^= e1;
+    }
     vhash_mix(h0, h1, 5u);
     vhash_mix(h0, h1, n);
-    for (uint32_t i = 0; i < n; i++) vhash128_rec(d[i], h0, h1);
+    vhash_mix(h0, h1, s0);
+    vhash_mix(h0, h1, s1);
     return;
   }
   case K_FCN: {
@@ -4091,37 +4221,52 @@ static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
     uint32_t sub = VSUB(v), n = VN(v), *a = VD(v);
     if (sub == L_ENUM) {
       uint64_t s0 = 0, s1 = 0, uniq = 0;
-      uint64_t e0s[32], e1s[32];
-      uint64_t *p0 = n <= 32 ? e0s : malloc((size_t)n * sizeof(uint64_t));
-      uint64_t *p1 = n <= 32 ? e1s : malloc((size_t)n * sizeof(uint64_t));
-      if (!p0 || !p1) { perror("malloc"); exit(75); }
-      for (uint32_t i = 0; i < n; i++) {
-        uint64_t e0 = 0x243f6a8885a308d3ull, e1 = 0x13198a2e03707344ull;
-        vhash128_rec(a[i], &e0, &e1);
-        e0 = vhash_mix64(e0 ^ (e1 >> 31));
-        e1 = vhash_mix64(e1 ^ (e0 * 0xc4ceb9fe1a85ec53ull));
-        int dup = 0;
-        for (uint64_t j = 0; j < uniq; j++) {
-          if (p0[j] == e0 && p1[j] == e1) { dup = 1; break; }
+      if (n <= 32) {
+        vh_pair_t ps[32];
+        for (uint32_t i = 0; i < n; i++) {
+          uint64_t e0 = 0x243f6a8885a308d3ull, e1 = 0x13198a2e03707344ull;
+          vhash128_rec(a[i], &e0, &e1);
+          e0 = vhash_mix64(e0 ^ (e1 >> 31));
+          e1 = vhash_mix64(e1 ^ (e0 * 0xc4ceb9fe1a85ec53ull));
+          int dup = 0;
+          for (uint64_t j = 0; j < uniq; j++) {
+            if (ps[j].e0 == e0 && ps[j].e1 == e1) { dup = 1; break; }
+          }
+          if (!dup) {
+            ps[uniq++] = (vh_pair_t){e0, e1};
+            s0 += e0;
+            s1 ^= e1;
+          }
         }
-        if (!dup) {
-          p0[uniq] = e0;
-          p1[uniq] = e1;
-          uniq++;
-          s0 += e0;
-          s1 ^= e1;
+      } else {
+        size_t tm = tmp_mark();
+        if (tmp_top & 1u) (void)tmp_alloc(1);
+        vh_pair_t *ps = (vh_pair_t *)tmp_alloc((size_t)n * (sizeof(vh_pair_t) / sizeof(V)));
+        for (uint32_t i = 0; i < n; i++) {
+          uint64_t e0 = 0x243f6a8885a308d3ull, e1 = 0x13198a2e03707344ull;
+          vhash128_rec(a[i], &e0, &e1);
+          e0 = vhash_mix64(e0 ^ (e1 >> 31));
+          e1 = vhash_mix64(e1 ^ (e0 * 0xc4ceb9fe1a85ec53ull));
+          ps[i] = (vh_pair_t){e0, e1};
         }
+        qsort(ps, n, sizeof(vh_pair_t), vh_pair_cmp);
+        for (uint32_t i = 0; i < n; i++) {
+          if (i == 0 || ps[i].e0 != ps[i - 1].e0 || ps[i].e1 != ps[i - 1].e1) {
+            uniq++;
+            s0 += ps[i].e0;
+            s1 ^= ps[i].e1;
+          }
+        }
+        tmp_release(tm);
       }
-      if (p0 != e0s) { free(p0); free(p1); }
-      vhash_mix(h0, h1, 7u);
-      vhash_mix(h0, h1, L_ENUM);
+      vhash_mix(h0, h1, 5u);
       vhash_mix(h0, h1, uniq);
       vhash_mix(h0, h1, s0);
       vhash_mix(h0, h1, s1);
       return;
     }
-    if (sub != L_INTV && vhash_can_force(v, 1024u)) {
-      V forced = set_force(v);
+    V forced = vhash_try_force(v);
+    if (forced != VNONE) {
       vhash128_rec(forced, h0, h1);
       return;
     }

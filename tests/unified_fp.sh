@@ -49,7 +49,7 @@ extract_trace() {
 }
 
 extract_distinct() {
-  grep -oE '[0-9,]+ distinct states found' "$1" | head -n1 | tr -d ',' | awk '{print $1}'
+  { grep -oE '[0-9,]+ distinct states found' "$1" 2>/dev/null || true; } | head -n1 | tr -d ',' | awk '{print $1}'
 }
 
 compare_with_base() {
@@ -550,6 +550,433 @@ for san in asan tsan; do
   run_san "work_all" "$san" "$W/specs" WorkAll WorkAll 0 TLAC_WORK_CYCLE="WorkOp/CostOp" TLAC_WORK_MACRO="WorkOp:Idle" TLAC_WORK_ACTION="WorkOp" TLAC_THREADS=8
   run_san "dump_dot" "$san" "$W/specs" WorkAll WorkAll 0 TLAC_DUMP_DOT="$W/san_${san}.dot" TLAC_THREADS=8
 done
+
+echo "=== 9. Round-2 Audit Regressions ==="
+
+# R2-1: Dynamic K_STR under VIEW (C11 data race regression) + zero-static-string ToString(x)
+cat > "$W/specs/ViewDynStrRace.tla" << 'EOF'
+---- MODULE ViewDynStrRace ----
+EXTENDS Sequences, Naturals
+VARIABLE s
+Init == s = ""
+Next == Len(s) < 6 /\ (s' = s \o "a" \/ s' = s \o "b")
+V == s
+====
+EOF
+cat > "$W/specs/ViewDynStrRace.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+
+cat > "$W/specs/ViewZeroStaticStr.tla" << 'EOF'
+---- MODULE ViewZeroStaticStr ----
+EXTENDS Naturals, TLC
+VARIABLE x
+Init == x = 0
+Next == x < 60 /\ (x' = x + 1 \/ x' = x + 2)
+V == ToString(x)
+====
+EOF
+cat > "$W/specs/ViewZeroStaticStr.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+
+compare_with_base "r2_view_dyn_str" "$W/specs" ViewDynStrRace ViewDynStrRace 0 TLAC_THREADS=8
+compare_with_base "r2_view_zero_static_str" "$W/specs" ViewZeroStaticStr ViewZeroStaticStr 0 TLAC_THREADS=8
+for san in asan tsan; do
+  run_san "r2_view_dyn_str" "$san" "$W/specs" ViewDynStrRace ViewDynStrRace 0 TLAC_THREADS=8
+  run_san "r2_view_zero_static_str" "$san" "$W/specs" ViewZeroStaticStr ViewZeroStaticStr 0 TLAC_THREADS=8
+done
+
+# R2-2: fp_print_gid_path under VIEW (TLAC_WORK non-canonical edge replay)
+cat > "$W/specs/ViewWorkCrash.tla" << 'EOF'
+---- MODULE ViewWorkCrash ----
+EXTENDS Naturals, Sequences
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+Step01 == x = 0 /\ y = 0 /\ x' = 1 /\ y' = 1
+Step02 == x = 0 /\ y = 0 /\ x' = 2 /\ y' = 0
+Step21 == x = 2 /\ y = 0 /\ x' = 1 /\ y' = 2
+Step12 == x = 1 /\ y \in {1, 2} /\ x' = 2 /\ y' = <<0>>[y]
+Next == Step01 \/ Step02 \/ Step21 \/ Step12
+Spec == Init /\ [][Next]_vars
+V == x
+WorkOp == 1
+CostOp == 1
+====
+EOF
+cat > "$W/specs/ViewWorkCrash.cfg" << 'EOF'
+SPECIFICATION Spec
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+compare_with_base "r2_view_work_crash" "$W/specs" ViewWorkCrash ViewWorkCrash 1 \
+  TLAC_WORK_CYCLE="WorkOp/CostOp" TLAC_THREADS=1
+check_re "r2_view_work_cycle_ok" "$(cat "$LAST_NEW_OUT")" "TLAC_WORK_CYCLE: 1\.000000"
+
+# R2-3: VIEW error inside v_norm / lazy forcing reports PH_VIEW cleanly
+cat > "$W/specs/ViewLazyErr.tla" << 'EOF'
+---- MODULE ViewLazyErr ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Next == x < 2 /\ x' = x + 1
+V == IF x = 0 THEN 0 ELSE Nat
+====
+EOF
+cat > "$W/specs/ViewLazyErr.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+compare_with_base "r2_view_norm_err" "$W/specs" ViewLazyErr ViewLazyErr 0 TLAC_THREADS=1
+
+cat > "$W/specs/ViewLazyThunkErr.tla" << 'EOF'
+---- MODULE ViewLazyThunkErr ----
+EXTENDS Naturals, Sequences
+VARIABLE x
+Init == x = 0
+Next == x < 2 /\ x' = x + 1
+V == IF x = 0 THEN [i \in {1} |-> 0] ELSE [i \in {1} |-> <<10>>[2]]
+====
+EOF
+cat > "$W/specs/ViewLazyThunkErr.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+compare_with_base "r2_view_lazy_thunk_err" "$W/specs" ViewLazyThunkErr ViewLazyThunkErr 0 TLAC_THREADS=1
+
+# R2-4: veq-equivalence in tl_vhash128 (L_ENUM vs K_SET, L_CAP(inf, fin), SUBSET(1..7), [1..7 -> {0}], {} \X Nat, large diffs/cups, L_ENUM n>32)
+cat > "$W/specs/ViewEnumHashMismatch.tla" << 'EOF'
+---- MODULE ViewEnumHashMismatch ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Next == x < 1 /\ x' = x + 1
+V == IF x = 0 THEN {"b", <<"a">>} ELSE ({<<"a">>} \cup (SUBSET {1} \ SUBSET {1})) \cup {"b"}
+====
+EOF
+cat > "$W/specs/ViewEnumHashMismatch.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r2_enum_mismatch" "$W/specs" ViewEnumHashMismatch ViewEnumHashMismatch TLAC_THREADS=2
+check_eq "r2_enum_hash_mismatch_rc" "$LAST_RC" "0"
+check_eq "r2_enum_hash_mismatch_distinct" "$(extract_distinct "$LAST_OUT")" "1"
+
+cat > "$W/specs/ViewSetEquiv.tla" << 'EOF'
+---- MODULE ViewSetEquiv ----
+EXTENDS Integers
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..14
+V ==
+  IF t = 0 THEN 0
+  ELSE IF t = 1 THEN <<1, SUBSET (1..7)>>
+  ELSE IF t = 2 THEN <<1, {s \in SUBSET (1..7) : TRUE}>>
+  ELSE IF t = 3 THEN <<2, [1..7 -> {0}]>>
+  ELSE IF t = 4 THEN <<2, {[i \in 1..7 |-> 0]}>>
+  ELSE IF t = 5 THEN <<3, {} \X Nat>>
+  ELSE IF t = 6 THEN <<3, {}>>
+  ELSE IF t = 7 THEN <<4, (1..2000) \ (1..2000)>>
+  ELSE IF t = 8 THEN <<4, {}>>
+  ELSE IF t = 9 THEN <<5, (1..1025) \cup {}>>
+  ELSE IF t = 10 THEN <<5, 1..1025>>
+  ELSE IF t = 11 THEN <<6, Nat \cap ({-1, 0, 1} \cup (SUBSET {1} \ SUBSET {1}))>>
+  ELSE IF t = 12 THEN <<6, {0, 1}>>
+  ELSE IF t = 13 THEN <<7, Nat \cap (SUBSET {1} \ SUBSET {1})>>
+  ELSE <<7, {}>>
+====
+EOF
+cat > "$W/specs/ViewSetEquiv.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r2_set_equiv" "$W/specs" ViewSetEquiv ViewSetEquiv TLAC_THREADS=4
+check_eq "r2_view_set_equiv_rc" "$LAST_RC" "0"
+check_eq "r2_view_set_equiv_distinct (1+7=8)" "$(extract_distinct "$LAST_OUT")" "8"
+
+cat > "$W/specs/ViewBigEnum.tla" << 'EOF'
+---- MODULE ViewBigEnum ----
+EXTENDS Naturals
+VARIABLE t
+Init == t = 0
+Next == t < 1 /\ t' = t + 1
+S1 == {"s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10",
+       "s11", "s12", "s13", "s14", "s15", "s16", "s17", "s18", "s19", "s20",
+       "s21", "s22", "s23", "s24", "s25", "s26", "s27", "s28", "s29", "s30",
+       "s31", "s32", "s33", "s34", "s35", "s36", "s37", "s38", "s39", "s40", <<"a">>}
+S2 == ({<<"a">>} \cup (SUBSET {1} \ SUBSET {1})) \cup
+      {"s40", "s39", "s38", "s37", "s36", "s35", "s34", "s33", "s32", "s31",
+       "s30", "s29", "s28", "s27", "s26", "s25", "s24", "s23", "s22", "s21",
+       "s20", "s19", "s18", "s17", "s16", "s15", "s14", "s13", "s12", "s11",
+       "s10", "s09", "s08", "s07", "s06", "s05", "s04", "s03", "s02", "s01"}
+V == IF t = 0 THEN S1 ELSE S2
+====
+EOF
+cat > "$W/specs/ViewBigEnum.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r2_big_enum" "$W/specs" ViewBigEnum ViewBigEnum TLAC_THREADS=2
+check_eq "r2_view_big_enum_rc" "$LAST_RC" "0"
+check_eq "r2_view_big_enum_distinct" "$(extract_distinct "$LAST_OUT")" "1"
+run_san "r2_view_big_enum" asan "$W/specs" ViewBigEnum ViewBigEnum 0 TLAC_THREADS=4
+
+# R2-5: Concurrent mid-level on_fail() -> lvl_viol_report() + finish() race (LIVE + safety) under ASan & TSan
+cat > "$W/specs/MtRaceFail.tla" << 'EOF'
+---- MODULE MtRaceFail ----
+EXTENDS Naturals, Sequences
+VARIABLES x, y
+vars == <<x, y>>
+Init == x \in 0..63 /\ y = 0
+Next ==
+  IF y = 0 THEN
+    \/ (x = 7 /\ x' = 7 /\ y' = 1)
+    \/ (x = 23 /\ x' = 23 /\ y' = <<1>>[2])
+    \/ (x /= 7 /\ x /= 23 /\ x' = x /\ y' = 2)
+  ELSE FALSE
+Spec == Init /\ [][Next]_vars
+Inv == y /= 1
+LiveProp == <>(y = 99)
+====
+EOF
+cat > "$W/specs/MtRaceSafety.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/specs/MtRaceLive.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT Inv
+PROPERTY LiveProp
+CHECK_DEADLOCK FALSE
+EOF
+for san in asan tsan; do
+  # Either Inv (12) or runtime error (75) may fire depending on thread schedule, but ZERO sanitizer errors allowed!
+  for cfg in MtRaceSafety MtRaceLive; do
+    od="$W/san_${san}_${cfg}"
+    san_flags="-fsanitize=thread -fno-omit-frame-pointer -g"
+    [ "$san" = asan ] && san_flags="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+    rc=0
+    env TMPDIR="$W/notmp" TLA_OUT="$od" TLAC_NO_CACHE=1 TLAC_NO_SHARD=1 TLAC_CC_JOBS=1 \
+      CC=clang CFLAGS="$san_flags" \
+      ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" \
+      UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+      TSAN_OPTIONS="halt_on_error=1" \
+      TLAC_THREADS=8 "$T" "$W/specs" MtRaceFail "$cfg" 90 > "$W/san.line" 2>&1 || rc=$?
+    outf="$od/tlac/specs/$cfg/$cfg.out"
+    if { [ "$rc" = 12 ] || [ "$rc" = 75 ]; } && ! grep -qE "ERROR: (Address|Leak|Thread)Sanitizer|runtime error:|SUMMARY: .*Sanitizer" "$outf" 2>/dev/null; then
+      ok "san_${san}_r2_${cfg} (rc=$rc)"
+    else
+      fail "san_${san}_r2_${cfg}" "rc=$rc $(tail -n 25 "$outf" 2>/dev/null || cat "$W/san.line")"
+    fi
+  done
+done
+
+# R2-6: TLAC_STATS + TLAC_OBS_VARS + VIEW canonical representative projection
+cat > "$W/specs/ViewObsStats.tla" << 'EOF'
+---- MODULE ViewObsStats ----
+EXTENDS Naturals
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+A == x = 0 /\ y = 0 /\ x' = 1 /\ y' = 1
+B == x = 0 /\ y = 0 /\ x' = 2 /\ y' = 0
+C == x = 2 /\ y = 0 /\ x' = 1 /\ y' = 99
+Next == A \/ B \/ C
+V == x
+====
+EOF
+cat > "$W/specs/ViewObsStats.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+compare_with_base "r2_view_obs_stats" "$W/specs" ViewObsStats ViewObsStats 0 \
+  TLAC_STATS=1 TLAC_OBS_VARS=y TLAC_THREADS=4
+check_re "r2_view_obs_2_states" "$(cat "$LAST_NEW_OUT")" "2 obs states"
+run_san "r2_view_obs_stats" tsan "$W/specs" ViewObsStats ViewObsStats 0 TLAC_STATS=1 TLAC_OBS_VARS=y TLAC_THREADS=8
+run_san "r2_view_obs_stats" asan "$W/specs" ViewObsStats ViewObsStats 0 TLAC_STATS=1 TLAC_OBS_VARS=y TLAC_THREADS=8
+
+# R2-7: TLAC_WORK_MACRO macro_idle error vs safety violation precedence
+cat > "$W/specs/WorkMacroPrec.tla" << 'EOF'
+---- MODULE WorkMacroPrec ----
+EXTENDS Naturals, Sequences
+VARIABLE x
+vars == <<x>>
+Init == x = 0
+Next == x < 2 /\ x' = x + 1
+Spec == Init /\ [][Next]_vars
+Inv == x < 1
+WorkOp == 1
+Idle == IF x = 0 THEN (<<1>>[2] = 0) ELSE TRUE
+====
+EOF
+cat > "$W/specs/WorkMacroPrecInv.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/specs/WorkMacroPrecErr.cfg" << 'EOF'
+SPECIFICATION Spec
+CHECK_DEADLOCK FALSE
+EOF
+compare_with_base "r2_work_macro_prec_inv" "$W/specs" WorkMacroPrec WorkMacroPrecInv 1 \
+  TLAC_WORK_MACRO="WorkOp:Idle" TLAC_THREADS=4
+check_eq "r2_work_macro_prec_inv_rc" "$LAST_RC" "12"
+run_tlac "$T" "$W/out/r2_work_macro_prec_err" "$W/specs" WorkMacroPrec WorkMacroPrecErr \
+  TLAC_WORK_MACRO="WorkOp:Idle" TLAC_THREADS=4
+check_eq "r2_work_macro_prec_err_rc" "$LAST_RC" "75"
+check_re "r2_work_macro_prec_err_msg" "$(cat "$LAST_OUT")" "Error:"
+
+# R2-8: Exact queued() at TLAC_THREADS=8 (no 63*NT chunk-padding overcount)
+cat > "$W/specs/QueuedExact.tla" << 'EOF'
+---- MODULE QueuedExact ----
+EXTENDS Naturals
+VARIABLES a, b
+Init == a = 0 /\ b = 0
+Next ==
+  \/ (a < 20 /\ a' = a + 1 /\ b' = b)
+  \/ (b < 20 /\ b' = b + 1 /\ a' = a)
+Inv == a + b < 5
+====
+EOF
+cat > "$W/specs/QueuedExact.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r2_queued_viol" "$W/specs" QueuedExact QueuedExact TLAC_THREADS=8
+check_eq "r2_queued_viol_rc" "$LAST_RC" "12"
+q_val=$(grep -oE '[0-9,]+ states left on queue' "$LAST_OUT" | head -n1 | tr -d ',' | awk '{print $1}')
+d_val=$(extract_distinct "$LAST_OUT")
+# Level 0..4 = 1+2+3+4+5 = 15 expanded, level 5 = 6 newly queued!
+check_eq "r2_queued_viol_exact (6)" "$q_val" "6"
+
+run_tlac "$T" "$W/out/r2_queued_lim" "$W/specs" QueuedExact QueuedExact TLAC_MAX_DEPTH=3 TLAC_THREADS=8
+check_eq "r2_queued_depth_rc" "$LAST_RC" "0"
+q_val=$(grep -oE '[0-9,]+ states left on queue' "$LAST_OUT" | head -n1 | tr -d ',' | awk '{print $1}')
+# Depth 3 stops before expanding level 3: levels 0..2 expanded (1+2+3=6), level 3 queued (4)
+check_eq "r2_queued_depth_exact (4)" "$q_val" "4"
+
+# R2-9: Multi-threaded TLAC_DUMP_DOT violation flush + TLAC_DISK modes + limits + SIGTERM + TLAC_MAX lvl>0 early stop
+cat > "$W/specs/DotViol.tla" << 'EOF'
+---- MODULE DotViol ----
+EXTENDS Naturals
+VARIABLE x
+Init == x \in 0..15
+Next == x' = x + 1
+Inv == x < 17
+====
+EOF
+cat > "$W/specs/DotViol.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r2_dot_viol" "$W/specs" DotViol DotViol TLAC_DUMP_DOT="$W/viol.dot" TLAC_THREADS=8
+check_eq "r2_dot_viol_rc" "$LAST_RC" "12"
+edge_cnt=$(grep -c ' -> ' "$W/viol.dot" || true)
+if [ "$edge_cnt" -ge 16 ]; then ok "r2_dot_viol_flushed ($edge_cnt edges)"; else fail "r2_dot_viol_flushed" "only $edge_cnt edges"; fi
+
+# TLAC_DISK: plain, +VIEW, +TLAC_MAX, +TLAC_ORACLE, +NW=0
+mkdir -p "$W/disk"
+run_tlac "$T" "$W/out/r2_disk_plain" "$D/specs/examples/transaction_commit" TwoPhase TwoPhase TLAC_DISK="$W/disk" TLAC_THREADS=4
+check_eq "r2_disk_plain_rc" "$LAST_RC" "0"
+check_eq "r2_disk_plain_distinct" "$(extract_distinct "$LAST_OUT")" "288"
+
+run_tlac "$T" "$W/out/r2_disk_view" "$W/specs" ViewEquiv ViewEquiv TLAC_DISK="$W/disk" TLAC_THREADS=4
+check_eq "r2_disk_view_rc" "$LAST_RC" "0"
+check_eq "r2_disk_view_distinct" "$(extract_distinct "$LAST_OUT")" "7"
+
+run_tlac "$T" "$W/out/r2_disk_max" "$D/specs" m_max m_max TLAC_DISK="$W/disk" TLAC_MAX="Load,Neg" TLAC_THREADS=4
+check_eq "r2_disk_max_rc" "$LAST_RC" "0"
+check_re "r2_disk_max_val" "$(cat "$LAST_OUT")" "Maximum of Load: 14"
+
+run_tlac "$T" "$W/out/r2_disk_oracle" "$D/specs/examples/transaction_commit" TwoPhase TwoPhase TLAC_DISK="$W/disk" TLAC_ORACLE=100 TLAC_THREADS=4
+if [ "$LAST_RC" = 0 ] && grep -q "^Oracle: .*no mismatch" "$LAST_OUT"; then ok "r2_disk_oracle"; else fail "r2_disk_oracle" "rc=$LAST_RC"; fi
+
+run_tlac "$T" "$W/out/r2_disk_nw0" "$W/specs" NW0 NW0 TLAC_DISK="$W/disk" TLAC_THREADS=2
+check_eq "r2_disk_nw0_rc" "$LAST_RC" "0"
+check_eq "r2_disk_nw0_distinct" "$(extract_distinct "$LAST_OUT")" "1"
+
+# Limits: TLAC_MAX_STATES, TLAC_TIMEOUT_SEC, SIGTERM, and TLAC_MAX on lvl>0 with early stop
+cat > "$W/specs/LimitsMax.tla" << 'EOF'
+---- MODULE LimitsMax ----
+EXTENDS Naturals
+VARIABLES a, b
+Init == a = 0 /\ b = 0
+Next ==
+  \/ (a < 200 /\ a' = a + 1 /\ b' = b)
+  \/ (b < 200 /\ b' = b + 1 /\ a' = a)
+Score == a + b
+====
+EOF
+cat > "$W/specs/LimitsMax.cfg" << 'EOF'
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r2_lim_states" "$W/specs" LimitsMax LimitsMax TLAC_MAX_STATES=50 TLAC_THREADS=4
+check_eq "r2_lim_states_rc" "$LAST_RC" "0"
+check_re "r2_lim_states_msg" "$(cat "$LAST_OUT")" "Stopped at state limit"
+
+run_tlac "$T" "$W/out/r2_lim_max_lb" "$W/specs" LimitsMax LimitsMax TLAC_MAX=Score TLAC_MAX_DEPTH=3 TLAC_THREADS=4
+check_eq "r2_lim_max_lb_rc" "$LAST_RC" "0"
+check_re "r2_lim_max_lb_msg" "$(cat "$LAST_OUT")" "Maximum of Score: 3 \(lower bound\)"
+
+run_tlac "$T" "$W/out/r2_lim_timeout" "$W/specs" LimitsMax LimitsMax TLAC_TIMEOUT_SEC=0.001 TLAC_THREADS=2
+check_eq "r2_lim_timeout_rc" "$LAST_RC" "0"
+check_re "r2_lim_timeout_msg" "$(cat "$LAST_OUT")" "Stopped at timeout|Model checking completed"
+
+# SIGTERM handling on built model binary with TLAC_MAX
+cat > "$W/specs/TermTest.tla" << 'EOF'
+---- MODULE TermTest ----
+EXTENDS Naturals
+VARIABLES a, b, c
+Init == a = 0 /\ b = 0 /\ c = 0
+Next ==
+  \/ (a < 250 /\ a' = a + 1 /\ b' = b /\ c' = c)
+  \/ (b < 250 /\ b' = b + 1 /\ a' = a /\ c' = c)
+  \/ (c < 250 /\ c' = c + 1 /\ a' = a /\ b' = b)
+Score == a + b + c
+====
+EOF
+cat > "$W/specs/TermTest.cfg" << 'EOF'
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r2_term_build" "$W/specs" TermTest TermTest TLAC_MAX=Score TLAC_MAX_DEPTH=1 TLAC_THREADS=2
+term_rc=0
+TLAC_THREADS=2 "$LAST_MOD" > "$W/term.out" 2>&1 &
+term_pid=$!
+sleep 0.1
+kill -TERM "$term_pid" 2>/dev/null || true
+wait "$term_pid" || term_rc=$?
+if [ "$term_rc" = 143 ] && grep -q "Terminated\." "$W/term.out" && grep -q "Maximum of Score:" "$W/term.out"; then
+  ok "r2_sigterm_max (rc=143)"
+else
+  fail "r2_sigterm_max" "rc=$term_rc $(tail -n 10 "$W/term.out")"
+fi
 
 echo ""
 echo "unified_fp summary: $P passed, $F failed"
