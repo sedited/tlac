@@ -186,6 +186,7 @@ static __thread unsigned char rseen[BK];
 static __thread int init_replaying;
 static int act_trunc(int64_t from, const V *to);
 static int act_trunc_vars(int64_t from, const V *want_vars);
+static int act_trunc_persist(int64_t from, const V *to, V *out_vars);
 static __thread jmp_buf rjb;
 static __thread uint8_t *dun;
 static __thread uint64_t dunn, dk;
@@ -2325,12 +2326,21 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
   tl_flush_hook = NULL;
   volatile int vcode = code;
   atomic_store(&halt, 1);
+  V ph_vars[NV ? NV : 1];
+  int has_ph_vars = 0;
   int act_tr = 0;
-  if (in_search && !is_so && tl_phase == PH_ACT && tl_phstate)
-    act_tr = act_trunc((int64_t)head_ix, tl_phstate);
+  if (in_search && !is_so && tl_phase == PH_ACT && tl_phstate) {
+    act_tr = act_trunc_persist((int64_t)head_ix, tl_phstate, ph_vars);
+    has_ph_vars = 1;
+  }
   int inv_tr = 0;
-  if (in_search && !is_so && tl_phase == PH_INV && tl_phstate)
-    inv_tr = ((uint64_t)head_ix == trunc_ix && vact == trunc_act) || (!BATCH && !DISK && !FP_MODE && act_trunc((int64_t)head_ix, tl_phstate));
+  if (in_search && !is_so && tl_phase == PH_INV && tl_phstate) {
+    if ((uint64_t)head_ix == trunc_ix && vact == trunc_act) inv_tr = 1;
+    else if (!BATCH && !DISK && !FP_MODE) {
+      inv_tr = act_trunc_persist((int64_t)head_ix, tl_phstate, ph_vars);
+      has_ph_vars = 1;
+    }
+  }
   int c_show_tr = in_search && !is_so && tl_phase != PH_LIVE && tl_phase != PH_ACONS && tl_phase != PH_CONS && tl_phase != PH_VIEW && tl_phase != PH_MAX;
   int c_show_s1 = c_show_tr && tl_phstate && (tl_phase == PH_INCOMP || (tl_phase == PH_INV && !inv_tr) || (tl_phase == PH_ACT && !act_tr) || tl_phase == PH_WORK);
   int timed_out = 0;
@@ -2374,7 +2384,12 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
       }
       if (in_search && !is_so && tl_phstate &&
           (tl_phase == PH_INV || tl_phase == PH_ACT || tl_phase == PH_ACONS || tl_phase == PH_CONS || tl_phase == PH_VIEW)) {
-        if (!setjmp(ser_jb)) { fputc('1', rf); fslots(rf, tl_phstate); fputc('\n', rf); }
+        if (!setjmp(ser_jb)) {
+          fputc('1', rf);
+          if (has_ph_vars) fvals(rf, ph_vars);
+          else fslots(rf, tl_phstate);
+          fputc('\n', rf);
+        }
 #ifdef TLAC_LAZY_FCN
         else { tl_keep_lazy = 0; tl_no_cache = 0; }
 #endif
@@ -2404,7 +2419,8 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
           fwrite(p1, 1, p1len, stdout);
           if (c_show_tr) {
             printf("Error: The behavior up to this point is:\n");
-            print_trace((int64_t)head_ix, c_show_s1 ? tl_phstate : NULL);
+            if (c_show_s1 && has_ph_vars) print_trace_vars((int64_t)head_ix, ph_vars);
+            else print_trace((int64_t)head_ix, c_show_s1 ? tl_phstate : NULL);
           }
           if (*p3) fputs(p3, stdout);
           if (in_search && tl_phase == PH_INV) {
@@ -2426,7 +2442,8 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
   else printf("Error: %s (replay unavailable)\n", msg);
   if (c_show_tr) {
     printf("Error: The behavior up to this point is:\n");
-    print_trace((int64_t)head_ix, c_show_s1 ? tl_phstate : NULL);
+    if (c_show_s1 && has_ph_vars) print_trace_vars((int64_t)head_ix, ph_vars);
+    else print_trace((int64_t)head_ix, c_show_s1 ? tl_phstate : NULL);
   }
   if (in_search && tl_phase == PH_INV) {
     if (!is_so) inv_replay();
@@ -2513,20 +2530,38 @@ static int act_trunc_vars(int64_t from, const V *want_vars) {
   return r == 2 ? 0 : r;
 }
 
+static int act_trunc_persist(int64_t from, const V *to, V *out_vars) {
+#ifdef TLAC_LAZY_FCN
+  int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
+  tl_keep_lazy = 0;
+  tl_no_cache = 0;
+#endif
+  if (tl_spec.boxall) tl_spec.boxall(to, out_vars);
+  else if (NV) memcpy(out_vars, to, (size_t)NV * sizeof(V));
+  for (int i = 0; i < NV; i++)
+    if (out_vars[i] != VNONE && out_vars[i] != VOOT)
+      out_vars[i] = tl_persist(v_norm(out_vars[i]));
+  int r = act_trunc_vars(from, out_vars);
+#ifdef TLAC_LAZY_FCN
+  tl_keep_lazy = sv_kl;
+  tl_no_cache = sv_nc;
+#endif
+  return r;
+}
+
 static int act_trunc(int64_t from, const V *to) {
   V want[NV ? NV : 1];
-  if (tl_spec.boxall) tl_spec.boxall(to, want);
-  else if (NV) memcpy(want, to, (size_t)NV * sizeof(V));
-  return act_trunc_vars(from, want);
+  return act_trunc_persist(from, to, want);
 }
 
 static _Noreturn void violated_act(int k, int64_t from, const V *to) {
   tl_err_lock();
-  int tr = act_trunc(from, to);
+  V want[NV ? NV : 1];
+  int tr = act_trunc_persist(from, to, want);
   printf("Error: Action property %s is violated.\n", tl_spec.actnames[k]);
   printf("Error: The behavior up to this point is:\n");
-  print_trace(from, tr ? NULL : to);
-  if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW); oslots(to); fputc('\n', ofp); }
+  print_trace_vars(from, tr ? NULL : want);
+  if (ofp && !odone) { fprintf(ofp, "A\t%d", k); opacked(DISK ? dread_state((uint64_t)from) : states + (uint64_t)from * NW); ovals(want); fputc('\n', ofp); }
   finish(13);
 }
 
@@ -2853,21 +2888,24 @@ static void fp_replay_emit(V *s0, V *s1, int chk) {
 
 static void fp_print_trace(int64_t last, int last_lvl, const V *extra_slots, const V *extra_vars) {
   if (fp_replaying) return;
+  int sv_is = in_search;
+  in_search = 0;
+#ifdef TLAC_LAZY_FCN
+  int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
+  tl_keep_lazy = 0;
+  tl_no_cache = 0;
+#endif
   if (last < 0) {
     if (extra_slots) print_state(1, extra_slots, 1);
     else if (extra_vars) print_vars(1, extra_vars, 1);
-    return;
-  }
-  if (last_lvl == 0) {
+  } else if (last_lvl == 0) {
     uint32_t dummy = 0;
     const uint32_t *base0 = fp_init_states ? fp_init_states : fp_buf[0];
     const uint32_t *w0 = NW ? base0 + (uint64_t)last * (uint64_t)NW : &dummy;
     print_packed(1, w0, 1);
     if (extra_slots) print_state(2, extra_slots, 0);
     else if (extra_vars) print_vars(2, extra_vars, 0);
-    return;
-  }
-  if (fp_notrace) {
+  } else if (fp_notrace) {
     printf("(trace reconstruction disabled by TLAC_FP_NOTRACE=1; depth %d)\n", last_lvl);
     if (last_lvl == (int)lvl_depth) {
       uint32_t dummy = 0;
@@ -2876,93 +2914,89 @@ static void fp_print_trace(int64_t last, int last_lvl, const V *extra_slots, con
     }
     if (extra_slots) print_state(last_lvl + 2, extra_slots, 0);
     else if (extra_vars) print_vars(last_lvl + 2, extra_vars, 0);
-    return;
-  }
-  fp_replaying = 1;
-  char *extra_buf = NULL;
-  size_t extra_len = 0;
-  if (extra_slots || extra_vars) {
-    FILE *ef = open_memstream(&extra_buf, &extra_len);
-    if (!ef) { perror("open_memstream"); exit(75); }
-    if (extra_slots) fprint_state(ef, last_lvl + 2, extra_slots, 0);
-    else fprint_vars(ef, last_lvl + 2, extra_vars, 0);
-    fclose(ef);
-  }
-  uint32_t *steps = malloc((size_t)(last_lvl + 1) * sizeof(uint32_t));
-  if (!steps) { perror("malloc"); exit(75); }
-  uint64_t pos = (uint64_t)last;
-  for (int t = last_lvl; t >= 1; t--) {
-    uint64_t rec;
-    if (t > fp_flushed_lvl) {
-      rec = fp_tr_buf[pos];
-    } else {
-      fp_tr_pread(&rec, sizeof rec, (fp_lvl_off[t] + pos) * sizeof(uint64_t));
+  } else {
+    fp_replaying = 1;
+    char *extra_buf = NULL;
+    size_t extra_len = 0;
+    if (extra_slots || extra_vars) {
+      FILE *ef = open_memstream(&extra_buf, &extra_len);
+      if (!ef) { perror("open_memstream"); exit(75); }
+      if (extra_slots) fprint_state(ef, last_lvl + 2, extra_slots, 0);
+      else fprint_vars(ef, last_lvl + 2, extra_vars, 0);
+      fclose(ef);
     }
-    steps[t] = (uint32_t)(rec & 0xFFFFFFu);
-    pos = rec >> 24;
-  }
-  uint32_t cur_w[NW ? NW : 1], got_w[NW ? NW : 1];
-  cur_w[0] = 0; got_w[0] = 0;
-  const uint32_t *base0 = fp_init_states ? fp_init_states : fp_buf[0];
-  if (NW) memcpy(cur_w, base0 + pos * (uint64_t)NW, (size_t)NW * 4u);
-  print_packed(1, cur_w, 1);
-  int sv_ocap = ocap, sv_ph = tl_phase, sv_tr = tl_transient;
-  void (*sv_nh)(int) = tl_nested_hook;
-  void (*sv_fh)(void) = tl_flush_hook;
-  uint32_t sv_aseq = tl_actseq;
+    uint32_t *steps = malloc((size_t)(last_lvl + 1) * sizeof(uint32_t));
+    if (!steps) { perror("malloc"); exit(75); }
+    uint64_t pos = (uint64_t)last;
+    for (int t = last_lvl; t >= 1; t--) {
+      uint64_t rec;
+      if (t > fp_flushed_lvl) {
+        rec = fp_tr_buf[pos];
+      } else {
+        fp_tr_pread(&rec, sizeof rec, (fp_lvl_off[t] + pos) * sizeof(uint64_t));
+      }
+      steps[t] = (uint32_t)(rec & 0xFFFFFFu);
+      pos = rec >> 24;
+    }
+    uint32_t cur_w[NW ? NW : 1], got_w[NW ? NW : 1];
+    cur_w[0] = 0; got_w[0] = 0;
+    const uint32_t *base0 = fp_init_states ? fp_init_states : fp_buf[0];
+    if (NW) memcpy(cur_w, base0 + pos * (uint64_t)NW, (size_t)NW * 4u);
+    print_packed(1, cur_w, 1);
+    int sv_ocap = ocap, sv_ph = tl_phase, sv_tr = tl_transient;
+    void (*sv_nh)(int) = tl_nested_hook;
+    void (*sv_fh)(void) = tl_flush_hook;
+    uint32_t sv_aseq = tl_actseq;
+    tl_nested_hook = NULL;
+    tl_flush_hook = NULL;
+    tl_transient = 1;
+    V cur[2 * NS + 1], s1[2 * NS + 1];
+    for (int t = 1; t <= last_lvl; t++) {
+      uint64_t m = TL_MARK();
+      size_t tm = tmp_mark();
+      tl_ep_reset();
+      unpack(cur_w, cur);
+      memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
+      cur_succ = 0;
+      fp_want_k = steps[t];
+      fp_got_w = got_w;
+      fp_got_ok = 0;
+      ocap = 5;
+      tl_actseq = 0;
+      tl_phase = PH_NEXT;
+      int r = setjmp(fp_rjb);
 #ifdef TLAC_LAZY_FCN
-  int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
-  tl_keep_lazy = 0;
-  tl_no_cache = 0;
+      if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
 #endif
-  tl_nested_hook = NULL;
-  tl_flush_hook = NULL;
-  tl_transient = 1;
-  V cur[2 * NS + 1], s1[2 * NS + 1];
-  for (int t = 1; t <= last_lvl; t++) {
-    uint64_t m = TL_MARK();
-    size_t tm = tmp_mark();
-    tl_ep_reset();
-    unpack(cur_w, cur);
-    memset(s1, 0xFF, (size_t)(2 * NS) * sizeof(V));
-    cur_succ = 0;
-    fp_want_k = steps[t];
-    fp_got_w = got_w;
-    fp_got_ok = 0;
-    ocap = 5;
-    tl_actseq = 0;
-    tl_phase = PH_NEXT;
-    int r = setjmp(fp_rjb);
-#ifdef TLAC_LAZY_FCN
-    if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
-    if (r == 0) tl_spec.next(cur, s1);
+      if (r == 0) tl_spec.next(cur, s1);
+      ocap = sv_ocap;
+      tmp_release(tm);
+      TL_REL0(m);
+      if (!fp_got_ok) {
+        in_search = 0;
+        tl_fail(75 | TL_LOCAL, "TLAC_FP: trace reconstruction failed");
+      }
+      print_packed(t + 1, got_w, 0);
+      if (NW) memcpy(cur_w, got_w, (size_t)NW * 4u);
+    }
+    tl_nested_hook = sv_nh;
+    tl_flush_hook = sv_fh;
+    tl_transient = sv_tr;
+    tl_actseq = sv_aseq;
     ocap = sv_ocap;
-    tmp_release(tm);
-    TL_REL0(m);
-    if (!fp_got_ok) {
-      in_search = 0;
-      tl_fail(75 | TL_LOCAL, "TLAC_FP: trace reconstruction failed");
+    tl_phase = sv_ph;
+    fp_replaying = 0;
+    if (extra_buf) {
+      if (extra_len) fwrite(extra_buf, 1, extra_len, stdout);
+      free(extra_buf);
     }
-    print_packed(t + 1, got_w, 0);
-    if (NW) memcpy(cur_w, got_w, (size_t)NW * 4u);
+    free(steps);
   }
 #ifdef TLAC_LAZY_FCN
   tl_keep_lazy = sv_kl;
   tl_no_cache = sv_nc;
 #endif
-  tl_nested_hook = sv_nh;
-  tl_flush_hook = sv_fh;
-  tl_transient = sv_tr;
-  tl_actseq = sv_aseq;
-  ocap = sv_ocap;
-  tl_phase = sv_ph;
-  fp_replaying = 0;
-  if (extra_buf) {
-    if (extra_len) fwrite(extra_buf, 1, extra_len, stdout);
-    free(extra_buf);
-  }
-  free(steps);
+  in_search = sv_is;
 }
 
 static void fp_max_print(void) {

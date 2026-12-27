@@ -48,7 +48,8 @@ static const char **strnames;
 static uint32_t nstrnames;
 static const char **mvnames;
 static char *mvtypes;
-static int mv_any_typed;
+int tl_mv_any_typed;
+#define mv_any_typed tl_mv_any_typed
 static uint32_t nmvnames;
 V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 void (*tl_error_hook)(int code, const char *msg, int local);
@@ -2390,8 +2391,12 @@ static int fcn_find(V f, V x, uint32_t *pos) {
   }
 #else
   if (n <= 8 && ((kx == K_MV && !mv_any_typed) || kx == K_STR || kx == K_BOOL)) {
-    for (uint32_t i = 0; i < n; i++) if (d[i] == x) { *pos = i; return 1; }
-    return 0;
+    uint32_t sdiff = 0;
+    for (uint32_t i = 0; i < n; i++) {
+      if (d[i] == x) { *pos = i; return 1; }
+      sdiff |= d[i] ^ x;
+    }
+    if ((sdiff & 0xF0000000u) == 0) return 0;
   }
 #endif
   if (kx == K_MV && !mv_any_typed) {
@@ -2623,11 +2628,27 @@ int set_mem_v(V s, V x) {
     V dm = d[mid];
 #ifdef TLAC_NOFAST
     (void)fast; (void)fasti; (void)xi;
+#ifdef TLAC_LAZY_FCN
+    (void)xhl;
+#endif
     int c = -vcmp(x, dm);
-#elif defined(TLAC_LAZY_FCN)
-    int c = (dm == x && !xhl) ? 0 : fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : fasti && (dm >> 27) == (K_INT << 1) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1) : -vcmp(x, dm);
 #else
-    int c = dm == x ? 0 : fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : fasti && (dm >> 27) == (K_INT << 1) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1) : -vcmp(x, dm);
+#ifdef TLAC_LAZY_FCN
+    if (dm == x && !xhl) {
+#ifdef TLAC_ANY
+      any_self(x);
+#endif
+      b = 1; break;
+    }
+#else
+    if (dm == x) {
+#ifdef TLAC_ANY
+      any_self(x);
+#endif
+      b = 1; break;
+    }
+#endif
+    int c = fast && (dm >> VKSHIFT) == xk ? (dm < x ? -1 : 1) : fasti && (dm >> 27) == (K_INT << 1) ? (((int32_t)((dm & 0x07FFFFFFu) << 5) >> 5) < xi ? -1 : 1) : -vcmp(x, dm);
 #endif
     if (c == 0) { b = 1; break; }
     if (c < 0) lo = mid + 1; else hi = mid;
@@ -2703,9 +2724,19 @@ static int set_mem_kset_bsearch(V s, V x) {
     int c = -vcmp(x, dm);
 #else
 #ifdef TLAC_LAZY_FCN
-    if (dm == x && !xhl) return 1;
+    if (dm == x && !xhl) {
+#ifdef TLAC_ANY
+      any_self(x);
+#endif
+      return 1;
+    }
 #else
-    if (dm == x) return 1;
+    if (dm == x) {
+#ifdef TLAC_ANY
+      any_self(x);
+#endif
+      return 1;
+    }
 #endif
     if (__builtin_expect((dm >> VKSHIFT) != xk, 0)) mem_kind(s, x, dm);
     int c = (__builtin_expect(fast && (dm >> VKSHIFT) == xk, 1)) ? (dm < x ? -1 : 1)

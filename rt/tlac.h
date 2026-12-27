@@ -225,6 +225,7 @@ V tl_lazy_dom_force(V v, uint32_t n);
 int veq_safe(V a, V b);
 int veq_slow(V a, V b);
 int veq_fr(V a, V b);
+extern int tl_mv_any_typed;
 #if defined(TLAC_NOFAST) || defined(TLAC_ANY)
 static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : veq_slow(a, b); }
 #else
@@ -239,7 +240,7 @@ static inline int veq(V a, V b) {
 #endif
   uint32_t ka = VK(a);
   if (ka == VK(b)) {
-    if (ka == K_STR || ka == K_MV || ka == K_BOOL || (ka == K_INT && !((a | b) & VINT_HEAP))) return 0;
+    if (ka == K_STR || (ka == K_MV && !tl_mv_any_typed) || ka == K_BOOL || (ka == K_INT && !((a | b) & VINT_HEAP))) return 0;
     if (ka == K_SET && (a == VEMPTY_SET || b == VEMPTY_SET)) return VN(a) == VN(b);
   }
   return veq_slow(a, b);
