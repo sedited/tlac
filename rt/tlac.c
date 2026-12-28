@@ -92,6 +92,7 @@ __thread int tl_keep_lazy;
 __thread int tl_in_init;
 __thread int tl_no_cache;
 __thread int tl_any_lazy;
+__thread int tl_pin_lazy;
 __thread uint64_t tl_lazy_min = UINT64_MAX;
 static __thread uint32_t tl_lazy_memo_n;
 static __thread uint32_t lzm_n;
@@ -497,6 +498,7 @@ void tl_ep_reset(void) {
   tl_ep_gen++;
   tl_ep_s0 = NULL;
   tl_pin_top = TA_PIN_BASE;
+  tl_pin_lazy = 0;
 }
 
 V tl_ep_pin(V v) {
@@ -550,6 +552,7 @@ V tl_ep_pin_lz(V v) {
   } else if (pl) {
     memcpy(d + 4, e + 4, (size_t)pl * 4);
   }
+  if (w0 & F_HAS_LAZY) { tl_pin_lazy = 1; tl_any_lazy = 1; }
   return VT | (kind << VKSHIFT) | (V)(no >> 2);
 }
 
@@ -709,7 +712,7 @@ void tl_release_slow(uint64_t m, V *const *roots, int n) {
         }
         tl_lazy_memo_n = w;
       }
-      if (m <= tl_lazy_min) { tl_any_lazy = 0; tl_lazy_min = UINT64_MAX; }
+      if (m <= tl_lazy_min) { tl_any_lazy = tl_pin_lazy; tl_lazy_min = UINT64_MAX; }
     }
     tl_ta_top = m; pmemo_gen++; return;
   }
@@ -828,6 +831,7 @@ void tl_thread_init(void) {
   if (!tmp_base) tmp_base = reserve((size_t)1 << 34);
   tmp_top = 0;
   tl_pin_top = TA_PIN_BASE;
+  tl_pin_lazy = 0;
 }
 
 static int cmp_v32(const void *x, const void *y) { V a = *(const V *)x, b = *(const V *)y; return a < b ? -1 : a > b; }
@@ -1115,7 +1119,7 @@ V tl_lzt_force_slow(V t, int cache) {
   uint32_t *e = vp(t);
   if (e[5] & 1u) cache = 0;
   if (cache && e[4 + LZF_HDR] != VNONE) { V r = e[4 + LZF_HDR]; TL_CHECK_HAS_LAZY(r); return r; }
-  V r = tl_lzts[e[4]](t);
+  V r = tl_spec.lzts[e[4]](t);
   if (cache) {
     uint64_t toff = (uint64_t)(t & VIDX) << 2;
     int r_unp = r != VNONE && (r & VT) && ((uint64_t)(r & VIDX) << 2) < TA_PIN_BASE;
@@ -1159,7 +1163,7 @@ static V lzf_apply_sel_slow(V f, V arg, int sel, uint32_t desc, uint32_t fl, uin
   int nsub = 0;
   if (nexc) {
     if (nexc > 16) { tm = tmp_mark(); eoff = (uint32_t *)tmp_alloc(nexc); sub = (uint32_t *)tmp_alloc(nexc); }
-    uint32_t p = LZF_HDR + 2u + tl_lzfs[desc].ncaps;
+    uint32_t p = LZF_HDR + 2u + tl_spec.lzfs[desc].ncaps;
     uint32_t *e = vp(f);
     for (uint32_t i = 0; i < nexc; i++) {
       eoff[i] = p;
@@ -1179,11 +1183,11 @@ static V lzf_apply_sel_slow(V f, V arg, int sel, uint32_t desc, uint32_t fl, uin
     if (sel) {
       int sv = tl_keep_lazy;
       tl_keep_lazy = (int)(fl & 1u);
-      res = tl_lzfs[desc].apply(f, arg, 1);
+      res = tl_spec.lzfs[desc].apply(f, arg, 1);
       tl_keep_lazy = sv;
       if (res == VNONE) { if (nexc > 16) tmp_release(tm); return VNONE; }
     } else {
-      res = tl_lzfs[desc].apply(f, arg, 0);
+      res = tl_spec.lzfs[desc].apply(f, arg, 0);
     }
   }
   for (int j = nsub - 1; j >= 0; j--) {
@@ -1201,6 +1205,31 @@ static V lzf_apply_sel_slow(V f, V arg, int sel, uint32_t desc, uint32_t fl, uin
   return res;
 }
 
+#ifndef TLAC_NOFAST
+static inline int lzf_scalar_key(V arg, V *ck0, V *ck1) {
+  uint32_t ka = VK(arg);
+  if (!(arg & VT) && (ka <= K_STR || ka == K_MV)) { *ck0 = arg; *ck1 = VNONE; return 1; }
+  if (ka == K_FCN && !VRS(arg)) {
+    uint32_t *ae = vp(arg);
+    if ((ae[0] & F_SEQ) && ae[1] == 2u) {
+      V a0 = ae[6], a1 = ae[7];
+      uint32_t k0 = VK(a0), k1 = VK(a1);
+      if (!((a0 | a1) & VT) && (k0 <= K_STR || k0 == K_MV) && (k1 <= K_STR || k1 == K_MV)) { *ck0 = a0; *ck1 = a1; return 1; }
+    }
+  }
+  return 0;
+}
+
+static inline V lzf_call_apply(V f, V arg, int sel, uint32_t desc, uint32_t fl) {
+  if (!sel) return tl_spec.lzfs[desc].apply(f, arg, 0);
+  int sv = tl_keep_lazy;
+  tl_keep_lazy = (int)(fl & 1u);
+  V res = tl_spec.lzfs[desc].apply(f, arg, 1);
+  tl_keep_lazy = sv;
+  return res;
+}
+#endif
+
 static V lzf_apply_sel(V f, V arg, int sel) {
   if (__builtin_expect(VK(arg) == K_LAZY, 0)) arg = v_norm(arg);
   uint32_t *fe = tl_ta + ((size_t)(f & VIDX) << 2);
@@ -1208,78 +1237,41 @@ static V lzf_apply_sel(V f, V arg, int sel) {
   if (__builtin_expect(forced != VNONE, 0)) return sel ? fcn_select(forced, &arg, 1) : fcn_apply_slow(forced, arg);
   uint32_t desc = fe[4], fl = fe[5], nexc = fl >> 1;
 #ifndef TLAC_NOFAST
-  if (__builtin_expect(!nexc && tl_lzfs[desc].pure && !tl_lzfs[desc].ncaps && !lzf_s0(f) && !lzf_s1(f), 0)) {
+  if (__builtin_expect(!nexc && tl_spec.lzfs[desc].pure && !tl_spec.lzfs[desc].ncaps && !lzf_s0(f) && !lzf_s1(f), 0)) {
     V dm = fe[4 + LZF_HDR + 1];
     V d0 = VNONE, d1 = VNONE;
     uint32_t dfl = sel ? (fl & 1u) : (tl_keep_lazy > 0 ? 1u : 0u);
+#ifdef TLAC_WORK
+    if (tl_phase == PH_WORK) dfl |= 16u;
+#endif
     if (!(dm & VT)) { d0 = dm; dfl |= 4u; }
     else if (VK(dm) == K_LAZY && VSUB(dm) == L_INTV) {
       V lo = VD(dm)[0], hi = VD(dm)[1];
       if (!((lo | hi) & VT)) { d0 = lo; d1 = hi; dfl |= 8u; }
     }
-    if (d0 != VNONE) {
-      V ck0 = VNONE, ck1 = VNONE;
-      uint32_t ka = VK(arg);
-      if (!(arg & VT) && (ka <= K_STR || ka == K_MV)) {
-        ck0 = arg;
-      } else if (ka == K_FCN && !VRS(arg)) {
-        uint32_t *ae = vp(arg);
-        if ((ae[0] & F_SEQ) && ae[1] == 2u) {
-          V a0 = ae[6], a1 = ae[7];
-          uint32_t k0 = VK(a0), k1 = VK(a1);
-          if (!((a0 | a1) & VT) && (k0 <= K_STR || k0 == K_MV) && (k1 <= K_STR || k1 == K_MV)) { ck0 = a0; ck1 = a1; }
-        }
+    V ck0, ck1;
+    if (d0 != VNONE && lzf_scalar_key(arg, &ck0, &ck1)) {
+      uint32_t h = (((uint32_t)ck0 * 31u + (uint32_t)ck1) ^ (desc * 2654435761u) ^ (uint32_t)d0) & 255u;
+      lzf_cce *ce = &lzf_cc[h];
+      if (ce->fl == dfl && ce->desc == desc && ce->d0 == d0 && ce->d1 == d1 && ce->k0 == ck0 && ce->k1 == ck1) return ce->r;
+      V res = lzf_call_apply(f, arg, sel, desc, fl);
+      if (res != VNONE && !VHASLAZY(res)) {
+        res = tl_persist(res);
+        ce->desc = desc; ce->fl = dfl; ce->d0 = d0; ce->d1 = d1; ce->k0 = ck0; ce->k1 = ck1; ce->r = res;
       }
-      if (ck0 != VNONE) {
-        uint32_t h = (((uint32_t)ck0 * 31u + (uint32_t)ck1) ^ (desc * 2654435761u) ^ (uint32_t)d0) & 255u;
-        lzf_cce *ce = &lzf_cc[h];
-        if (ce->fl == dfl && ce->desc == desc && ce->d0 == d0 && ce->d1 == d1 && ce->k0 == ck0 && ce->k1 == ck1) return ce->r;
-        V res;
-        if (sel) {
-          int sv = tl_keep_lazy;
-          tl_keep_lazy = (int)(fl & 1u);
-          res = tl_lzfs[desc].apply(f, arg, 1);
-          tl_keep_lazy = sv;
-        } else {
-          res = tl_lzfs[desc].apply(f, arg, 0);
-        }
-        if (res != VNONE && !VHASLAZY(res)) {
-          res = tl_persist(res);
-          ce->desc = desc; ce->fl = dfl; ce->d0 = d0; ce->d1 = d1; ce->k0 = ck0; ce->k1 = ck1; ce->r = res;
-        }
-        return res;
-      }
+      return res;
     }
   }
-  if (__builtin_expect(!nexc && tl_lzfs[desc].pure && tl_transient && tl_phase == PH_NEXT && !tl_no_cache && tl_ep_s0 &&
+  if (__builtin_expect(!nexc && tl_spec.lzfs[desc].pure && tl_transient && tl_phase == PH_NEXT && !tl_no_cache && tl_ep_s0 &&
       ((uint64_t)(f & VIDX) << 2) >= TA_PIN_BASE &&
       (V *)(uintptr_t)((uint64_t)fe[6] | ((uint64_t)fe[7] << 32)) == tl_ep_s0, 1)) {
-    V ck0 = VNONE, ck1 = VNONE;
-    uint32_t ka = VK(arg);
-    if (!(arg & VT) && (ka <= K_STR || ka == K_MV)) {
-      ck0 = arg;
-    } else if (ka == K_FCN && !VRS(arg)) {
-      uint32_t *ae = vp(arg);
-      if ((ae[0] & F_SEQ) && ae[1] == 2u) {
-        V a0 = ae[6], a1 = ae[7];
-        uint32_t k0 = VK(a0), k1 = VK(a1);
-        if (!((a0 | a1) & VT) && (k0 <= K_STR || k0 == K_MV) && (k1 <= K_STR || k1 == K_MV)) { ck0 = a0; ck1 = a1; }
-      }
-    }
-    if (ck0 != VNONE) {
+    V ck0, ck1;
+    if (lzf_scalar_key(arg, &ck0, &ck1)) {
       uint32_t kl = sel ? (fl & 1u) : (tl_keep_lazy > 0 ? 1u : 0u);
       uint32_t h = (((uint32_t)ck0 * 31u + (uint32_t)ck1) ^ ((uint32_t)f * 2654435761u)) & 511u;
       lzf_ce *ce = &lzf_ac[h];
       if (ce->g == tl_ep_gen && ce->f == f && ce->k0 == ck0 && ce->k1 == ck1 && ce->kl == kl) return ce->r;
-      V res;
-      if (sel) {
-        int sv = tl_keep_lazy;
-        tl_keep_lazy = (int)(fl & 1u);
-        res = tl_lzfs[desc].apply(f, arg, 1);
-        tl_keep_lazy = sv;
-      } else {
-        res = tl_lzfs[desc].apply(f, arg, 0);
-      }
+      V res = lzf_call_apply(f, arg, sel, desc, fl);
       if (res != VNONE && !(res & VT) && !VHASLAZY(res)) {
         ce->g = tl_ep_gen; ce->f = f; ce->k0 = ck0; ce->k1 = ck1; ce->kl = kl; ce->r = res;
       }
@@ -1297,11 +1289,11 @@ V fcn_force(V f) {
   uint32_t desc = vp(f)[4], fl = vp(f)[5];
   int sv = tl_keep_lazy;
   tl_keep_lazy = (int)(fl & 1u);
-  r = tl_lzfs[desc].force(f);
+  r = tl_spec.lzfs[desc].force(f);
   tl_keep_lazy = sv;
   uint32_t nexc = fl >> 1;
   if (nexc) {
-    uint32_t p = LZF_HDR + 2u + tl_lzfs[desc].ncaps;
+    uint32_t p = LZF_HDR + 2u + tl_spec.lzfs[desc].ncaps;
     for (uint32_t i = 0; i < nexc; i++) {
       uint32_t ep = (uint32_t)ival(vp(f)[4 + p]);
       V ps[16];

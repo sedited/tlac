@@ -1420,4 +1420,131 @@ EOF
 run_spec zm_haslet ZmHasLet ZmHasLet 0 "2 distinct states found"
 echo "ok   34_zm_hasletin_override_lambda (2 states, LET in CONSTANT override & LAMBDA guard safe)"
 
+# ============================================================================
+# 35. R1 CRITICAL (G1-1): tl_release_slow(0) must NOT clear tl_any_lazy while
+#     tl_ep_pin_lz-pinned lazy values remain live in TA_PIN_BASE
+# ============================================================================
+mkdir -p "$W/sp/r1_ep_pin_lazy"
+cat > "$W/sp/r1_ep_pin_lazy/EpPinAnyLazy.tla" << 'EOF'
+---- MODULE EpPinAnyLazy ----
+EXTENDS Integers
+VARIABLES x, y
+F == [i \in 1..2 |-> IF x + y = 0 /\ i = 1 THEN 1 ELSE 1 \div 0]
+Init == x = 0 /\ y = 0
+Next ==
+  /\ (\E j \in 1..1 : F[j] = 1)
+  /\ F[IF \E k \in 1..2 : {k, k + 1} = {1, 2} THEN 1 ELSE 2] = 1
+  /\ x' = x /\ y' = y
+====
+EOF
+cat > "$W/sp/r1_ep_pin_lazy/EpPinAnyLazy.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r1_ep_pin_lazy EpPinAnyLazy EpPinAnyLazy 0 "1 distinct states found"
+out_r1_35=$(TLA_OUT="$W/o/r1_ep_pin_lazy_al" TLAC_NO_SHARD=1 TLAC_ASSERT_LAZY=1 "$T" "$W/sp/r1_ep_pin_lazy" EpPinAnyLazy EpPinAnyLazy 60 2>&1)
+printf '%s\n' "$out_r1_35" | grep -q "1 distinct states found" || fail "r1_ep_pin_lazy ASSERT_LAZY failed: $out_r1_35"
+echo "ok   35_r1_ep_pin_any_lazy (1 state, tl_pin_lazy survives TL_REL0(0) + ASSERT_LAZY clean)"
+
+# ============================================================================
+# 36. R1 HIGH (G1-2): constIntVal chained .cfg override N <- Foo + Foo = 2
+# ============================================================================
+mkdir -p "$W/sp/r1_cfg_chain_int"
+cat > "$W/sp/r1_cfg_chain_int/CfgChainInt.tla" << 'EOF'
+---- MODULE CfgChainInt ----
+EXTENDS Integers
+CONSTANT N
+Foo == 1
+VARIABLE x
+Init == x = 1
+Next ==
+  LET f == [i \in 1..N |-> IF i <= 2 THEN i ELSE 1 \div 0]
+  IN x' = f[2]
+====
+EOF
+cat > "$W/sp/r1_cfg_chain_int/CfgChainInt.cfg" << 'EOF'
+CONSTANT N <- Foo
+CONSTANT Foo = 2
+INIT Init
+NEXT Next
+EOF
+run_spec r1_cfg_chain_int CfgChainInt CfgChainInt 0 "2 distinct states found"
+echo "ok   36_r1_const_int_chained_cfg (2 states, CONSTANT N <- Foo + Foo = 2 respected)"
+
+# ============================================================================
+# 37. R1 HIGH (G1-3): non-LAMBDA OpArgNode + higher-order LAMBDA inside inlineCall
+# ============================================================================
+mkdir -p "$W/sp/r1_named_oparg"
+cat > "$W/sp/r1_named_oparg/NamedLetCapForce.tla" << 'EOF'
+---- MODULE NamedLetCapForce ----
+EXTENDS Integers
+VARIABLE x
+Apply(Op(_)) == Op(1)
+Wrap(f) ==
+  LET G(j) == [k \in SUBSET {1} |-> IF j = 0 THEN f[1] ELSE 1]
+  IN Apply(G) = [k \in SUBSET {1} |-> 1]
+Init == x = 0
+Next == Wrap(1 \div 0) /\ x' = x
+====
+EOF
+cat > "$W/sp/r1_named_oparg/NamedLetCapForce.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r1_named_oparg NamedLetCapForce NamedLetCapForce 0 "1 distinct states found"
+echo "ok   37a_r1_named_let_oparg_cap (1 state, non-LAMBDA OpArgNode kept Wrap(1\\div 0) lazy)"
+
+mkdir -p "$W/sp/r1_ho_inline"
+cat > "$W/sp/r1_ho_inline/HoInlineCapForce.tla" << 'EOF'
+---- MODULE HoInlineCapForce ----
+EXTENDS Integers
+VARIABLE x
+Apply(Op(_)) == Op(1)
+Wrap(f, H(_)) ==
+  H(Apply(LAMBDA j : [k \in SUBSET {1} |-> IF j = 0 THEN f[1] ELSE 1]))
+Init == x = 0
+Next ==
+  /\ Wrap(1 \div 0, LAMBDA g : g = [k \in SUBSET {1} |-> 1])
+  /\ x' = x
+====
+EOF
+cat > "$W/sp/r1_ho_inline/HoInlineCapForce.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r1_ho_inline HoInlineCapForce HoInlineCapForce 0 "1 distinct states found"
+echo "ok   37b_r1_ho_inline_oparg_cap (1 state, hasFcnCtor handles OpArgNode in inlineCall)"
+
+# ============================================================================
+# 38. R1 HIGH (G1-5): tvEq + set_mem_cup sequencing under -Werror=unsequenced
+# ============================================================================
+mkdir -p "$W/sp/r1_tveq_unseq"
+cat > "$W/sp/r1_tveq_unseq/TvEqUnseq.tla" << 'EOF'
+---- MODULE TvEqUnseq ----
+EXTENDS Integers
+VARIABLE x
+F == [i \in 1..2 |-> IF i = 1 THEN x ELSE 1 \div 0]
+G == [i \in 1..2 |-> IF i = 1 THEN x ELSE 1 \div 0]
+S1 == [i \in 1..2 |-> IF i = 1 THEN {x} ELSE 1 \div 0]
+S2 == [i \in 1..2 |-> IF i = 1 THEN {1 - x} ELSE 1 \div 0]
+TypeOK == x \in 0..1
+Init == x = 0
+Next ==
+  /\ F[1] = G[1]
+  /\ x \in (S1[1] \cup S2[1])
+  /\ x' = 1 - x
+====
+EOF
+cat > "$W/sp/r1_tveq_unseq/TvEqUnseq.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r1_tveq_unseq TvEqUnseq TvEqUnseq 0 "2 distinct states found"
+clang -O1 -std=gnu11 -Wall -Wextra -Werror=unsequenced -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r1_tveq.o" \
+  || fail "r1_tveq_unseq: clang -Werror=unsequenced failed!"
+gcc -O1 -std=gnu11 -Wall -Wextra -Werror=sequence-point -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r1_tveq_g.o" \
+  || fail "r1_tveq_unseq: gcc -Werror=sequence-point failed!"
+echo "ok   38_r1_tveq_set_mem_cup_unseq (2 states, 0 clang -Werror=unsequenced / gcc -Werror=sequence-point)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"

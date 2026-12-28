@@ -446,7 +446,7 @@ compare_build "h2tlc-req2" h2_tlc h2t_2 h2_tlc H2OrderTlc
 [ "$(daemon_pid "$SOCK")" = "$DPID" ] && kill -0 "$DPID" 2>/dev/null || fail "daemon died during C1/H2 regression checks"
 echo "ok   c1_h2_regressions (TLCSet(\"exit\", FALSE) + TLCGet(\"duration\") pooled/replay + UnnamedAction/exit tok order byte-identical)"
 
-# Step 7: Verify M5 (TLAC_EAGER_FCN=1 does not leak into a newly spawned TlacDaemon)
+# Step 7: Verify env isolation (TLAC_NOFAST=1 does not leak into a newly spawned TlacDaemon)
 mkdir -p "$W/c_m5" "$W/o/m5_1" "$W/o/m5_2"
 for p in "$W"/c/classes-* "$W"/c/client-*; do
   [ -e "$p" ] && ln -s "$p" "$W/c_m5/" 2>/dev/null || true
@@ -457,28 +457,31 @@ for d in "$W"/c/rt-*; do
   mkdir -p "$W/c_m5/$b"
   for f in "$d"/*.o; do [ -f "$f" ] && ln -s "$f" "$W/c_m5/$b/" 2>/dev/null || true; done
 done
-# Trigger daemon spawn via replay while TLAC_EAGER_FCN=1 is set in caller env
-TLA_OUT="$W/o/m5_1" TLAC_CACHE="$W/c_m5" TLAC_DAEMON_IDLE=20 TLAC_EAGER_FCN=1 TLAC_THREADS=1 "$T" "$R/tests/specs/sharp" SArith ar_div0 30 >/dev/null 2>&1 || true
+# Trigger daemon spawn via build while TLAC_NOFAST=1 is set in caller env
+TLA_OUT="$W/o/m5_1" TLAC_CACHE="$W/c_m5" TLAC_DAEMON_IDLE=20 TLAC_NOFAST=1 TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null 2>&1 || true
 M5_SOCK=$(ls "$W"/c_m5/d-*/s 2>/dev/null | head -1 || true)
 [ -n "$M5_SOCK" ] && [ -S "$M5_SOCK" ] || fail "M5 daemon socket not created"
 M5_PID=$(daemon_pid "$M5_SOCK")
 [ -n "$M5_PID" ] || fail "M5 daemon pid not found"
-if tr '\0' '\n' < "/proc/$M5_PID/environ" 2>/dev/null | grep -q '^TLAC_EAGER_FCN='; then
-  fail "M5: TLAC_EAGER_FCN leaked into TlacDaemon environment"
+if tr '\0' '\n' < "/proc/$M5_PID/environ" 2>/dev/null | grep -q '^TLAC_NOFAST='; then
+  fail "M5: TLAC_NOFAST leaked into TlacDaemon environment"
 fi
+tr '\0' '\n' < "/proc/$M5_PID/cmdline" 2>/dev/null | grep -qE '^-Xmx[0-9]+m$' || fail "default daemon missing auto-sized -Xmx<N>m flag"
 kill -9 "$M5_PID" 2>/dev/null || true
-echo "ok   m5_eager_fcn_isolation (TLAC_EAGER_FCN unset in spawned TlacDaemon)"
+echo "ok   m5_env_isolation_and_auto_xmx (TLAC_NOFAST unset in spawned TlacDaemon + auto -Xmx<N>m)"
 
-# Step 8: Verify dynamic -Xmx sizing + TLAC_DAEMON_XMX override & env isolation
-mkdir -p "$W/c_xmx" "$W/o/xmx_1"
-for p in "$W"/c/classes-* "$W"/c/client-*; do
-  [ -e "$p" ] && ln -s "$p" "$W/c_xmx/" 2>/dev/null || true
-done
-for d in "$W"/c/rt-*; do
-  [ -d "$d" ] || continue
-  b=$(basename "$d")
-  mkdir -p "$W/c_xmx/$b"
-  for f in "$d"/*.o; do [ -f "$f" ] && ln -s "$f" "$W/c_xmx/$b/" 2>/dev/null || true; done
+# Step 8: Verify TLAC_DAEMON_XMX override, env isolation, and invalid value rejection
+mkdir -p "$W/c_xmx" "$W/o/xmx_1" "$W/c_xmx_bad" "$W/o/xmx_bad"
+for dst in "$W/c_xmx" "$W/c_xmx_bad"; do
+  for p in "$W"/c/classes-* "$W"/c/client-*; do
+    [ -e "$p" ] && ln -s "$p" "$dst/" 2>/dev/null || true
+  done
+  for d in "$W"/c/rt-*; do
+    [ -d "$d" ] || continue
+    b=$(basename "$d")
+    mkdir -p "$dst/$b"
+    for f in "$d"/*.o; do [ -f "$f" ] && ln -s "$f" "$dst/$b/" 2>/dev/null || true; done
+  done
 done
 TLA_OUT="$W/o/xmx_1" TLAC_CACHE="$W/c_xmx" TLAC_DAEMON_IDLE=20 TLAC_DAEMON_XMX=3g TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null
 XMX_SOCK=$(ls "$W"/c_xmx/d-*/s 2>/dev/null | head -1 || true)
@@ -490,6 +493,14 @@ if tr '\0' '\n' < "/proc/$XMX_PID/environ" 2>/dev/null | grep -q '^TLAC_DAEMON_X
   fail "TLAC_DAEMON_XMX leaked into TlacDaemon environment"
 fi
 kill -9 "$XMX_PID" 2>/dev/null || true
-echo "ok   daemon_xmx_sizing (TLAC_DAEMON_XMX=3g applied and unset in TlacDaemon env)"
+# Invalid TLAC_DAEMON_XMX=0m must be rejected cleanly and fall back to auto-sized -Xmx
+TLA_OUT="$W/o/xmx_bad" TLAC_CACHE="$W/c_xmx_bad" TLAC_DAEMON_IDLE=20 TLAC_DAEMON_XMX=0m TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null
+BAD_SOCK=$(ls "$W"/c_xmx_bad/d-*/s 2>/dev/null | head -1 || true)
+[ -n "$BAD_SOCK" ] && [ -S "$BAD_SOCK" ] || fail "bad-XMX fallback daemon socket not created"
+BAD_PID=$(daemon_pid "$BAD_SOCK")
+[ -n "$BAD_PID" ] || fail "bad-XMX fallback daemon pid not found"
+tr '\0' '\n' < "/proc/$BAD_PID/cmdline" 2>/dev/null | grep -qE '^-Xmx[0-9]+m$' || fail "invalid TLAC_DAEMON_XMX=0m did not fall back to auto -Xmx"
+kill -9 "$BAD_PID" 2>/dev/null || true
+echo "ok   daemon_xmx_sizing (TLAC_DAEMON_XMX=3g applied + unset, invalid 0m safely rejected)"
 
 echo "ALL DAEMON POOL TESTS PASSED"

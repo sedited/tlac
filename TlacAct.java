@@ -1208,26 +1208,6 @@ abstract class TlacAct extends TlacExpr {
     case OPCODE_bf: {
       if (x.init && hasUnassignedVar(g[0], x, new HashSet<>(), 0)) throw new InitForallRefuse("\\A in Init");
       if (!x.init && levelOfNode(g[0]) >= 2) throw refuse("\\A over an action", n);
-      if (x.en == null && vars.length > 0) {
-        long allMask = vars.length <= 63 ? ((1L << vars.length) - 1L) : -1L;
-        boolean allAsgn = vars.length <= 63 && (x.mustAssign & allMask) == allMask;
-        boolean mayAllAsgn = !allAsgn && (vars.length > 63 || (x.mayAssign & allMask) == allMask);
-        if (!allAsgn && hasLetIn(g[0], new HashSet<>(), 0)) {
-          String svnc = nm("_nc");
-          if (mayAllAsgn) {
-            String sv = x.init ? "s0" : "s1", aa = nm("_aa"), aj = nm("_aj");
-            o.append("{ int ").append(aa).append(" = 1; for (int ").append(aj).append(" = 0; ").append(aj).append(" < NS; ").append(aj).append("++) if (").append(sv).append("[").append(aj).append("] == VNONE) { ").append(aa).append(" = 0; break; }\n");
-            o.append("int ").append(svnc).append(" = tl_no_cache; tl_no_cache = !").append(aa).append(";\n");
-          } else {
-            o.append("{ int ").append(svnc).append(" = tl_no_cache; tl_no_cache = 1;\n");
-          }
-          String bv = nm("_bf");
-          o.append("int ").append(bv).append(" = ").append(bo(n, x)).append(";\ntl_no_cache = ").append(svnc).append(";\nif (").append(bv).append(") {\n");
-          k.emit(o, x);
-          o.append("}\n}\n");
-          return;
-        }
-      }
       guard(n, x, k, o);
       return;
     }
@@ -1813,7 +1793,7 @@ abstract class TlacAct extends TlacExpr {
         if (mayAllAsgn) {
           String sv = x.init ? "s0" : "s1", aa = nm("_aa"), aj = nm("_aj");
           o.append("{ int ").append(aa).append(" = 1; for (int ").append(aj).append(" = 0; ").append(aj).append(" < NS; ").append(aj).append("++) if (").append(sv).append("[").append(aj).append("] == VNONE) { ").append(aa).append(" = 0; break; }\n");
-          o.append("int ").append(svnc).append(" = tl_no_cache; tl_no_cache = !").append(aa).append(";\n");
+          o.append("int ").append(svnc).append(" = tl_no_cache; tl_no_cache |= !").append(aa).append(";\n");
         } else {
           o.append("{ int ").append(svnc).append(" = tl_no_cache; tl_no_cache = 1;\n");
         }

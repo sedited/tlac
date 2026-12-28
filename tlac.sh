@@ -316,7 +316,7 @@ run_front() {
   elif [ -n "$ns" ]; then
     f6="${TLAC_NOFAST:+1}"$'\x1f\x1f\x1f\x1f'"$ns"
   fi
-  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ -z "$TLAC_EAGER_FCN" ] && [ "$wf_ok" = 1 ] && client_bin; then
+  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ "$wf_ok" = 1 ] && client_bin; then
     daemon_paths
     if [ ${#SOCK} -le 100 ]; then
       [ -d "$DDIR" ] || { mkdir -m 0700 -p "$DDIR" 2>/dev/null || true; chmod 0700 "$DDIR" 2>/dev/null || true; }

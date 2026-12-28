@@ -91,11 +91,10 @@ extern __thread int tl_keep_lazy;
 extern __thread int tl_in_init;
 extern __thread int tl_no_cache;
 extern __thread int tl_any_lazy;
+extern __thread int tl_pin_lazy;
 extern __thread uint64_t tl_lazy_min;
 typedef struct { V (*apply)(V f, V arg, int sel); V (*force)(V f); uint32_t ncaps; uint32_t pure; } tl_lzf_desc;
-extern const tl_lzf_desc tl_lzfs[];
 typedef V (*tl_lzt_fn)(V t);
-extern const tl_lzt_fn tl_lzts[];
 static inline int VLAZYF(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && ((v >> VKSHIFT) & 7u) == K_FCN && (tl_ta[(size_t)(v & VIDX) << 2] & F_LAZY) != 0; }
 static inline int VLAZYT(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && ((v >> VKSHIFT) & 7u) == K_LAZY && ((tl_ta[(size_t)(v & VIDX) << 2] >> 16) & 0xffu) == L_THUNK; }
 static inline int VHASLAZY(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && v < VOOT && (tl_ta[(size_t)(v & VIDX) << 2] & F_HAS_LAZY) != 0; }
@@ -558,6 +557,8 @@ typedef struct {
   const char *const *actopnames;
   V (*view)(V *s0);
   int (*reunbox)(V *s);
+  const tl_lzf_desc *lzfs;
+  const tl_lzt_fn *lzts;
 } tl_model;
 
 extern const tl_model tl_spec;

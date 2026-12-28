@@ -1551,8 +1551,6 @@ cat > "$W/test_vhash_lazy.c" << 'EOF'
 #include <stdio.h>
 #include "tlac.h"
 
-const tl_model tl_spec = {0};
-
 static V lzf_fin_apply(V f, V arg, int sel) {
   (void)f; (void)sel;
   return v_int(int_of(arg) + 10);
@@ -1604,7 +1602,7 @@ static V lzf_any_force(V f) {
 }
 #endif
 
-const tl_lzf_desc tl_lzfs[] = {
+static const tl_lzf_desc tl_lzfs[] = {
   {lzf_fin_apply,  lzf_fin_force,  0u, 1u},
   {lzf_inf_apply,  lzf_inf_force,  0u, 1u},
   {lzf_div0_apply, lzf_div0_force, 0u, 0u},
@@ -1613,7 +1611,7 @@ const tl_lzf_desc tl_lzfs[] = {
   {lzf_any_apply,  lzf_any_force,  0u, 1u},
 #endif
 };
-const tl_lzt_fn tl_lzts[] = {NULL};
+const tl_model tl_spec = { .lzfs = tl_lzfs };
 
 static void assert_same_hash(const char *label, V a, V b) {
   uint64_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;

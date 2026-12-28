@@ -535,8 +535,8 @@ public class Tlac extends TlacLive {
       out.append("static void tl_consts(void) {\n").append(atomInit).append(cprogInit).append(tcon).append(consts).append(assumePre).append(symInit).append("}\n");
       for (CodeUnit u : codeUnits) out.append(u.staticDef());
       out.append(bodies);
-      out.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u, 0u}" : String.join(", ", lzfDescs)).append("};\n");
-      out.append("const tl_lzt_fn tl_lzts[] = {").append(lztFns.isEmpty() ? "NULL" : String.join(", ", lztFns)).append("};\n");
+      if (!lzfDescs.isEmpty()) out.append("static const tl_lzf_desc tl_lzfs[] = {").append(String.join(", ", lzfDescs)).append("};\n");
+      if (!lztFns.isEmpty()) out.append("static const tl_lzt_fn tl_lzts[] = {").append(String.join(", ", lztFns)).append("};\n");
       out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(initSite).append(");\n  tl_in_init = 1;\n").append(initB).append("  tl_in_init = 0;\n}\n");
       out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(nextSite).append(");\n  const V *_eps = tl_ep_s0; tl_ep_s0 = s0;\n").append(nextB).append("  tl_ep_s0 = _eps;\n}\n");
       if (hasInvc) {
@@ -592,7 +592,8 @@ public class Tlac extends TlacLive {
          .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
          .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons" : ", NULL, NULL").append(gOss != null ? ", &tl_gl" : ", NULL")
          .append(hasInvc ? ", tl_invc" : ", NULL").append(tool.getActions().length == 0 ? ", 1" : ", 0")
-         .append(", ").append(actOps.size()).append(", tl_actopnames").append(viewSpec != null ? ", tl_view" : ", NULL").append(layout != null ? ", tl_reunbox" : ", NULL").append("};\n");
+         .append(", ").append(actOps.size()).append(", tl_actopnames").append(viewSpec != null ? ", tl_view" : ", NULL").append(layout != null ? ", tl_reunbox" : ", NULL")
+       .append(lzfDescs.isEmpty() ? ", NULL" : ", tl_lzfs").append(lztFns.isEmpty() ? ", NULL" : ", tl_lzts").append("};\n");
       if (hasWork) {
         out.append("#ifdef TLAC_WORK\nconst tl_work tl_work_spec = {")
            .append(hasWorkCycle ? 1 : 0).append(", ").append(hasWorkMacro ? 1 : 0).append(", ").append(hasWorkAction ? 1 : 0).append(", ").append(burstK)
@@ -693,8 +694,8 @@ public class Tlac extends TlacLive {
       globBody.append("const uint32_t ").append(s).append(" = ").append(i).append("u;\n");
       globDefHere.add(s);
     }
-    globBody.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u, 0u}" : String.join(", ", lzfDescs)).append("};\n");
-    globBody.append("const tl_lzt_fn tl_lzts[] = {").append(lztFns.isEmpty() ? "NULL" : String.join(", ", lztFns)).append("};\n");
+    if (!lzfDescs.isEmpty()) globBody.append("static const tl_lzf_desc tl_lzfs[] = {").append(String.join(", ", lzfDescs)).append("};\n");
+    if (!lztFns.isEmpty()) globBody.append("static const tl_lzt_fn tl_lzts[] = {").append(String.join(", ", lztFns)).append("};\n");
     List<Map.Entry<Integer, String>> sortedActIds = new ArrayList<>(actIdSyms.entrySet());
     sortedActIds.sort(Comparator.comparing(Map.Entry::getValue));
     for (Map.Entry<Integer, String> e : sortedActIds) {
@@ -725,7 +726,8 @@ public class Tlac extends TlacLive {
        .append(", ").append(sites.size()).append(", tl_sitenames, ").append(maxNames.size()).append(maxNames.isEmpty() ? ", tl_maxnames, NULL" : ", tl_maxnames, tl_max")
        .append(hasCanonPack ? ", tl_canon_pack" : ", NULL").append(cons ? ", tl_cons, tl_acons" : ", NULL, NULL").append(gOss != null ? ", &tl_gl" : ", NULL")
        .append(hasInvc ? ", tl_invc" : ", NULL").append(tool.getActions().length == 0 ? ", 1" : ", 0")
-       .append(", ").append(actOps.size()).append(", tl_actopnames").append(viewSpec != null ? ", tl_view" : ", NULL").append(layout != null ? ", tl_reunbox" : ", NULL").append("};\n");
+       .append(", ").append(actOps.size()).append(", tl_actopnames").append(viewSpec != null ? ", tl_view" : ", NULL").append(layout != null ? ", tl_reunbox" : ", NULL")
+       .append(lzfDescs.isEmpty() ? ", NULL" : ", tl_lzfs").append(lztFns.isEmpty() ? ", NULL" : ", tl_lzts").append("};\n");
     if (hasWork) {
       globBody.append("#ifdef TLAC_WORK\n");
       for (String ws : workSigs) globBody.append("extern ").append(ws).append(";\n");

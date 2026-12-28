@@ -385,8 +385,8 @@ public final class TlacDaemon {
 
     AtomicLong lastActive = new AtomicLong(System.nanoTime());
     AtomicInteger inFlight = new AtomicInteger(0);
-    long maxHeapMb = Math.max(512L, Runtime.getRuntime().maxMemory() / (1024L * 1024L));
-    int memCap = (int) Math.max(2L, maxHeapMb / 256L);
+    long maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L);
+    int memCap = (int) Math.min(32L, Math.max(2L, maxHeapMb / 256L));
     int poolSize = Math.max(2, Math.min(Math.min(Runtime.getRuntime().availableProcessors(), 32), memCap));
     int maxIdleSlots = Math.min(poolSize, 8);
     Semaphore sem = new Semaphore(poolSize);

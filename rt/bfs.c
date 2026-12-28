@@ -3077,9 +3077,10 @@ static __attribute__((noinline)) void fp_bflush_invc(const uint64_t *nw_ix, cons
   uint64_t hx = head_ix;
   const uint32_t *cur = fp_buf[fp_cur];
   const uint32_t *nxt = fp_buf[fp_cur ^ 1];
-  int sv_al = tl_any_lazy;
+  int sv_al = tl_any_lazy, sv_pl = tl_pin_lazy;
   uint64_t sv_lm = tl_lazy_min;
   tl_any_lazy = 0;
+  tl_pin_lazy = 0;
   tl_lazy_min = UINT64_MAX;
   for (uint32_t i = 0; i < nn; i++) {
     V st[2 * NS], pst[2 * NS];
@@ -3104,6 +3105,7 @@ static __attribute__((noinline)) void fp_bflush_invc(const uint64_t *nw_ix, cons
     TL_REL0(m);
   }
   tl_any_lazy = sv_al;
+  tl_pin_lazy = sv_pl;
   tl_lazy_min = sv_lm;
   head_ix = hx;
 }

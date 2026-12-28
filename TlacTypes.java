@@ -1457,17 +1457,31 @@ abstract class TlacTypes extends TlacFront {
     }
   }
 
+  abstract boolean seqDom(ExprOrOpArgNode a, ExprOrOpArgNode b, Ctx x);
+
   String tvEq(ExprOrOpArgNode l, ExprOrOpArgNode r, Ctx x) {
     TX a = tv(l, x);
     if (a == null) return null;
     TX b = tv(r, x);
     if (b == null || a.t.k != b.t.k) return null;
     if (a.t.k == TE && hasTypedMv()) return null;
-    if (a.t.k != TS) return "(" + a.c + " == " + b.c + ")";
+    if (a.t.k != TS) {
+      if (seqDom(l, r, x)) {
+        String ct = a.t.k == TI ? "int64_t" : a.t.k == TB ? "int" : "uint32_t";
+        String o1 = nm("_o"), o2 = nm("_o");
+        return "({ " + ct + " " + o1 + " = " + a.c + "; " + ct + " " + o2 + " = " + b.c + "; " + o1 + " == " + o2 + "; })";
+      }
+      return "(" + a.c + " == " + b.c + ")";
+    }
     Univ u = pickU(a, b);
     if (u == null) return null;
     String ma = a.r.apply(u), mb = b.r.apply(u);
-    return ma == null || mb == null ? null : "(" + ma + " == " + mb + ")";
+    if (ma == null || mb == null) return null;
+    if (seqDom(l, r, x)) {
+      String o1 = nm("_o"), o2 = nm("_o");
+      return "({ uint64_t " + o1 + " = " + ma + "; uint64_t " + o2 + " = " + mb + "; " + o1 + " == " + o2 + "; })";
+    }
+    return "(" + ma + " == " + mb + ")";
   }
 
   String tvIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
