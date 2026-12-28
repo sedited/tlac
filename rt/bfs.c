@@ -2265,6 +2265,7 @@ static void inv_replay(void) {
   ocap = 3;
   tl_nested_hook = replay_nested;
   int r = setjmp(rjb);
+  if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; tl_in_init = 0; }
   if (r == 0) {
     tl_transient_begin();
     unpack(pw, cur);
@@ -2512,6 +2513,7 @@ static int act_trunc_vars(int64_t from, const V *want_vars) {
   tl_nested_hook = ap_nested;
   tl_flush_hook = NULL;
   int r = setjmp(rjb);
+  if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; tl_in_init = 0; }
   if (r == 0) {
     for (int i = 0; i < NV; i++)
       want[i] = (want_vars[i] != VNONE && want_vars[i] != VOOT) ? tl_persist(want_vars[i]) : want_vars[i];
@@ -5934,6 +5936,7 @@ static void work_eval_idle_packed(const uint32_t *w, uint32_t gid) {
   unpack(w, st);
   tl_phase = PH_WORK;
   tl_phstate = st;
+  tl_keep_lazy = 0; tl_no_cache = 0; tl_in_init = 0;
   tl_nested_hook = work_idle_abort;
   tl_flush_hook = NULL;
   int idl;

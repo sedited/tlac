@@ -1845,9 +1845,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
     String sig = "V " + c + "(void)";
     String bkt = "cd:" + defBucketKey(d);
-    boolean isPure = pure(d.getBody(), new HashSet<>(), SIDE_EFFECTS);
-    String load = isPure ? "__atomic_load_n(&_m, __ATOMIC_ACQUIRE)" : "tl_keep_lazy ? VNONE : __atomic_load_n(&_m, __ATOMIC_ACQUIRE)";
-    String def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = " + load + ";\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (tl_keep_lazy || VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
+    String def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (tl_keep_lazy || VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
     addUnit(new CodeUnit(c, bkt, UnitKind.OP, sig, def));
     return c;
   }
@@ -2366,8 +2364,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   int levelOf(OpDefNode d) { return d == null ? 0 : calcOpDefLevel(d, null, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>()); }
   int levelOfNode(SemanticNode e) { return e == null ? 0 : calcLevel(e, null, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>()); }
 
-  private Map<SymbolNode, LevelSubst> ctxLevelSubst(Env env, Env subst, int depth) {
-    if (depth > 32 || (env == null && subst == null)) return null;
+  private Map<SymbolNode, LevelSubst> ctxLevelSubst(Env env, Env subst, int depth, boolean[] truncated) {
+    if (depth > 32) { truncated[0] = true; return null; }
+    if (env == null && subst == null) return null;
     Map<SymbolNode, LevelSubst> m = null;
     for (Env e = env; e != null; e = e.up) {
       for (Map.Entry<SymbolNode, Bind> me : e.m.entrySet()) {
@@ -2375,12 +2374,14 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         if (m != null && m.containsKey(k)) continue;
         Bind b = me.getValue();
         LevelSubst ls = null;
-        if (b instanceof BExpr be) ls = new LevelSubst(be.e(), ctxLevelSubst(be.env(), be.subst(), depth + 1), null);
-        else if (b instanceof BLet bl && bl.def().getBody() != null)
-          ls = new LevelSubst(bl.def().getBody(), ctxLevelSubst(bl.env() != null ? bl.env().up : null, bl.subst(), depth + 1), null);
-        else if (b instanceof BLetFn lf && lf.def().getBody() != null)
-          ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1), null);
-        else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1), null);
+        if (b instanceof BExpr be) ls = new LevelSubst(be.e(), ctxLevelSubst(be.env(), be.subst(), depth + 1, truncated), null);
+        else if (b instanceof BLet bl) {
+          if (bl.env() == null || (bl.th() != null && bl.s1())) ls = LV_ACTION;
+          else if (bl.def().getBody() != null)
+            ls = new LevelSubst(bl.def().getBody(), ctxLevelSubst(bl.env().up, bl.subst(), depth + 1, truncated), null);
+        } else if (b instanceof BLetFn lf && lf.def().getBody() != null)
+          ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1, truncated), null);
+        else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1, truncated), null);
         else if (b instanceof BThunk || b instanceof BLzt) ls = LV_ACTION;
         if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
       }
@@ -2391,10 +2392,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         if (m != null && m.containsKey(k)) continue;
         Bind b = me.getValue();
         LevelSubst ls = null;
-        if (b instanceof BSubst bs) ls = new LevelSubst(bs.e(), ctxLevelSubst(bs.env(), bs.subst(), depth + 1), null);
-        else if (b instanceof BSubstOp bso) ls = new LevelSubst(bso.arg(), ctxLevelSubst(bso.env(), bso.subst(), depth + 1), null);
+        if (b instanceof BSubst bs) ls = new LevelSubst(bs.e(), ctxLevelSubst(bs.env(), bs.subst(), depth + 1, truncated), null);
+        else if (b instanceof BSubstOp bso) ls = new LevelSubst(bso.arg(), ctxLevelSubst(bso.env(), bso.subst(), depth + 1, truncated), null);
         else if (b instanceof BSubstOpDef bsd && bsd.def().getBody() != null)
-          ls = new LevelSubst(bsd.def().getBody(), ctxLevelSubst(bsd.env(), bsd.subst(), depth + 1), null);
+          ls = new LevelSubst(bsd.def().getBody(), ctxLevelSubst(bsd.env(), bsd.subst(), depth + 1, truncated), null);
         if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
       }
     }
@@ -2403,7 +2404,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   int levelInCtx(SemanticNode e, Ctx x) {
     if (e == null) return 0;
-    Map<SymbolNode, LevelSubst> s = x == null ? null : ctxLevelSubst(x.env, x.subst, 0);
+    boolean[] truncated = {false};
+    Map<SymbolNode, LevelSubst> s = x == null ? null : ctxLevelSubst(x.env, x.subst, 0, truncated);
+    if (truncated[0]) return 2;
     return s == null ? levelOfNode(e) : calcLevel(e, s, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>());
   }
   static final int TB = 0, TI = 1, TE = 2, TS = 3;

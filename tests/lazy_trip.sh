@@ -1732,4 +1732,59 @@ EOF
 run_spec r2_9hop_cfg NineHop NineHop 75 "Error:"
 echo "ok   44_r2_9hop_cfg_override (exit 75 domain error, deep override chain did not bake stale C8=1..10)"
 
+# ============================================================================
+# 45. R3 HIGH (#1): C11 sequencing in typed set/bool/arith/in emitters (TlacTypes)
+# ============================================================================
+mkdir -p "$W/sp/r3_tv_unseq"
+cat > "$W/sp/r3_tv_unseq/ReproTvUnseq.tla" << 'EOF'
+---- MODULE ReproTvUnseq ----
+EXTENDS Integers
+VARIABLE s
+C(v) == CHOOSE y \in {1, 2} : [k \in 1..2 |-> IF k = 1 THEN y = v ELSE 1 \div 0][1]
+Init == s \in SUBSET {1, 2}
+Next ==
+  /\ ({C(1), C(2)} = s \/ TRUE)
+  /\ (((s \cup {C(1)}) \cap (s \cup {C(2)})) = s \/ TRUE)
+  /\ (((s \cup {C(1)}) \cup {C(2)}) = s \/ TRUE)
+  /\ (({C(1)} \subseteq {C(2)}) = TRUE \/ TRUE)
+  /\ (((C(1) = 1) <=> (C(2) = 1)) = TRUE \/ TRUE)
+  /\ (C(1) + C(2) = 3)
+  /\ (C(1) < C(2))
+  /\ s' = s
+====
+EOF
+cat > "$W/sp/r3_tv_unseq/ReproTvUnseq.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r3_tv_unseq ReproTvUnseq ReproTvUnseq 0 "4 distinct states found"
+clang -O1 -std=gnu11 -Wall -Wextra -Werror=unsequenced -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r3_tv.o" \
+  || fail "r3_tv_unseq: clang -Werror=unsequenced failed!"
+gcc -O1 -std=gnu11 -Wall -Wextra -Werror=sequence-point -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r3_tv_g.o" \
+  || fail "r3_tv_unseq: gcc -Werror=sequence-point failed!"
+echo "ok   45_r3_tv_unseq (4 states, 0 clang -Werror=unsequenced / gcc -Werror=sequence-point)"
+
+# ============================================================================
+# 46. R3 MEDIUM (#2): impure 0-arity constDef once-evaluation even under tl_keep_lazy
+# ============================================================================
+mkdir -p "$W/sp/r3_cdef_once"
+cat > "$W/sp/r3_cdef_once/CdefOnce.tla" << 'EOF'
+---- MODULE CdefOnce ----
+EXTENDS Integers, TLC
+CF == Print("ONCE_MARKER", [k \in 1..2 |-> k])
+VARIABLE x
+Init == x = 0
+Next == (CF = [k \in 1..2 |-> k]) /\ (CF[1] = 1) /\ (CF[2] = 2) /\ x' = 1
+====
+EOF
+cat > "$W/sp/r3_cdef_once/CdefOnce.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+out_r3_once=$(TLA_OUT="$W/o/r3_cdef_once" TLAC_NO_SHARD=1 "$T" "$W/sp/r3_cdef_once" CdefOnce CdefOnce 60 2>&1)
+printf '%s\n' "$out_r3_once" | grep -q "2 distinct states found" || fail "r3_cdef_once failed: $out_r3_once"
+once_cnt=$(grep -c "ONCE_MARKER" "$W/o/r3_cdef_once/tlac/r3_cdef_once/CdefOnce/CdefOnce.out" || true)
+[ "$once_cnt" -eq 1 ] || fail "r3_cdef_once: expected ONCE_MARKER printed once, got $once_cnt"
+echo "ok   46_r3_cdef_impure_once (2 states, Print in constDef executed exactly once across forced + CF[1])"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"

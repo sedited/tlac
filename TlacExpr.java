@@ -767,8 +767,8 @@ abstract class TlacExpr extends TlacTypes {
       if (oc == 0 && isStd(d)) {
         String sn = d.getName().toString();
         if (sn.equals("Head") || sn.equals("Tail") || sn.equals("SubSeq") || sn.equals("Append")
-            || sn.equals("SelectSeq") || sn.equals("\\o") || sn.equals("@@") || sn.equals(":>")
-            || sn.equals("Print") || sn.equals("TLCEval")) {
+            || sn.equals("SelectSeq") || sn.equals("\\o") || sn.equals("\\circ") || sn.equals("@@")
+            || sn.equals(":>") || sn.equals("Print") || sn.equals("TLCEval")) {
           for (ExprOrOpArgNode arg : g) if (symUnderFa(arg, sym, underFa, seen, depth + 1)) return true;
           return false;
         }
@@ -776,7 +776,8 @@ abstract class TlacExpr extends TlacTypes {
       if (oc == 0 && !isStd(d) && d.getKind() == UserDefinedOpKind) {
         OpDefNode dd = resolveOpDef(d);
         if (g.length == 0) {
-          if (dd.getBody() != null && !dd.getInRecursive() && depth < 12 && seen.add(dd)) {
+          if (dd.getInRecursive()) return true;
+          if (dd.getBody() != null && seen.add(dd)) {
             boolean r = symUnderFa(dd.getBody(), sym, underFa, seen, depth + 1);
             seen.remove(dd);
             return r;
@@ -898,7 +899,8 @@ abstract class TlacExpr extends TlacTypes {
       else if (oc == 0 && !isStd(d) && d.getKind() == UserDefinedOpKind) {
         OpDefNode dd = resolveOpDef(d);
         if (g.length == 0) {
-          if (dd.getBody() != null && !dd.getInRecursive() && depth < 12 && seen.add(dd)) {
+          if (dd.getInRecursive()) return true;
+          if (dd.getBody() != null && seen.add(dd)) {
             boolean r = symInFcnCtor(dd.getBody(), sym, inFc, seen, depth + 1);
             seen.remove(dd);
             return r;
@@ -4630,37 +4632,26 @@ abstract class TlacExpr extends TlacTypes {
       if (l != null) return locBox(l);
       String[] fhit = fcnCseHit(g[0], g[1], x);
       if (fhit != null) return fhit[0];
-      if (bareThunk(g[0], x) != null || !isTrivialVal(g[0], x)) {
+      boolean kl = bareThunk(g[0], x) != null || !isTrivialVal(g[0], x);
+      boolean mr = mergeRepr(g[0], x.env, 0);
+      OpApplNode ka2 = !NOFAST && !mr && g[1] instanceof OpApplNode ka && ka.getOperator() instanceof OpDefNode kd
+          && BuiltInOPs.getOpCode(kd.getName()) == OPCODE_tup && ka.getArgs().length == 2 ? ka : null;
+      boolean needSeq = kl || (ka2 != null
+          ? seqDomAny(new ExprOrOpArgNode[]{g[0], ka2.getArgs()[0], ka2.getArgs()[1]}, x)
+          : seqDom(g[0], g[1], x));
+      if (needSeq) {
         String fv = nm("_lf");
-        String fnInit = emitKeepLazy(g[0], x, fv);
+        String fnInit = kl ? emitKeepLazy(g[0], x, fv) : "V " + fv + " = " + ev(g[0], x) + "; ";
         Ctx ax = x.live(fv);
-        if (mergeRepr(g[0], x.env, 0)) {
-          String av = nm("_la");
-          return "({ " + fnInit + "V " + av + " = " + ev(g[1], ax) + "; fcn_apply_fr(" + fv + ", " + av + "); })";
-        }
-        if (!NOFAST && g[1] instanceof OpApplNode ka && ka.getOperator() instanceof OpDefNode kd
-            && BuiltInOPs.getOpCode(kd.getName()) == OPCODE_tup && ka.getArgs().length == 2) {
+        if (ka2 != null) {
           String a1 = nm("_la"), a2 = nm("_la");
-          return "({ " + fnInit + "V " + a1 + " = " + ev(ka.getArgs()[0], ax) + "; V " + a2 + " = " + ev(ka.getArgs()[1], ax.live(a1)) + "; fcn_apply2(" + fv + ", " + a1 + ", " + a2 + "); })";
+          return "({ " + fnInit + "V " + a1 + " = " + ev(ka2.getArgs()[0], ax) + "; V " + a2 + " = " + ev(ka2.getArgs()[1], ax.live(a1)) + "; fcn_apply2(" + fv + ", " + a1 + ", " + a2 + "); })";
         }
         String av = nm("_la");
-        return "({ " + fnInit + "V " + av + " = " + ev(g[1], ax) + "; fcn_apply(" + fv + ", " + av + "); })";
+        return "({ " + fnInit + "V " + av + " = " + ev(g[1], ax) + "; " + (mr ? "fcn_apply_fr(" : "fcn_apply(") + fv + ", " + av + "); })";
       }
-      if (mergeRepr(g[0], x.env, 0)) return "fcn_apply_fr(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
-      String f = ev(g[0], x);
-      if (!NOFAST && g[1] instanceof OpApplNode ka && ka.getOperator() instanceof OpDefNode kd
-          && BuiltInOPs.getOpCode(kd.getName()) == OPCODE_tup && ka.getArgs().length == 2) {
-        if (seqDomAny(new ExprOrOpArgNode[]{g[0], ka.getArgs()[0], ka.getArgs()[1]}, x)) {
-          String fv = nm("_o"), a1 = nm("_o"), a2 = nm("_o");
-          return "({ V " + fv + " = " + f + "; V " + a1 + " = " + ev(ka.getArgs()[0], x.live(fv)) + "; V " + a2 + " = " + ev(ka.getArgs()[1], x.live(fv, a1)) + "; fcn_apply2(" + fv + ", " + a1 + ", " + a2 + "); })";
-        }
-        return "fcn_apply2(" + f + ", " + ev(ka.getArgs()[0], x) + ", " + ev(ka.getArgs()[1], x) + ")";
-      }
-      if (seqDom(g[0], g[1], x)) {
-        String fv = nm("_o"), av = nm("_o");
-        return "({ V " + fv + " = " + f + "; V " + av + " = " + ev(g[1], x) + "; fcn_apply(" + fv + ", " + av + "); })";
-      }
-      return "fcn_apply(" + f + ", " + ev(g[1], x) + ")";
+      if (ka2 != null) return "fcn_apply2(" + ev(g[0], x) + ", " + ev(ka2.getArgs()[0], x) + ", " + ev(ka2.getArgs()[1], x) + ")";
+      return (mr ? "fcn_apply_fr(" : "fcn_apply(") + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     }
     case OPCODE_sof: return seqDom(g[0], g[1], x) ? seqVV("set_fcns", g[0], g[1], x) : "set_fcns(" + ev(g[0], x) + ", " + ev(g[1], x) + ")";
     case OPCODE_cp: {

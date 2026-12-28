@@ -2170,7 +2170,7 @@ static uint64_t parse_cgroup_mem_file(const char *path) {
   char line[64];
   int ok = fgets(line, sizeof(line), fp) != NULL;
   fclose(fp);
-  if (!ok || strncmp(line, "max", 3) == 0) return 0;
+  if (!ok || line[0] < '0' || line[0] > '9') return 0;
   errno = 0;
   char *end = NULL;
   unsigned long long bytes = strtoull(line, &end, 10);
@@ -2180,42 +2180,75 @@ static uint64_t parse_cgroup_mem_file(const char *path) {
   }
   return 0;
 }
+
+static void walk_cgroup_mem(const char *root, const char *rel_in, const char *leaf, uint64_t *best) {
+  if (!rel_in || rel_in[0] != '/') return;
+  char rel[PATH_MAX];
+  int rl = snprintf(rel, sizeof(rel), "%s", rel_in);
+  if (rl <= 0 || rl >= (int)sizeof(rel)) return;
+  size_t len = (size_t)rl;
+  for (;;) {
+    char p[PATH_MAX];
+    int n = snprintf(p, sizeof(p), "%s%s/%s", root, (len == 1 && rel[0] == '/') ? "" : rel, leaf);
+    if (n > 0 && n < (int)sizeof(p)) {
+      uint64_t mb = parse_cgroup_mem_file(p);
+      if (mb && (!*best || mb < *best)) *best = mb;
+    }
+    if (len <= 1) break;
+    char *sl = strrchr(rel, '/');
+    if (!sl) break;
+    if (sl == rel) { rel[1] = 0; len = 1; }
+    else { *sl = 0; len = (size_t)(sl - rel); }
+  }
+}
 #endif
 
 static uint64_t read_cgroup_mem_mb(void) {
 #ifdef __linux__
   uint64_t best = 0;
-  /* Walk nested cgroup v2 hierarchy from /proc/self/cgroup up to /sys/fs/cgroup */
+  int saw_v2 = 0, saw_v1 = 0;
   FILE *cg = fopen("/proc/self/cgroup", "r");
   if (cg) {
     char line[PATH_MAX];
     while (fgets(line, sizeof(line), cg)) {
-      if (strncmp(line, "0::", 3) != 0) continue;
-      char *rel = line + 3;
-      size_t len = strlen(rel);
-      while (len > 0 && (rel[len - 1] == '\n' || rel[len - 1] == '\r')) rel[--len] = 0;
-      for (;;) {
-        char p[PATH_MAX];
-        if (snprintf(p, sizeof(p), "/sys/fs/cgroup%s/memory.max", rel) < (int)sizeof(p)) {
-          uint64_t mb = parse_cgroup_mem_file(p);
-          if (mb && (!best || mb < best)) best = mb;
-        }
-        if (!len || (len == 1 && rel[0] == '/')) break;
-        char *sl = strrchr(rel, '/');
-        if (!sl) break;
-        if (sl == rel) { rel[1] = 0; len = 1; }
-        else { *sl = 0; len = (size_t)(sl - rel); }
+      size_t len = strlen(line);
+      if (len > 0 && line[len - 1] != '\n' && !feof(cg)) {
+        int ch;
+        while ((ch = fgetc(cg)) != EOF && ch != '\n') {}
+        continue;
       }
-      break;
+      while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+      if (strncmp(line, "0::", 3) == 0) {
+        saw_v2 = 1;
+        walk_cgroup_mem("/sys/fs/cgroup", line + 3, "memory.max", &best);
+      } else {
+        char *c1 = strchr(line, ':');
+        char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+        if (c2) {
+          /* Check if "memory" is one of the comma-separated controllers */
+          const char *s = c1 + 1;
+          while (s < c2) {
+            const char *comma = memchr(s, ',', (size_t)(c2 - s));
+            size_t clen = comma ? (size_t)(comma - s) : (size_t)(c2 - s);
+            if (clen == 6 && memcmp(s, "memory", 6) == 0) {
+              saw_v1 = 1;
+              walk_cgroup_mem("/sys/fs/cgroup/memory", c2 + 1, "memory.limit_in_bytes", &best);
+              break;
+            }
+            if (!comma) break;
+            s = comma + 1;
+          }
+        }
+      }
     }
     fclose(cg);
   }
-  static const char *const paths[] = {
-    "/sys/fs/cgroup/memory.max",
-    "/sys/fs/cgroup/memory/memory.limit_in_bytes"
-  };
-  for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-    uint64_t mb = parse_cgroup_mem_file(paths[i]);
+  if (!saw_v2) {
+    uint64_t mb = parse_cgroup_mem_file("/sys/fs/cgroup/memory.max");
+    if (mb && (!best || mb < best)) best = mb;
+  }
+  if (!saw_v1) {
+    uint64_t mb = parse_cgroup_mem_file("/sys/fs/cgroup/memory/memory.limit_in_bytes");
     if (mb && (!best || mb < best)) best = mb;
   }
   return best;
@@ -2223,7 +2256,7 @@ static uint64_t read_cgroup_mem_mb(void) {
   return 0;
 }
 
-static void daemon_mem_flags(char *xmx, size_t xmx_cap, char *meta, size_t meta_cap) {
+static void daemon_mem_flags(char *xmx, size_t xmx_cap, char *min_meta, size_t min_meta_cap, char *max_meta, size_t max_meta_cap) {
   uint64_t xmx_mb = 0;
   const char *env = getenv("TLAC_DAEMON_XMX");
   if (env && env[0]) {
@@ -2261,7 +2294,7 @@ static void daemon_mem_flags(char *xmx, size_t xmx_cap, char *meta, size_t meta_
       xmx_mb = 2048ull;
     } else if (total_mb < 1024ull) {
       xmx_mb = total_mb / 2ull;
-      if (xmx_mb < 128ull) xmx_mb = 128ull;
+      if (xmx_mb < 64ull) xmx_mb = 64ull;
     } else if (total_mb < 8192ull) {
       xmx_mb = total_mb / 4ull;
       if (xmx_mb < 512ull) xmx_mb = 512ull;
@@ -2272,12 +2305,15 @@ static void daemon_mem_flags(char *xmx, size_t xmx_cap, char *meta, size_t meta_
     }
     snprintf(xmx, xmx_cap, "-Xmx%llum", (unsigned long long)xmx_mb);
   }
-  snprintf(meta, meta_cap, "-XX:MaxMetaspaceSize=%s", xmx_mb > 2048ull ? "1g" : xmx_mb >= 512ull ? "512m" : "256m");
+  uint64_t max_meta_mb = xmx_mb > 2048ull ? 1024ull : xmx_mb >= 512ull ? 512ull : (xmx_mb / 2ull < 64ull ? 64ull : xmx_mb / 2ull);
+  uint64_t min_meta_mb = max_meta_mb < 128ull ? max_meta_mb : 128ull;
+  snprintf(min_meta, min_meta_cap, "-XX:MetaspaceSize=%llum", (unsigned long long)min_meta_mb);
+  snprintf(max_meta, max_meta_cap, "-XX:MaxMetaspaceSize=%llum", (unsigned long long)max_meta_mb);
 }
 
 static int spawn_daemon(const char *sock, const char *stddir, const char *idle, const char *cp) {
-  char xmx[32], meta[40];
-  daemon_mem_flags(xmx, sizeof(xmx), meta, sizeof(meta));
+  char xmx[32], min_meta[40], max_meta[40];
+  daemon_mem_flags(xmx, sizeof(xmx), min_meta, sizeof(min_meta), max_meta, sizeof(max_meta));
   pid_t p = fork();
   if (p < 0) return -1;
   if (p == 0) {
@@ -2302,7 +2338,7 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
     unsetenv("TLAC_WORK_ACTION");
     unsetenv("TLAC_DEBUG");
     unsetenv("TLA_LIBRARY");
-    execlp("java", "java", xmx, "-XX:MetaspaceSize=128m", meta,
+    execlp("java", "java", xmx, min_meta, max_meta,
            "-XX:-OmitStackTraceInFastThrow", "-XX:SoftRefLRUPolicyMSPerMB=0", "-Xss16m",
            "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
     _exit(127);

@@ -1180,14 +1180,21 @@ abstract class TlacTypes extends TlacFront {
     case "+": case "-": case "*": case "\\div": case "%": {
       TX a = tv(g[0], x), b = tv(g[1], x);
       if (a == null || b == null || a.t.k != TI || b.t.k != TI) return null;
+      boolean seq = seqDom(g[0], g[1], x);
       if (a.t.lo >= Integer.MIN_VALUE && a.t.hi <= Integer.MAX_VALUE && b.t.lo >= Integer.MIN_VALUE && b.t.hi <= Integer.MAX_VALUE) {
         if (s.equals("+")) {
           long lo = a.t.lo + b.t.lo, hi = a.t.hi + b.t.hi;
-          if (lo >= Integer.MIN_VALUE && hi <= Integer.MAX_VALUE) return txInt("(" + a.c + " + " + b.c + ")", lo, hi);
+          if (lo >= Integer.MIN_VALUE && hi <= Integer.MAX_VALUE)
+            return txInt(seq ? tvSeq2("int64_t", a.c, b.c, " + ") : "(" + a.c + " + " + b.c + ")", lo, hi);
         } else if (s.equals("-")) {
           long lo = a.t.lo - b.t.hi, hi = a.t.hi - b.t.lo;
-          if (lo >= Integer.MIN_VALUE && hi <= Integer.MAX_VALUE) return txInt("(" + a.c + " - " + b.c + ")", lo, hi);
+          if (lo >= Integer.MIN_VALUE && hi <= Integer.MAX_VALUE)
+            return txInt(seq ? tvSeq2("int64_t", a.c, b.c, " - ") : "(" + a.c + " - " + b.c + ")", lo, hi);
         }
+      }
+      if (seq) {
+        String o1 = nm("_o"), o2 = nm("_o");
+        return txInt("({ int64_t " + o1 + " = " + a.c + "; int64_t " + o2 + " = " + b.c + "; " + arithFn(s) + "(" + o1 + ", " + o2 + "); })", Long.MIN_VALUE, Long.MAX_VALUE);
       }
       return txInt(arithFn(s) + "(" + a.c + ", " + b.c + ")", Long.MIN_VALUE, Long.MAX_VALUE);
     }
@@ -1200,7 +1207,7 @@ abstract class TlacTypes extends TlacFront {
       TX a = tv(g[0], x), b = tv(g[1], x);
       if (a == null || b == null || a.t.k != TI || b.t.k != TI) return null;
       String o = s.equals("<") ? "<" : s.equals(">") ? ">" : s.equals("\\geq") || s.equals(">=") ? ">=" : "<=";
-      return txBool("(" + a.c + " " + o + " " + b.c + ")");
+      return txBool(seqDom(g[0], g[1], x) ? tvSeq2("int64_t", a.c, b.c, " " + o + " ") : "(" + a.c + " " + o + " " + b.c + ")");
     }
     case "..": {
       TX a = tv(g[0], x), b = tv(g[1], x);
@@ -1252,7 +1259,7 @@ abstract class TlacTypes extends TlacFront {
     return s.size() <= MAXU ? univAtoms(s) : null;
   }
 
-  TX tvSetOp(int oc, TX a, TX b) {
+  TX tvSetOp(int oc, TX a, TX b, boolean seq) {
     if (a == null || b == null || a.t.k != TS || b.t.k != TS) return null;
     if (a.t.fixed != null && b.t.fixed != null && a.t.fixed != b.t.fixed) return null;
     Univ fx = a.t.fixed != null ? a.t.fixed : b.t.fixed;
@@ -1264,7 +1271,7 @@ abstract class TlacTypes extends TlacFront {
     String op = oc == OPCODE_cup ? " | " : oc == OPCODE_cap ? " & " : " & ~";
     return new TX(new Ty(TS, 0, 0, el, fx), null, u -> {
       String ma = a.r.apply(u), mb = b.r.apply(u);
-      return ma == null || mb == null ? null : "(" + ma + op + mb + ")";
+      return ma == null || mb == null ? null : seq ? tvSeq2("uint64_t", ma, mb, op) : "(" + ma + op + mb + ")";
     });
   }
 
@@ -1344,7 +1351,8 @@ abstract class TlacTypes extends TlacFront {
     case OPCODE_implies: case OPCODE_equiv: {
       TX a = tv(g[0], x), b = tv(g[1], x);
       if (a == null || b == null || a.t.k != TB || b.t.k != TB) return null;
-      return txBool(oc == OPCODE_implies ? "(!" + a.c + " || " + b.c + ")" : "(" + a.c + " == " + b.c + ")");
+      if (oc == OPCODE_implies) return txBool("(!" + a.c + " || " + b.c + ")");
+      return txBool(seqDom(g[0], g[1], x) ? tvSeq2("int", a.c, b.c, " == ") : "(" + a.c + " == " + b.c + ")");
     }
     case OPCODE_eq: case OPCODE_noteq: {
       String c = tvEq(g[0], g[1], x);
@@ -1370,11 +1378,16 @@ abstract class TlacTypes extends TlacFront {
       Univ u = pickU(a, b);
       if (u == null) return null;
       String ma = a.r.apply(u), mb = b.r.apply(u);
-      return ma == null || mb == null ? null : txBool("((" + ma + " & ~" + mb + ") == 0)");
+      if (ma == null || mb == null) return null;
+      if (seqDom(g[0], g[1], x)) {
+        String o1 = nm("_o"), o2 = nm("_o");
+        return txBool("({ uint64_t " + o1 + " = " + ma + "; uint64_t " + o2 + " = " + mb + "; (" + o1 + " & ~" + o2 + ") == 0; })");
+      }
+      return txBool("((" + ma + " & ~" + mb + ") == 0)");
     }
     case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: {
       TX a = tv(g[0], x), b = tv(g[1], x);
-      TX r = tvSetOp(oc, a, b);
+      TX r = tvSetOp(oc, a, b, seqDom(g[0], g[1], x));
       if (r != null || oc == OPCODE_cap || a == null || a.t.k != TS) return r;
       Univ u = a.t.fixed != null ? a.t.fixed : a.t.el;
       if (u != null && (u.vals != null || u.comps != null)
@@ -1382,11 +1395,17 @@ abstract class TlacTypes extends TlacFront {
           && BuiltInOPs.getOpCode(sd.getName()) == OPCODE_se && se.getArgs().length == 1) {
         boolean[] allIn = {false};
         String p = posInGen(u, se.getArgs()[0], x, allIn);
+        boolean seq1 = seqDom(g[0], se.getArgs()[0], x);
         if (oc == OPCODE_cup && allIn[0]) {
           return new TX(new Ty(TS, 0, 0, u, a.t.fixed), null, w -> {
             if (w != u) return null;
             String ma = a.r.apply(w);
-            return ma == null ? null : "(" + ma + " | (1ull << (" + p + ")))";
+            if (ma == null) return null;
+            if (seq1) {
+              String o1 = nm("_o"), o2 = nm("_o");
+              return "({ uint64_t " + o1 + " = " + ma + "; uint32_t " + o2 + " = (uint32_t)(" + p + "); " + o1 + " | (1ull << " + o2 + "); })";
+            }
+            return "(" + ma + " | (1ull << (" + p + ")))";
           });
         }
         if (oc == OPCODE_setdiff) {
@@ -1394,7 +1413,14 @@ abstract class TlacTypes extends TlacFront {
             if (w != u) return null;
             String ma = a.r.apply(w);
             if (ma == null) return null;
-            return allIn[0] ? "(" + ma + " & ~(1ull << (" + p + ")))" : "({ int _dp = " + p + "; _dp >= 0 ? (" + ma + " & ~(1ull << _dp)) : " + ma + "; })";
+            if (allIn[0]) {
+              if (seq1) {
+                String o1 = nm("_o"), o2 = nm("_o");
+                return "({ uint64_t " + o1 + " = " + ma + "; uint32_t " + o2 + " = (uint32_t)(" + p + "); " + o1 + " & ~(1ull << " + o2 + "); })";
+              }
+              return "(" + ma + " & ~(1ull << (" + p + ")))";
+            }
+            return "({ int _dp = " + p + "; _dp >= 0 ? (" + ma + " & ~(1ull << _dp)) : " + ma + "; })";
           });
         }
       }
@@ -1416,8 +1442,22 @@ abstract class TlacTypes extends TlacFront {
         es.add(t);
       }
       Univ fel = el;
+      boolean seqSe = seqDomAny(g, x);
       return new TX(new Ty(TS, 0, 0, fel, null), null, u -> {
         if (!u.has(fel)) return null;
+        if (seqSe) {
+          String m = nm("_se");
+          StringBuilder b = new StringBuilder("({ uint64_t ").append(m).append(" = 0; ");
+          for (int k = 0; k < es.size(); k++) {
+            TX t = es.get(k);
+            String dp = directPos(u, g[k], x);
+            if (dp != null) b.append(m).append(" |= 1ull << ").append(dp).append("; ");
+            else if (u.ints) b.append(m).append(" |= 1ull << (").append(t.c).append(" - ").append(u.lo).append("ll); ");
+            else if (t.c.startsWith("AT_")) b.append(m).append(" |= 1ull << ").append(u.pos(t.c.substring(3))).append("; ");
+            else b.append(m).append(" |= 1ull << ").append(u.hid).append("p[").append(t.c).append("]; ");
+          }
+          return b.append(m).append("; })").toString();
+        }
         StringBuilder b = new StringBuilder("(0");
         for (int k = 0; k < es.size(); k++) {
           TX t = es.get(k);
@@ -1458,6 +1498,12 @@ abstract class TlacTypes extends TlacFront {
   }
 
   abstract boolean seqDom(ExprOrOpArgNode a, ExprOrOpArgNode b, Ctx x);
+  abstract boolean seqDomAny(ExprOrOpArgNode[] g, Ctx x);
+
+  String tvSeq2(String ct, String a, String b, String op) {
+    String o1 = nm("_o"), o2 = nm("_o");
+    return "({ " + ct + " " + o1 + " = " + a + "; " + ct + " " + o2 + " = " + b + "; " + o1 + op + o2 + "; })";
+  }
 
   String tvEq(ExprOrOpArgNode l, ExprOrOpArgNode r, Ctx x) {
     TX a = tv(l, x);
@@ -1466,22 +1512,14 @@ abstract class TlacTypes extends TlacFront {
     if (b == null || a.t.k != b.t.k) return null;
     if (a.t.k == TE && hasTypedMv()) return null;
     if (a.t.k != TS) {
-      if (seqDom(l, r, x)) {
-        String ct = a.t.k == TI ? "int64_t" : a.t.k == TB ? "int" : "uint32_t";
-        String o1 = nm("_o"), o2 = nm("_o");
-        return "({ " + ct + " " + o1 + " = " + a.c + "; " + ct + " " + o2 + " = " + b.c + "; " + o1 + " == " + o2 + "; })";
-      }
-      return "(" + a.c + " == " + b.c + ")";
+      String ct = a.t.k == TI ? "int64_t" : a.t.k == TB ? "int" : "uint32_t";
+      return seqDom(l, r, x) ? tvSeq2(ct, a.c, b.c, " == ") : "(" + a.c + " == " + b.c + ")";
     }
     Univ u = pickU(a, b);
     if (u == null) return null;
     String ma = a.r.apply(u), mb = b.r.apply(u);
     if (ma == null || mb == null) return null;
-    if (seqDom(l, r, x)) {
-      String o1 = nm("_o"), o2 = nm("_o");
-      return "({ uint64_t " + o1 + " = " + ma + "; uint64_t " + o2 + " = " + mb + "; " + o1 + " == " + o2 + "; })";
-    }
-    return "(" + ma + " == " + mb + ")";
+    return seqDom(l, r, x) ? tvSeq2("uint64_t", ma, mb, " == ") : "(" + ma + " == " + mb + ")";
   }
 
   String tvIn(ExprOrOpArgNode e, ExprOrOpArgNode s, Ctx x) {
@@ -1501,7 +1539,13 @@ abstract class TlacTypes extends TlacFront {
       if (m == null) return null;
       boolean[] allIn = {false};
       String p = posInGen(u, e, x, allIn);
-      if (allIn[0]) return "((" + m + " >> (" + p + ")) & 1)";
+      if (allIn[0]) {
+        if (seqDom(e, s, x)) {
+          String ip = nm("_ip"), im = nm("_im");
+          return "({ uint32_t " + ip + " = (uint32_t)(" + p + "); uint64_t " + im + " = " + m + "; ((" + im + " >> " + ip + ") & 1); })";
+        }
+        return "((" + m + " >> (" + p + ")) & 1)";
+      }
       String ip = nm("_ip"), im = nm("_im");
       return "({ int " + ip + " = " + p + "; uint64_t " + im + " = " + m + "; " + ip + " >= 0 && ((" + im + " >> " + ip + ") & 1); })";
     }
