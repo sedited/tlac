@@ -1726,7 +1726,8 @@ int main(void) {
   assert_same_hash("TLAC_ANY L_DIFF({lf_any},{lf_any}) vs eager",
                    mk_lazy(L_DIFF, (V[]){set_lf_any, set_lf_any}, 2),
                    mk_lazy(L_DIFF, (V[]){set_ef_any, set_ef_any}, 2));
-  V tup_lf_any = mk_seq((V[]){lf_any, v1}, 2);
+  V lf_any2 = mk_lzf(4u, 1, NULL, NULL, set1, NULL, 0u);
+  V tup_lf_any = mk_seq((V[]){lf_any2, v1}, 2);
   V tup_ef_any = mk_seq((V[]){ef_any, v1}, 2);
   V set_tlf_any = mk_set(&tup_lf_any, 1), set_tef_any = mk_set(&tup_ef_any, 1);
   assert_same_hash("TLAC_ANY L_DIFF({<<lf_any,1>>},{<<lf_any,1>>}) vs eager",

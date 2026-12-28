@@ -2171,7 +2171,7 @@ static int vcmp_safe(V a, V b, int *ok, int flz) {
 #ifdef TLAC_ANY
   if (has_any(a) || has_any(b)) { *ok = 0; return 0; }
 #endif
-#if defined(TLAC_ANY) && defined(TLAC_LAZY_FCN)
+#ifdef TLAC_LAZY_FCN
   if (a == b && !VHASLAZY(a)) return 0;
 #else
   if (a == b) return 0;
@@ -2220,10 +2220,8 @@ static int vcmp_safe(V a, V b, int *ok, int flz) {
       }
 #ifdef TLAC_ANY
       if (has_any(a) || has_any(b)) { *ok = 0; return 0; }
-      if (a == b && !VHASLAZY(a)) return 0;
-#else
-      if (a == b) return 0;
 #endif
+      if (a == b && !VHASLAZY(a)) return 0;
     }
 #endif
     uint32_t na = VN(a), nb = VN(b);
