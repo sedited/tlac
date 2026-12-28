@@ -962,7 +962,7 @@ abstract class TlacTypes extends TlacFront {
       default: return null;
       }
     }
-    if (b instanceof BExpr e && e.memo() == null) { TX r = tv(e.e(), x.withSubst(e.env(), e.subst())); return r == null || (r.c != null && r.c.length() > 300) ? null : r; }
+    if (b instanceof BExpr e && e.memo() == null) { TX r = tv(e.e(), x.withSubstAt(e.env(), e.subst(), e.at())); return r == null || (r.c != null && r.c.length() > 300) ? null : r; }
     return null;
   }
 
@@ -1008,7 +1008,7 @@ abstract class TlacTypes extends TlacFront {
       if (x.primed && isEnAbstractVar(d, x)) return null;
       Bind sb = lookupSubst(d, x);
       if (sb != null) {
-        if (sb instanceof BSubst bs) return tv(bs.e(), x.withSubst(bs.env(), bs.subst()));
+        if (sb instanceof BSubst bs) return tv(bs.e(), x.withSubstAt(bs.env(), bs.subst(), bs.at()));
         return null;
       }
       if (d.getKind() == VariableDeclKind) {

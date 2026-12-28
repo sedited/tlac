@@ -382,7 +382,7 @@ static inline int64_t seq_len(V s) {
   return seq_len_slow(s);
 #endif
   TLC(TLC_SEQ);
-  if (__builtin_expect(VK(s) == K_FCN && (VSEQ(s) || VN(s) == 0), 1)) return (int64_t)VN(s);
+  if (__builtin_expect(VK(s) == K_FCN && !VLAZYF(s) && (VSEQ(s) || VN(s) == 0), 1)) return (int64_t)VN(s);
   return seq_len_slow(s);
 }
 static inline V seq_head(V s) {

@@ -71,14 +71,20 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     BLetFn(OpDefNode def, Env env) { this(def, env, null, null); }
     BLetFn(OpDefNode def, Env env, Env subst) { this(def, env, subst, null); }
   }
-  record BOpArg(ExprOrOpArgNode arg, Env env, Env subst) implements Bind {
-    BOpArg(ExprOrOpArgNode arg, Env env) { this(arg, env, null); }
+  record BOpArg(ExprOrOpArgNode arg, Env env, Env subst, String at) implements Bind {
+    BOpArg(ExprOrOpArgNode arg, Env env) { this(arg, env, null, null); }
+    BOpArg(ExprOrOpArgNode arg, Env env, Env subst) { this(arg, env, subst, null); }
   }
-  record BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo) implements Bind {
-    BExpr(ExprOrOpArgNode e, Env env, String memo) { this(e, env, null, memo); }
+  record BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo, String at) implements Bind {
+    BExpr(ExprOrOpArgNode e, Env env, String memo) { this(e, env, null, memo, null); }
+    BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo) { this(e, env, subst, memo, null); }
   }
-  record BSubst(ExprOrOpArgNode e, Env env, Env subst) implements Bind {}
-  record BSubstOp(ExprOrOpArgNode arg, Env env, Env subst) implements Bind {}
+  record BSubst(ExprOrOpArgNode e, Env env, Env subst, String at) implements Bind {
+    BSubst(ExprOrOpArgNode e, Env env, Env subst) { this(e, env, subst, null); }
+  }
+  record BSubstOp(ExprOrOpArgNode arg, Env env, Env subst, String at) implements Bind {
+    BSubstOp(ExprOrOpArgNode arg, Env env, Env subst) { this(arg, env, subst, null); }
+  }
   record BSubstOpDef(OpDefNode def, Env env, Env subst) implements Bind {}
   record BLetRec(OpDefNode def, String fn, List<String> live) implements Bind {}
   record BRecFn(OpDefNode def, String fn, List<String> live, int np) implements Bind {}
@@ -150,6 +156,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     Ctx withSubst(Env e, Env s) {
       boolean same = s == subst;
       return new Ctx(e, primed, init, at, live, mayAssign, mustAssign, scope, s0Known, same ? fcnCse : Map.of(), same ? recCse : Map.of(), s, en);
+    }
+    Ctx withSubstAt(Env e, Env s, String a) {
+      boolean same = s == subst;
+      return new Ctx(e, primed, init, a != null ? a : at, live, mayAssign, mustAssign, scope, s0Known, same ? fcnCse : Map.of(), same ? recCse : Map.of(), s, en);
     }
     Ctx prime() { return new Ctx(env, true, init, at, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse, subst, en); }
     Ctx at(String a) { return new Ctx(env, primed, init, a, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse, subst, en); }
@@ -462,11 +472,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         + ":" + String.join(",", l.deps())
         + ":" + canonEnvKeyRec(l.env(), active, depth + 1)
         + ":" + canonEnvKeyRec(l.subst(), active, depth + 1);
-    if (b instanceof BLetFn lf) return "lf:" + defKey(lf.def()) + ":" + canonEnvKeyRec(lf.env(), active, depth + 1) + ":" + canonEnvKeyRec(lf.subst(), active, depth + 1);
-    if (b instanceof BOpArg oa) return "oa:" + astKey(oa.arg()) + ":" + canonEnvKeyRec(oa.env(), active, depth + 1) + ":" + canonEnvKeyRec(oa.subst(), active, depth + 1);
-    if (b instanceof BExpr be) return "e:" + astKey(be.e()) + ":" + (be.memo() != null ? be.memo() : "") + ":" + canonEnvKeyRec(be.env(), active, depth + 1) + ":" + canonEnvKeyRec(be.subst(), active, depth + 1);
-    if (b instanceof BSubst bs) return "s:" + astKey(bs.e()) + ":" + canonEnvKeyRec(bs.env(), active, depth + 1) + ":" + canonEnvKeyRec(bs.subst(), active, depth + 1);
-    if (b instanceof BSubstOp bso) return "so:" + astKey(bso.arg()) + ":" + canonEnvKeyRec(bso.env(), active, depth + 1) + ":" + canonEnvKeyRec(bso.subst(), active, depth + 1);
+    if (b instanceof BLetFn lf) return "lf:" + defKey(lf.def()) + ":" + (lf.at() != null ? lf.at() : "") + ":" + canonEnvKeyRec(lf.env(), active, depth + 1) + ":" + canonEnvKeyRec(lf.subst(), active, depth + 1);
+    if (b instanceof BOpArg oa) return "oa:" + astKey(oa.arg()) + ":" + (oa.at() != null ? oa.at() : "") + ":" + canonEnvKeyRec(oa.env(), active, depth + 1) + ":" + canonEnvKeyRec(oa.subst(), active, depth + 1);
+    if (b instanceof BExpr be) return "e:" + astKey(be.e()) + ":" + (be.memo() != null ? be.memo() : "") + ":" + (be.at() != null ? be.at() : "") + ":" + canonEnvKeyRec(be.env(), active, depth + 1) + ":" + canonEnvKeyRec(be.subst(), active, depth + 1);
+    if (b instanceof BSubst bs) return "s:" + astKey(bs.e()) + ":" + (bs.at() != null ? bs.at() : "") + ":" + canonEnvKeyRec(bs.env(), active, depth + 1) + ":" + canonEnvKeyRec(bs.subst(), active, depth + 1);
+    if (b instanceof BSubstOp bso) return "so:" + astKey(bso.arg()) + ":" + (bso.at() != null ? bso.at() : "") + ":" + canonEnvKeyRec(bso.env(), active, depth + 1) + ":" + canonEnvKeyRec(bso.subst(), active, depth + 1);
     if (b instanceof BSubstOpDef bsd) return "sd:" + defKey(bsd.def()) + ":" + canonEnvKeyRec(bsd.env(), active, depth + 1) + ":" + canonEnvKeyRec(bsd.subst(), active, depth + 1);
     if (b instanceof BLetRec lr) return "lr:" + lr.fn() + ":" + String.join(",", lr.live());
     if (b instanceof BRecFn rf) return "rf:" + rf.fn() + ":" + String.join(",", rf.live()) + ":" + rf.np();
@@ -852,7 +862,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     for (Subst u : s.getSubsts()) {
       OpDeclNode op = u.getOp();
       ExprOrOpArgNode expr = u.getExpr();
-      se.m.put(op, op.getArity() > 0 || expr instanceof OpArgNode ? new BSubstOp(expr, x.env, x.subst) : new BSubst(expr, x.env, x.subst));
+      se.m.put(op, op.getArity() > 0 || expr instanceof OpArgNode ? new BSubstOp(expr, x.env, x.subst, x.at) : new BSubst(expr, x.env, x.subst, x.at));
     }
     return x.withSubst(x.env, se);
   }

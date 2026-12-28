@@ -665,7 +665,7 @@ abstract class TlacAct extends TlacExpr {
       if (d.getInRecursive()) {
         if (Math.max(levelOf(d), levelInCtx(d.getBody(), c)) >= (x.init ? 1 : 2) || ar) {
           Env e = c.env.with(d, null);
-          e.m.put(d, new BLetFn(d, e, c.subst));
+          e.m.put(d, new BLetFn(d, e, c.subst, c.at));
           c = c.env(e);
           continue;
         }
@@ -673,11 +673,11 @@ abstract class TlacAct extends TlacExpr {
         continue;
       }
       if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
-      if (d.getArity() == 0 && d.getBody() != null && !ar && letPrimed(l, d, c)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null))); continue; }
+      if (d.getArity() == 0 && d.getBody() != null && !ar && letPrimed(l, d, c)) { c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null, c.at))); continue; }
       if (d.getArity() == 0 && !ar) {
         if (d.getBody() != null && (resolveInfFcn(d.getBody(), c.env, c.subst, 0) != null || levelInCtx(d.getBody(), c) >= (x.init ? 1 : 2))) {
           Env e = c.env.with(d, null);
-          e.m.put(d, new BLet(d, e, c.subst, null));
+          e.m.put(d, new BLet(d, e, c.subst, null, c.at));
           c = c.env(e);
           continue;
         }
@@ -700,14 +700,14 @@ abstract class TlacAct extends TlacExpr {
         String t;
         if (NOFAST) {
           Env e = c.env.with(d, null);
-          e.m.put(d, new BLet(d, e, c.subst, null));
+          e.m.put(d, new BLet(d, e, c.subst, null, c.at));
           c = c.env(e);
           continue;
         }
         if ((t = thunk(d.getBody(), c, o, ufa ? 0 : LETMIN)) != null) {
           o.append("\n");
           Env e = c.env.with(d, null);
-          e.m.put(d, new BLet(d, e, c.subst, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
+          e.m.put(d, new BLet(d, e, c.subst, t + "->memo", t, c.primed, c.init, lastS1, lastDeps, null, c.at));
           c = c.env(e).live(t + "->memo");
           continue;
         }
@@ -720,12 +720,12 @@ abstract class TlacAct extends TlacExpr {
         } else {
           o.append("V ").append(m).append(" = VNONE;\n");
           Env e = c.env.with(d, null);
-          e.m.put(d, new BLet(d, e, c.subst, m));
+          e.m.put(d, new BLet(d, e, c.subst, m, c.at));
           c = c.env(e).live(m);
         }
       } else {
         Env e = c.env.with(d, null);
-        e.m.put(d, new BLetFn(d, e, c.subst));
+        e.m.put(d, new BLetFn(d, e, c.subst, c.at));
         c = c.env(e);
       }
     }
@@ -750,7 +750,7 @@ abstract class TlacAct extends TlacExpr {
     ExprOrOpArgNode[] g = a.getArgs();
     if (op instanceof FormalParamNode fp) {
       Bind b = x.env.get(fp);
-      if (g.length == 0 && b instanceof BExpr e && e.memo() == null) { act(e.e(), x.withSubst(e.env(), e.subst()), k, o); return; }
+      if (g.length == 0 && b instanceof BExpr e && e.memo() == null) { act(e.e(), x.withSubstAt(e.env(), e.subst(), e.at()), k, o); return; }
       if (b instanceof BOpArg oa) { actOpArg(oa, a, g, x, k, o); return; }
       guard(n, x, k, o);
       return;
@@ -758,13 +758,13 @@ abstract class TlacAct extends TlacExpr {
     if (op instanceof OpDeclNode cd) {
       Bind sb = lookupSubst(cd, x);
       if (sb != null) {
-        if (g.length == 0 && sb instanceof BSubst bs) { act(bs.e(), x.withSubst(bs.env(), bs.subst()), k, o); return; }
+        if (g.length == 0 && sb instanceof BSubst bs) { act(bs.e(), x.withSubstAt(bs.env(), bs.subst(), bs.at()), k, o); return; }
         if (sb instanceof BSubstOpDef bsd && !bsd.def().getInRecursive() && bsd.def().getArity() == g.length) {
           inlineAct(bsd.def(), bsd.env(), bsd.subst(), g, x, k, o, n);
           return;
         }
         if (sb instanceof BSubstOp bso && bso.arg() instanceof OpArgNode) {
-          actOpArg(new BOpArg(bso.arg(), bso.env(), bso.subst()), a, g, x, k, o);
+          actOpArg(new BOpArg(bso.arg(), bso.env(), bso.subst(), bso.at()), a, g, x, k, o);
           return;
         }
         guard(n, x, k, o);
@@ -1563,13 +1563,13 @@ abstract class TlacAct extends TlacExpr {
     curSite = id;
     Set<SymbolNode> stParams = !x.init ? strict(d.getBody()) : Set.of();
     for (int i = 0; i < ps.length; i++) {
-      if (ps[i].getArity() > 0) { e.m.put(ps[i], new BOpArg(g[i], x.env, x.subst)); continue; }
-      if (paramPrimed(d, i)) { e.m.put(ps[i], new BExpr(g[i], x.env, x.subst, null)); continue; }
+      if (ps[i].getArity() > 0) { e.m.put(ps[i], new BOpArg(g[i], x.env, x.subst, x.at)); continue; }
+      if (paramPrimed(d, i)) { e.m.put(ps[i], new BExpr(g[i], x.env, x.subst, null, x.at)); continue; }
       if (g[i] instanceof OpApplNode ga && ga.getArgs().length == 0 && ga.getOperator() instanceof FormalParamNode fp && x.env.get(fp) instanceof BVal bv) {
         e.m.put(ps[i], bv);
         continue;
       }
-      if (resolveInfFcn(g[i], x.env, x.subst, 0) != null) { e.m.put(ps[i], new BExpr(g[i], x.env, x.subst, null)); continue; }
+      if (resolveInfFcn(g[i], x.env, x.subst, 0) != null) { e.m.put(ps[i], new BExpr(g[i], x.env, x.subst, null, x.at)); continue; }
       boolean pUfa = d.getBody() != null && symUnderFa(d.getBody(), ps[i]);
       if (!NOFAST && !x.init && levelInCtx(g[i], x) < 2 && stParams.contains(ps[i]) && !pUfa && loc(g[i], x) == null && shapeOf(g[i], x, 0) == null) {
         String memo = nm("_A");
@@ -1585,7 +1585,7 @@ abstract class TlacAct extends TlacExpr {
         o.append("V ").append(memo).append(" = VNONE;\n");
         c = c.live(memo);
       }
-      e.m.put(ps[i], new BExpr(g[i], x.env, x.subst, memo));
+      e.m.put(ps[i], new BExpr(g[i], x.env, x.subst, memo, x.at));
     }
     act(d.getBody(), c.withSubst(e, baseSubst), k, o);
     curSite = outer;
@@ -1947,7 +1947,7 @@ abstract class TlacAct extends TlacExpr {
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
         if (rfsBody(d) != null) { BRecFn rb = recFn(d, c); c = c.env(c.env.with(d, rb)); continue; }
         if (d.getArity() == 0 && d.getBody() != null && letPrimed(l, d, c)) {
-          c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null)));
+          c = c.env(c.env.with(d, new BExpr(d.getBody(), c.env, c.subst, null, c.at)));
           continue;
         }
         if (d.getArity() == 0) {
@@ -2092,7 +2092,7 @@ abstract class TlacAct extends TlacExpr {
     }
     if (e instanceof OpApplNode a && L.kind != LLEAF && inlining < 20) {
       SymbolNode op = a.getOperator();
-      if (op instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be && be.memo() == null) { assignInto(L, p, be.e(), x.withSubst(be.env(), be.subst()), o, f); return; }
+      if (op instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be && be.memo() == null) { assignInto(L, p, be.e(), x.withSubstAt(be.env(), be.subst(), be.at()), o, f); return; }
       if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && x.env.get(d) == null) {
         Object look = tool.lookup(d, Context.Empty, false);
         OpDefNode dd = look instanceof OpDefNode od ? od : d;
@@ -2157,7 +2157,7 @@ abstract class TlacAct extends TlacExpr {
               if (!st[i] && !safe(g[i], x)) {
                 String m = nm("_A");
                 o.append("V ").append(m).append(" = VNONE;\n");
-                en.m.put(ps[i], new BExpr(g[i], x.env, x.subst, m));
+                en.m.put(ps[i], new BExpr(g[i], x.env, x.subst, m, x.at));
                 lv.add(m);
                 continue;
               }

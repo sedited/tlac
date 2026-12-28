@@ -2104,4 +2104,111 @@ EOF
 run_spec r7_nested_except_letfn NestedExceptLetFnAt NestedExceptLetFnAt 0 "2 distinct states found"
 echo "ok   57_r7_nested_except_letfn_at (2 states, BLetFn.at & inf-fcn BLet.at preserved outer @)"
 
+# ============================================================================
+# 58. R8 HIGH (#1): symUnderFa through OPCODE_fc bounds (DOMAIN [z \in s |-> ...])
+# ============================================================================
+mkdir -p "$W/sp/r8_fc_bound_ufa"
+cat > "$W/sp/r8_fc_bound_ufa/FcBoundUfa.tla" << 'EOF'
+---- MODULE FcBoundUfa ----
+EXTENDS Integers
+VARIABLE x
+S(p) == {y \in DOMAIN [z \in {p} |-> 1] : TRUE}
+H(s) == \E k \in DOMAIN [z \in s |-> z[1]] : k[1] = 42
+F(s) == [z \in s |-> z[1]]
+Init == x = 0
+Next ==
+  /\ x' = 1
+  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN /\ (\E y \in S(f) : y[1] = 42)
+        /\ H({f})
+        /\ (\E k \in DOMAIN F({f}) : k[1] = 42)
+====
+EOF
+cat > "$W/sp/r8_fc_bound_ufa/FcBoundUfa.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r8_fc_bound_ufa FcBoundUfa FcBoundUfa 0 "2 distinct states found"
+echo "ok   58_r8_fc_bound_ufa (2 states, symUnderFa propagated underFa/q-usage into OPCODE_fc bounds)"
+
+# ============================================================================
+# 59. R8 HIGH (#2): nested EXCEPT outer @ via BExpr, BOpArg (LAMBDA), BSubst
+# ============================================================================
+mkdir -p "$W/sp/r8_nested_except_at_all"
+cat > "$W/sp/r8_nested_except_at_all/R8Sub.tla" << 'EOF'
+---- MODULE R8Sub ----
+EXTENDS Integers
+CONSTANT K
+Val == K + 4
+====
+EOF
+cat > "$W/sp/r8_nested_except_at_all/NestedExceptAll.tla" << 'EOF'
+---- MODULE NestedExceptAll ----
+EXTENDS Integers
+VARIABLE x
+ApplyInf(b, h) == [b EXCEPT ![2] = h[1]][2]
+UseLazy(b, flag, v) == [b EXCEPT ![2] = IF flag THEN v ELSE @][2]
+ApplyHO(b, Op(_)) == [b EXCEPT ![2] = Op(3)][2]
+Init == x = 0
+Next ==
+  /\ x' = 1
+  /\ LET a == <<10, 20>>
+         b == <<100, 200>>
+         r1 == [a EXCEPT ![1] = ApplyInf(b, [n \in Nat |-> @ + n])]
+         r2 == [a EXCEPT ![1] = UseLazy(b, TRUE, @ + 2)]
+         r3 == [a EXCEPT ![1] = ApplyHO(b, LAMBDA y : @ + y)]
+         r4 == [a EXCEPT ![1] =
+                  LET S == INSTANCE R8Sub WITH K <- @
+                  IN [b EXCEPT ![2] = [k \in 1..2 |-> IF k = 1 THEN S!Val ELSE @]][2][1]]
+         r5 == [a EXCEPT ![1] =
+                  LET lp == IF x' = 1 THEN @ + 5 ELSE 0
+                  IN [b EXCEPT ![2] = lp][2]]
+     IN r1[1] = 11 /\ r2[1] = 12 /\ r3[1] = 13 /\ r4[1] = 14 /\ r5[1] = 15
+====
+EOF
+cat > "$W/sp/r8_nested_except_at_all/NestedExceptAll.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r8_nested_except_at_all NestedExceptAll NestedExceptAll 0 "2 distinct states found"
+echo "ok   59_r8_nested_except_at_all (2 states, BExpr/BOpArg/BSubst/letPrimed preserved outer @)"
+
+# ============================================================================
+# 60. R8 HIGH (#3): Len / Cardinality / IsFiniteSet & .. lazy preservation
+# ============================================================================
+mkdir -p "$W/sp/r8_len_card_fin_lazy"
+cat > "$W/sp/r8_len_card_fin_lazy/LenCardFinLazy.tla" << 'EOF'
+---- MODULE LenCardFinLazy ----
+EXTENDS Integers, Sequences, FiniteSets
+VARIABLE x
+OpLen(s) == Len(s)
+OpLenTup(p) == Len(<<p>>)
+OpCard(p) == Cardinality({p})
+OpFin(p) == IsFiniteSet({p})
+S1(p) == {y \in 1..Len(<<p>>) : TRUE}
+S2(p) == {y \in 1..Cardinality({p}) : TRUE}
+Init == x = 0
+Next ==
+  /\ x' = 1
+  /\ LET f == [i \in 1..2 |-> IF i = 1 THEN 10 ELSE 1 \div 0]
+         g == [i \in {1, 2} |-> IF i = 1 THEN x ELSE 1 \div 0]
+         e == [i \in 1..0 |-> 1 \div 0]
+     IN /\ Len(f) = 2
+        /\ Len(g) = 2
+        /\ Len(e) = 0
+        /\ OpLen(f) = 2
+        /\ OpLenTup(f) = 1
+        /\ OpCard(f) = 1
+        /\ OpFin(f)
+        /\ (\E y \in S1(f) : y = 1)
+        /\ (\E y \in S2(f) : y = 1)
+====
+EOF
+cat > "$W/sp/r8_len_card_fin_lazy/LenCardFinLazy.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r8_len_card_fin_lazy LenCardFinLazy LenCardFinLazy 0 "2 distinct states found"
+echo "ok   60_r8_len_card_fin_lazy (2 states, seq_len_slow + emitLazyArg + symUnderFa kept Len/Card/IsFiniteSet lazy)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"
