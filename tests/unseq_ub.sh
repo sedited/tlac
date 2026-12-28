@@ -946,6 +946,7 @@ GlobalAgg(p) == IF flag THEN [x |-> [a |-> 1, b |-> 2], y |-> [a |-> 1, b |-> 2]
                 ELSE [x |-> p, y |-> p]
 TvF(p) == p.a + p.b
 TvG(p) == p.a + p.a
+TvH(p) == p + p
 ActP(P) ==
   \/ (flag = TRUE /\ flag' = FALSE /\ idx' = 1 /\ arr' = [arr EXCEPT ![1].a = 1] /\ r' = r)
   \/ (flag = FALSE /\ P /\ P /\ flag' = TRUE /\ idx' = 0 /\ arr' = [arr EXCEPT ![2].b = 3]
@@ -969,6 +970,7 @@ Inv ==
          /\ LocalTv(arr[Print("TV_ONCE", li)].a) = (IF flag THEN 0 ELSE 2))
   /\ (flag \/ TvF(arr[Print("TVA_ONCE", idx)]) = 3)
   /\ (flag \/ TvG(arr[Print("TVA2_ONCE", idx)]) = 2)
+  /\ (flag \/ TvH(arr[Print("TVH_ONCE", idx)].a) = 2)
   /\ r.x.a = 1 /\ r.y.b = 2
 ====
 EOF
@@ -981,11 +983,11 @@ EOF
 TLA_OUT="$W/o/benobyp" TLAC_BUILD_ONLY=1 "$T" "$W/sp/benobyp" BExprMemoNoBypass BExprMemoNoBypass 30 >/dev/null
 bnod=$(out_dir "$W/o/benobyp" BExprMemoNoBypass)
 verify_unseq "$bnod" "BExprMemoNoBypass" "" run "2 distinct states found"
-for tag in LOC_ONCE TV_ONCE AGG_ONCE TVA_ONCE TVA2_ONCE ACT_ONCE; do
+for tag in LOC_ONCE TV_ONCE AGG_ONCE TVA_ONCE TVA2_ONCE TVH_ONCE ACT_ONCE; do
   cnt_t=$(echo "$LAST_UB_OUT" | grep -c "\"$tag\"" || true)
   [ "$cnt_t" = "1" ] || fail "BExprMemoNoBypass printed $tag $cnt_t times (expected 1)"
 done
-echo "ok   reg_r4_r5_bexpr_and_tvappl (loc + tvBind + assignInto + act + tvAppl preserve single-eval: 6 tags printed 1x each: 2 states)"
+echo "ok   reg_r4_r5_bexpr_and_tvappl (loc + tvBind + assignInto + act + tvAppl BLoc+TX preserve single-eval: 7 tags printed 1x each: 2 states)"
 
 # ============================================================================
 # 20. RedTeam R4/R5 Fix #2: unwrapFilter guards BLoc with !l.chk && const off
@@ -1023,9 +1025,10 @@ cnt_uf=$(echo "$LAST_UB_OUT" | grep -c '"UF_ONCE"' || true)
 echo "ok   reg_r4_r5_unwrapFilter_dyn_bloc (dead-branch F/F2 + live UF_ONCE printed 1x: 2 states)"
 
 # ============================================================================
-# 21. RedTeam R4/R5 Fix #3: Non-lazy spec with local formal param u in >=LETMIN
-#     big: CONSTANT K, BSubstOp F <- HelperP, BOpArg Apply(HelperP, big),
-#     LET q == big IN q' + 1, LET F(p) == p' + 1 IN F(big), UNCHANGED
+# 21. RedTeam R4/R5/R6 Fix #3: Non-lazy spec with local formal param u in
+#     >=LETMIN big (emits TL_TH thunk in OuterS + BExpr in Outer):
+#     CONSTANT K, BSubstOp F <- Inc, BOpArg Apply, LET q == K IN q'+1,
+#     LET L(p) == p'+1 IN L(K), UNCHANGED (K + y)
 # ============================================================================
 mkdir -p "$W/sp/prsub"
 cat > "$W/sp/prsub/PrimedSubstSub.tla" <<'EOF'
@@ -1035,7 +1038,19 @@ CONSTANTS K, F(_)
 VARIABLE y
 HelperK == (K + y)' + 1
 HelperF == (F(K + y))' + 1
-Op == (LET a == HelperK IN a + a) + (LET b == HelperF IN b + b)
+HelperA1 == LET q == K IN q' + 1
+HelperA2 == LET L(p) == p' + 1 IN L(K)
+HelperUC == UNCHANGED (K + y)
+ApplySub(G(_), v) == LET b == (G(v + y))' + 1 IN b + b
+HelperApp == ApplySub(F, K)
+Op ==
+  LET a == HelperK
+      b == HelperF
+      a1 == HelperA1
+      a2 == HelperA2
+      uc == HelperUC
+      ap == HelperApp
+  IN (a + a) + (b + b) + (a1 + a1) + (a2 + a2) + (ap + ap) + (IF (uc = uc) /\ ~uc THEN 0 ELSE 99999)
 ====
 EOF
 cat > "$W/sp/prsub/PrimedSubstMain.tla" <<'EOF'
@@ -1046,6 +1061,15 @@ HelperP(p) == p' + 1
 Inc(z) == z + 1
 Apply(G(_), v) == LET b == G(v) IN b + b
 S(v, G(_)) == INSTANCE PrimedSubstSub WITH K <- v, F <- G
+OuterS(u) ==
+  LET big ==
+        (u + 1) + (u + 2) + (u + 3) + (u + 4) + (u + 5)
+        + (u + 6) + (u + 7) + (u + 8) + (u + 9) + (u + 10)
+        + (u + 11) + (u + 12) + (u + 13) + (u + 14) + (u + 15)
+        + (u + 16) + (u + 17) + (u + 18) + (u + 19) + (u + 20)
+      wantBig == 210 + 20 * u
+  IN S(big, Inc)!Op =
+       2 * (wantBig + (1 - y) + 1) + 6 * (wantBig + (1 - y) + 2) + 4 * (wantBig + 1)
 Outer(u) ==
   LET big ==
         (u + 1) + (u + 2) + (u + 3) + (u + 4) + (u + 5)
@@ -1062,9 +1086,8 @@ Outer(u) ==
      /\ a2 + a2 = 2 * (wantBig + 1)
      /\ Apply(HelperP, big) = 2 * (wantBig + 1)
      /\ (uc = uc) /\ ~uc
-     /\ S(big, Inc)!Op = 2 * (wantBig + (1 - y) + 1) + 2 * (wantBig + (1 - y) + 2)
 Init == y = 0
-Next == y' = 1 - y /\ Outer(1)
+Next == y' = 1 - y /\ (\E u \in {1} : OuterS(u) /\ Outer(u))
 Inv == y \in {0, 1}
 ====
 EOF
@@ -1077,9 +1100,10 @@ EOF
 TLA_OUT="$W/o/prsub" TLAC_BUILD_ONLY=1 "$T" "$W/sp/prsub" PrimedSubstMain PrimedSubstMain 30 >/dev/null
 psod=$(out_dir "$W/o/prsub" PrimedSubstMain)
 ! grep -q 'TLAC_LAZY_FCN' "$psod/model.c" || fail "PrimedSubstMain should be non-lazy"
+grep -q 'TL_TH' "$psod/model.c" || fail "PrimedSubstMain did not emit TL_TH thunk for >=LETMIN big"
 grep -q 'mf_' "$psod/model.c" || fail "PrimedSubstMain did not emit mf_*"
 verify_unseq "$psod" "PrimedSubstMain" "" run "2 distinct states found"
-echo "ok   reg_r4_r5_primed_subst_and_param (non-lazy big(u) via CONSTANT K, BSubstOp, BOpArg, LET q/F(p) prime, UNCHANGED: 2 states)"
+echo "ok   reg_r4_r5_r6_primed_subst_and_param (non-lazy TL_TH big(u) via CONSTANT K, BSubstOp, BOpArg, LET q/L(p) prime, UNCHANGED: 2 states)"
 
 # ============================================================================
 # 22. RedTeam R4/R5 Fix #1/#4: pureInCtx PureKey(d, env, subst) —
