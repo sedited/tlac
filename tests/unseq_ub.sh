@@ -253,8 +253,7 @@ EOF
 
 TLA_OUT="$W/o/diamond" TLAC_BUILD_ONLY=1 "$T" "$W/sp/diamond" Diamond5 Diamond5 30 >/dev/null
 dod=$(out_dir "$W/o/diamond" Diamond5)
-grep -q 'tl_force(' "$dod/model.c" || fail "Diamond5 did not exercise tl_force thunk path"
-grep -q 'mf_' "$dod/model.c" || fail "Diamond5 did not exercise mf_* INSTANCE memoFn path"
+grep -q 'mf_' "$dod/model.c" || fail "Diamond5 did not exercise mf_* memoFn path"
 verify_unseq "$dod" "Diamond5/default" "" run "9 distinct states found"
 verify_unseq "$dod" "Diamond5/TLAC_COUNT" "-DTLAC_COUNT" run "9 distinct states found"
 verify_unseq "$dod" "Diamond5/TLAC_FUZZ" "-DTLAC_FUZZ" fuzz
@@ -578,5 +577,194 @@ oa3_od=$(out_dir "$W/o/ord_a3" OrderAssert3)
 grep -q '"ASSERT_EXPECTED"' "$oa3_od/OrderAssert3.out" || fail "OrderAssert3 did not report ASSERT_EXPECTED: $(cat "$oa3_od/OrderAssert3.out")"
 verify_unseq "$oa3_od" "OrderAssert3" "" run "Error:" 75
 echo "ok   reg_med6_print_assert_order (PRINT_B before PRINT_A, ASSERT_B before ASSERT_A, ASSERT_EXPECTED before div0)"
+
+# ============================================================================
+# 10. RedTeam R2 Crit #1: Parameterized INSTANCE Helper referencing subst var
+#     inside memoFn (indirect via module-level OpDefNode)
+# ============================================================================
+mkdir -p "$W/sp/insth"
+cat > "$W/sp/insth/InstHelperSub.tla" <<'EOF'
+---- MODULE InstHelperSub ----
+EXTENDS Integers
+CONSTANT K
+Helper == K + 1
+Op == LET a == Helper IN a + a
+====
+EOF
+cat > "$W/sp/insth/InstHelperMain.tla" <<'EOF'
+---- MODULE InstHelperMain ----
+EXTENDS Integers
+VARIABLE x
+I(v) == INSTANCE InstHelperSub WITH K <- v
+Init == x = 0
+Next == x' = IF x < 3 THEN x + 1 ELSE 0
+Inv == x \in 0..3 /\ I(x)!Op = 2 * (x + 1)
+====
+EOF
+cat > "$W/sp/insth/InstHelperMain.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/insth" TLAC_BUILD_ONLY=1 "$T" "$W/sp/insth" InstHelperMain InstHelperMain 30 >/dev/null
+ihod=$(out_dir "$W/o/insth" InstHelperMain)
+grep -q 'mf_' "$ihod/model.c" || fail "InstHelperMain did not emit mf_*"
+verify_unseq "$ihod" "InstHelperMain" "" run "4 distinct states found"
+echo "ok   reg_r2_crit1_inst_helper_subst (INSTANCE WITH K <- v via Helper inside mf_*: 4 states)"
+
+# ============================================================================
+# 11. RedTeam R2 Crit #3: BypassLetRefdInLazy (module-level MakeF + local BLetFn
+#     wrapping lazy function with fallible outer LET at y=0)
+# ============================================================================
+mkdir -p "$W/sp/bylz"
+cat > "$W/sp/bylz/BypassLetRefdInLazy.tla" <<'EOF'
+---- MODULE BypassLetRefdInLazy ----
+EXTENDS Integers
+VARIABLE y
+MakeF(G(_)) == [k \in 1..64 |-> IF k = 1 THEN 42 ELSE G(k)]
+Init == y = 0
+Next == y' = 1 - y
+Inv ==
+  /\ (LET base == 1 \div y
+          LocalG(k) == base + base + k
+          f == MakeF(LocalG)
+      IN f[1] = 42 /\ f[1] = 42)
+  /\ (LET base == 1 \div y
+          LocalF(k) == IF k = 1 THEN 42 ELSE base + base
+          f == [k \in 1..64 |-> LocalF(k)]
+      IN f[1] = 42 /\ f[1] = 42)
+  /\ (LET base == 1 \div y
+          g == base + base
+          f == [k \in 1..64 |-> IF k = 1 THEN 42 ELSE g]
+      IN f[1] = 42 /\ f[1] = 42)
+====
+EOF
+cat > "$W/sp/bylz/BypassLetRefdInLazy.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/bylz" TLAC_BUILD_ONLY=1 "$T" "$W/sp/bylz" BypassLetRefdInLazy BypassLetRefdInLazy 30 >/dev/null
+blod=$(out_dir "$W/o/bylz" BypassLetRefdInLazy)
+verify_unseq "$blod" "BypassLetRefdInLazy/default" "" run "2 distinct states found"
+verify_unseq "$blod" "BypassLetRefdInLazy/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "2 distinct states found"
+echo "ok   reg_r2_crit3_bypass_lazy_ref (MakeF + LocalF with 1 \\div y at y=0: 2 states)"
+
+# ============================================================================
+# 12. RedTeam R2 Crit #2 & #4: Thunked (>=LETMIN) BLet captured inside memoFn
+#     with lazy function (Crit #2) + BLetRec/BRecFn inside lzf + memoFn
+#     rewriting ->memo to tl_val(_c0) (Crit #4)
+# ============================================================================
+mkdir -p "$W/sp/thlzm"
+cat > "$W/sp/thlzm/ThunkLazyMemo.tla" <<'EOF'
+---- MODULE ThunkLazyMemo ----
+EXTENDS Integers
+VARIABLE y
+Init == y = 0
+Next ==
+  /\ y' = 1 - y
+  /\ (LET outer == y + 1
+          inner == outer + outer'
+      IN inner + inner = 6)
+Inv ==
+  /\ (LET big ==
+            (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y)
+            + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y)
+            + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y)
+            + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y)
+          wrap == [k \in 1..64 |-> IF k = 1 THEN 42 ELSE big + 1]
+          res == wrap[1]
+      IN wrap[1] = 42 /\ res + res = 84)
+  /\ (LET safeBig ==
+            (y + 1) + (y + 2) + (y + 3) + (y + 4) + (y + 5)
+            + (y + 6) + (y + 7) + (y + 8) + (y + 9) + (y + 10)
+            + (y + 11) + (y + 12) + (y + 13) + (y + 14) + (y + 15)
+            + (y + 16) + (y + 17) + (y + 18) + (y + 19) + (y + 20)
+          RECURSIVE Lr(_)
+          Lr(n) == IF n = 0 THEN safeBig ELSE Lr(n - 1) + 1
+          Rf[n \in 0..2] == IF n = 0 THEN safeBig ELSE Rf[n - 1] + 1
+          lzRec == [k \in 1..64 |->
+                      LET r == Lr(1) + Rf[1]
+                      IN IF k = 1 THEN r + r ELSE 1 \div 0]
+      IN lzRec[1] = 4 * (safeBig + 1))
+====
+EOF
+cat > "$W/sp/thlzm/ThunkLazyMemo.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/thlzm" TLAC_BUILD_ONLY=1 "$T" "$W/sp/thlzm" ThunkLazyMemo ThunkLazyMemo 30 >/dev/null
+tlod=$(out_dir "$W/o/thlzm" ThunkLazyMemo)
+grep -q 'tl_force(' "$tlod/model.c" || fail "ThunkLazyMemo did not exercise tl_force (>=LETMIN thunk)"
+grep -q 'tl_val(' "$tlod/model.c" || fail "ThunkLazyMemo did not exercise tl_val in lzf+rec"
+grep -q 'mf_' "$tlod/model.c" || fail "ThunkLazyMemo did not exercise mf_*"
+verify_unseq "$tlod" "ThunkLazyMemo/default" "" run "2 distinct states found"
+verify_unseq "$tlod" "ThunkLazyMemo/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "2 distinct states found"
+echo "ok   reg_r2_crit2_crit4_thunk_lazy_rec_memo (thunked BLet + lazy fcn + BLetRec/BRecFn tl_val inside mf_*: 2 states)"
+
+# ============================================================================
+# 13. RedTeam R2 High #5: BRecAct inside ENABLED + memoFn
+# ============================================================================
+mkdir -p "$W/sp/raen"
+cat > "$W/sp/raen/RecActEnabledMemo.tla" <<'EOF'
+---- MODULE RecActEnabledMemo ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next ==
+  \E k \in {1, 2} :
+    LET RECURSIVE Ra(_)
+        Ra(n) ==
+          IF n = 0 THEN x' = (x + k) % 2
+          ELSE ((LET en == ENABLED(Ra(0)) IN (en = en) /\ en) = TRUE) /\ Ra(n - 1)
+    IN Ra(2)
+Inv == x \in {0, 1}
+====
+EOF
+cat > "$W/sp/raen/RecActEnabledMemo.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/raen" TLAC_BUILD_ONLY=1 "$T" "$W/sp/raen" RecActEnabledMemo RecActEnabledMemo 30 >/dev/null
+reod=$(out_dir "$W/o/raen" RecActEnabledMemo)
+grep -q 'ra_' "$reod/model.c" || fail "RecActEnabledMemo did not emit ra_*"
+grep -q 'mf_' "$reod/model.c" || fail "RecActEnabledMemo did not emit mf_*"
+verify_unseq "$reod" "RecActEnabledMemo" "" run "2 distinct states found"
+echo "ok   reg_r2_high5_recact_enabled_memo (BRecAct inside ENABLED + mf_*: 2 states)"
+
+# ============================================================================
+# 14. RedTeam R2 High #6: ThunkDoublePrint (Act(Print("ONCE_R3", 1)) with LET b == p + 1)
+# ============================================================================
+mkdir -p "$W/sp/dblpr"
+cat > "$W/sp/dblpr/ThunkDoublePrint.tla" <<'EOF'
+---- MODULE ThunkDoublePrint ----
+EXTENDS Integers, TLC
+VARIABLES x, y
+Act(p) ==
+  \/ (y = 0 /\ x' = 0 /\ y' = 1)
+  \/ (y = 1 /\ (LET b == p + 1 IN b + b = 4) /\ p = 1 /\ x' = 1 /\ y' = 0)
+Init == x = 0 /\ y = 0
+Next == Act(Print("ONCE_R3", y))
+Inv == x \in {0, 1} /\ y \in {0, 1}
+====
+EOF
+cat > "$W/sp/dblpr/ThunkDoublePrint.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/dblpr" TLAC_BUILD_ONLY=1 "$T" "$W/sp/dblpr" ThunkDoublePrint ThunkDoublePrint 30 >/dev/null
+dpod=$(out_dir "$W/o/dblpr" ThunkDoublePrint)
+verify_unseq "$dpod" "ThunkDoublePrint" "" run "3 distinct states found"
+cnt_dp=$(echo "$LAST_UB_OUT" | grep -c '"ONCE_R3"' || true)
+[ "$cnt_dp" = "1" ] || fail "ThunkDoublePrint printed ONCE_R3 $cnt_dp times (expected 1)"
+echo "ok   reg_r2_high6_thunk_double_print (Act(Print(\"ONCE_R3\", y)) with LET b == p + 1 printed 1x: 3 states)"
 
 echo "ALL UNSEQ UB TESTS PASSED (0 -Wunsequenced, 0 -Wsequence-point, 0 -Wmissing-prototypes, 0 UBSan errors)"

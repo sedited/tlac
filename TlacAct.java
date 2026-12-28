@@ -630,23 +630,10 @@ abstract class TlacAct extends TlacExpr {
   void actLetIn(LetInNode l, Ctx x, K k, StringBuilder o, boolean allAsgn, boolean mayAllAsgn) {
     Ctx c = x;
     o.append("{\n");
-    Set<SymbolNode> stLets = !x.init ? new HashSet<>(strictFirst(l.getBody(), c)) : Set.of();
+    Set<SymbolNode> stLets = !x.init ? strict(l.getBody()) : Set.of();
     boolean noBr = !x.init && !hasActBranch(l.getBody());
     boolean bodyPure = pure(l.getBody(), new HashSet<>(), IMPURE);
     OpDefNode[] lets = l.getLets();
-    if (!x.init) {
-      for (int i = lets.length - 1; i >= 0; i--) {
-        OpDefNode d = lets[i];
-        if (d.getArity() == 0 && d.getBody() != null && !d.getInRecursive() && rfsBody(d) == null
-            && stLets.contains(d)) {
-          if (actRef(l.getBody(), d) || letPrimed(l, d, c)) stLets.remove(d);
-          else stLets.addAll(strictFirst(d.getBody(), c));
-        }
-      }
-    }
-    int[] refs = letRefCounts(l);
-    Set<SymbolNode> lzRefd = letRefdInLazy(l);
-    boolean recInLet = specHasLazyFcn && hasRecDefInLet(l);
     String aaVar = null;
     if (specHasLazyFcn && !allAsgn && mayAllAsgn) {
       for (OpDefNode d : lets) {
@@ -692,7 +679,7 @@ abstract class TlacAct extends TlacExpr {
         }
         boolean lzTouch = d.getBody() != null && (mayBeLazyInCtx(d.getBody(), c, new HashSet<>(), 0) || klSensitiveInCtx(d.getBody(), c, new HashSet<>(), 0));
         boolean dPure = d.getBody() != null && pure(d.getBody(), new HashSet<>(), IMPURE);
-        Lay sk = noBr && dPure && bodyPure && stLets.contains(d) && !lzTouch && !exprHasLazyFcn(d.getBody(), c) && d.getBody() != null && levelInCtx(d.getBody(), c) < 2 ? shapeOf(d.getBody(), c, 0) : null;
+        Lay sk = noBr && dPure && bodyPure && stLets.contains(d) && !lzTouch && !exprHasLazyFcn(d.getBody()) && d.getBody() != null && levelInCtx(d.getBody(), c) < 2 ? shapeOf(d.getBody(), c, 0) : null;
         if (sk != null && sk.kind != LLEAF) {
           String m = nm("_Lg"), f = m + "f";
           Lay ul = emitAggTmp(sk, m, d.getBody(), c, o, f);
@@ -702,22 +689,13 @@ abstract class TlacAct extends TlacExpr {
           continue;
         }
         String t;
-        boolean noThunk = lzTouch || lzRefd.contains(d) || recInLet;
         if (NOFAST) {
           Env e = c.env.with(d, null);
           e.m.put(d, new BLet(d, e, c.subst, null));
           c = c.env(e);
           continue;
         }
-        if (!lzTouch && !exprHasLazyFcn(d.getBody(), c) && dPure && bodyPure && stLets.contains(d) && d.getBody() != null && levelInCtx(d.getBody(), c) < 2 && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
-          String m = nm("_L");
-          o.append("V ").append(m).append(" = ").append(ev(d.getBody(), c)).append(";\n");
-          Env e = c.env.with(d, null);
-          e.m.put(d, bv(m));
-          c = c.env(e).live(m);
-          continue;
-        }
-        if (!noThunk && (t = thunk(d.getBody(), c, o, refs[li] >= 2 ? 0 : LETMIN)) != null) {
+        if (!lzTouch && (t = thunk(d.getBody(), c, o, LETMIN)) != null) {
           o.append("\n");
           Env e = c.env.with(d, null);
           e.m.put(d, new BLet(d, e, c.subst, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
@@ -725,10 +703,17 @@ abstract class TlacAct extends TlacExpr {
           continue;
         }
         String m = nm("_L");
-        o.append("V ").append(m).append(" = VNONE;\n");
-        Env e = c.env.with(d, null);
-        e.m.put(d, new BLet(d, e, c.subst, m));
-        c = c.env(e).live(m);
+        if (!lzTouch && !exprHasLazyFcn(d.getBody()) && dPure && bodyPure && stLets.contains(d) && d.getBody() != null && levelInCtx(d.getBody(), c) < 2 && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
+          o.append("V ").append(m).append(" = ").append(ev(d.getBody(), c)).append(";\n");
+          Env e = c.env.with(d, null);
+          e.m.put(d, bv(m));
+          c = c.env(e).live(m);
+        } else {
+          o.append("V ").append(m).append(" = VNONE;\n");
+          Env e = c.env.with(d, null);
+          e.m.put(d, new BLet(d, e, c.subst, m));
+          c = c.env(e).live(m);
+        }
       } else {
         Env e = c.env.with(d, null);
         e.m.put(d, new BLetFn(d, e, c.subst));
@@ -1947,12 +1932,9 @@ abstract class TlacAct extends TlacExpr {
     if (e instanceof LetInNode l) {
       Ctx c = x;
       o.append("{\n");
-      Set<SymbolNode> stLets = strictFirstLets(l, c);
+      Set<SymbolNode> stLets = strict(l.getBody());
       boolean bodyPure = pure(l.getBody(), new HashSet<>(), IMPURE);
       OpDefNode[] lets = l.getLets();
-      int[] refs = letRefCounts(l);
-      Set<SymbolNode> lzRefd = letRefdInLazy(l);
-      boolean recInLet = specHasLazyFcn && hasRecDefInLet(l);
       for (int li = 0; li < lets.length; li++) {
         OpDefNode d = lets[li];
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
@@ -1978,7 +1960,7 @@ abstract class TlacAct extends TlacExpr {
           }
           boolean lzTouch = d.getBody() != null && (mayBeLazyInCtx(d.getBody(), c, new HashSet<>(), 0) || klSensitiveInCtx(d.getBody(), c, new HashSet<>(), 0));
           boolean dPure = d.getBody() != null && pure(d.getBody(), new HashSet<>(), IMPURE);
-          Lay sk = d.getBody() != null && dPure && bodyPure && !lzTouch && !exprHasLazyFcn(d.getBody(), c) ? shapeOf(d.getBody(), c, 0) : null;
+          Lay sk = d.getBody() != null && dPure && bodyPure && !lzTouch && !exprHasLazyFcn(d.getBody()) ? shapeOf(d.getBody(), c, 0) : null;
           if (sk != null && sk.kind != LLEAF && stLets.contains(d)) {
             String m = nm("_Lg"), lf = m + "f";
             Lay want = sk.shapeKey().equals(L.shapeKey()) ? L : sk;
@@ -1988,21 +1970,13 @@ abstract class TlacAct extends TlacExpr {
             c = c.env(en);
             continue;
           }
-          String t;
-          boolean noThunk = lzTouch || lzRefd.contains(d) || recInLet;
-          if (!lzTouch && !exprHasLazyFcn(d.getBody(), c) && dPure && bodyPure && stLets.contains(d) && d.getBody() != null && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
-            String m = nm("_L");
+          String m = nm("_L");
+          if (!lzTouch && !exprHasLazyFcn(d.getBody()) && dPure && bodyPure && stLets.contains(d) && d.getBody() != null && loc(d.getBody(), c) == null && shapeOf(d.getBody(), c, 0) == null) {
             o.append("V ").append(m).append(" = ").append(ev(d.getBody(), c)).append(";\n");
             Env en = c.env.with(d, null);
             en.m.put(d, bv(m));
             c = c.env(en).live(m);
-          } else if (!NOFAST && !noThunk && d.getBody() != null && (t = thunk(d.getBody(), c, o, refs[li] >= 2 ? 0 : LETMIN)) != null) {
-            o.append("\n");
-            Env en = c.env.with(d, null);
-            en.m.put(d, new BLet(d, en, c.subst, t + "->memo", t, c.primed, c.init, lastS1, lastDeps));
-            c = c.env(en).live(t + "->memo");
           } else {
-            String m = nm("_L");
             o.append("V ").append(m).append(" = VNONE;\n");
             Env en = c.env.with(d, null);
             en.m.put(d, new BLet(d, en, c.subst, m, c.at));
