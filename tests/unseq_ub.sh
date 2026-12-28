@@ -932,4 +932,179 @@ oseq=$(echo "$LAST_UB_OUT" | grep -oE '(ORD|INST)_[AB]' | tr '\n' ',')
 [ "$oseq" = "ORD_B,ORD_A,INST_B,INST_A," ] || fail "PureInCtxOrder reordered prints: got '$oseq' (want 'ORD_B,ORD_A,INST_B,INST_A,')"
 echo "ok   reg_r3_high3_pureInCtx_order (Act(Print A, Print B) + INSTANCE WITH A/B Print: ORD_B,ORD_A,INST_B,INST_A)"
 
+# ============================================================================
+# 19. RedTeam R4 Fix #1: BExpr with non-null memo must NOT be unwrapped by
+#     loc() (TlacTypes), tvBind() (TlacTypes), or assignInto() (TlacAct)
+# ============================================================================
+mkdir -p "$W/sp/benobyp"
+cat > "$W/sp/benobyp/BExprMemoNoBypass.tla" <<'EOF'
+---- MODULE BExprMemoNoBypass ----
+EXTENDS Integers, TLC
+VARIABLES flag, idx, arr, r
+TypeOK ==
+  /\ flag \in BOOLEAN
+  /\ idx \in 0..2
+  /\ arr \in [1..2 -> [a: 1..2, b: 2..3]]
+  /\ r \in [x: [a: 1..2, b: 2..3], y: [a: 1..2, b: 2..3]]
+Init ==
+  /\ flag = TRUE
+  /\ idx = 0
+  /\ arr = [i \in 1..2 |-> [a |-> i, b |-> i + 1]]
+  /\ r = [x |-> [a |-> 1, b |-> 2], y |-> [a |-> 1, b |-> 2]]
+Next ==
+  \/ (flag = TRUE /\ flag' = FALSE /\ idx' = 1 /\ arr' = [arr EXCEPT ![1].a = 1] /\ r' = r)
+  \/ (flag = FALSE /\ flag' = TRUE /\ idx' = 0 /\ arr' = [arr EXCEPT ![2].b = 3]
+      /\ (LET li == idx
+              LocalAgg(p) == IF flag THEN [x |-> [a |-> 1, b |-> 2], y |-> [a |-> 1, b |-> 2]]
+                             ELSE [x |-> p, y |-> p]
+          IN r' = LocalAgg(arr[Print("AGG_ONCE", li)])))
+Inv ==
+  /\ (LET li == idx
+          LocalLoc(p) == IF flag THEN 0 ELSE p.a + p.b
+          LocalTv(p) == IF flag THEN 0 ELSE p + p
+      IN /\ LocalLoc(arr[Print("LOC_ONCE", li)]) = (IF flag THEN 0 ELSE 3)
+         /\ LocalTv(Print("TV_ONCE", li)) = (IF flag THEN 0 ELSE 2))
+  /\ r.x.a = 1 /\ r.y.b = 2
+====
+EOF
+cat > "$W/sp/benobyp/BExprMemoNoBypass.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANTS TypeOK Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/benobyp" TLAC_BUILD_ONLY=1 "$T" "$W/sp/benobyp" BExprMemoNoBypass BExprMemoNoBypass 30 >/dev/null
+bnod=$(out_dir "$W/o/benobyp" BExprMemoNoBypass)
+verify_unseq "$bnod" "BExprMemoNoBypass" "" run "2 distinct states found"
+for tag in LOC_ONCE TV_ONCE AGG_ONCE; do
+  cnt_t=$(echo "$LAST_UB_OUT" | grep -c "\"$tag\"" || true)
+  [ "$cnt_t" = "1" ] || fail "BExprMemoNoBypass printed $tag $cnt_t times (expected 1)"
+done
+echo "ok   reg_r4_fix1_bexpr_memo_no_bypass (loc + tvBind + assignInto preserve BExpr memo: LOC/TV/AGG printed 1x each: 2 states)"
+
+# ============================================================================
+# 20. RedTeam R4 Fix #2: unwrapFilter guards BLoc with !l.chk && const offset
+# ============================================================================
+mkdir -p "$W/sp/ufbloc"
+cat > "$W/sp/ufbloc/UnwrapFilterDynBLoc.tla" <<'EOF'
+---- MODULE UnwrapFilterDynBLoc ----
+EXTENDS Integers
+VARIABLES flag, idx, arr
+F(p) == {k \in {1, 2} : IF flag THEN FALSE ELSE p.a = k}
+TypeOK == flag \in BOOLEAN /\ idx \in 0..2 /\ arr \in [1..2 -> [a: 1..2, b: 2..3]]
+Init == flag = TRUE /\ idx = 0 /\ arr = [i \in 1..2 |-> [a |-> i, b |-> i + 1]]
+Next ==
+  \/ (flag = TRUE /\ flag' = FALSE /\ idx' = 1 /\ arr' = [arr EXCEPT ![1].a = 1])
+  \/ (flag = FALSE /\ flag' = TRUE /\ idx' = 0 /\ arr' = [arr EXCEPT ![2].b = 3])
+Inv == (F(arr[idx]) /= {}) = (~flag)
+====
+EOF
+cat > "$W/sp/ufbloc/UnwrapFilterDynBLoc.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANTS TypeOK Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/ufbloc" TLAC_BUILD_ONLY=1 "$T" "$W/sp/ufbloc" UnwrapFilterDynBLoc UnwrapFilterDynBLoc 30 >/dev/null
+ufod=$(out_dir "$W/o/ufbloc" UnwrapFilterDynBLoc)
+verify_unseq "$ufod" "UnwrapFilterDynBLoc" "" run "2 distinct states found"
+echo "ok   reg_r4_fix2_unwrapFilter_dyn_bloc (F(arr[idx]) /= {} dead-branch safe at flag=TRUE, idx=0: 2 states)"
+
+# ============================================================================
+# 21. RedTeam R4 Fix #3: Non-lazy spec with local formal param u in >=LETMIN
+#     big: CONSTANT K ((K + y)'), BSubstOp (F(y)'), paramPrimed HelperP(big)
+# ============================================================================
+mkdir -p "$W/sp/prsub"
+cat > "$W/sp/prsub/PrimedSubstSub.tla" <<'EOF'
+---- MODULE PrimedSubstSub ----
+EXTENDS Integers
+CONSTANTS K, F(_)
+VARIABLE y
+HelperK == (K + y)' + 1
+HelperF == (F(y))' + 1
+Op == (LET a == HelperK IN a + a) + (LET b == HelperF IN b + b)
+====
+EOF
+cat > "$W/sp/prsub/PrimedSubstMain.tla" <<'EOF'
+---- MODULE PrimedSubstMain ----
+EXTENDS Integers
+VARIABLE y
+HelperP(p) == p' + 1
+S(v, G(_)) == INSTANCE PrimedSubstSub WITH K <- v, F <- G
+Outer(u) ==
+  LET big ==
+        (u + 1) + (u + 2) + (u + 3) + (u + 4) + (u + 5)
+        + (u + 6) + (u + 7) + (u + 8) + (u + 9) + (u + 10)
+        + (u + 11) + (u + 12) + (u + 13) + (u + 14) + (u + 15)
+        + (u + 16) + (u + 17) + (u + 18) + (u + 19) + (u + 20)
+      AddBig(z) == big + z
+      a == HelperP(big)
+      uc == UNCHANGED (big + y)
+      wantBig == 210 + 20 * u
+  IN /\ a + a = 2 * (wantBig + 1)
+     /\ (uc = uc) /\ ~uc
+     /\ S(big, AddBig)!Op = 4 * (wantBig + (1 - y) + 1)
+Init == y = 0
+Next == y' = 1 - y /\ Outer(1)
+Inv == y \in {0, 1}
+====
+EOF
+cat > "$W/sp/prsub/PrimedSubstMain.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/prsub" TLAC_BUILD_ONLY=1 "$T" "$W/sp/prsub" PrimedSubstMain PrimedSubstMain 30 >/dev/null
+psod=$(out_dir "$W/o/prsub" PrimedSubstMain)
+! grep -q 'TLAC_LAZY_FCN' "$psod/model.c" || fail "PrimedSubstMain should be non-lazy"
+grep -q 'mf_' "$psod/model.c" || fail "PrimedSubstMain did not emit mf_*"
+verify_unseq "$psod" "PrimedSubstMain" "" run "2 distinct states found"
+echo "ok   reg_r4_fix3_primed_subst_and_param (non-lazy big(u) via CONSTANT K, BSubstOp F(_), paramPrimed, UNCHANGED: 2 states)"
+
+# ============================================================================
+# 22. RedTeam R4 Fix #4: pureSymInCtx stack-based seen (pure I1!Helper must
+#     NOT hide impure I2!Helper in actLetIn or assignInto)
+# ============================================================================
+mkdir -p "$W/sp/pstack"
+cat > "$W/sp/pstack/PureStackSub.tla" <<'EOF'
+---- MODULE PureStackSub ----
+EXTENDS Integers
+VARIABLES A, B
+Helper == A
+BVal == B
+====
+EOF
+cat > "$W/sp/pstack/PureStackMain.tla" <<'EOF'
+---- MODULE PureStackMain ----
+EXTENDS Integers, TLC
+VARIABLES y, r
+I1 == INSTANCE PureStackSub WITH A <- y, B <- y
+I2 == INSTANCE PureStackSub WITH A <- Print("I2_A", y), B <- Print("I2_B", y)
+I3 == INSTANCE PureStackSub WITH A <- Print("I3_A", y), B <- Print("I3_B", y)
+TypeOK == y \in {0, 1} /\ r \in [x: {0, 1}, z: {0, 1}]
+Init == y = 0 /\ r = [x |-> 0, z |-> 0]
+Next ==
+  \/ (y = 0
+      /\ (LET p2 == I2!Helper IN <<I1!Helper, I2!BVal, p2>> = <<0, 0, 0>>)
+      /\ y' = 1
+      /\ r' = (LET p3 == I3!Helper
+               IN [x |-> I1!Helper + I3!BVal, z |-> p3]))
+  \/ (y = 1 /\ y' = 0 /\ r' = r)
+Inv == y \in {0, 1} /\ r.x = 0 /\ r.z = 0
+====
+EOF
+cat > "$W/sp/pstack/PureStackMain.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANTS TypeOK Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/pstack" TLAC_BUILD_ONLY=1 "$T" "$W/sp/pstack" PureStackMain PureStackMain 30 >/dev/null
+pkod=$(out_dir "$W/o/pstack" PureStackMain)
+verify_unseq "$pkod" "PureStackMain" "" run "2 distinct states found"
+pseq2=$(echo "$LAST_UB_OUT" | grep -oE 'I[23]_[AB]' | tr '\n' ',')
+[ "$pseq2" = "I2_B,I2_A,I3_B,I3_A," ] || fail "PureStackMain reordered prints: got '$pseq2' (want 'I2_B,I2_A,I3_B,I3_A,')"
+echo "ok   reg_r4_fix4_pureInCtx_multi_inst (pure I1!Helper before impure I2/I3!Helper: I2_B,I2_A,I3_B,I3_A: 2 states)"
+
 echo "ALL UNSEQ UB TESTS PASSED (0 -Wunsequenced, 0 -Wsequence-point, 0 -Wmissing-prototypes, 0 UBSan errors)"

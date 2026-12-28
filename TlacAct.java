@@ -495,7 +495,7 @@ abstract class TlacAct extends TlacExpr {
     }
     int[] valIdx = vl.stream().mapToInt(Integer::intValue).toArray();
     int[] staticIdx = sl.stream().mapToInt(Integer::intValue).toArray();
-    List<String> capLive = (!sl.isEmpty() || base.up != null || !base.m.isEmpty()) ? new ArrayList<>(x.live) : List.of();
+    List<String> capLive = (!sl.isEmpty() || base.up != null || !base.m.isEmpty() || baseSubst != null) ? new ArrayList<>(x.live) : List.of();
     StringBuilder preKey = new StringBuilder("ra:").append(recContextKey(x.en)).append(x.primed ? "P:" : "U:").append(x.init ? "I:" : "N:").append(defKey(d)).append(":").append(Arrays.toString(valIdx)).append(":").append(Arrays.toString(staticIdx)).append(":").append(String.join(",", capLive)).append(":").append(canonEnvKey(base)).append(":").append(canonEnvKey(baseSubst));
     if (staticIdx.length > 0) {
       for (int si : staticIdx) preKey.append(":").append(astKey(g[si]));
@@ -2089,7 +2089,7 @@ abstract class TlacAct extends TlacExpr {
     }
     if (e instanceof OpApplNode a && L.kind != LLEAF && inlining < 20) {
       SymbolNode op = a.getOperator();
-      if (op instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be) { assignInto(L, p, be.e(), x.withSubst(be.env(), be.subst()), o, f); return; }
+      if (op instanceof FormalParamNode fp && a.getArgs().length == 0 && x.env.get(fp) instanceof BExpr be && be.memo() == null) { assignInto(L, p, be.e(), x.withSubst(be.env(), be.subst()), o, f); return; }
       if (op instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && x.env.get(d) == null) {
         Object look = tool.lookup(d, Context.Empty, false);
         OpDefNode dd = look instanceof OpDefNode od ? od : d;

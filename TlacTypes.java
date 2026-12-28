@@ -962,7 +962,7 @@ abstract class TlacTypes extends TlacFront {
       default: return null;
       }
     }
-    if (b instanceof BExpr e) { TX r = tv(e.e(), x.withSubst(e.env(), e.subst())); return r == null || (r.c != null && r.c.length() > 300) ? null : r; }
+    if (b instanceof BExpr e && e.memo() == null) { TX r = tv(e.e(), x.withSubst(e.env(), e.subst())); return r == null || (r.c != null && r.c.length() > 300) ? null : r; }
     return null;
   }
 
@@ -2755,7 +2755,7 @@ abstract class TlacTypes extends TlacFront {
     if (op instanceof FormalParamNode fp) {
       if (g.length > 0) return null;
       Bind b = x.env.get(fp);
-      if (b instanceof BExpr e) return loc(e.e(), x.withSubst(e.env(), e.subst()));
+      if (b instanceof BExpr e && e.memo() == null) return loc(e.e(), x.withSubst(e.env(), e.subst()));
       if (b instanceof BLoc bl) return bl.l();
       return null;
     }
