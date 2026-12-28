@@ -537,4 +537,225 @@ if [ "$mc_cnt" -lt 2 ]; then
 fi
 echo "ok   14_rec_mutual_branching (MA(24) fast, tl_mc KEPT on both MA and MB)"
 
+# ============================================================================
+# 15. ADVERSARIAL (R2): BugLetPrime — 0-arity LET referenced under prime
+# ============================================================================
+mkdir -p "$W/sp/r2_let_prime"
+cat > "$W/sp/r2_let_prime/R2LetPrime.tla" << 'EOF'
+---- MODULE R2LetPrime ----
+EXTENDS Integers
+VARIABLE f
+TypeOK == f \in [1..3 -> 0..1]
+Init == f = [x \in 1..3 |-> 0]
+Next ==
+  LET v == (LET h == [x \in 1..3 |-> IF x = 1 THEN 0 ELSE f[x]] IN h[1])
+  IN f' = [i \in 1..2 |-> 0] /\ v' = 0
+====
+EOF
+cat > "$W/sp/r2_let_prime/R2LetPrime.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r2_let_prime R2LetPrime R2LetPrime 12 "Invariant TypeOK is violated"
+assert_has_lazy r2_let_prime
+echo "ok   15_r2_let_prime (exit 12 blaming TypeOK, primed 0-arity LET stayed lazy)"
+
+# ============================================================================
+# 16. ADVERSARIAL (R2): BugFormalParam — unbound outer FormalParamNode
+# ============================================================================
+mkdir -p "$W/sp/r2_formal_param"
+cat > "$W/sp/r2_formal_param/R2FormalParam.tla" << 'EOF'
+---- MODULE R2FormalParam ----
+EXTENDS Integers
+VARIABLE x
+Foo(p) == LET g == [i \in 1..2 |-> IF i = 1 THEN [j \in 1..2 |-> 0] ELSE p] IN (g[1])[1]
+Init == x = 0
+Next == x' = Foo([j \in 1..2 |-> 1 \div 0])
+====
+EOF
+cat > "$W/sp/r2_formal_param/R2FormalParam.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_formal_param R2FormalParam R2FormalParam 0 "1 distinct states found"
+assert_has_lazy r2_formal_param
+lzf_cnt=$(grep -c '^static .* lzf_a_' "$LAST_MC" || true)
+if [ "$lzf_cnt" -lt 2 ]; then
+  fail "r2_formal_param: expected >= 2 lzf_a_ functions (both g and arg), got $lzf_cnt"
+fi
+echo "ok   16a_r2_formal_param_bare (1 state, bare outer formal param kept g lazy)"
+
+mkdir -p "$W/sp/r2_formal_param_idx"
+cat > "$W/sp/r2_formal_param_idx/R2FormalParamIdx.tla" << 'EOF'
+---- MODULE R2FormalParamIdx ----
+EXTENDS Integers
+VARIABLE x
+Foo(p) == LET g == [i \in 1..2 |-> IF i = 1 THEN 0 ELSE p[i]] IN g[1]
+Init == x = 0
+Next == x' = Foo([i \in 1..1 |-> 0])
+====
+EOF
+cat > "$W/sp/r2_formal_param_idx/R2FormalParamIdx.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_formal_param_idx R2FormalParamIdx R2FormalParamIdx 0 "1 distinct states found"
+assert_has_lazy r2_formal_param_idx
+echo "ok   16b_r2_formal_param_idx (1 state, indexed outer formal param kept g lazy)"
+
+# ============================================================================
+# 17. ADVERSARIAL (R2): BugNonSet — SUBSET 42 on unused key
+# ============================================================================
+mkdir -p "$W/sp/r2_non_set"
+cat > "$W/sp/r2_non_set/R2NonSet.tla" << 'EOF'
+---- MODULE R2NonSet ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE SUBSET 42][1]
+====
+EOF
+cat > "$W/sp/r2_non_set/R2NonSet.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_non_set R2NonSet R2NonSet 0 "1 distinct states found"
+assert_has_lazy r2_non_set
+echo "ok   17_r2_non_set (1 state, SUBSET 42 dead branch stayed lazy)"
+
+# ============================================================================
+# 18. ADVERSARIAL (R2): BugConstOverride — .cfg CONSTANT K <- Bad & non-scalar K
+# ============================================================================
+mkdir -p "$W/sp/r2_const_override"
+cat > "$W/sp/r2_const_override/R2ConstOverride.tla" << 'EOF'
+---- MODULE R2ConstOverride ----
+EXTENDS Integers
+VARIABLE x
+K == 0
+Bad == 1 \div 0
+Init == x = 0
+Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE K][1]
+====
+EOF
+cat > "$W/sp/r2_const_override/R2ConstOverride.cfg" << 'EOF'
+CONSTANT K <- Bad
+INIT Init
+NEXT Next
+EOF
+run_spec r2_const_override R2ConstOverride R2ConstOverride 0 "1 distinct states found"
+assert_has_lazy r2_const_override
+echo "ok   18a_r2_const_override (1 state, .cfg CONSTANT K <- Bad stayed lazy)"
+
+mkdir -p "$W/sp/r2_const_nonscalar"
+cat > "$W/sp/r2_const_nonscalar/R2ConstNonScalar.tla" << 'EOF'
+---- MODULE R2ConstNonScalar ----
+EXTENDS Integers
+CONSTANT K
+VARIABLE x
+Init == x = 0
+Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE K + 1][1]
+====
+EOF
+cat > "$W/sp/r2_const_nonscalar/R2ConstNonScalar.cfg" << 'EOF'
+CONSTANT K = {1, 2}
+INIT Init
+NEXT Next
+EOF
+run_spec r2_const_nonscalar R2ConstNonScalar R2ConstNonScalar 0 "1 distinct states found"
+assert_has_lazy r2_const_nonscalar
+echo "ok   18b_r2_const_nonscalar (1 state, non-scalar CONSTANT K stayed lazy)"
+
+# ============================================================================
+# 19. ADVERSARIAL (R2): MarkVisitedCollision — Foo(a)[1] + DOMAIN Foo(b)
+# ============================================================================
+mkdir -p "$W/sp/r2_mark_visited"
+cat > "$W/sp/r2_mark_visited/R2MarkVisited.tla" << 'EOF'
+---- MODULE R2MarkVisited ----
+EXTENDS Integers
+VARIABLE x
+Id(p) == p
+Init == x = 0
+Next ==
+  LET a == [i \in 1..2 |-> i]
+      b == [p \in (1..3) \X (1..3) |-> 1 \div 0]
+  IN /\ Id(a)[1] = 1
+     /\ <<1, 1>> \in DOMAIN Id(b)
+     /\ x' = x
+====
+EOF
+cat > "$W/sp/r2_mark_visited/R2MarkVisited.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_mark_visited R2MarkVisited R2MarkVisited 0 "1 distinct states found"
+assert_has_lazy r2_mark_visited
+echo "ok   19_r2_mark_visited_collision (1 state, DOMAIN Id(b) stayed lazy)"
+
+# ============================================================================
+# 20. R2: Pure 0-level linear RECURSIVE keeps tl_mc + deep op DAG compiles fast
+# ============================================================================
+mkdir -p "$W/sp/r2_pure_linear_rec"
+cat > "$W/sp/r2_pure_linear_rec/R2PureLinearRec.tla" << 'EOF'
+---- MODULE R2PureLinearRec ----
+EXTENDS Integers
+RECURSIVE SumRange(_)
+SumRange(n) == IF n <= 0 THEN 0 ELSE (n + n - n) + (n - n) + SumRange(n - 1)
+VARIABLE x
+Init == x \in 1..5
+Next == x' = IF SumRange(10) = 55 THEN x ELSE 1
+====
+EOF
+cat > "$W/sp/r2_pure_linear_rec/R2PureLinearRec.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_pure_linear_rec R2PureLinearRec R2PureLinearRec 0 "5 distinct states found"
+if ! grep -q 'static __thread tl_mc _mc' "$LAST_MC"; then
+  fail "r2_pure_linear_rec: pure 0-level linear RECURSIVE SumRange lost tl_mc!"
+fi
+echo "ok   20a_r2_pure_linear_rec_memo (pure 0-level linear rec KEPT tl_mc)"
+
+mkdir -p "$W/sp/r2_dag"
+cat > "$W/sp/r2_dag/R2Dag.tla" << 'EOF'
+---- MODULE R2Dag ----
+EXTENDS Integers
+VARIABLE x
+D0 == 1
+D1 == D0 + D0
+D2 == D1 + D1
+D3 == D2 + D2
+D4 == D3 + D3
+D5 == D4 + D4
+D6 == D5 + D5
+D7 == D6 + D6
+D8 == D7 + D7
+D9 == D8 + D8
+D10 == D9 + D9
+D11 == D10 + D10
+D12 == D11 + D11
+D13 == D12 + D12
+D14 == D13 + D13
+D15 == D14 + D14
+D16 == D15 + D15
+D17 == D16 + D16
+D18 == D17 + D17
+D19 == D18 + D18
+D20 == D19 + D19
+D21 == D20 + D20
+D22 == D21 + D21
+Init == x = 0
+Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE D22][1]
+====
+EOF
+cat > "$W/sp/r2_dag/R2Dag.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+timeout 20 bash -c "
+  TLA_OUT='$W/o/r2_dag' '$T' '$W/sp/r2_dag' R2Dag R2Dag > '$W/r2_dag.log' 2>&1
+" || fail "r2_dag: timed out or failed! log: $(cat "$W/r2_dag.log")"
+grep -q "1 distinct states found" "$W/r2_dag.log" || fail "r2_dag: unexpected output: $(cat "$W/r2_dag.log")"
+echo "ok   20b_r2_dag_no_blowup (22-level op DAG compiled & ran cleanly in <20s)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"
