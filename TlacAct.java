@@ -646,6 +646,7 @@ abstract class TlacAct extends TlacExpr {
         }
       }
     }
+    boolean[] lfc = letFcnFlags(l, false, new HashSet<>(), 0);
     for (int li = 0; li < lets.length; li++) {
       OpDefNode d = lets[li];
       boolean ar = actRef(l.getBody(), d);
@@ -668,17 +669,12 @@ abstract class TlacAct extends TlacExpr {
           c = c.env(e);
           continue;
         }
-        boolean inFc = d.getBody() != null && symInFcnCtor(l, d);
-        if (d.getBody() != null && (inFc || (!allAsgn && symUnderFa(l.getBody(), d)))) {
-          String m = nm("_L");
+        boolean ufa = d.getBody() != null && letSymUnderFa(l, li);
+        if (d.getBody() != null && (lfc[li] || (!allAsgn && ufa))) {
           String fl = allAsgn ? lztFlagsExpr(d.getBody(), c, null) : aaVar != null ? lztFlagsExpr(d.getBody(), c, aaVar) : "1u";
-          o.append("V ").append(m).append(" = ").append(lztExpr(d.getBody(), c, fl)).append(";\n");
-          Env e = c.env.with(d, null);
-          e.m.put(d, new BLet(d, e, c.subst, null, null, false, false, false, List.of(), m));
-          c = c.env(e).live(m);
+          c = emitLetLzt(d, c, fl, ";\n", o, false);
           continue;
         }
-        boolean ufa = d.getBody() != null && symUnderFa(l.getBody(), d);
         boolean dPure = d.getBody() != null && pureInCtx(d.getBody(), c);
         Lay sk = noBr && dPure && bodyPure && stLets.contains(d) && !ufa && d.getBody() != null && levelInCtx(d.getBody(), c) < 2 ? shapeOf(d.getBody(), c, 0) : null;
         if (sk != null && sk.kind != LLEAF) {
@@ -1930,6 +1926,7 @@ abstract class TlacAct extends TlacExpr {
       Set<SymbolNode> stLets = strict(l.getBody());
       boolean bodyPure = pureInCtx(l.getBody(), c);
       OpDefNode[] lets = l.getLets();
+      boolean[] lfc = letFcnFlags(l, false, new HashSet<>(), 0);
       for (int li = 0; li < lets.length; li++) {
         OpDefNode d = lets[li];
         if (d.getInRecursive()) { c = letRec(d, c); continue; }
@@ -1945,16 +1942,11 @@ abstract class TlacAct extends TlacExpr {
             c = c.env(en);
             continue;
           }
-          boolean inFc = d.getBody() != null && symInFcnCtor(l, d);
-          if (inFc) {
-            String m = nm("_L");
-            o.append("V ").append(m).append(" = ").append(lztExpr(d.getBody(), c, lztFlagsExpr(d.getBody(), c, null))).append(";\n");
-            Env en = c.env.with(d, null);
-            en.m.put(d, new BLet(d, en, c.subst, null, null, false, false, false, List.of(), m));
-            c = c.env(en).live(m);
+          if (d.getBody() != null && lfc[li]) {
+            c = emitLetLzt(d, c, lztFlagsExpr(d.getBody(), c, null), ";\n", o, false);
             continue;
           }
-          boolean ufa = d.getBody() != null && symUnderFa(l.getBody(), d);
+          boolean ufa = d.getBody() != null && letSymUnderFa(l, li);
           boolean dPure = d.getBody() != null && pureInCtx(d.getBody(), c);
           Lay sk = d.getBody() != null && dPure && bodyPure && !ufa ? shapeOf(d.getBody(), c, 0) : null;
           if (sk != null && sk.kind != LLEAF && stLets.contains(d)) {
@@ -2437,8 +2429,8 @@ abstract class TlacAct extends TlacExpr {
       failDepth++;
       try { fb = evNorm(rhs, x); } finally { failDepth--; }
     }
-    boolean direct = isFresh(vi, x) && !x.init && !mentions(ab, "s1") && !mentions(ab, "TL_TH") && !mentions(ab, "TL_THP")
-      && (fb == null || (!mentions(new StringBuilder(fb), "s1") && !mentions(new StringBuilder(fb), "TL_TH") && !mentions(new StringBuilder(fb), "TL_THP")));
+    boolean direct = isFresh(vi, x) && !x.init && !mentions(ab, "s1") && !mentions(ab, "TL_THF") && !mentions(ab, "TL_THPF")
+      && (fb == null || (!mentions(new StringBuilder(fb), "s1") && !mentions(new StringBuilder(fb), "TL_THF") && !mentions(new StringBuilder(fb), "TL_THPF")));
     if (direct) {
       o.append("{ V *").append(g).append(" = s1 + ").append(b).append(";\n");
       if (mayOot) { layIds(vlay[vi]); o.append("int ").append(f).append(" = 0;\n"); }

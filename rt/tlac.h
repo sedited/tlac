@@ -484,8 +484,6 @@ typedef struct tl_th { V (*f)(struct tl_th *); V *s0, *s1; V memo; V *c; void **
 V tl_lzt_th_call(tl_th *t);
 #define tl_val(v) (&(tl_th){NULL, NULL, NULL, (v), NULL, NULL, 0u})
 #define tl_lzt_th(v) (&(tl_th){tl_lzt_th_call, NULL, NULL, VNONE, &(V){(v)}, NULL, 0u})
-#define TL_TH(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, NULL, 0u}; tl_th *n = &n##s;
-#define TL_THP(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, n##p, 0u}; tl_th *n = &n##s;
 #define TL_THF(n, fl, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, NULL, (fl)}; tl_th *n = &n##s;
 #define TL_THPF(n, fl, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, n##p, (fl)}; tl_th *n = &n##s;
 static inline V tl_force_c(tl_th *t, int cache) {

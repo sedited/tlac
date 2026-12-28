@@ -2163,27 +2163,62 @@ static void close_extra_fds(void) {
   for (int fd = 3; fd < (int)mx; fd++) close(fd);
 }
 
+#ifdef __linux__
+static uint64_t parse_cgroup_mem_file(const char *path) {
+  FILE *fp = fopen(path, "r");
+  if (!fp) return 0;
+  char line[64];
+  int ok = fgets(line, sizeof(line), fp) != NULL;
+  fclose(fp);
+  if (!ok || strncmp(line, "max", 3) == 0) return 0;
+  errno = 0;
+  char *end = NULL;
+  unsigned long long bytes = strtoull(line, &end, 10);
+  if (errno == 0 && end && end != line && (*end == '\0' || *end == '\n' || *end == '\r' || *end == ' ')
+      && bytes >= (64ull << 20) && bytes < (1ull << 50)) {
+    return (uint64_t)(bytes >> 20);
+  }
+  return 0;
+}
+#endif
+
 static uint64_t read_cgroup_mem_mb(void) {
 #ifdef __linux__
+  uint64_t best = 0;
+  /* Walk nested cgroup v2 hierarchy from /proc/self/cgroup up to /sys/fs/cgroup */
+  FILE *cg = fopen("/proc/self/cgroup", "r");
+  if (cg) {
+    char line[PATH_MAX];
+    while (fgets(line, sizeof(line), cg)) {
+      if (strncmp(line, "0::", 3) != 0) continue;
+      char *rel = line + 3;
+      size_t len = strlen(rel);
+      while (len > 0 && (rel[len - 1] == '\n' || rel[len - 1] == '\r')) rel[--len] = 0;
+      for (;;) {
+        char p[PATH_MAX];
+        if (snprintf(p, sizeof(p), "/sys/fs/cgroup%s/memory.max", rel) < (int)sizeof(p)) {
+          uint64_t mb = parse_cgroup_mem_file(p);
+          if (mb && (!best || mb < best)) best = mb;
+        }
+        if (!len || (len == 1 && rel[0] == '/')) break;
+        char *sl = strrchr(rel, '/');
+        if (!sl) break;
+        if (sl == rel) { rel[1] = 0; len = 1; }
+        else { *sl = 0; len = (size_t)(sl - rel); }
+      }
+      break;
+    }
+    fclose(cg);
+  }
   static const char *const paths[] = {
     "/sys/fs/cgroup/memory.max",
     "/sys/fs/cgroup/memory/memory.limit_in_bytes"
   };
   for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-    FILE *fp = fopen(paths[i], "r");
-    if (!fp) continue;
-    char line[64];
-    int ok = fgets(line, sizeof(line), fp) != NULL;
-    fclose(fp);
-    if (!ok) continue;
-    if (strncmp(line, "max", 3) == 0) continue;
-    errno = 0;
-    char *end = NULL;
-    unsigned long long bytes = strtoull(line, &end, 10);
-    if (errno == 0 && end && end != line && bytes >= (256ull << 20) && bytes < (1ull << 50)) {
-      return (uint64_t)(bytes >> 20);
-    }
+    uint64_t mb = parse_cgroup_mem_file(paths[i]);
+    if (mb && (!best || mb < best)) best = mb;
   }
+  return best;
 #endif
   return 0;
 }
@@ -2201,7 +2236,7 @@ static void daemon_mem_flags(char *xmx, size_t xmx_cap, char *meta, size_t meta_
       else if (end[0] == 'g' || end[0] == 'G') mb = (n <= 512ull) ? n * 1024ull : 0;
       else if (end[0] == 'k' || end[0] == 'K') mb = n / 1024ull;
       if (mb >= 256ull && mb <= 524288ull) {
-        snprintf(xmx, xmx_cap, "-Xmx%s", env);
+        snprintf(xmx, xmx_cap, "-Xmx%llum", (unsigned long long)mb);
         xmx_mb = mb;
       }
     }
@@ -2224,6 +2259,9 @@ static void daemon_mem_flags(char *xmx, size_t xmx_cap, char *meta, size_t meta_
     if (cg_mb && (!total_mb || cg_mb < total_mb)) total_mb = cg_mb;
     if (!total_mb) {
       xmx_mb = 2048ull;
+    } else if (total_mb < 1024ull) {
+      xmx_mb = total_mb / 2ull;
+      if (xmx_mb < 128ull) xmx_mb = 128ull;
     } else if (total_mb < 8192ull) {
       xmx_mb = total_mb / 4ull;
       if (xmx_mb < 512ull) xmx_mb = 512ull;
@@ -2234,7 +2272,7 @@ static void daemon_mem_flags(char *xmx, size_t xmx_cap, char *meta, size_t meta_
     }
     snprintf(xmx, xmx_cap, "-Xmx%llum", (unsigned long long)xmx_mb);
   }
-  snprintf(meta, meta_cap, "-XX:MaxMetaspaceSize=%s", xmx_mb > 2048ull ? "1g" : "512m");
+  snprintf(meta, meta_cap, "-XX:MaxMetaspaceSize=%s", xmx_mb > 2048ull ? "1g" : xmx_mb >= 512ull ? "512m" : "256m");
 }
 
 static int spawn_daemon(const char *sock, const char *stddir, const char *idle, const char *cp) {

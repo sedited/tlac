@@ -2118,7 +2118,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   int recActDepth = 0, nra = 0;
   final Set<OpDefNode> rpStack = new HashSet<>();
-  record LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets) {}
+  record LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets, int minLv) {
+    LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets) { this(expr, subst, lets, 0); }
+  }
+  static final LevelSubst LV_ACTION = new LevelSubst(null, null, null, 2);
   final Map<OpDefNode, Integer> opLevelMemo = new HashMap<>();
   final Map<OpDefNode, Integer> opLevelMemoPrime = new HashMap<>();
 
@@ -2229,6 +2232,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (op == null) return 0;
     if (subst != null && subst.containsKey(op)) {
       LevelSubst sb = subst.get(op);
+      if (sb.expr() == null) return sb.minLv();
       if (op instanceof OpDefNode od) {
         if (!active.add(od)) return sanyLevel(od);
         try { return calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles, localMemo); }
@@ -2290,7 +2294,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
     if (subst != null && subst.containsKey(op)) {
       LevelSubst sb = subst.get(op);
-      if (op instanceof OpDefNode od) {
+      if (sb.expr() == null) {
+        lv = Math.max(lv, sb.minLv());
+      } else if (op instanceof OpDefNode od) {
         if (active.add(od)) {
           try { lv = Math.max(lv, calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles, localMemo)); }
           finally { active.remove(od); }
@@ -2370,11 +2376,12 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         Bind b = me.getValue();
         LevelSubst ls = null;
         if (b instanceof BExpr be) ls = new LevelSubst(be.e(), ctxLevelSubst(be.env(), be.subst(), depth + 1), null);
-        else if (b instanceof BLet bl && bl.def().getBody() != null && bl.memo() == null && bl.th() == null && bl.lzt() == null)
+        else if (b instanceof BLet bl && bl.def().getBody() != null)
           ls = new LevelSubst(bl.def().getBody(), ctxLevelSubst(bl.env() != null ? bl.env().up : null, bl.subst(), depth + 1), null);
         else if (b instanceof BLetFn lf && lf.def().getBody() != null)
           ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1), null);
         else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1), null);
+        else if (b instanceof BThunk || b instanceof BLzt) ls = LV_ACTION;
         if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
       }
     }

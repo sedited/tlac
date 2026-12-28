@@ -1211,7 +1211,7 @@ run_spec r6_const_chain_state R6ConstChainState R6ConstChainState 0 "1 distinct 
 echo "ok   28c_r6_const_chain_state (1 state, CONSTANT C <- AltDom + AltDom = {} ignored AltDom == {x})"
 
 # ============================================================================
-# 29. ADVERSARIAL (R7/R8): constExprCheap strict allowlist + DAG/domain/budget
+# 29. ADVERSARIAL (R7/R8): dead-key constant bypasses must stay lazy (no hang)
 # ============================================================================
 mkdir -p "$W/sp/r7_const_bypasses"
 cat > "$W/sp/r7_const_bypasses/R7ConstBypasses.tla" << 'EOF'
@@ -1546,5 +1546,190 @@ clang -O1 -std=gnu11 -Wall -Wextra -Werror=unsequenced -Wno-unused-parameter -Wn
 gcc -O1 -std=gnu11 -Wall -Wextra -Werror=sequence-point -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r1_tveq_g.o" \
   || fail "r1_tveq_unseq: gcc -Werror=sequence-point failed!"
 echo "ok   38_r1_tveq_set_mem_cup_unseq (2 states, 0 clang -Werror=unsequenced / gcc -Werror=sequence-point)"
+
+# ============================================================================
+# 39. R2 CRITICAL (#1): symInFcnCtor through LET-bound alias & nested LET-fn
+# ============================================================================
+mkdir -p "$W/sp/r2_let_alias"
+cat > "$W/sp/r2_let_alias/LetAliasParam.tla" << 'EOF'
+---- MODULE LetAliasParam ----
+EXTENDS Integers
+VARIABLE x
+Op(a) ==
+  LET b == a
+      c == b
+  IN [k \in 1..2 |-> IF k = 1 THEN 1 ELSE c]
+OpFn(a) ==
+  LET b == a
+      F(w) == b + w
+  IN [k \in 1..2 |-> IF k = 1 THEN 1 ELSE F(k)]
+Init == x = 0
+Next ==
+  /\ Op(1 \div 0)[1] = 1
+  /\ OpFn(1 \div 0)[1] = 1
+  /\ x' = x
+====
+EOF
+cat > "$W/sp/r2_let_alias/LetAliasParam.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_let_alias LetAliasParam LetAliasParam 0 "1 distinct states found"
+echo "ok   39_r2_let_alias_param (1 state, LET alias + LET-fn kept Op(1\\div 0) lazy)"
+
+# ============================================================================
+# 40. R2 CRITICAL (#2): hasFcnCtor on FormalParamNode HO call & INSTANCE WITH
+# ============================================================================
+mkdir -p "$W/sp/r2_ho_oparg"
+cat > "$W/sp/r2_ho_oparg/HoOpArg.tla" << 'EOF'
+---- MODULE HoOpArg ----
+EXTENDS Integers
+VARIABLE x
+Apply(Op(_), v) == Op(v)
+Wrap(Op(_), v) ==
+  LET Inner(w) == Op(w)
+  IN Apply(Inner, v)
+Mk(v) == [k \in 1..2 |-> IF k = 1 THEN 1 ELSE v]
+Init == x = 0
+Next == Wrap(Mk, 1 \div 0)[1] = 1 /\ x' = x
+====
+EOF
+cat > "$W/sp/r2_ho_oparg/HoOpArg.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_ho_oparg HoOpArg HoOpArg 0 "1 distinct states found"
+echo "ok   40_r2_ho_formal_param_oparg (1 state, FormalParamNode HO call kept 1\\div 0 lazy)"
+
+# ============================================================================
+# 41. R2 CRITICAL (#3): tl_keep_lazy in DOMAIN, \E \in DOMAIN, and OPCODE_rs (.a)
+# ============================================================================
+mkdir -p "$W/sp/r2_dom_rs_lazy"
+cat > "$W/sp/r2_dom_rs_lazy/DomRsLazy.tla" << 'EOF'
+---- MODULE DomRsLazy ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next ==
+  /\ 1 \in DOMAIN [k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]
+  /\ (\E k \in DOMAIN [i \in 1..2 |-> IF i = 1 THEN 1 ELSE 1 \div 0] : k = 1)
+  /\ [s \in {"a", "b"} |-> IF s = "a" THEN 1 ELSE 1 \div 0].a = 1
+  /\ x' = x
+====
+EOF
+cat > "$W/sp/r2_dom_rs_lazy/DomRsLazy.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_dom_rs_lazy DomRsLazy DomRsLazy 0 "1 distinct states found"
+echo "ok   41_r2_domain_domarg_rs_lazy (1 state, DOMAIN / \\E \\in DOMAIN / .a kept lazy)"
+
+# ============================================================================
+# 42. R2 HIGH (#4): symUnderFa through Head/Tail/SubSeq/Append/DOMAIN/.a & chained LET
+# ============================================================================
+mkdir -p "$W/sp/r2_ufa_std"
+cat > "$W/sp/r2_ufa_std/UfaStd.tla" << 'EOF'
+---- MODULE UfaStd ----
+EXTENDS Integers, Sequences
+VARIABLE x
+OpHead(f) == Head(<<f>>)[1]
+OpTail(f) == Tail(<<0, f>>)[1][1]
+OpSub(f) == SubSeq(<<f, 0>>, 1, 1)[1][1]
+OpApp(f) == Append(<<>>, f)[1][1]
+OpDom(f) == 1 \in DOMAIN f
+OpRs(f) == f.a
+Init == x = 0
+Next ==
+  /\ OpHead([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]) = 1
+  /\ OpTail([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]) = 1
+  /\ OpSub([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]) = 1
+  /\ OpApp([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]) = 1
+  /\ OpDom([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0])
+  /\ OpRs([s \in {"a", "b"} |-> IF s = "a" THEN 1 ELSE 1 \div 0]) = 1
+  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]
+         v == f[1]
+     IN v = 1
+  /\ x' = x
+====
+EOF
+cat > "$W/sp/r2_ufa_std/UfaStd.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_ufa_std UfaStd UfaStd 0 "1 distinct states found"
+echo "ok   42_r2_symunderfa_std_and_let (1 state, Head/Tail/SubSeq/Append/DOMAIN/.a + chained LET lazy)"
+
+# ============================================================================
+# 43. R2 HIGH (#5): C11 sequencing in closed-INSTANCE evApplDef, fcn_apply2, constDef
+# ============================================================================
+mkdir -p "$W/sp/r2_unseq2"
+cat > "$W/sp/r2_unseq2/R2Sub.tla" << 'EOF'
+---- MODULE R2Sub ----
+EXTENDS Integers
+CONSTANT K
+Add2(a, b) == a + b + K
+====
+EOF
+cat > "$W/sp/r2_unseq2/R2Unseq2.tla" << 'EOF'
+---- MODULE R2Unseq2 ----
+EXTENDS Integers
+VARIABLE x
+S == INSTANCE R2Sub WITH K <- 1
+CF == [i \in 1..2 |-> i]
+CG == [i \in 1..2 |-> i]
+Init == x = 0
+Next ==
+  /\ S!Add2([i \in 1..2 |-> IF i = 1 THEN x ELSE 1 \div 0][1],
+            [j \in 1..2 |-> IF j = 1 THEN x ELSE 1 \div 0][1]) >= 1
+  /\ LET tbl == [p \in (1..2) \X (1..2) |-> p[1] + p[2]]
+     IN tbl[<<[i \in 1..2 |-> IF i = 1 THEN 1 ELSE 1 \div 0][1],
+              [j \in 1..2 |-> IF j = 1 THEN 2 ELSE 1 \div 0][1]>>] = 3
+  /\ [k \in 1..2 |-> CF = CG][1]
+  /\ x' = x
+====
+EOF
+cat > "$W/sp/r2_unseq2/R2Unseq2.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r2_unseq2 R2Unseq2 R2Unseq2 0 "1 distinct states found"
+clang -O1 -std=gnu11 -Wall -Wextra -Werror=unsequenced -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r2_unseq2.o" \
+  || fail "r2_unseq2: clang -Werror=unsequenced failed!"
+gcc -O1 -std=gnu11 -Wall -Wextra -Werror=sequence-point -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r2_unseq2_g.o" \
+  || fail "r2_unseq2: gcc -Werror=sequence-point failed!"
+echo "ok   43_r2_unseq_closed_inst_apply2_const (1 state, 0 clang -Werror=unsequenced / gcc -Werror=sequence-point)"
+
+# ============================================================================
+# 44. R2 HIGH (#6): deep CONSTANT/op override chain must not bake stale bounds
+# ============================================================================
+mkdir -p "$W/sp/r2_9hop_cfg"
+cat > "$W/sp/r2_9hop_cfg/NineHop.tla" << 'EOF'
+---- MODULE NineHop ----
+EXTENDS Integers
+CONSTANT C0
+RealDom == 1..2
+C8 == 1..10
+C7 == C8
+C6 == C7
+C5 == C6
+C4 == C5
+C3 == C4
+C2 == C3
+C1 == C2
+VARIABLE x
+Init == x = 0
+Next ==
+  LET f == [i \in C0 |-> i]
+  IN x' = f[5]
+====
+EOF
+cat > "$W/sp/r2_9hop_cfg/NineHop.cfg" << 'EOF'
+CONSTANT C0 <- C1
+CONSTANT C8 <- RealDom
+INIT Init
+NEXT Next
+EOF
+run_spec r2_9hop_cfg NineHop NineHop 75 "Error:"
+echo "ok   44_r2_9hop_cfg_override (exit 75 domain error, deep override chain did not bake stale C8=1..10)"
 
 echo "ALL LAZY_TRIP TESTS PASSED!"

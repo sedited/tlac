@@ -1543,7 +1543,7 @@ check_eq "r7_force_top_rc" "$LAST_RC" "0"
 check_eq "r7_force_top_distinct (all == {}, 1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
 
 echo "=== 15. Wave 2 Seam Regressions (try_force_cap & tl_vhash128 with VLAZYF) ==="
-# 15a. Direct raw-K_LAZY + VLAZYF C unit test under -DTLAC_LAZY_FCN -DTLAC_ASSERT_LAZY + ASan+UBSan
+# 15a. Direct raw-K_LAZY + VLAZYF C unit test under -DTLAC_ASSERT_LAZY + ASan+UBSan
 cat > "$W/test_vhash_lazy.c" << 'EOF'
 #define _GNU_SOURCE
 #include <assert.h>

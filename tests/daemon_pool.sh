@@ -345,7 +345,7 @@ echo "ok   slot_recycle_264 (264 sequential mixed builds across MAX_SLOT_USES=25
 
 # Step 6: Regression checks for C1 (TLC.EXIT/DURATION UniqueString == identity across pooled requests),
 #         H2 (UnnamedAction/--unknown-- UniqueString token ordering vs cold),
-#         and M5 (TLAC_EAGER_FCN does not leak into spawned daemon).
+#         and M5 (TLAC_NOFAST does not leak into spawned daemon).
 mkdir -p "$W/sp/c1_a" "$W/sp/c1_b" "$W/sp/h2" "$W/sp/c1_rep"
 cat > "$W/sp/c1_a/TlcWarm.tla" <<'EOF'
 ---- MODULE TlcWarm ----
@@ -470,9 +470,9 @@ tr '\0' '\n' < "/proc/$M5_PID/cmdline" 2>/dev/null | grep -qE '^-Xmx[0-9]+m$' ||
 kill -9 "$M5_PID" 2>/dev/null || true
 echo "ok   m5_env_isolation_and_auto_xmx (TLAC_NOFAST unset in spawned TlacDaemon + auto -Xmx<N>m)"
 
-# Step 8: Verify TLAC_DAEMON_XMX override, env isolation, and invalid value rejection
-mkdir -p "$W/c_xmx" "$W/o/xmx_1" "$W/c_xmx_bad" "$W/o/xmx_bad"
-for dst in "$W/c_xmx" "$W/c_xmx_bad"; do
+# Step 8: Verify TLAC_DAEMON_XMX override (incl. leading zeros), env isolation, and invalid value rejection
+mkdir -p "$W/c_xmx" "$W/o/xmx_1" "$W/c_xmx_lz" "$W/o/xmx_lz" "$W/c_xmx_bad" "$W/o/xmx_bad"
+for dst in "$W/c_xmx" "$W/c_xmx_lz" "$W/c_xmx_bad"; do
   for p in "$W"/c/classes-* "$W"/c/client-*; do
     [ -e "$p" ] && ln -s "$p" "$dst/" 2>/dev/null || true
   done
@@ -488,11 +488,19 @@ XMX_SOCK=$(ls "$W"/c_xmx/d-*/s 2>/dev/null | head -1 || true)
 [ -n "$XMX_SOCK" ] && [ -S "$XMX_SOCK" ] || fail "XMX daemon socket not created"
 XMX_PID=$(daemon_pid "$XMX_SOCK")
 [ -n "$XMX_PID" ] || fail "XMX daemon pid not found"
-tr '\0' '\n' < "/proc/$XMX_PID/cmdline" 2>/dev/null | grep -qx -- '-Xmx3g' || fail "TLAC_DAEMON_XMX=3g did not pass -Xmx3g to TlacDaemon"
+tr '\0' '\n' < "/proc/$XMX_PID/cmdline" 2>/dev/null | grep -qx -- '-Xmx3072m' || fail "TLAC_DAEMON_XMX=3g did not pass -Xmx3072m to TlacDaemon"
 if tr '\0' '\n' < "/proc/$XMX_PID/environ" 2>/dev/null | grep -q '^TLAC_DAEMON_XMX='; then
   fail "TLAC_DAEMON_XMX leaked into TlacDaemon environment"
 fi
 kill -9 "$XMX_PID" 2>/dev/null || true
+# Leading-zero TLAC_DAEMON_XMX must format from parsed numeric value without buffer truncation
+TLA_OUT="$W/o/xmx_lz" TLAC_CACHE="$W/c_xmx_lz" TLAC_DAEMON_IDLE=20 TLAC_DAEMON_XMX=00000000000000000000000000000512m TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null
+LZ_SOCK=$(ls "$W"/c_xmx_lz/d-*/s 2>/dev/null | head -1 || true)
+[ -n "$LZ_SOCK" ] && [ -S "$LZ_SOCK" ] || fail "leading-zero XMX daemon socket not created"
+LZ_PID=$(daemon_pid "$LZ_SOCK")
+[ -n "$LZ_PID" ] || fail "leading-zero XMX daemon pid not found"
+tr '\0' '\n' < "/proc/$LZ_PID/cmdline" 2>/dev/null | grep -qx -- '-Xmx512m' || fail "leading-zero TLAC_DAEMON_XMX did not normalize to -Xmx512m"
+kill -9 "$LZ_PID" 2>/dev/null || true
 # Invalid TLAC_DAEMON_XMX=0m must be rejected cleanly and fall back to auto-sized -Xmx
 TLA_OUT="$W/o/xmx_bad" TLAC_CACHE="$W/c_xmx_bad" TLAC_DAEMON_IDLE=20 TLAC_DAEMON_XMX=0m TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null
 BAD_SOCK=$(ls "$W"/c_xmx_bad/d-*/s 2>/dev/null | head -1 || true)
@@ -501,6 +509,6 @@ BAD_PID=$(daemon_pid "$BAD_SOCK")
 [ -n "$BAD_PID" ] || fail "bad-XMX fallback daemon pid not found"
 tr '\0' '\n' < "/proc/$BAD_PID/cmdline" 2>/dev/null | grep -qE '^-Xmx[0-9]+m$' || fail "invalid TLAC_DAEMON_XMX=0m did not fall back to auto -Xmx"
 kill -9 "$BAD_PID" 2>/dev/null || true
-echo "ok   daemon_xmx_sizing (TLAC_DAEMON_XMX=3g applied + unset, invalid 0m safely rejected)"
+echo "ok   daemon_xmx_sizing (TLAC_DAEMON_XMX=3g->3072m, leading-zero->512m, invalid 0m safely rejected)"
 
 echo "ALL DAEMON POOL TESTS PASSED"

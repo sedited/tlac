@@ -356,7 +356,7 @@ verify_unseq "$(out_dir "$W/o/bexpr_nf" BExprMemo)" "BExprMemo/TLAC_NOFAST" "" r
 echo "ok   stress_c_bexpr_memo (BExpr mf_* single-eval prints=1 + COUNT + FUZZ + NOFAST: 3 states)"
 
 # ============================================================================
-# 5. Stress Spec (d): BLet inside TLAC_LAZY_FCN / lztArg + useBind + _lm0 +
+# 5. Stress Spec (d): BLet inside lazy fcn / lztArg + useBind + _lm0 +
 #    RedTeam Critical #2 (LazyThunkDeadBranch & LazyThunkGuarded with y=0!)
 # ============================================================================
 mkdir -p "$W/sp/lzf"
@@ -416,7 +416,7 @@ verify_unseq "$lzod" "LazyFcnMemo/TLAC_COUNT" "-DTLAC_COUNT" run "4 distinct sta
 verify_unseq "$lzod" "LazyFcnMemo/TLAC_FUZZ" "-DTLAC_FUZZ" fuzz
 TLA_OUT="$W/o/lzf_nf" TLAC_NOFAST=1 TLAC_BUILD_ONLY=1 "$T" "$W/sp/lzf" LazyFcnMemo LazyFcnMemo 30 >/dev/null
 verify_unseq "$(out_dir "$W/o/lzf_nf" LazyFcnMemo)" "LazyFcnMemo/TLAC_NOFAST" "" run "4 distinct states found"
-echo "ok   stress_d_lazy_fcn (TLAC_LAZY_FCN + _lm0 + DeadBranch + Guarded(y=0) + ASSERT_LAZY + COUNT + FUZZ + NOFAST: 4 states)"
+echo "ok   stress_d_lazy_fcn (zero-mode lazy + _lm0 + DeadBranch + Guarded(y=0) + ASSERT_LAZY + COUNT + FUZZ + NOFAST: 4 states)"
 
 # ============================================================================
 # 6. RedTeam Critical #1: trivialSafe must NOT eager-eval failing constDef,

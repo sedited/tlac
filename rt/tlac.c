@@ -3750,13 +3750,12 @@ slow:;
 }
 
 V rec_get(V r, V field) {
-  TL_FORCE_LAZY(r);
   return fcn_apply(r, field);
 }
 
 V rec_get_slow(V r, V field, uint64_t *ic) {
   need_fcn(r);
-  TL_FORCE_LAZY(r);
+  if (__builtin_expect(VLAZYF(r), 0)) return fcn_apply(r, field);
   uint32_t pos;
   if (VK(field) == K_STR && fcn_find(r, field, &pos)) {
     if (is_rec(r)) *ic = ((uint64_t)rec_shape(r) << 32) | pos;
