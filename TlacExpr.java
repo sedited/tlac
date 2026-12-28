@@ -905,7 +905,7 @@ abstract class TlacExpr extends TlacTypes {
       }
     }
     if (!(n instanceof ExprNode e)) return null;
-    if (levelOfNode(e) != 0 || !stateFree(e, new HashSet<>()) || !pure(e, new HashSet<>())) return null;
+    if (levelOfNode(e) != 0 || !stateFree(e, new HashSet<>()) || !pure(e, new HashSet<>()) || !constExprCheap(e, 1, new long[]{4096}, 0)) return null;
     tlc2.value.impl.Value v = constBoundEval(e);
     return v instanceof BoolValue bv ? bv.val : null;
   }
@@ -1041,85 +1041,126 @@ abstract class TlacExpr extends TlacTypes {
     return v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue;
   }
 
-  boolean constFcnBodyUnsafe(SemanticNode n, Set<OpDefNode> seen, int depth) {
-    if (n == null) return false;
-    if (depth > 16) return true;
-    if (n instanceof NumeralNode || n instanceof StringNode || n instanceof DecimalNode || n instanceof AtNode) return false;
-    if (n instanceof LabelNode l) return constFcnBodyUnsafe(l.getBody(), seen, depth + 1);
+  boolean constExprCheap(SemanticNode n, long mult, long[] work, int depth) {
+    if (n == null) return true;
+    if (depth > 16 || mult > 4096 || (work[0] -= Math.max(1L, mult)) <= 0) return false;
+    if (n instanceof NumeralNode || n instanceof StringNode || n instanceof DecimalNode || n instanceof AtNode) return true;
+    if (n instanceof LabelNode l) return constExprCheap(l.getBody(), mult, work, depth + 1);
     if (n instanceof LetInNode l) {
-      for (OpDefNode d : l.getLets()) if (d.getInRecursive() || constFcnBodyUnsafe(d.getBody(), seen, depth + 1)) return true;
-      return constFcnBodyUnsafe(l.getBody(), seen, depth + 1);
+      for (OpDefNode d : l.getLets()) if (d.getInRecursive() || !constExprCheap(d.getBody(), mult, work, depth + 1)) return false;
+      return constExprCheap(l.getBody(), mult, work, depth + 1);
     }
-    if (n instanceof SubstInNode s) return s.getSubsts().length > 0 || constFcnBodyUnsafe(s.getBody(), seen, depth + 1);
-    if (n instanceof OpArgNode oa) {
-      OpDefNode dd = null;
-      if (oa.getOp() instanceof OpDefNode od) dd = resolveOpDef(od);
-      else if (oa.getOp() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
-        Object o = tool.lookup(cd, Context.Empty, false);
-        OpDefNode od = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
-        if (od != null) dd = resolveOpDef(od);
-      }
-      if (dd == null) return true;
-      return dd.getInRecursive() || (dd.getBody() != null && seen.add(dd) && constFcnBodyUnsafe(dd.getBody(), seen, depth + 1));
-    }
-    if (!(n instanceof OpApplNode a)) return true;
+    if (n instanceof SubstInNode s) return s.getSubsts().length == 0 && constExprCheap(s.getBody(), mult, work, depth + 1);
+    if (!(n instanceof OpApplNode a)) return false;
     SymbolNode op = a.getOperator();
-    if (op instanceof FormalParamNode fp) {
-      if (fp.getArity() > 0) return true;
-    } else if (op instanceof OpDeclNode cd) {
-      if (cd.getKind() != ConstantDeclKind) return true;
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (op instanceof FormalParamNode fp) return fp.getArity() == 0 && g.length == 0;
+    if (op instanceof OpDeclNode cd) {
+      if (cd.getKind() != ConstantDeclKind) return false;
       Object o = tool.lookup(cd, Context.Empty, false);
       OpDefNode od = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
       if (od != null) {
         OpDefNode dd = resolveOpDef(od);
-        if (dd.getInRecursive() || (dd.getBody() != null && seen.add(dd) && constFcnBodyUnsafe(dd.getBody(), seen, depth + 1))) return true;
-      }
-    } else if (op instanceof OpDefNode d) {
-      int oc = BuiltInOPs.getOpCode(d.getName());
-      switch (oc) {
-      case OPCODE_fc: case OPCODE_nrfs: case OPCODE_rfs: case OPCODE_soa: case OPCODE_sso:
-      case OPCODE_subset: case OPCODE_union: case OPCODE_sof: case OPCODE_cp: case OPCODE_sor:
+        if (dd.getInRecursive() || dd.getBody() == null || !constExprCheap(dd.getBody(), mult, work, depth + 1)) return false;
+        for (ExprOrOpArgNode arg : g) if (!constExprCheap(arg, mult, work, depth + 1)) return false;
         return true;
-      case OPCODE_be: case OPCODE_bf: case OPCODE_bc: {
-        ExprNode[] bs = a.getBdedQuantBounds();
-        if (bs == null || bs.length == 0) return true;
-        for (ExprNode b : bs) {
-          if (constFcnBodyUnsafe(b, seen, depth + 1)) return true;
-          tlc2.value.impl.Value bv = levelOfNode(b) == 0 && stateFree(b, new HashSet<>()) && pure(b, new HashSet<>()) ? constBoundEval(b) : null;
-          boolean small = (bv instanceof IntervalValue iv && (long) iv.high - iv.low + 1 <= 4096)
-              || (bv instanceof SetEnumValue se && se.elems.size() <= 4096);
-          if (!small) return true;
-        }
-        break;
       }
-      case 0:
-        if (d.getKind() == UserDefinedOpKind && !isStd(d)) {
-          OpDefNode dd = resolveOpDef(d);
-          if (dd.getInRecursive() || (dd.getBody() != null && seen.add(dd) && constFcnBodyUnsafe(dd.getBody(), seen, depth + 1))) return true;
-        }
-        break;
-      default:
-        if (a.getBdedQuantBounds() != null && a.getBdedQuantBounds().length > 0) return true;
-        break;
-      }
-    } else {
-      return true;
+      if (g.length > 0) return false;
+      if (o instanceof IntValue || o instanceof BoolValue || o instanceof StringValue || o instanceof ModelValue) return true;
+      long c = o instanceof IntervalValue iv ? Math.max(0L, (long) iv.high - iv.low + 1)
+             : o instanceof SetEnumValue se ? se.elems.size() : -1;
+      return c >= 0 && c <= 4096 && (work[0] -= c * mult) > 0;
     }
-    if (!(op instanceof OpDefNode) && a.getBdedQuantBounds() != null && a.getBdedQuantBounds().length > 0) return true;
-    if (a.getUnbdedQuantSymbols() != null && a.getUnbdedQuantSymbols().length > 0) return true;
-    for (ExprOrOpArgNode g : a.getArgs()) if (constFcnBodyUnsafe(g, seen, depth + 1)) return true;
-    return false;
+    if (!(op instanceof OpDefNode d)) return false;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    switch (oc) {
+    case OPCODE_nop: case OPCODE_ite: case OPCODE_lnot: case OPCODE_land: case OPCODE_lor:
+    case OPCODE_cl: case OPCODE_dl: case OPCODE_implies: case OPCODE_equiv: case OPCODE_tup:
+    case OPCODE_fa: case OPCODE_rs: case OPCODE_domain: case OPCODE_in: case OPCODE_notin:
+    case OPCODE_se: case OPCODE_eq: case OPCODE_noteq:
+      for (ExprOrOpArgNode arg : g) if (!constExprCheap(arg, mult, work, depth + 1)) return false;
+      return true;
+    case OPCODE_case:
+      for (ExprOrOpArgNode p : g) {
+        if (!(p instanceof OpApplNode pa)) return false;
+        if (!constExprCheap(pa.getArgs()[0], mult, work, depth + 1) || !constExprCheap(pa.getArgs()[1], mult, work, depth + 1)) return false;
+      }
+      return true;
+    case OPCODE_rc:
+      for (ExprOrOpArgNode p : g)
+        if (!(p instanceof OpApplNode pa) || !constExprCheap(pa.getArgs()[1], mult, work, depth + 1)) return false;
+      return true;
+    case OPCODE_exc:
+      if (!constExprCheap(g[0], mult, work, depth + 1)) return false;
+      for (int i = 1; i < g.length; i++) {
+        if (!(g[i] instanceof OpApplNode pa) || !(pa.getArgs()[0] instanceof OpApplNode pk)) return false;
+        for (ExprOrOpArgNode k : pk.getArgs()) if (!constExprCheap(k, mult, work, depth + 1)) return false;
+        if (!constExprCheap(pa.getArgs()[1], mult, work, depth + 1)) return false;
+      }
+      return true;
+    case OPCODE_be: case OPCODE_bf: case OPCODE_bc: {
+      ExprNode[] bs = a.getBdedQuantBounds();
+      FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
+      boolean[] tup = a.isBdedQuantATuple();
+      if (bs == null || bs.length == 0) return false;
+      long nextMult = mult;
+      for (int i = 0; i < bs.length; i++) {
+        if (!constExprCheap(bs[i], mult, work, depth + 1)) return false;
+        tlc2.value.impl.Value bv = levelOfNode(bs[i]) == 0 && stateFree(bs[i], new HashSet<>()) && pure(bs[i], new HashSet<>()) ? constBoundEval(bs[i]) : null;
+        long c = bv instanceof IntervalValue iv ? Math.max(0L, (long) iv.high - iv.low + 1)
+               : bv instanceof SetEnumValue se ? se.elems.size() : -1;
+        if (c < 0 || c > 4096) return false;
+        int reps = tup[i] ? 1 : ps[i].length;
+        for (int k = 0; k < reps; k++) {
+          nextMult = c == 0 ? 0 : nextMult * c;
+          if (nextMult > 4096) return false;
+        }
+      }
+      return nextMult == 0 || constExprCheap(g[0], nextMult, work, depth + 1);
+    }
+    case 0:
+      if (d.getKind() == BuiltInKind) {
+        String bn = d.getName().toString();
+        return g.length == 0 && (bn.equals("TRUE") || bn.equals("FALSE") || bn.equals("BOOLEAN"));
+      }
+      if (isStd(d)) {
+        String sn = d.getName().toString();
+        if (sn.equals("..")) {
+          if (g.length != 2 || !constExprCheap(g[0], mult, work, depth + 1) || !constExprCheap(g[1], mult, work, depth + 1)) return false;
+          long[] iv = constInterval(a, 0);
+          long c = iv != null ? iv[1] - iv[0] + 1 : -1;
+          return c >= 0 && c <= 4096 && (work[0] -= c * mult) > 0;
+        }
+        switch (sn) {
+        case "+": case "-": case "*": case "\\div": case "%": case "-.":
+        case "<": case ">": case "<=": case ">=": case "=<": case "\\leq": case "\\geq":
+        case "Head": case "Tail": case "Len": case "SubSeq": case "Append":
+          for (ExprOrOpArgNode arg : g) if (!constExprCheap(arg, mult, work, depth + 1)) return false;
+          return true;
+        default: return false;
+        }
+      }
+      if (d.getKind() == UserDefinedOpKind) {
+        OpDefNode dd = resolveOpDef(d);
+        if (dd.getInRecursive() || dd.getBody() == null || !constExprCheap(dd.getBody(), mult, work, depth + 1)) return false;
+        for (ExprOrOpArgNode arg : g) if (!constExprCheap(arg, mult, work, depth + 1)) return false;
+        return true;
+      }
+      return false;
+    default: return false;
+    }
   }
 
   boolean constFcnOk(OpApplNode a) {
-    if (levelOfNode(a) != 0 || !stateFree(a, new HashSet<>()) || !pure(a, new HashSet<>(), SIDE_EFFECTS)
-        || constFcnBodyUnsafe(a.getArgs()[0], new HashSet<>(), 0)) return false;
+    if (levelOfNode(a) != 0 || !stateFree(a, new HashSet<>()) || !pure(a, new HashSet<>(), SIDE_EFFECTS)) return false;
     try {
+      long[] work = {4096};
       long sz = 1;
       FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
       ExprNode[] bs = a.getBdedQuantBounds();
       boolean[] tup = a.isBdedQuantATuple();
       for (int i = 0; i < bs.length; i++) {
+        if (!constExprCheap(bs[i], 1, work, 0)) return false;
         Object bo = tool.eval(bs[i], Context.Empty, TLCState.Empty);
         if (!(bo instanceof tlc2.value.impl.Value bv) || !isFinVal(bv)) return false;
         int n = bv.size();
@@ -1127,6 +1168,7 @@ abstract class TlacExpr extends TlacTypes {
         int reps = tup[i] ? 1 : ps[i].length;
         for (int k = 0; k < reps; k++) if ((sz *= n) > 4096) return false;
       }
+      if (!constExprCheap(a.getArgs()[0], Math.max(1L, sz), work, 0)) return false;
       Object o = tool.eval(a, Context.Empty, TLCState.Empty);
       return o instanceof tlc2.value.impl.Value v && deepForceOk(v, 0);
     } catch (Throwable t) {

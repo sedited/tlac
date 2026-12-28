@@ -1207,4 +1207,37 @@ EOF
 run_spec r6_const_chain_state R6ConstChainState R6ConstChainState 0 "1 distinct states found"
 echo "ok   28c_r6_const_chain_state (1 state, CONSTANT C <- AltDom + AltDom = {} ignored AltDom == {x})"
 
+# ============================================================================
+# 29. ADVERSARIAL (R7): constExprCheap strict allowlist + cumulative budget
+# ============================================================================
+mkdir -p "$W/sp/r7_const_bypasses"
+cat > "$W/sp/r7_const_bypasses/R7ConstBypasses.tla" << 'EOF'
+---- MODULE R7ConstBypasses ----
+EXTENDS Integers, TLC
+VARIABLE x
+Init == x = 0
+Next ==
+  LET g1 == [i \in 1..2 |-> IF i = 1 THEN 0 ELSE IF (1..100000000) = {1} THEN 1 ELSE 2]
+      g2 == [i \in 1..2 |-> IF i = 1 THEN 0 ELSE IF \A a, b, c \in 1..4096 : a + b + c >= 0 THEN 1 ELSE 2]
+      g3 == [i \in 1..2 |-> IF i = 1 THEN 0 ELSE IF Permutations(1..12) = {} THEN 1 ELSE 2]
+      g4 == [i \in (1..100000000) \ {5} |-> IF i = 1 THEN 0 ELSE 1 \div 0]
+  IN x' = g1[1] + g2[1] + g3[1] + (IF x = 1 THEN g4[1] ELSE 0)
+====
+EOF
+cat > "$W/sp/r7_const_bypasses/R7ConstBypasses.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+timeout 15 bash -c "
+  TLA_OUT='$W/o/r7_const_bypasses' '$T' '$W/sp/r7_const_bypasses' R7ConstBypasses R7ConstBypasses > '$W/r7_const_bypasses.log' 2>&1
+" || fail "r7_const_bypasses: timed out or failed! log: $(cat "$W/r7_const_bypasses.log")"
+grep -q "1 distinct states found" "$W/r7_const_bypasses.log" || fail "r7_const_bypasses: unexpected output: $(cat "$W/r7_const_bypasses.log")"
+LAST_MC="$(out_dir "$W/o/r7_const_bypasses" R7ConstBypasses)/model.c"
+assert_has_lazy r7_const_bypasses
+lzf_cnt=$(grep -c '^static .* lzf_a_' "$LAST_MC" || true)
+if [ "$lzf_cnt" -lt 4 ]; then
+  fail "r7_const_bypasses: expected all 4 huge/expensive fcns to stay lazy, got $lzf_cnt lzf_a_"
+fi
+echo "ok   29_r7_const_expr_cheap_bypasses (1 state in <15s, all 4 bypasses stayed lazy)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"
