@@ -1592,12 +1592,26 @@ static V lzf_fd_force(V f) {
   V k[1] = {v_int(2)}, v[1] = {v_int(1)};
   return mk_fcn(k, v, 1);
 }
+#ifdef TLAC_ANY
+static V lzf_any_apply(V f, V arg, int sel) {
+  (void)f; (void)arg; (void)sel;
+  return mk_lazy(L_ANY, NULL, 0);
+}
+static V lzf_any_force(V f) {
+  (void)f;
+  V k[1] = {v_int(1)}, v[1] = {mk_lazy(L_ANY, NULL, 0)};
+  return mk_fcn(k, v, 1);
+}
+#endif
 
 const tl_lzf_desc tl_lzfs[] = {
   {lzf_fin_apply,  lzf_fin_force,  0u, 1u},
   {lzf_inf_apply,  lzf_inf_force,  0u, 1u},
   {lzf_div0_apply, lzf_div0_force, 0u, 0u},
   {lzf_fd_apply,   lzf_fd_force,   0u, 1u},
+#ifdef TLAC_ANY
+  {lzf_any_apply,  lzf_any_force,  0u, 1u},
+#endif
 };
 const tl_lzt_fn tl_lzts[] = {NULL};
 
@@ -1692,7 +1706,33 @@ int main(void) {
   V lf_fresh7 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
   V set_lf_fresh7 = mk_set(&lf_fresh7, 1);
   assert_same_hash("L_DIFF({lf}, L_CUP({ef}, Nat))", mk_lazy(L_DIFF, (V[]){set_lf_fresh7, cup_ef_nat}, 2), VEMPTY_SET);
-  assert_same_hash("L_PROD({f_nat}, L_DIFF({lf}, {ef}))", mk_lazy(L_PROD, (V[]){set_fnat, mk_lazy(L_DIFF, (V[]){set_lf, set_ef}, 2)}, 2), VEMPTY_SET);
+  V lf_fresh8 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  assert_same_hash("L_PROD({f_nat}, L_DIFF({lf}, {ef}))", mk_lazy(L_PROD, (V[]){set_fnat, mk_lazy(L_DIFF, (V[]){mk_set(&lf_fresh8, 1), set_ef}, 2)}, 2), VEMPTY_SET);
+  /* Self-comparisons on ANY-free fresh VLAZYF (critical under -DTLAC_ANY too!) */
+  V lf_self1 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_self1 = mk_set(&lf_self1, 1);
+  assert_same_hash("L_DIFF({lf}, {lf})", mk_lazy(L_DIFF, (V[]){set_lf_self1, set_lf_self1}, 2), VEMPTY_SET);
+  V lf_self2 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_self2 = mk_set(&lf_self2, 1);
+  assert_same_hash("L_CUP({lf}, {lf})", mk_lazy(L_CUP, (V[]){set_lf_self2, set_lf_self2}, 2), set_ef);
+  V lf_self3 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_self3 = mk_set(&lf_self3, 1);
+  assert_same_hash("L_CAP({lf}, {lf})", mk_lazy(L_CAP, (V[]){set_lf_self3, set_lf_self3}, 2), set_ef);
+#ifdef TLAC_ANY
+  /* Under TLAC_ANY: lf_any and <<lf_any, 1>> self-comparisons must match eager ef_any */
+  V lf_any = mk_lzf(4u, 1, NULL, NULL, set1, NULL, 0u);
+  V ef_any = lzf_any_force(lf_any);
+  V set_lf_any = mk_set(&lf_any, 1), set_ef_any = mk_set(&ef_any, 1);
+  assert_same_hash("TLAC_ANY L_DIFF({lf_any},{lf_any}) vs eager",
+                   mk_lazy(L_DIFF, (V[]){set_lf_any, set_lf_any}, 2),
+                   mk_lazy(L_DIFF, (V[]){set_ef_any, set_ef_any}, 2));
+  V tup_lf_any = mk_seq((V[]){lf_any, v1}, 2);
+  V tup_ef_any = mk_seq((V[]){ef_any, v1}, 2);
+  V set_tlf_any = mk_set(&tup_lf_any, 1), set_tef_any = mk_set(&tup_ef_any, 1);
+  assert_same_hash("TLAC_ANY L_DIFF({<<lf_any,1>>},{<<lf_any,1>>}) vs eager",
+                   mk_lazy(L_DIFF, (V[]){set_tlf_any, set_tlf_any}, 2),
+                   mk_lazy(L_DIFF, (V[]){set_tef_any, set_tef_any}, 2));
+#endif
 
   /* 6b. R4 Defect #1: L_CUP({<<1>>}, {lf_fd}) == L_CUP({<<1>>}, {ef_fd}) (both mixed RC_TUP vs RC_FD) */
   V tup1 = mk_seq(&v1, 1);
@@ -1742,6 +1782,15 @@ if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace
   ok "w2_seam_vhash_lazy_raw_asan_ubsan"
 else
   fail "w2_seam_vhash_lazy_raw_asan_ubsan" "failed"
+fi
+clang -O2 -std=gnu11 -Wall -Wextra -Werror -DTLAC_ANY -DTLAC_LAZY_FCN -DTLAC_ASSERT_LAZY \
+  -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+  -I"$ROOT/rt" "$W/test_vhash_lazy.c" "$ROOT/rt/tlac.c" -o "$W/test_vhash_lazy_any"
+if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+   "$W/test_vhash_lazy_any" | grep -q "vhash_lazy_ok"; then
+  ok "w2_seam_vhash_lazy_any_raw_asan_ubsan"
+else
+  fail "w2_seam_vhash_lazy_any_raw_asan_ubsan" "failed"
 fi
 
 # 15b. End-to-end TLA+ spec: Nat \X ({Lf} \X {}) under set_force_raw + VIEW (crashed on 1a5b452!)
