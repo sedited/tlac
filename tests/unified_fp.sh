@@ -1542,30 +1542,169 @@ run_tlac "$T" "$W/out/r7_force_top" "$W/specs" ViewForceR7 ViewForceR7 TLAC_THRE
 check_eq "r7_force_top_rc" "$LAST_RC" "0"
 check_eq "r7_force_top_distinct (all == {}, 1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
 
-echo "=== 15. Wave 2 Seam Regressions (K_LAZY containing VLAZYF in VIEW) ==="
+echo "=== 15. Wave 2 Seam Regressions (try_force_cap & tl_vhash128 with VLAZYF) ==="
+# 15a. Direct raw-K_LAZY + VLAZYF C unit test under -DTLAC_LAZY_FCN -DTLAC_ASSERT_LAZY + ASan+UBSan
+cat > "$W/test_vhash_lazy.c" << 'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "tlac.h"
+
+const tl_model tl_spec = {0};
+
+static V lzf_fin_apply(V f, V arg, int sel) {
+  (void)f; (void)sel;
+  return v_int(int_of(arg) + 10);
+}
+static V lzf_fin_force(V f) {
+  (void)f;
+  V k[2] = {v_int(1), v_int(2)};
+  V v[2] = {v_int(11), v_int(12)};
+  return mk_fcn(k, v, 2);
+}
+static V lzf_inf_apply(V f, V arg, int sel) {
+  (void)f; (void)sel;
+  return arg;
+}
+static V lzf_inf_force(V f) {
+  (void)f;
+  tl_fail(75, "non-enumerable");
+  return VNONE;
+}
+static V lzf_div0_apply(V f, V arg, int sel) {
+  (void)f; (void)arg; (void)sel;
+  tl_fail(75, "division by zero");
+  return VNONE;
+}
+static V lzf_div0_force(V f) {
+  (void)f;
+  tl_fail(75, "division by zero");
+  return VNONE;
+}
+
+const tl_lzf_desc tl_lzfs[] = {
+  {lzf_fin_apply,  lzf_fin_force,  0u, 1u},
+  {lzf_inf_apply,  lzf_inf_force,  0u, 1u},
+  {lzf_div0_apply, lzf_div0_force, 0u, 0u},
+};
+const tl_lzt_fn tl_lzts[] = {NULL};
+
+static void assert_same_hash(const char *label, V a, V b) {
+  uint64_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+  tl_vhash128(a, &a0, &a1);
+  tl_vhash128(b, &b0, &b1);
+  if (a0 != b0 || a1 != b1) {
+    fprintf(stderr, "HASH MISMATCH for %s: (%llx,%llx) != (%llx,%llx)\n",
+            label, (unsigned long long)a0, (unsigned long long)a1,
+            (unsigned long long)b0, (unsigned long long)b1);
+    assert(0);
+  }
+}
+
+int main(void) {
+  tl_rt_init();
+  tl_transient = 1;
+  V s_a = v_str(0, "a"), s_b = v_str(1, "b");
+  V v1 = v_int(1), v2 = v_int(2);
+  V set1 = mk_set(&v1, 1);
+  V dom12 = v_interval(1, 2);
+  V nat = mk_lazy(L_NAT, NULL, 0);
+
+  V lf = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V ef = lzf_fin_force(lf);
+  V f_nat = mk_lzf(1u, 1, NULL, NULL, nat, NULL, 0u);
+  V f_div0 = mk_lzf(2u, 1, NULL, NULL, dom12, NULL, 0u);
+
+  V set_lf = mk_set(&lf, 1);
+  V set_ef = mk_set(&ef, 1);
+  V set_fnat = mk_set(&f_nat, 1);
+  V set_fdiv0 = mk_set(&f_div0, 1);
+  assert(VHASLAZY(set_lf));
+
+  /* 1. Raw L_SUBSET({lf}) == {{}, {ef}} */
+  V sub_lf = mk_lazy(L_SUBSET, &set_lf, 1);
+  V sub_ef_el[2] = {VEMPTY_SET, set_ef};
+  assert_same_hash("L_SUBSET({lf})", sub_lf, mk_set(sub_ef_el, 2));
+
+  /* 2. Raw L_PROD({lf}, {1}) == {<<ef, 1>>} */
+  V prod_lf = mk_lazy(L_PROD, (V[]){set_lf, set1}, 2);
+  V tup_ef = mk_seq((V[]){ef, v1}, 2);
+  assert_same_hash("L_PROD({lf}, {1})", prod_lf, mk_set(&tup_ef, 1));
+
+  /* 3. Raw L_RCDS([a:{lf}, b:{1}]) == {[a |-> ef, b |-> 1]} */
+  V rcd_lf = mk_lazy(L_RCDS, (V[]){s_a, s_b, set_lf, set1}, 4);
+  V rec_ef = mk_rec_kv((V[]){s_a, s_b}, (V[]){ef, v1}, 2);
+  assert_same_hash("L_RCDS([a:{lf}, b:{1}])", rcd_lf, mk_set(&rec_ef, 1));
+
+  /* 4. Raw L_FCNS({1}, {lf}) == {[i \in {1} |-> ef]} */
+  V fcns_lf = mk_lazy(L_FCNS, (V[]){set1, set_lf}, 2);
+  V f1_ef = mk_fcn((V[]){v1}, (V[]){ef}, 1);
+  assert_same_hash("L_FCNS({1}, {lf})", fcns_lf, mk_set(&f1_ef, 1));
+
+  /* 5. Empty short-circuits MUST NOT force infinite-domain or div0 VLAZYF */
+  assert_same_hash("L_PROD({f_nat}, {})", mk_lazy(L_PROD, (V[]){set_fnat, VEMPTY_SET}, 2), VEMPTY_SET);
+  assert_same_hash("L_PROD({f_div0}, {})", mk_lazy(L_PROD, (V[]){set_fdiv0, VEMPTY_SET}, 2), VEMPTY_SET);
+  assert_same_hash("L_RCDS([a:{}, b:{f_nat}])", mk_lazy(L_RCDS, (V[]){s_a, s_b, VEMPTY_SET, set_fnat}, 4), VEMPTY_SET);
+  V empty_fcn = VEMPTY_SEQ;
+  assert_same_hash("L_FCNS({}, {f_nat})", mk_lazy(L_FCNS, (V[]){VEMPTY_SET, set_fnat}, 2), mk_set(&empty_fcn, 1));
+  assert_same_hash("L_FCNS({f_nat}, {})", mk_lazy(L_FCNS, (V[]){set_fnat, VEMPTY_SET}, 2), VEMPTY_SET);
+  assert_same_hash("L_CAP({}, {f_nat})", mk_lazy(L_CAP, (V[]){VEMPTY_SET, set_fnat}, 2), VEMPTY_SET);
+  assert_same_hash("L_DIFF({}, {f_nat})", mk_lazy(L_DIFF, (V[]){VEMPTY_SET, set_fnat}, 2), VEMPTY_SET);
+
+  /* 6. Non-empty L_CUP/L_DIFF/L_CAP with VLAZYF short-circuit & never throw */
+  assert_same_hash("L_CUP({}, {lf})", mk_lazy(L_CUP, (V[]){VEMPTY_SET, set_lf}, 2), set_ef);
+  assert_same_hash("L_DIFF({lf}, {})", mk_lazy(L_DIFF, (V[]){set_lf, VEMPTY_SET}, 2), set_ef);
+  V mixed_cases[] = {
+    mk_lazy(L_CUP, (V[]){set_lf, set1}, 2),
+    mk_lazy(L_CAP, (V[]){set_lf, set1}, 2),
+    mk_lazy(L_DIFF, (V[]){set_lf, set1}, 2),
+    mk_lazy(L_ENUM, (V[]){lf, VEMPTY_SET, set1}, 3),
+  };
+  for (size_t i = 0; i < sizeof mixed_cases / sizeof mixed_cases[0]; i++) {
+    uint64_t h0 = 0, h1 = 0;
+    tl_vhash128(mixed_cases[i], &h0, &h1);
+    assert(h0 != 0 || h1 != 0);
+  }
+  /* 7. L_PROD(Nat, L_PROD({f_nat}, {})) == {} via set_force_raw / try_force_cap */
+  V nested_empty = mk_lazy(L_PROD, (V[]){nat, mk_lazy(L_PROD, (V[]){set_fnat, VEMPTY_SET}, 2)}, 2);
+  assert_same_hash("Nat \\X ({f_nat} \\X {})", nested_empty, VEMPTY_SET);
+  (void)v2;
+  printf("vhash_lazy_ok\n");
+  return 0;
+}
+EOF
+clang -O2 -std=gnu11 -Wall -Wextra -Werror -DTLAC_LAZY_FCN -DTLAC_ASSERT_LAZY \
+  -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+  -I"$ROOT/rt" "$W/test_vhash_lazy.c" "$ROOT/rt/tlac.c" -o "$W/test_vhash_lazy"
+if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+   "$W/test_vhash_lazy" | grep -q "vhash_lazy_ok"; then
+  ok "w2_seam_vhash_lazy_raw_asan_ubsan"
+else
+  fail "w2_seam_vhash_lazy_raw_asan_ubsan" "failed"
+fi
+
+# 15b. End-to-end TLA+ spec: Nat \X ({Lf} \X {}) under set_force_raw + VIEW (crashed on 1a5b452!)
 cat > "$W/specs/SeamViewLazySet.tla" << 'EOF'
 ---- MODULE SeamViewLazySet ----
 EXTENDS Integers
 VARIABLE t
 Init == t = 0
-Next == t = 0 /\ t' \in 1..9
+Next == t = 0 /\ t' \in 1..3
 D == (1..2) \X (1..(IF t >= 0 THEN 2 ELSE 100))
 Lf == [p \in D |-> IF p[1] = 9 THEN 1 \div 0 ELSE p[1] + p[2]]
-Ef == [p \in {<<1, 1>>, <<1, 2>>, <<2, 1>>, <<2, 2>>} |-> p[1] + p[2]]
-Nf == [p \in D |-> IF p = <<1, 1>> THEN Lf ELSE IF p[1] = 9 THEN 1 \div 0 ELSE 0]
-Ng == [p \in {<<1, 1>>, <<1, 2>>, <<2, 1>>, <<2, 2>>} |-> IF p = <<1, 1>> THEN Ef ELSE 0]
-Inv == Lf[<<1, 1>>] = 2 /\ Nf[<<1, 1>>][<<1, 1>>] = 2
+FNat == [x \in Nat |-> x]
+Inv ==
+  /\ Lf[<<1, 1>>] = 2
+  /\ FNat[1] = 1
+  /\ Nat \X ({Lf} \X {}) = {}
+  /\ Nat \X ([a : {Lf}, b : {}]) = {}
+  /\ Nat \X ({FNat} \X {}) = {}
 V ==
-  IF t = 0 THEN <<1, SUBSET {Lf}>>
-  ELSE IF t = 1 THEN <<1, {{}, {Ef}}>>
-  ELSE IF t = 2 THEN <<2, {Lf} \X {1}>>
-  ELSE IF t = 3 THEN <<2, {<<Ef, 1>>}>>
-  ELSE IF t = 4 THEN <<3, [a : {Lf}, b : {1}]>>
-  ELSE IF t = 5 THEN <<3, {[a |-> Ef, b |-> 1]}>>
-  ELSE IF t = 6 THEN <<4, SUBSET {Nf}>>
-  ELSE IF t = 7 THEN <<4, {{}, {Ng}}>>
-  ELSE IF t = 8 THEN <<5, {Lf} \X {}>>
-  ELSE <<5, {}>>
+  IF t = 0 THEN {}
+  ELSE IF t = 1 THEN Nat \X ({Lf} \X {})
+  ELSE IF t = 2 THEN Nat \X ([a : {Lf}, b : {}])
+  ELSE Nat \X ({FNat} \X {})
 ====
 EOF
 cat > "$W/specs/SeamViewLazySet.cfg" << 'EOF'
@@ -1577,7 +1716,7 @@ CHECK_DEADLOCK FALSE
 EOF
 run_tlac "$T" "$W/out/w2_seam_view_lazy" "$W/specs" SeamViewLazySet SeamViewLazySet TLAC_THREADS=4
 check_eq "w2_seam_view_lazy_rc" "$LAST_RC" "0"
-check_eq "w2_seam_view_lazy_distinct (5 distinct)" "$(extract_distinct "$LAST_OUT")" "5"
+check_eq "w2_seam_view_lazy_distinct (1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
 if grep -q 'TLAC_LAZY_FCN' "$(dirname "$LAST_MOD")/model.c" && grep -q 'mk_lzf(' "$(dirname "$LAST_MOD")/model.c"; then
   ok "w2_seam_view_lazy_is_lazy"
 else

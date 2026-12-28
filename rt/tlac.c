@@ -784,12 +784,6 @@ void tl_release_slow(uint64_t m, V *const *roots, int n) {
   pmemo_gen++;
 }
 
-V tl_keep_slow(uint64_t m, V r) {
-  V *rp[1] = {&r};
-  tl_release_slow(m, rp, 1);
-  return r;
-}
-
 V tl_persist_slow(V v) {
   uint32_t *e = vp(v);
   if (e[3] == PERS) return e[2];
@@ -2311,9 +2305,6 @@ static int set_mem_safe(V s, V e) {
 
 static V try_force_cap(V v, uint64_t cap) {
   if (v == VNONE || v == VOOT) return VNONE;
-#ifdef TLAC_LAZY_FCN
-  if (VHASLAZY(v)) return VNONE;
-#endif
 #ifdef TLAC_ANY
   if (has_any(v)) return VNONE;
 #endif
@@ -4540,68 +4531,14 @@ static V vhash_try_force(V v) {
   return try_force_cap(v, 1048576u);
 }
 
-#ifdef TLAC_LAZY_FCN
-static V vhash_strip_lazy(V v) {
-  if (v == VNONE || v == VOOT) return v;
-  while (VLAZYT(v) || VLAZYF(v)) {
-    if (VLAZYT(v)) v = tl_lzt_force(v, 1);
-    if (VLAZYF(v)) v = fcn_force(v);
-  }
-  if (!VHASLAZY(v)) return v;
-  switch (VK(v)) {
-  case K_SET: {
-    uint32_t n = VN(v), *d = VD(v);
-    size_t m = tmp_mark();
-    V *o = tmp_alloc(n);
-    for (uint32_t i = 0; i < n; i++) o[i] = vhash_strip_lazy(d[i]);
-    V r = mk_set_sorted(o, n);
-    tmp_release(m);
-    return r;
-  }
-  case K_FCN: {
-    uint32_t n = VN(v), *k = fkeys(v), *x = fvals(v);
-    size_t m = tmp_mark();
-    V r;
-    if (VSEQ(v)) {
-      V *ov = tmp_alloc(n);
-      for (uint32_t i = 0; i < n; i++) ov[i] = vhash_strip_lazy(x[i]);
-      r = mk_seq(ov, n);
-    } else if (is_rec(v)) {
-      V *ov = tmp_alloc(n);
-      for (uint32_t i = 0; i < n; i++) ov[i] = vhash_strip_lazy(x[i]);
-      r = mk_rec_f(rec_shape(v), ov, n, VRS(v) ? 0u : (vp(v)[0] & F_FCN));
-    } else {
-      V *ok = tmp_alloc(n), *ov = tmp_alloc(n);
-      for (uint32_t i = 0; i < n; i++) {
-        ok[i] = vhash_strip_lazy(k[i]);
-        ov[i] = vhash_strip_lazy(x[i]);
-      }
-      r = mk_fcn_sorted(ok, ov, n);
-    }
-    tmp_release(m);
-    return r;
-  }
-  case K_LAZY: {
-    uint32_t sub = VSUB(v), n = VN(v), *a = VD(v);
-    size_t m = tmp_mark();
-    V *o = tmp_alloc(n);
-    for (uint32_t i = 0; i < n; i++) o[i] = vhash_strip_lazy(a[i]);
-    V r = mk_lazy(sub, o, n);
-    tmp_release(m);
-    return r;
-  }
-  default:
-    return v;
-  }
-}
-#endif
-
 static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
   if (v == VNONE) { vhash_mix(h0, h1, 0x100u); return; }
   if (v == VOOT) { vhash_mix(h0, h1, 0x101u); return; }
 #ifdef TLAC_LAZY_FCN
-  if (VLAZYT(v)) v = tl_lzt_force(v, 1);
-  if (VLAZYF(v)) v = fcn_force(v);
+  while (VLAZYT(v) || VLAZYF(v)) {
+    if (VLAZYT(v)) v = tl_lzt_force(v, 1);
+    if (VLAZYF(v)) v = fcn_force(v);
+  }
 #endif
   switch (VK(v)) {
   case K_BOOL:
@@ -4700,13 +4637,6 @@ static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
       return;
     }
     V forced = vhash_try_force(v);
-#ifdef TLAC_LAZY_FCN
-    if (forced == VNONE && VHASLAZY(v)) {
-      v = vhash_strip_lazy(v);
-      sub = VSUB(v); n = VN(v); a = VD(v);
-      forced = vhash_try_force(v);
-    }
-#endif
     if (forced != VNONE) {
       vhash128_rec(forced, h0, h1);
       return;

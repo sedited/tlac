@@ -36,9 +36,7 @@ extern __thread const V *tl_ep_s0;
 void tl_ep_reset(void);
 V tl_ep_pin(V v);
 void tl_release_slow(uint64_t m, V *const *roots, int n);
-V tl_keep_slow(uint64_t m, V r);
 #define TL_MARK() tl_ta_top
-#define TL_KEEP(m, r) ({ V _kr = (r); if (tl_ta_top != (m)) _kr = tl_keep_slow((m), _kr); _kr; })
 #define TL_REL(m, n, ...) do { if (tl_ta_top != (m)) tl_release_slow((m), (V *[]){__VA_ARGS__}, (n)); } while (0)
 #define TL_REL0(m) do { if (tl_ta_top != (m)) tl_release_slow((m), NULL, 0); } while (0)
 enum { TLC_BOX, TLC_UNBOX, TLC_IHIT, TLC_INEW, TLC_TRANS, TLC_APPLY, TLC_RECGET, TLC_SETMK, TLC_SETMEM, TLC_SEQ, TLC_EXCEPT, TLC_FCNMK, TLC_MHIT, TLC_MMISS, TLC_NK };
