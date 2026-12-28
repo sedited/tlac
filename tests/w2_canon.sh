@@ -5,7 +5,7 @@ D=$(cd "$(dirname "$0")" && pwd)
 R=$(dirname "$D")
 T=$R/tlac.sh
 RT=$R/rt
-FM=${FM:-/home/dev/bitcoin-core-formal-methods}
+FM=${FM:-$R/../bitcoin-core-formal-methods}
 TLA2TOOLS=${TLA2TOOLS:-}
 if [ -z "$TLA2TOOLS" ]; then
   for _j in "$R/tla2tools.jar" "$R/../tla2tools.jar"; do

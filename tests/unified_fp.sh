@@ -4,7 +4,7 @@ set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$D/.." && pwd)
 T=$ROOT/tlac.sh
-BASE_T=${TLAC_BASE_SH:-/home/dev/tlac/tlac.sh}
+BASE_T=${TLAC_BASE_SH:-}
 HAS_BASE=0
 [ -x "$BASE_T" ] && HAS_BASE=1
 
