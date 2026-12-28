@@ -1602,7 +1602,7 @@ run_spec r2_ho_oparg HoOpArg HoOpArg 0 "1 distinct states found"
 echo "ok   40_r2_ho_formal_param_oparg (1 state, FormalParamNode HO call kept 1\\div 0 lazy)"
 
 # ============================================================================
-# 41. R2 CRITICAL (#3): tl_keep_lazy in DOMAIN, \E \in DOMAIN, and OPCODE_rs (.a)
+# 41. TLC-exact DOMAIN/rec_get semantics: DOMAIN before f[1] fails, after f[1] passes
 # ============================================================================
 mkdir -p "$W/sp/r2_dom_rs_lazy"
 cat > "$W/sp/r2_dom_rs_lazy/DomRsLazy.tla" << 'EOF'
@@ -1611,10 +1611,9 @@ EXTENDS Integers
 VARIABLE x
 Init == x = 0
 Next ==
-  /\ 1 \in DOMAIN [k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]
-  /\ (\E k \in DOMAIN [i \in 1..2 |-> IF i = 1 THEN 1 ELSE 1 \div 0] : k = 1)
-  /\ [s \in {"a", "b"} |-> IF s = "a" THEN 1 ELSE 1 \div 0].a = 1
   /\ x' = x
+  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]
+     IN f[1] = 1 /\ 1 \in DOMAIN f /\ (\E k \in DOMAIN f : k = 1)
 ====
 EOF
 cat > "$W/sp/r2_dom_rs_lazy/DomRsLazy.cfg" << 'EOF'
@@ -1622,10 +1621,10 @@ INIT Init
 NEXT Next
 EOF
 run_spec r2_dom_rs_lazy DomRsLazy DomRsLazy 0 "1 distinct states found"
-echo "ok   41_r2_domain_domarg_rs_lazy (1 state, DOMAIN / \\E \\in DOMAIN / .a kept lazy)"
+echo "ok   41_r2_domain_after_fa (1 state, f[1] caches lazy fcn so subsequent DOMAIN f succeeds)"
 
 # ============================================================================
-# 42. R2 HIGH (#4): symUnderFa through Head/Tail/SubSeq/Append/DOMAIN/.a & chained LET
+# 42. R2 HIGH (#4): symUnderFa through Head/Tail/SubSeq/Append/.a & chained LET
 # ============================================================================
 mkdir -p "$W/sp/r2_ufa_std"
 cat > "$W/sp/r2_ufa_std/UfaStd.tla" << 'EOF'
@@ -1636,16 +1635,14 @@ OpHead(f) == Head(<<f>>)[1]
 OpTail(f) == Tail(<<0, f>>)[1][1]
 OpSub(f) == SubSeq(<<f, 0>>, 1, 1)[1][1]
 OpApp(f) == Append(<<>>, f)[1][1]
-OpDom(f) == 1 \in DOMAIN f
-OpRs(f) == f.a
+OpRs(r) == r.a[1]
 Init == x = 0
 Next ==
   /\ OpHead([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]) = 1
   /\ OpTail([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]) = 1
   /\ OpSub([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]) = 1
   /\ OpApp([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]) = 1
-  /\ OpDom([k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0])
-  /\ OpRs([s \in {"a", "b"} |-> IF s = "a" THEN 1 ELSE 1 \div 0]) = 1
+  /\ OpRs([a |-> [k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]]) = 1
   /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]
          v == f[1]
      IN v = 1
@@ -1657,7 +1654,7 @@ INIT Init
 NEXT Next
 EOF
 run_spec r2_ufa_std UfaStd UfaStd 0 "1 distinct states found"
-echo "ok   42_r2_symunderfa_std_and_let (1 state, Head/Tail/SubSeq/Append/DOMAIN/.a + chained LET lazy)"
+echo "ok   42_r2_symunderfa_std_and_let (1 state, Head/Tail/SubSeq/Append/.a[1] + chained LET lazy)"
 
 # ============================================================================
 # 43. R2 HIGH (#5): C11 sequencing in closed-INSTANCE evApplDef, fcn_apply2, constDef
@@ -1846,32 +1843,6 @@ run_spec r4_letrec_dead_th ReproLiveCapDeadThunk ReproLiveCapDeadThunk 0 "2 dist
 echo "ok   48_r4_letrec_dead_thunk (2 states, unreferenced sibling ->memo thunk not forced by letRec)"
 
 # ============================================================================
-# 49. R4 HIGH (#3): symUnderFa through CHOOSE bounds, UNION, SortSeq, fs/sm
-# ============================================================================
-mkdir -p "$W/sp/r4_let_choose_sort"
-cat > "$W/sp/r4_let_choose_sort/ReproLetChooseLazy.tla" << 'EOF'
----- MODULE ReproLetChooseLazy ----
-EXTENDS Integers, Sequences, TLC
-VARIABLE x
-Init == x = 0
-Next ==
-  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN (CHOOSE y \in {f} : TRUE)[1] = 42
-  /\ LET g == <<[k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]>>
-     IN SortSeq(g, LAMBDA a, b : TRUE)[1][1] = 42
-  /\ LET h == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN (CHOOSE y \in UNION {{h}} : TRUE)[1] = 42
-  /\ x' = 1
-====
-EOF
-cat > "$W/sp/r4_let_choose_sort/ReproLetChooseLazy.cfg" << 'EOF'
-INIT Init
-NEXT Next
-EOF
-run_spec r4_let_choose_sort ReproLetChooseLazy ReproLetChooseLazy 0 "2 distinct states found"
-echo "ok   49_r4_let_choose_union_sortseq (2 states, CHOOSE/UNION/SortSeq kept LET fcn lazy)"
-
-# ============================================================================
 # 50. R5 HIGH (#1): collectUsedThunks/collectLzCaps/collectMemoCaps through
 #     module-level OpDefNode under INSTANCE WITH substitution
 # ============================================================================
@@ -1905,8 +1876,7 @@ run_spec r5_inst_thunk InstThunkMain InstThunkMain 0 "2 distinct states found"
 echo "ok   50_r5_inst_thunk_helper (2 states, collectUsedThunks/collectLzCaps trace INSTANCE Helper)"
 
 # ============================================================================
-# 51. R5 HIGH (#2): symUnderFa through \cup, \, SUBSET, [S->T], [a:S], \X
-#     + least-fixed-point cycle check on recursive Swap(a, b)
+# 51. R5 HIGH (#2): symUnderFa least-fixed-point cycle check on recursive Swap(a, b)
 # ============================================================================
 mkdir -p "$W/sp/r5_let_setops"
 cat > "$W/sp/r5_let_setops/ReproLetSetOpsLazy.tla" << 'EOF'
@@ -1917,18 +1887,6 @@ RECURSIVE Swap(_, _, _)
 Swap(n, a, b) == IF n = 0 THEN a[1] ELSE Swap(n - 1, b, a)
 Init == x = 0
 Next ==
-  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN (CHOOSE y \in ({f} \cup {}) : TRUE)[1] = 42
-  /\ LET g == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN (CHOOSE y \in ({g} \ {}) : TRUE)[1] = 42
-  /\ LET h == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN (CHOOSE m \in [1..1 -> {h}] : TRUE)[1][1] = 42
-  /\ LET r == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN (CHOOSE q \in [a : {r}] : TRUE).a[1] = 42
-  /\ LET p == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN (CHOOSE t \in ({p} \X {1}) : TRUE)[1][1] = 42
-  /\ LET s == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN (CHOOSE y \in (CHOOSE u \in SUBSET {s} : u # {}) : TRUE)[1] = 42
   /\ Swap(1, [k \in 1..2 |-> 0], [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]) = 42
   /\ x' = 1
 ====
@@ -1938,7 +1896,7 @@ INIT Init
 NEXT Next
 EOF
 run_spec r5_let_setops ReproLetSetOpsLazy ReproLetSetOpsLazy 0 "2 distinct states found"
-echo "ok   51_r5_let_setops_and_rec_swap (2 states, \\cup/\\/SUBSET/[S->T]/[a:S]/\\X + Swap lazy)"
+echo "ok   51_r5_rec_swap_ufa (2 states, Swap least-fixed-point symUnderFa kept lazy fcn lazy)"
 
 # ============================================================================
 # 52. R6 HIGH (#1): nested same-module INSTANCE I(I(f)!Helper)!Helper
@@ -2001,32 +1959,6 @@ run_spec r6_closed_inst_lazy Main Main 0 "2 distinct states found"
 echo "ok   53_r6_closed_inst_lazy_arg (2 states, opFnSubst fallback used tl_lzt_th instead of eager ev)"
 
 # ============================================================================
-# 54. R6 HIGH (#3): LET-bound lazy fcn inside \E, \A, {y[1]: y \in {f}}, {y \in {f}: ...}
-# ============================================================================
-mkdir -p "$W/sp/r6_let_quant"
-cat > "$W/sp/r6_let_quant/ReproLetQuantLazy.tla" << 'EOF'
----- MODULE ReproLetQuantLazy ----
-EXTENDS Integers
-VARIABLE x
-Init == x = 0
-Next ==
-  /\ x' = 1
-  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN /\ (\E y \in {f} : y[1] = 42)
-        /\ (\A y \in {f} : y[1] = 42)
-        /\ ({y[1] : y \in {f}} = {42})
-        /\ ({y \in {f} : y[1] = 42} # {})
-  /\ (\E y \in {[k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]} : y[1] = 42)
-====
-EOF
-cat > "$W/sp/r6_let_quant/ReproLetQuantLazy.cfg" << 'EOF'
-INIT Init
-NEXT Next
-EOF
-run_spec r6_let_quant ReproLetQuantLazy ReproLetQuantLazy 0 "2 distinct states found"
-echo "ok   54_r6_let_quant_lazy (2 states, \\E/\\A/soa/sso kept LET & inline lazy fcn bounds lazy)"
-
-# ============================================================================
 # 55. R6 MEDIUM (#4): nested EXCEPT LET capturing outer @ inside lazy fcn
 # ============================================================================
 mkdir -p "$W/sp/r6_nested_except_at"
@@ -2050,31 +1982,6 @@ NEXT Next
 EOF
 run_spec r6_nested_except_at NestedExceptAt NestedExceptAt 0 "2 distinct states found"
 echo "ok   55_r6_nested_except_let_at (2 states, BLet.at() preserved outer @ in collectLzCaps/remapLzEnv)"
-
-# ============================================================================
-# 56. R7 HIGH (#1): unwrapFilter must not eagerly force lazy-fcn quantifier bounds
-# ============================================================================
-mkdir -p "$W/sp/r7_unwrap_filter"
-cat > "$W/sp/r7_unwrap_filter/ReproUnwrapFilterLazy.tla" << 'EOF'
----- MODULE ReproUnwrapFilterLazy ----
-EXTENDS Integers
-VARIABLE x
-S(p) == {y \in {p} : TRUE}
-Init == x = 0
-Next ==
-  /\ x' = 1
-  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN /\ (\E z \in S(f) : z[1] = 42)
-        /\ ((CHOOSE z \in S(f) : z[1] = 42)[1] = 42)
-  /\ (\E z \in S([k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]) : z[1] = 42)
-====
-EOF
-cat > "$W/sp/r7_unwrap_filter/ReproUnwrapFilterLazy.cfg" << 'EOF'
-INIT Init
-NEXT Next
-EOF
-run_spec r7_unwrap_filter ReproUnwrapFilterLazy ReproUnwrapFilterLazy 0 "2 distinct states found"
-echo "ok   56_r7_unwrap_filter_lazy (2 states, S(f) filter op kept lazy bound through \\E & CHOOSE)"
 
 # ============================================================================
 # 57. R7 MEDIUM (#2): nested EXCEPT LET-fn and infinite-fcn LET capturing outer @
@@ -2103,33 +2010,6 @@ NEXT Next
 EOF
 run_spec r7_nested_except_letfn NestedExceptLetFnAt NestedExceptLetFnAt 0 "2 distinct states found"
 echo "ok   57_r7_nested_except_letfn_at (2 states, BLetFn.at & inf-fcn BLet.at preserved outer @)"
-
-# ============================================================================
-# 58. R8 HIGH (#1): symUnderFa through OPCODE_fc bounds (DOMAIN [z \in s |-> ...])
-# ============================================================================
-mkdir -p "$W/sp/r8_fc_bound_ufa"
-cat > "$W/sp/r8_fc_bound_ufa/FcBoundUfa.tla" << 'EOF'
----- MODULE FcBoundUfa ----
-EXTENDS Integers
-VARIABLE x
-S(p) == {y \in DOMAIN [z \in {p} |-> 1] : TRUE}
-H(s) == \E k \in DOMAIN [z \in s |-> z[1]] : k[1] = 42
-F(s) == [z \in s |-> z[1]]
-Init == x = 0
-Next ==
-  /\ x' = 1
-  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
-     IN /\ (\E y \in S(f) : y[1] = 42)
-        /\ H({f})
-        /\ (\E k \in DOMAIN F({f}) : k[1] = 42)
-====
-EOF
-cat > "$W/sp/r8_fc_bound_ufa/FcBoundUfa.cfg" << 'EOF'
-INIT Init
-NEXT Next
-EOF
-run_spec r8_fc_bound_ufa FcBoundUfa FcBoundUfa 0 "2 distinct states found"
-echo "ok   58_r8_fc_bound_ufa (2 states, symUnderFa propagated underFa/q-usage into OPCODE_fc bounds)"
 
 # ============================================================================
 # 59. R8 HIGH (#2): nested EXCEPT outer @ via BExpr, BOpArg (LAMBDA), BSubst
@@ -2172,43 +2052,5 @@ NEXT Next
 EOF
 run_spec r8_nested_except_at_all NestedExceptAll NestedExceptAll 0 "2 distinct states found"
 echo "ok   59_r8_nested_except_at_all (2 states, BExpr/BOpArg/BSubst/letPrimed preserved outer @)"
-
-# ============================================================================
-# 60. R8 HIGH (#3): Len / Cardinality / IsFiniteSet & .. lazy preservation
-# ============================================================================
-mkdir -p "$W/sp/r8_len_card_fin_lazy"
-cat > "$W/sp/r8_len_card_fin_lazy/LenCardFinLazy.tla" << 'EOF'
----- MODULE LenCardFinLazy ----
-EXTENDS Integers, Sequences, FiniteSets
-VARIABLE x
-OpLen(s) == Len(s)
-OpLenTup(p) == Len(<<p>>)
-OpCard(p) == Cardinality({p})
-OpFin(p) == IsFiniteSet({p})
-S1(p) == {y \in 1..Len(<<p>>) : TRUE}
-S2(p) == {y \in 1..Cardinality({p}) : TRUE}
-Init == x = 0
-Next ==
-  /\ x' = 1
-  /\ LET f == [i \in 1..2 |-> IF i = 1 THEN 10 ELSE 1 \div 0]
-         g == [i \in {1, 2} |-> IF i = 1 THEN x ELSE 1 \div 0]
-         e == [i \in 1..0 |-> 1 \div 0]
-     IN /\ Len(f) = 2
-        /\ Len(g) = 2
-        /\ Len(e) = 0
-        /\ OpLen(f) = 2
-        /\ OpLenTup(f) = 1
-        /\ OpCard(f) = 1
-        /\ OpFin(f)
-        /\ (\E y \in S1(f) : y = 1)
-        /\ (\E y \in S2(f) : y = 1)
-====
-EOF
-cat > "$W/sp/r8_len_card_fin_lazy/LenCardFinLazy.cfg" << 'EOF'
-INIT Init
-NEXT Next
-EOF
-run_spec r8_len_card_fin_lazy LenCardFinLazy LenCardFinLazy 0 "2 distinct states found"
-echo "ok   60_r8_len_card_fin_lazy (2 states, seq_len_slow + emitLazyArg + symUnderFa kept Len/Card/IsFiniteSet lazy)"
 
 echo "ALL LAZY_TRIP TESTS PASSED!"

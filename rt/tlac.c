@@ -3750,12 +3750,13 @@ slow:;
 }
 
 V rec_get(V r, V field) {
+  TL_FORCE_LAZY(r);
   return fcn_apply(r, field);
 }
 
 V rec_get_slow(V r, V field, uint64_t *ic) {
   need_fcn(r);
-  if (__builtin_expect(VLAZYF(r), 0)) return fcn_apply(r, field);
+  TL_FORCE_LAZY(r);
   uint32_t pos;
   if (VK(field) == K_STR && fcn_find(r, field, &pos)) {
     if (is_rec(r)) *ic = ((uint64_t)rec_shape(r) << 32) | pos;
@@ -3937,23 +3938,7 @@ static void need_seq(V s) {
 }
 
 int64_t seq_len_slow(V s) {
-  if (VLAZYF(s)) {
-    V dom = lzf_dom(s);
-    if (VK(dom) == K_SET && VN(dom) == 0) return 0;
-    if (VK(dom) == K_LAZY && VSUB(dom) == L_INTV) {
-      int64_t lo = int_of(VD(dom)[0]), hi = int_of(VD(dom)[1]);
-      if (hi < lo) return 0;
-      if (lo == 1) return hi;
-      tl_fail(255, "not a sequence");
-    }
-    dom = set_force(dom);
-    uint32_t n = VN(dom);
-    for (uint32_t i = 0; i < n; i++) {
-      V e = VD(dom)[i];
-      if (VK(e) != K_INT || int_of(e) != (int64_t)i + 1) tl_fail(255, "not a sequence");
-    }
-    return (int64_t)n;
-  }
+  TL_FORCE_LAZY(s);
   if (VK(s) == K_STR) return (int64_t)strlen(str_txt(s));
   need_seq(s);
   return VN(s);

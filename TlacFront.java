@@ -2136,6 +2136,22 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   int bindMinLevel(Bind b) { return 0; }
   final Map<OpDefNode, Integer> opLevelMemo = new HashMap<>();
   final Map<OpDefNode, Integer> opLevelMemoPrime = new HashMap<>();
+  Set<OpDefNode> modOpDefs;
+
+  boolean isModuleLevelOp(OpDefNode d) {
+    if (modOpDefs == null) {
+      modOpDefs = Collections.newSetFromMap(new IdentityHashMap<>());
+      for (ModuleNode m : tool.getSpecProcessor().getModuleTbl().getModuleNodes())
+        for (OpDefNode od : m.getOpDefs()) modOpDefs.add(od);
+    }
+    return modOpDefs.contains(d);
+  }
+
+  private static boolean hasDeclSubst(Map<SymbolNode, LevelSubst> m) {
+    if (m == null) return false;
+    for (SymbolNode k : m.keySet()) if (k instanceof OpDeclNode) return true;
+    return false;
+  }
 
   static ExprNode thmBody(ThmOrAssumpDefNode td) {
     LevelNode b = td.getBody();
@@ -2187,6 +2203,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (isStd(dd)) return sanyLevel(dd);
     Map<SymbolNode, LevelSubst> dSubst = dd == d ? subst : null;
     Set<OpDefNode> dLets = dd == d ? lets : null;
+    if (dSubst != null && isModuleLevelOp(dd) && !hasDeclSubst(dSubst)) dSubst = null;
     boolean canMemo = dSubst == null && (dLets == null || !dLets.contains(dd));
     Map<OpDefNode, Integer> memo = inPrime ? opLevelMemoPrime : opLevelMemo;
     LocalLevelKey lkey = null;
@@ -2378,9 +2395,23 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   int levelOf(OpDefNode d) { return d == null ? 0 : calcOpDefLevel(d, null, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>()); }
   int levelOfNode(SemanticNode e) { return e == null ? 0 : calcLevel(e, null, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>()); }
 
-  private Map<SymbolNode, LevelSubst> ctxLevelSubst(Env env, Env subst, int depth, boolean[] truncated) {
+  private static final class EnvPair {
+    final Env env, subst;
+    final int hash;
+    EnvPair(Env env, Env subst) {
+      this.env = env; this.subst = subst;
+      this.hash = System.identityHashCode(env) * 31 + System.identityHashCode(subst);
+    }
+    @Override public int hashCode() { return hash; }
+    @Override public boolean equals(Object o) { return o instanceof EnvPair p && env == p.env && subst == p.subst; }
+  }
+
+  private Map<SymbolNode, LevelSubst> ctxLevelSubst(Env env, Env subst, int depth, boolean[] truncated,
+      Map<EnvPair, Map<SymbolNode, LevelSubst>> envMemo) {
     if (depth > 32) { truncated[0] = true; return null; }
     if (env == null && subst == null) return null;
+    EnvPair ep = new EnvPair(env, subst);
+    if (envMemo.containsKey(ep)) return envMemo.get(ep);
     Map<SymbolNode, LevelSubst> m = null;
     for (Env e = env; e != null; e = e.up) {
       for (Map.Entry<SymbolNode, Bind> me : e.m.entrySet()) {
@@ -2388,14 +2419,14 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         if (m != null && m.containsKey(k)) continue;
         Bind b = me.getValue();
         LevelSubst ls = null;
-        if (b instanceof BExpr be) ls = new LevelSubst(be.e(), ctxLevelSubst(be.env(), be.subst(), depth + 1, truncated), null);
+        if (b instanceof BExpr be) ls = new LevelSubst(be.e(), ctxLevelSubst(be.env(), be.subst(), depth + 1, truncated, envMemo), null);
         else if (b instanceof BLet bl) {
           if (bl.env() == null || (bl.th() != null && bl.s1())) ls = LV_ACTION;
           else if (bl.def().getBody() != null)
-            ls = new LevelSubst(bl.def().getBody(), ctxLevelSubst(bl.env().up, bl.subst(), depth + 1, truncated), null);
+            ls = new LevelSubst(bl.def().getBody(), ctxLevelSubst(bl.env().up, bl.subst(), depth + 1, truncated, envMemo), null);
         } else if (b instanceof BLetFn lf && lf.def().getBody() != null)
-          ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1, truncated), null);
-        else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1, truncated), null);
+          ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1, truncated, envMemo), null);
+        else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1, truncated, envMemo), null);
         else if (b instanceof BThunk || b instanceof BLzt) ls = LV_ACTION;
         else {
           int ml = bindMinLevel(b);
@@ -2411,20 +2442,21 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         if (m != null && m.containsKey(k)) continue;
         Bind b = me.getValue();
         LevelSubst ls = null;
-        if (b instanceof BSubst bs) ls = new LevelSubst(bs.e(), ctxLevelSubst(bs.env(), bs.subst(), depth + 1, truncated), null);
-        else if (b instanceof BSubstOp bso) ls = new LevelSubst(bso.arg(), ctxLevelSubst(bso.env(), bso.subst(), depth + 1, truncated), null);
+        if (b instanceof BSubst bs) ls = new LevelSubst(bs.e(), ctxLevelSubst(bs.env(), bs.subst(), depth + 1, truncated, envMemo), null);
+        else if (b instanceof BSubstOp bso) ls = new LevelSubst(bso.arg(), ctxLevelSubst(bso.env(), bso.subst(), depth + 1, truncated, envMemo), null);
         else if (b instanceof BSubstOpDef bsd && bsd.def().getBody() != null)
-          ls = new LevelSubst(bsd.def().getBody(), ctxLevelSubst(bsd.env(), bsd.subst(), depth + 1, truncated), null);
+          ls = new LevelSubst(bsd.def().getBody(), ctxLevelSubst(bsd.env(), bsd.subst(), depth + 1, truncated, envMemo), null);
         if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
       }
     }
+    envMemo.put(ep, m);
     return m;
   }
 
   int levelInCtx(SemanticNode e, Ctx x) {
     if (e == null) return 0;
     boolean[] truncated = {false};
-    Map<SymbolNode, LevelSubst> s = x == null ? null : ctxLevelSubst(x.env, x.subst, 0, truncated);
+    Map<SymbolNode, LevelSubst> s = x == null ? null : ctxLevelSubst(x.env, x.subst, 0, truncated, new HashMap<>());
     if (truncated[0]) return 2;
     return s == null ? levelOfNode(e) : calcLevel(e, s, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>());
   }
