@@ -1583,10 +1583,21 @@ static V lzf_div0_force(V f) {
   return VNONE;
 }
 
+static V lzf_fd_apply(V f, V arg, int sel) {
+  (void)f; (void)arg; (void)sel;
+  return v_int(1);
+}
+static V lzf_fd_force(V f) {
+  (void)f;
+  V k[1] = {v_int(2)}, v[1] = {v_int(1)};
+  return mk_fcn(k, v, 1);
+}
+
 const tl_lzf_desc tl_lzfs[] = {
   {lzf_fin_apply,  lzf_fin_force,  0u, 1u},
   {lzf_inf_apply,  lzf_inf_force,  0u, 1u},
   {lzf_div0_apply, lzf_div0_force, 0u, 0u},
+  {lzf_fd_apply,   lzf_fd_force,   0u, 1u},
 };
 const tl_lzt_fn tl_lzts[] = {NULL};
 
@@ -1655,18 +1666,55 @@ int main(void) {
   assert_same_hash("L_CAP({}, {f_nat})", mk_lazy(L_CAP, (V[]){VEMPTY_SET, set_fnat}, 2), VEMPTY_SET);
   assert_same_hash("L_DIFF({}, {f_nat})", mk_lazy(L_DIFF, (V[]){VEMPTY_SET, set_fnat}, 2), VEMPTY_SET);
 
-  /* 6. Non-empty L_CUP/L_DIFF/L_CAP with VLAZYF match veq-equivalent K_SETs & never throw on mixed */
-  assert_same_hash("L_CUP({}, {lf})", mk_lazy(L_CUP, (V[]){VEMPTY_SET, set_lf}, 2), set_ef);
-  assert_same_hash("L_DIFF({lf}, {})", mk_lazy(L_DIFF, (V[]){set_lf, VEMPTY_SET}, 2), set_ef);
-  assert_same_hash("L_CUP({lf}, {ef})", mk_lazy(L_CUP, (V[]){set_lf, set_ef}, 2), set_ef);
-  assert_same_hash("L_CUP({lf}, {ef2})", mk_lazy(L_CUP, (V[]){set_lf, set_ef2}, 2), set_ef12);
-  assert_same_hash("L_DIFF({lf}, {ef})", mk_lazy(L_DIFF, (V[]){set_lf, set_ef}, 2), VEMPTY_SET);
-  assert_same_hash("L_CAP({lf}, {ef})", mk_lazy(L_CAP, (V[]){set_lf, set_ef}, 2), set_ef);
-  assert_same_hash("L_CAP({lf}, {ef2})", mk_lazy(L_CAP, (V[]){set_lf, set_ef2}, 2), VEMPTY_SET);
+  /* 6. Fresh unforced VLAZYF in L_CUP/L_DIFF/L_CAP match veq-equivalent K_SETs & never throw */
+  V lf_fresh = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_fresh = mk_set(&lf_fresh, 1);
+  assert_same_hash("L_CUP({}, {lf})", mk_lazy(L_CUP, (V[]){VEMPTY_SET, set_lf_fresh}, 2), set_ef);
+  assert_same_hash("L_DIFF({lf}, {})", mk_lazy(L_DIFF, (V[]){set_lf_fresh, VEMPTY_SET}, 2), set_ef);
+  assert_same_hash("L_CUP({lf}, {ef})", mk_lazy(L_CUP, (V[]){set_lf_fresh, set_ef}, 2), set_ef);
+  V lf_fresh2 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_fresh2 = mk_set(&lf_fresh2, 1);
+  assert_same_hash("L_CUP({lf}, {ef2})", mk_lazy(L_CUP, (V[]){set_lf_fresh2, set_ef2}, 2), set_ef12);
+  V lf_fresh3 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_fresh3 = mk_set(&lf_fresh3, 1);
+  assert_same_hash("L_DIFF({lf}, {ef})", mk_lazy(L_DIFF, (V[]){set_lf_fresh3, set_ef}, 2), VEMPTY_SET);
+  V lf_fresh4 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_fresh4 = mk_set(&lf_fresh4, 1);
+  assert_same_hash("L_CAP({lf}, {ef})", mk_lazy(L_CAP, (V[]){set_lf_fresh4, set_ef}, 2), set_ef);
+  V lf_fresh5 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_fresh5 = mk_set(&lf_fresh5, 1);
+  assert_same_hash("L_CAP({lf}, {ef2})", mk_lazy(L_CAP, (V[]){set_lf_fresh5, set_ef2}, 2), VEMPTY_SET);
   V cup_ef_nat = mk_lazy(L_CUP, (V[]){set_ef, nat}, 2);
-  assert_same_hash("L_CAP(L_CUP({ef}, Nat), {lf})", mk_lazy(L_CAP, (V[]){cup_ef_nat, set_lf}, 2), set_ef);
-  assert_same_hash("L_DIFF({lf}, L_CUP({ef}, Nat))", mk_lazy(L_DIFF, (V[]){set_lf, cup_ef_nat}, 2), VEMPTY_SET);
+  V lf_fresh6 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_fresh6 = mk_set(&lf_fresh6, 1);
+  assert_same_hash("L_CAP(L_CUP({ef}, Nat), {lf})", mk_lazy(L_CAP, (V[]){cup_ef_nat, set_lf_fresh6}, 2), set_ef);
+  V lf_fresh7 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  V set_lf_fresh7 = mk_set(&lf_fresh7, 1);
+  assert_same_hash("L_DIFF({lf}, L_CUP({ef}, Nat))", mk_lazy(L_DIFF, (V[]){set_lf_fresh7, cup_ef_nat}, 2), VEMPTY_SET);
   assert_same_hash("L_PROD({f_nat}, L_DIFF({lf}, {ef}))", mk_lazy(L_PROD, (V[]){set_fnat, mk_lazy(L_DIFF, (V[]){set_lf, set_ef}, 2)}, 2), VEMPTY_SET);
+
+  /* 6b. R4 Defect #1: L_CUP({<<1>>}, {lf_fd}) == L_CUP({<<1>>}, {ef_fd}) (both mixed RC_TUP vs RC_FD) */
+  V tup1 = mk_seq(&v1, 1);
+  V set_tup1 = mk_set(&tup1, 1);
+  V dom2 = v_interval(2, 2);
+  V lf_fd = mk_lzf(3u, 1, NULL, NULL, dom2, NULL, 0u);
+  V ef_fd = lzf_fd_force(lf_fd);
+  assert_same_hash("L_CUP({<<1>>}, {lf_fd}) vs L_CUP({<<1>>}, {ef_fd})",
+                   mk_lazy(L_CUP, (V[]){set_tup1, mk_set(&lf_fd, 1)}, 2),
+                   mk_lazy(L_CUP, (V[]){set_tup1, mk_set(&ef_fd, 1)}, 2));
+
+  /* 6c. R4 Defect #2: dead/mixed-type f_nat & f_div0 MUST NOT be forced in vcmp_safe/set_mem_safe */
+  V mv_u = v_mv(0, "u");
+  V set_mvu = mk_set(&mv_u, 1);
+  V diff_empty = mk_lazy(L_DIFF, (V[]){set_lf, set_ef}, 2);
+  assert_same_hash("L_PROD(L_CAP({f_nat}, Nat), L_DIFF({lf}, {ef}))",
+                   mk_lazy(L_PROD, (V[]){mk_lazy(L_CAP, (V[]){set_fnat, nat}, 2), diff_empty}, 2), VEMPTY_SET);
+  assert_same_hash("L_PROD(L_CAP({f_div0}, {1}), L_DIFF({lf}, {ef}))",
+                   mk_lazy(L_PROD, (V[]){mk_lazy(L_CAP, (V[]){set_fdiv0, set1}, 2), diff_empty}, 2), VEMPTY_SET);
+  assert_same_hash("L_CAP({f_div0}, {mv_u})",
+                   mk_lazy(L_CAP, (V[]){set_fdiv0, set_mvu}, 2), VEMPTY_SET);
+  assert_same_hash("L_PROD(L_CAP({f_nat}, L_CUP({}, Nat)), L_DIFF({lf}, {ef}))",
+                   mk_lazy(L_PROD, (V[]){mk_lazy(L_CAP, (V[]){set_fnat, mk_lazy(L_CUP, (V[]){VEMPTY_SET, nat}, 2)}, 2), diff_empty}, 2), VEMPTY_SET);
   V mixed_cases[] = {
     mk_lazy(L_CUP, (V[]){set_lf, set1}, 2),
     mk_lazy(L_CAP, (V[]){set_lf, set1}, 2),
@@ -1701,7 +1749,7 @@ cat > "$W/specs/SeamViewLazySet.tla" << 'EOF'
 EXTENDS Integers
 VARIABLE t
 Init == t = 0
-Next == t = 0 /\ t' \in 1..7
+Next == t = 0 /\ t' \in 1..9
 D == (1..2) \X (1..(IF t >= 0 THEN 2 ELSE 100))
 Lf == [p \in D |-> IF p[1] = 9 THEN 1 \div 0 ELSE p[1] + p[2]]
 Ef == [p \in {<<1, 1>>, <<1, 2>>, <<2, 1>>, <<2, 2>>} |-> p[1] + p[2]]
@@ -1718,6 +1766,9 @@ Inv ==
   /\ Nat \X (({Lf} \X {1}) \cap ({Ef2} \X {1})) = {}
   /\ [Nat -> (({Lf} \X {1}) \ ({Ef} \X {1}))] = {}
   /\ [a : Nat, b : ({Lf} \X {1}) \ ({Ef} \X {1})] = {}
+  /\ Nat \X (Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))) = {}
+  /\ [Nat -> (Nat \X (({Lf} \X {1}) \ ({Ef} \X {1})))] = {}
+  /\ [a : Nat, b : Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))] = {}
 V ==
   IF t = 0 THEN {}
   ELSE IF t = 1 THEN Nat \X ({Lf} \X {})
@@ -1726,7 +1777,9 @@ V ==
   ELSE IF t = 4 THEN Nat \X (({Lf} \X {1}) \ ({Lf} \X {1}))
   ELSE IF t = 5 THEN Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))
   ELSE IF t = 6 THEN Nat \X (({Lf} \X {1}) \cap ({Ef2} \X {1}))
-  ELSE [Nat -> (({Lf} \X {1}) \ ({Ef} \X {1}))]
+  ELSE IF t = 7 THEN [Nat -> (({Lf} \X {1}) \ ({Ef} \X {1}))]
+  ELSE IF t = 8 THEN Nat \X (Nat \X (({Lf} \X {1}) \ ({Ef} \X {1})))
+  ELSE [Nat -> (Nat \X (({Lf} \X {1}) \ ({Ef} \X {1})))]
 ====
 EOF
 cat > "$W/specs/SeamViewLazySet.cfg" << 'EOF'
