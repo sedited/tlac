@@ -1845,7 +1845,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     }
     String sig = "V " + c + "(void)";
     String bkt = "cd:" + defBucketKey(d);
-    String def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (tl_keep_lazy || VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
+    String def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
     addUnit(new CodeUnit(c, bkt, UnitKind.OP, sig, def));
     return c;
   }
@@ -2119,7 +2119,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   record LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets, int minLv) {
     LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets) { this(expr, subst, lets, 0); }
   }
+  static final LevelSubst LV_STATE = new LevelSubst(null, null, null, 1);
   static final LevelSubst LV_ACTION = new LevelSubst(null, null, null, 2);
+
+  int bindMinLevel(Bind b) { return 0; }
   final Map<OpDefNode, Integer> opLevelMemo = new HashMap<>();
   final Map<OpDefNode, Integer> opLevelMemoPrime = new HashMap<>();
 
@@ -2383,6 +2386,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
           ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1, truncated), null);
         else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1, truncated), null);
         else if (b instanceof BThunk || b instanceof BLzt) ls = LV_ACTION;
+        else {
+          int ml = bindMinLevel(b);
+          if (ml >= 2) ls = LV_ACTION;
+          else if (ml == 1) ls = LV_STATE;
+        }
         if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
       }
     }

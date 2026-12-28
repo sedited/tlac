@@ -495,7 +495,19 @@ abstract class TlacAct extends TlacExpr {
     }
     int[] valIdx = vl.stream().mapToInt(Integer::intValue).toArray();
     int[] staticIdx = sl.stream().mapToInt(Integer::intValue).toArray();
-    List<String> capLive = (!sl.isEmpty() || base.up != null || !base.m.isEmpty() || baseSubst != null) ? new ArrayList<>(x.live) : List.of();
+    List<String> capLive;
+    if (!sl.isEmpty() || base.up != null || !base.m.isEmpty() || baseSubst != null) {
+      Set<String> usedTh = new HashSet<>();
+      Set<Object> seenTh = Collections.newSetFromMap(new IdentityHashMap<>());
+      Set<SymbolNode> rb = new HashSet<>(List.of(ps));
+      rb.add(d);
+      collectUsedThunks(d.getBody(), x.withSubst(base, baseSubst), rb, usedTh, seenTh);
+      for (int si : staticIdx) collectUsedThunks(g[si], x, Set.of(), usedTh, seenTh);
+      capLive = new ArrayList<>(x.live.size());
+      for (String v : x.live) if (!v.endsWith("->memo") || usedTh.contains(v)) capLive.add(v);
+    } else {
+      capLive = List.of();
+    }
     StringBuilder preKey = new StringBuilder("ra:").append(recContextKey(x.en)).append(x.primed ? "P:" : "U:").append(x.init ? "I:" : "N:").append(defKey(d)).append(":").append(Arrays.toString(valIdx)).append(":").append(Arrays.toString(staticIdx)).append(":").append(String.join(",", capLive)).append(":").append(canonEnvKey(base)).append(":").append(canonEnvKey(baseSubst));
     if (staticIdx.length > 0) {
       for (int si : staticIdx) preKey.append(":").append(astKey(g[si]));
@@ -1735,9 +1747,12 @@ abstract class TlacAct extends TlacExpr {
       o.append("if (").append(as).append(") ").append(es).append(" = VNONE;\n} }\n");
       return;
     }
-    o.append("if (veq(").append(ev(fb.expr(), fx.prime())).append(", ").append(ev(fb.expr(), fx)).append(")) {\n");
+    String u1 = nm("_u"), u2 = nm("_u");
+    o.append("{ V ").append(u1).append(" = ").append(ev(fb.expr(), fx.prime()))
+     .append("; V ").append(u2).append(" = ").append(ev(fb.expr(), fx))
+     .append("; if (veq(").append(u1).append(", ").append(u2).append(")) {\n");
     emitUnchangedItems(items, idx + 1, x, k, o);
-    o.append("}\n");
+    o.append("} }\n");
   }
 
   void unchanged(ExprOrOpArgNode e, Ctx x, K k, StringBuilder o) {

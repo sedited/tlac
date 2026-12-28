@@ -1765,16 +1765,21 @@ gcc -O1 -std=gnu11 -Wall -Wextra -Werror=sequence-point -Wno-unused-parameter -W
 echo "ok   45_r3_tv_unseq (4 states, 0 clang -Werror=unsequenced / gcc -Werror=sequence-point)"
 
 # ============================================================================
-# 46. R3 MEDIUM (#2): impure 0-arity constDef once-evaluation even under tl_keep_lazy
+# 46. R3/R4 MEDIUM: impure 0-arity constDef once-evaluation (non-lazy even when
+#     first accessed under tl_keep_lazy, and lazy once forced)
 # ============================================================================
 mkdir -p "$W/sp/r3_cdef_once"
 cat > "$W/sp/r3_cdef_once/CdefOnce.tla" << 'EOF'
 ---- MODULE CdefOnce ----
 EXTENDS Integers, TLC
-CF == Print("ONCE_MARKER", [k \in 1..2 |-> k])
+CS == Print("ONCE_SEQ", <<1, 2>>)
+CF == Print("ONCE_FCN", [k \in 1..2 |-> k])
 VARIABLE x
 Init == x = 0
-Next == (CF = [k \in 1..2 |-> k]) /\ (CF[1] = 1) /\ (CF[2] = 2) /\ x' = 1
+Next ==
+  /\ (CS[1] = 1) /\ (CS[2] = 2) /\ (CS = <<1, 2>>)
+  /\ (CF = [k \in 1..2 |-> k]) /\ (CF[1] = 1) /\ (CF[2] = 2)
+  /\ x' = 1
 ====
 EOF
 cat > "$W/sp/r3_cdef_once/CdefOnce.cfg" << 'EOF'
@@ -1783,8 +1788,87 @@ NEXT Next
 EOF
 out_r3_once=$(TLA_OUT="$W/o/r3_cdef_once" TLAC_NO_SHARD=1 "$T" "$W/sp/r3_cdef_once" CdefOnce CdefOnce 60 2>&1)
 printf '%s\n' "$out_r3_once" | grep -q "2 distinct states found" || fail "r3_cdef_once failed: $out_r3_once"
-once_cnt=$(grep -c "ONCE_MARKER" "$W/o/r3_cdef_once/tlac/r3_cdef_once/CdefOnce/CdefOnce.out" || true)
-[ "$once_cnt" -eq 1 ] || fail "r3_cdef_once: expected ONCE_MARKER printed once, got $once_cnt"
-echo "ok   46_r3_cdef_impure_once (2 states, Print in constDef executed exactly once across forced + CF[1])"
+once_seq=$(grep -c "ONCE_SEQ" "$W/o/r3_cdef_once/tlac/r3_cdef_once/CdefOnce/CdefOnce.out" || true)
+once_fcn=$(grep -c "ONCE_FCN" "$W/o/r3_cdef_once/tlac/r3_cdef_once/CdefOnce/CdefOnce.out" || true)
+[ "$once_seq" -eq 1 ] || fail "r3_cdef_once: expected ONCE_SEQ printed once, got $once_seq"
+[ "$once_fcn" -eq 1 ] || fail "r3_cdef_once: expected ONCE_FCN printed once, got $once_fcn"
+echo "ok   46_r3_cdef_impure_once (2 states, Print in CS[1]-first & forced-first CF each executed once)"
+
+# ============================================================================
+# 47. R4 HIGH (#1): UNCHANGED fallback sequencing under -Werror=unsequenced
+# ============================================================================
+mkdir -p "$W/sp/r4_unch_unseq"
+cat > "$W/sp/r4_unch_unseq/ReproUnchUnseq.tla" << 'EOF'
+---- MODULE ReproUnchUnseq ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 1
+Next ==
+  /\ x' = 1
+  /\ UNCHANGED [k \in 1..2 |-> IF k = 1 THEN x ELSE 1 \div 0][1]
+  /\ (UNCHANGED [k \in 1..2 |-> IF k = 1 THEN x ELSE 1 \div 0][1] \/ TRUE)
+====
+EOF
+cat > "$W/sp/r4_unch_unseq/ReproUnchUnseq.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r4_unch_unseq ReproUnchUnseq ReproUnchUnseq 0 "1 distinct states found"
+clang -O1 -std=gnu11 -Wall -Wextra -Werror=unsequenced -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r4_unch.o" \
+  || fail "r4_unch_unseq: clang -Werror=unsequenced failed!"
+gcc -O1 -std=gnu11 -Wall -Wextra -Werror=sequence-point -Wno-unused-parameter -Wno-unused-variable -I "$R/rt" -c "$LAST_MC" -o "$W/r4_unch_g.o" \
+  || fail "r4_unch_unseq: gcc -Werror=sequence-point failed!"
+echo "ok   47_r4_unch_unseq (1 state, 0 clang -Werror=unsequenced / gcc -Werror=sequence-point)"
+
+# ============================================================================
+# 48. R4 HIGH (#2): letRec must not capture/force unrelated sibling ->memo thunks
+# ============================================================================
+mkdir -p "$W/sp/r4_letrec_dead_th"
+cat > "$W/sp/r4_letrec_dead_th/ReproLiveCapDeadThunk.tla" << 'EOF'
+---- MODULE ReproLiveCapDeadThunk ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next ==
+  x' = 1 /\
+  LET f == [j \in 1..(1 \div 0) |-> j]
+      RECURSIVE R(_)
+      R(n) == IF n = 0 THEN 1 ELSE R(n - 1)
+  IN (IF x = 99 THEN f[1] ELSE 1) = 1
+     /\ [k \in 1..2 |-> IF k = 1 THEN 42 ELSE R(0)][1] = 42
+====
+EOF
+cat > "$W/sp/r4_letrec_dead_th/ReproLiveCapDeadThunk.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r4_letrec_dead_th ReproLiveCapDeadThunk ReproLiveCapDeadThunk 0 "2 distinct states found"
+echo "ok   48_r4_letrec_dead_thunk (2 states, unreferenced sibling ->memo thunk not forced by letRec)"
+
+# ============================================================================
+# 49. R4 HIGH (#3): symUnderFa through CHOOSE bounds, UNION, SortSeq, fs/sm
+# ============================================================================
+mkdir -p "$W/sp/r4_let_choose_sort"
+cat > "$W/sp/r4_let_choose_sort/ReproLetChooseLazy.tla" << 'EOF'
+---- MODULE ReproLetChooseLazy ----
+EXTENDS Integers, Sequences, TLC
+VARIABLE x
+Init == x = 0
+Next ==
+  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN (CHOOSE y \in {f} : TRUE)[1] = 42
+  /\ LET g == <<[k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]>>
+     IN SortSeq(g, LAMBDA a, b : TRUE)[1][1] = 42
+  /\ LET h == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN (CHOOSE y \in UNION {{h}} : TRUE)[1] = 42
+  /\ x' = 1
+====
+EOF
+cat > "$W/sp/r4_let_choose_sort/ReproLetChooseLazy.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r4_let_choose_sort ReproLetChooseLazy ReproLetChooseLazy 0 "2 distinct states found"
+echo "ok   49_r4_let_choose_union_sortseq (2 states, CHOOSE/UNION/SortSeq kept LET fcn lazy)"
 
 echo "ALL LAZY_TRIP TESTS PASSED!"

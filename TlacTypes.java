@@ -2478,6 +2478,12 @@ abstract class TlacTypes extends TlacFront {
   record BLoc(Loc l) implements Bind {}
 
   @Override
+  int bindMinLevel(Bind b) {
+    if (b instanceof BLoc bl) return bl.l().arr.equals("s1") ? 2 : bl.l().arr.equals("s0") ? 1 : 0;
+    return 0;
+  }
+
+  @Override
   String bindKey(Bind b, IdentityHashMap<Env, Boolean> active, int depth) {
     if (b instanceof BTyped bt) return "bt:" + (bt.v().t != null ? bt.v().t.key() : "") + ":" + (bt.v().c != null ? bt.v().c : "");
     if (b instanceof BLoc bl) return "bl:" + bl.l().lay.canonKey() + ":" + bl.l().arr + ":" + bl.l().off + ":" + bl.l().var + ":" + bl.l().chk;
