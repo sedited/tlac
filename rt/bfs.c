@@ -1131,9 +1131,7 @@ static inline __attribute__((always_inline)) void shash128_fp(const uint32_t *s,
 
 static inline V fp_view_norm(const V *ps) {
   V vw = tl_spec.view((V *)ps);
-#ifdef TLAC_LAZY_FCN
   if (VLAZYT(vw)) vw = tl_lzt_force(vw, 1);
-#endif
   return v_norm(vw);
 }
 
@@ -1154,16 +1152,12 @@ static inline void fp_hash_state(const V *ps, const uint32_t *w, uint64_t *h0_ou
   if (__builtin_expect(tl_spec.view != NULL, 0)) {
     int sv_tr = tl_transient;
     tl_transient = 1;
-#ifdef TLAC_LAZY_FCN
     int sv_kl = tl_keep_lazy;
     tl_keep_lazy = 0;
-#endif
     uint64_t vm = TL_MARK();
     PHC(PH_VIEW, ps, (fp_view_hash(ps, h0_out, h1_out), 0));
     TL_REL0(vm);
-#ifdef TLAC_LAZY_FCN
     tl_keep_lazy = sv_kl;
-#endif
     tl_transient = sv_tr;
   } else {
     shash128_fp(w, NW, h0_out, h1_out);
@@ -1668,7 +1662,7 @@ static void dot_unpack_wrap(const uint32_t *w, V *s) { unpack(w, s); }
 #endif
 
 static int pack(const V *s, uint32_t *w) {
-#if defined(TLAC_LAZY_FCN) && defined(TLAC_ASSERT_LAZY)
+#ifdef TLAC_ASSERT_LAZY
   for (int i = 0; i < NS; i++) {
     if (s[i] != VNONE && s[i] != VOOT && (!tl_spec.typed || !tl_spec.typed[i])) {
       if ((s[i] & VT) || VHASLAZY(s[i]) || tl_v_has_lazy_walk(s[i])) { fprintf(stderr, "TLAC_ASSERT_LAZY: pack lazy slot %d\n", i); abort(); }
@@ -2291,9 +2285,7 @@ static void init_live_replay(void) {
   init_replaying = 1;
   tl_nested_hook = replay_nested;
   int r = setjmp(rjb);
-#ifdef TLAC_LAZY_FCN
   if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; tl_in_init = 0; }
-#endif
   if (r == 0) {
     tl_unassigned(s0, NS);
     tl_phase = PH_INIT;
@@ -2363,9 +2355,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
       if (tl_phase == PH_MAX) {
         if (tl_phstate) {
           if (!setjmp(ser_jb)) { fputc('0', rf); fslots(rf, tl_phstate); fputc('\n', rf); }
-#ifdef TLAC_LAZY_FCN
           else { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
         }
       } else if (in_search) {
         if (!setjmp(ser_jb)) {
@@ -2373,14 +2363,10 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
           unpack(DISK ? dread_state(head_ix) : fp_buf[fp_cur] + head_ix * NW, cur);
           fputc('0', rf); fslots(rf, cur); fputc('\n', rf);
         }
-#ifdef TLAC_LAZY_FCN
         else { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
       } else if (!is_so && tl_phstate && tl_phase != PH_CONST && tl_phase != PH_INIT && tl_phase != PH_NONE) {
         if (!setjmp(ser_jb)) { fputc('0', rf); fslots(rf, tl_phstate); fputc('\n', rf); }
-#ifdef TLAC_LAZY_FCN
         else { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
       }
       if (in_search && !is_so && tl_phstate &&
           (tl_phase == PH_INV || tl_phase == PH_ACT || tl_phase == PH_ACONS || tl_phase == PH_CONS || tl_phase == PH_VIEW)) {
@@ -2390,9 +2376,7 @@ static _Noreturn void handle_error(int code, const char *msg, int local, int is_
           else fslots(rf, tl_phstate);
           fputc('\n', rf);
         }
-#ifdef TLAC_LAZY_FCN
         else { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
       }
       tl_nested_hook = sv_nh;
       fclose(rf);
@@ -2518,11 +2502,9 @@ static int act_trunc_vars(int64_t from, const V *want_vars) {
   void (*sv_nh)(int) = tl_nested_hook;
   void (*sv_fh)(void) = tl_flush_hook;
   uint32_t sv_aseq = tl_actseq;
-#ifdef TLAC_LAZY_FCN
   int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
   tl_keep_lazy = 0;
   tl_no_cache = 0;
-#endif
   ap_want = want;
   ap_match_act = 0;
   ocap = 4;
@@ -2540,10 +2522,8 @@ static int act_trunc_vars(int64_t from, const V *want_vars) {
     tl_phase = PH_NEXT;
     tl_spec.next(cur, s1);
   }
-#ifdef TLAC_LAZY_FCN
   tl_keep_lazy = sv_kl;
   tl_no_cache = sv_nc;
-#endif
   tl_nested_hook = sv_nh;
   tl_flush_hook = sv_fh;
   ocap = sv_ocap;
@@ -2561,11 +2541,9 @@ static int act_trunc_persist(int64_t from, const V *to, V *out_vars, int *out_ok
   size_t tm = tmp_mark();
   int sv_tr = tl_transient;
   void (*sv_nh)(int) = tl_nested_hook;
-#ifdef TLAC_LAZY_FCN
   int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
   tl_keep_lazy = 0;
   tl_no_cache = 0;
-#endif
   tl_nested_hook = ser_abort;
   int r = setjmp(ser_jb);
   if (r == 0) {
@@ -2578,10 +2556,8 @@ static int act_trunc_persist(int64_t from, const V *to, V *out_vars, int *out_ok
   int ok = (r == 0);
   tl_nested_hook = sv_nh;
   tl_transient = sv_tr;
-#ifdef TLAC_LAZY_FCN
   tl_keep_lazy = sv_kl;
   tl_no_cache = sv_nc;
-#endif
   tmp_release(tm);
   TL_REL0(m);
   if (out_ok) *out_ok = ok;
@@ -2862,9 +2838,7 @@ static int fp_step_replay(const uint32_t *from_w, uint32_t target_gid, uint32_t 
   tl_actseq = 0;
   tl_phase = PH_NEXT;
   int r = setjmp(fp_rjb);
-#ifdef TLAC_LAZY_FCN
   if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
   if (r == 0) tl_spec.next(cur, s1);
   ocap = sv_ocap;
   tmp_release(tm);
@@ -2904,11 +2878,9 @@ static void fp_print_gid_path(const uint32_t *ids, uint64_t nids, const V *extra
   if (fp_replaying) return;
   int sv_is = in_search;
   in_search = 0;
-#ifdef TLAC_LAZY_FCN
   int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
   tl_keep_lazy = 0;
   tl_no_cache = 0;
-#endif
   if (nids == 0) {
     if (extra_slots) print_state(1, extra_slots, 1);
     else if (extra_vars) print_vars(1, extra_vars, 1);
@@ -2966,10 +2938,8 @@ static void fp_print_gid_path(const uint32_t *ids, uint64_t nids, const V *extra
       free(extra_buf);
     }
   }
-#ifdef TLAC_LAZY_FCN
   tl_keep_lazy = sv_kl;
   tl_no_cache = sv_nc;
-#endif
   in_search = sv_is;
 }
 
@@ -2997,11 +2967,9 @@ static void fp_print_trace(int64_t last, int last_lvl, const V *extra_slots, con
   }
   int sv_is = in_search;
   in_search = 0;
-#ifdef TLAC_LAZY_FCN
   int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache;
   tl_keep_lazy = 0;
   tl_no_cache = 0;
-#endif
   if (last < 0) {
     if (extra_slots) print_state(1, extra_slots, 1);
     else if (extra_vars) print_vars(1, extra_vars, 1);
@@ -3058,9 +3026,7 @@ static void fp_print_trace(int64_t last, int last_lvl, const V *extra_slots, con
       tl_actseq = 0;
       tl_phase = PH_NEXT;
       int r = setjmp(fp_rjb);
-#ifdef TLAC_LAZY_FCN
       if (r != 0) { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
       if (r == 0) tl_spec.next(cur, s1);
       ocap = sv_ocap;
       tmp_release(tm);
@@ -3085,10 +3051,8 @@ static void fp_print_trace(int64_t last, int last_lvl, const V *extra_slots, con
     }
     free(steps);
   }
-#ifdef TLAC_LAZY_FCN
   tl_keep_lazy = sv_kl;
   tl_no_cache = sv_nc;
-#endif
   in_search = sv_is;
 }
 
@@ -3113,12 +3077,10 @@ static __attribute__((noinline)) void fp_bflush_invc(const uint64_t *nw_ix, cons
   uint64_t hx = head_ix;
   const uint32_t *cur = fp_buf[fp_cur];
   const uint32_t *nxt = fp_buf[fp_cur ^ 1];
-#ifdef TLAC_LAZY_FCN
   int sv_al = tl_any_lazy;
   uint64_t sv_lm = tl_lazy_min;
   tl_any_lazy = 0;
   tl_lazy_min = UINT64_MAX;
-#endif
   for (uint32_t i = 0; i < nn; i++) {
     V st[2 * NS], pst[2 * NS];
     uint64_t ix = nw_ix[i];
@@ -3141,10 +3103,8 @@ static __attribute__((noinline)) void fp_bflush_invc(const uint64_t *nw_ix, cons
     else if (NMAX) fp_max_eval(st, (int64_t)ix, (int)lvl_depth + 1, nxt + ix * (uint64_t)nw);
     TL_REL0(m);
   }
-#ifdef TLAC_LAZY_FCN
   tl_any_lazy = sv_al;
   tl_lazy_min = sv_lm;
-#endif
   head_ix = hx;
 }
 
@@ -3239,11 +3199,9 @@ static void on_fail(void) {
 void tl_emit_init(V *s0) {
   tstat_add(&tstat[tid].gen, 1);
   for (int i = 0; i < NS; i++) if (s0[i] == VNONE) tl_fail(256, "current state is not a legal state");
-#ifdef TLAC_LAZY_FCN
   int sv_ii = tl_in_init;
   tl_in_init = 0;
   for (int i = 0; i < NS; i++) if ((!tl_spec.typed || !tl_spec.typed[i]) && (s0[i] & VT) && s0[i] != VOOT) s0[i] = tl_persist(s0[i]);
-#endif
   int out = tl_spec.cons && !PHC(PH_CONS, s0, tl_spec.cons(s0));
   if (!out && !ALL_TYPED) {
     for (int i = 0; i < NS; i++)
@@ -3262,9 +3220,7 @@ void tl_emit_init(V *s0) {
   if (!pk) {
     if (init_replaying) longjmp(rjb, 1);
     outside(s0, 1, out);
-#ifdef TLAC_LAZY_FCN
     tl_in_init = sv_ii;
-#endif
     return;
   }
   int isnew = 1;
@@ -3277,9 +3233,7 @@ void tl_emit_init(V *s0) {
       if (PHC(PH_INV, s0, tl_spec.inv(s0)) >= 0) longjmp(rjb, 1);
       if (PHC(PH_INITPROP, s0, tl_spec.initprop(s0)) >= 0) longjmp(rjb, 1);
     }
-#ifdef TLAC_LAZY_FCN
     tl_in_init = sv_ii;
-#endif
     return;
   }
 #ifdef TLAC_STATS
@@ -3290,24 +3244,18 @@ void tl_emit_init(V *s0) {
   if (k >= 0) {
     if (init_replaying) longjmp(rjb, 1);
     lvl_viol_record_slots(LV_INV, k, 0, -1, s0);
-#ifdef TLAC_LAZY_FCN
     tl_in_init = sv_ii;
-#endif
     return;
   }
   k = PHC(PH_INITPROP, s0, tl_spec.initprop(s0));
   if (k >= 0) {
     if (init_replaying) longjmp(rjb, 1);
     lvl_viol_record_slots(LV_INITPROP, k, 0, -1, s0);
-#ifdef TLAC_LAZY_FCN
     tl_in_init = sv_ii;
-#endif
     return;
   }
   if (init_replaying) {
-#ifdef TLAC_LAZY_FCN
     tl_in_init = sv_ii;
-#endif
     return;
   }
   if (NMAX && !out) {
@@ -3319,9 +3267,7 @@ void tl_emit_init(V *s0) {
 #ifdef TLAC_DUMP_DOT
   if (dot_enabled && isnew && !out) dot_emit_init((uint64_t)ix, w);
 #endif
-#ifdef TLAC_LAZY_FCN
   tl_in_init = sv_ii;
-#endif
 }
 
 static void npush_fp(uint64_t j, uint64_t lvl_ix) {
@@ -5098,9 +5044,7 @@ static void dseg_event(void) {
 
 static __attribute__((noinline)) void dcheck(const uint8_t *w, uint64_t g) {
   if (sigsetjmp(djb, 1)) {
-#ifdef TLAC_LAZY_FCN
     tl_keep_lazy = 0; tl_no_cache = 0;
-#endif
     tl_phase = PH_NONE; dmerging = 0; return;
   }
   dcur_key = g << 1;
@@ -5250,9 +5194,7 @@ static uint64_t dcount_lt(uint64_t E) {
 
 static __attribute__((noinline)) void dprobe_one(uint64_t p, const uint32_t *w) {
   if (sigsetjmp(djb, 1)) {
-#ifdef TLAC_LAZY_FCN
     tl_keep_lazy = 0; tl_no_cache = 0;
-#endif
     tl_phase = PH_NONE; return;
   }
   djon = 1;
@@ -5312,9 +5254,7 @@ static const uint32_t *dreplay_prep(uint64_t p) {
     tl_phase = PH_NEXT;
     tl_spec.next(cur, s1);
   }
-#ifdef TLAC_LAZY_FCN
   else { tl_keep_lazy = 0; tl_no_cache = 0; }
-#endif
   tl_nested_hook = NULL;
   dcollect = 0;
   ocap = sv;
@@ -5469,9 +5409,7 @@ static void dvalcheck(void) {
 
 static __attribute__((noinline)) void dexp_one(uint64_t i, const uint32_t *w) {
   if (sigsetjmp(djb, 1)) {
-#ifdef TLAC_LAZY_FCN
     tl_keep_lazy = 0; tl_no_cache = 0;
-#endif
     tl_phase = PH_NONE; demit = 0; return;
   }
   djon = 1;
@@ -5982,9 +5920,7 @@ static void work_eval_idle_packed(const uint32_t *w, uint32_t gid) {
   volatile int sv_tr = tl_transient;
   void (*volatile sv_nh)(int) = tl_nested_hook;
   void (*volatile sv_fh)(void) = tl_flush_hook;
-#ifdef TLAC_LAZY_FCN
   volatile int sv_kl = tl_keep_lazy, sv_nc = tl_no_cache, sv_ii = tl_in_init;
-#endif
   sigjmp_buf sv_so;
   memcpy(&sv_so, &so_jb, sizeof so_jb);
   volatile int sv_sa = so_armed;
@@ -6013,11 +5949,9 @@ static void work_eval_idle_packed(const uint32_t *w, uint32_t gid) {
   memcpy(&so_jb, &sv_so, sizeof so_jb);
   tl_nested_hook = sv_nh;
   tl_flush_hook = sv_fh;
-#ifdef TLAC_LAZY_FCN
   tl_keep_lazy = sv_kl;
   tl_no_cache = sv_nc;
   tl_in_init = sv_ii;
-#endif
   tmp_release(tm);
   TL_REL0(m);
   tl_phase = sp;

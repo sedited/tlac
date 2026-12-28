@@ -79,12 +79,12 @@ while IFS=$'\t' read -r C M V N R WF REST; do
   [ -n "$C" ] && [ "$WF" != refused ] || continue
   read -r SD MM <<< "$(sp "$M")"
   MC=$(mcpath "$SD" "$TLA_OUT" "$C")
-  if [ -f "$MC" ] && head -4 "$MC" | grep -q '^#define TLAC_LAZY_FCN'; then
+  if [ -f "$MC" ] && grep -qE 'mk_lz[ft]\(' "$MC"; then
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$C" "$M" "$V" "$N" "$R" "$WF" >> "$W/rows"
   fi
 done < <(tail -n +2 "$E")
 CNT=$(wc -l < "$W/rows")
-[ "$CNT" -gt 0 ] || { echo "FAIL no TLAC_LAZY_FCN rows found"; exit 1; }
+[ "$CNT" -gt 0 ] || { echo "FAIL no lazy-fcn/thunk rows found"; exit 1; }
 awk -F'\t' '{print $2, $1}' "$W/rows" | while read -r M C; do echo $(sp "$M") "$C"; done | xargs -P "$J" -n 3 env TLA_OUT="$W/out" TLAC_ASSERT_LAZY=1 TLAC_CC_JOBS=${TLAC_CC_JOBS:-1} TLAC_BUILD_ONLY=1 "$T" > /dev/null
 seq 1 "$CNT" | xargs -P "$RJ" -n 1 "$0" --one
 P=0; F=0

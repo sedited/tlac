@@ -2164,6 +2164,33 @@ static void close_extra_fds(void) {
   for (int fd = 3; fd < (int)mx; fd++) close(fd);
 }
 
+static void daemon_xmx_flag(char *buf, size_t cap) {
+  const char *env = getenv("TLAC_DAEMON_XMX");
+  if (env && env[0]) {
+    size_t i = 0;
+    while (env[i] >= '0' && env[i] <= '9') i++;
+    if (i > 0 && i <= 10 && (env[i] == 'm' || env[i] == 'M' || env[i] == 'g' || env[i] == 'G') && env[i + 1] == 0) {
+      snprintf(buf, cap, "-Xmx%s", env);
+      return;
+    }
+  }
+  uint64_t xmx_mb = 2048ull;
+#ifdef _SC_PHYS_PAGES
+  long pages = sysconf(_SC_PHYS_PAGES);
+  long psize = sysconf(_SC_PAGESIZE);
+  if (pages > 0 && psize > 0) {
+    uint64_t total_mb = ((uint64_t)psize >= 1024ull)
+      ? (((uint64_t)pages * ((uint64_t)psize / 1024ull)) / 1024ull)
+      : (((uint64_t)pages * (uint64_t)psize) / (1024ull * 1024ull));
+    uint64_t target = total_mb / 8ull;
+    if (target < 2048ull) target = 2048ull;
+    if (target > 16384ull) target = 16384ull;
+    xmx_mb = target;
+  }
+#endif
+  snprintf(buf, cap, "-Xmx%llum", (unsigned long long)xmx_mb);
+}
+
 static int spawn_daemon(const char *sock, const char *stddir, const char *idle, const char *cp) {
   pid_t p = fork();
   if (p < 0) return -1;
@@ -2180,6 +2207,9 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
       if (devnull > 2) close(devnull);
     }
     close_extra_fds();
+    char xmx[32];
+    daemon_xmx_flag(xmx, sizeof(xmx));
+    unsetenv("TLAC_DAEMON_XMX");
     unsetenv("TLAC_NOFAST");
     unsetenv("TLAC_NO_SHARD");
     unsetenv("TLAC_MAX");
@@ -2189,7 +2219,7 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
     unsetenv("TLAC_DEBUG");
     unsetenv("TLAC_EAGER_FCN");
     unsetenv("TLA_LIBRARY");
-    execlp("java", "java", "-Xmx2g", "-XX:MetaspaceSize=128m", "-XX:MaxMetaspaceSize=512m",
+    execlp("java", "java", xmx, "-XX:MetaspaceSize=128m", "-XX:MaxMetaspaceSize=1g",
            "-XX:-OmitStackTraceInFastThrow", "-XX:SoftRefLRUPolicyMSPerMB=0", "-Xss16m",
            "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
     _exit(127);

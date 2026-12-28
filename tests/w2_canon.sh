@@ -126,7 +126,7 @@ if [ -d "$FM/models/connectpipe/specs" ] && [ -d "$FM/models/serve/specs" ]; the
   BASE_OD=$(out_dir "$W/o/cp_basic_f2c0" basic_f2c0)
   BASE_SD="$BASE_OD/shards"
   [ -f "$BASE_SD/manifest.txt" ] || fail "ConnectPipe basic_f2c0 was not sharded"
-  grep -q 'FLAGS=-DTLAC_LAZY_FCN=1' "$BASE_SD/manifest.txt" || fail "ConnectPipe manifest missing -DTLAC_LAZY_FCN=1"
+  ! grep -q 'TLAC_LAZY_FCN' "$BASE_SD/manifest.txt" || fail "ConnectPipe manifest unexpectedly contains TLAC_LAZY_FCN in zero-mode"
 
   # Verify common.h byte-for-byte identity & >= 85% shard reuse across NS=57 siblings
   tot_all=0; same_all=0

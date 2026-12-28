@@ -131,10 +131,8 @@ static V stage_val(V v) {
   if (off < cur_ta_end) return v;
   uint32_t *e = tl_ta + off;
   if (e[3] == FUZZ_PERS) return e[2];
-#ifdef TLAC_LAZY_FCN
   if (e[0] & F_LAZY) return stage_val(fcn_force(v));
   if ((e[0] & 0xffu) == K_LAZY && ((e[0] >> 16) & 0xffu) == L_THUNK) return stage_val(tl_lzt_force(v, 1));
-#endif
   uint32_t w0 = e[0], kind = w0 & 0xffu, n = e[1];
   uint32_t pl = fuzz_plen(w0, n);
   uint64_t words = (4u + (uint64_t)pl + 3u) & ~3ull;
@@ -142,11 +140,7 @@ static V stage_val(V v) {
   step_ta_need(dst_off + words);
   step_ta_top = dst_off + words;
   uint32_t *d = step_ta + dst_off;
-#ifdef TLAC_LAZY_FCN
   d[0] = w0 & ~F_HAS_LAZY;
-#else
-  d[0] = w0;
-#endif
   d[1] = n;
   d[2] = 0;
   d[3] = 0;
@@ -266,7 +260,6 @@ void tl_emit_init(V *s0) {
   for (int i = 0; i < ns; i++) {
     if (s0[i] == VNONE) fail_trip(TLAC_ERR_RUNTIME, -1, NULL, 256);
   }
-#ifdef TLAC_LAZY_FCN
   int sv_ii = tl_in_init;
   tl_in_init = 0;
   for (int i = 0; i < ns; i++) {
@@ -276,7 +269,6 @@ void tl_emit_init(V *s0) {
       s0[i] = tl_persist(s0[i]);
     }
   }
-#endif
   int skip = (tl_spec.cons && !tl_spec.cons(s0)) ? 1 : 0;
   int k = check_inv_state(s0);
   if (k >= 0) {
@@ -291,9 +283,7 @@ void tl_emit_init(V *s0) {
     }
   }
   if (skip) {
-#ifdef TLAC_LAZY_FCN
     tl_in_init = sv_ii;
-#endif
     return;
   }
   if (init_n == init_cap) {
@@ -316,9 +306,7 @@ void tl_emit_init(V *s0) {
     }
   }
   init_n++;
-#ifdef TLAC_LAZY_FCN
   tl_in_init = sv_ii;
-#endif
 }
 
 static void fuzz_emit_impl(V *s0, V *s1, int chk) {
@@ -441,9 +429,7 @@ int tlac_fuzz_init_model(void) {
   tl_transient = 0;
   in_guard = 1;
   int rc = setjmp(err_jb);
-#ifdef TLAC_LAZY_FCN
   if (rc != 0) { tl_keep_lazy = 0; tl_in_init = 0; tl_no_cache = 0; }
-#endif
   if (rc == 0) {
     tl_spec.consts();
     tl_unassigned(cur_slots, tl_spec.nslots);
@@ -510,9 +496,7 @@ int tlac_fuzz_enumerate_next(void) {
   tl_unassigned(next_s1, tl_spec.nslots);
   in_guard = 1;
   int rc = setjmp(err_jb);
-#ifdef TLAC_LAZY_FCN
   if (rc != 0) { tl_keep_lazy = 0; tl_in_init = 0; tl_no_cache = 0; }
-#endif
   if (rc == 0) {
     tl_ep_reset();
     tl_phase = PH_NEXT;

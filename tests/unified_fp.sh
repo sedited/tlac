@@ -1775,7 +1775,7 @@ int main(void) {
   return 0;
 }
 EOF
-clang -O2 -std=gnu11 -Wall -Wextra -Werror -DTLAC_LAZY_FCN -DTLAC_ASSERT_LAZY \
+clang -O2 -std=gnu11 -Wall -Wextra -Werror -DTLAC_ASSERT_LAZY \
   -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
   -I"$ROOT/rt" "$W/test_vhash_lazy.c" "$ROOT/rt/tlac.c" -o "$W/test_vhash_lazy"
 if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
@@ -1784,7 +1784,7 @@ if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace
 else
   fail "w2_seam_vhash_lazy_raw_asan_ubsan" "failed"
 fi
-clang -O2 -std=gnu11 -Wall -Wextra -Werror -DTLAC_ANY -DTLAC_LAZY_FCN -DTLAC_ASSERT_LAZY \
+clang -O2 -std=gnu11 -Wall -Wextra -Werror -DTLAC_ANY -DTLAC_ASSERT_LAZY \
   -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
   -I"$ROOT/rt" "$W/test_vhash_lazy.c" "$ROOT/rt/tlac.c" -o "$W/test_vhash_lazy_any"
 if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
@@ -1848,10 +1848,10 @@ EOF
 run_tlac "$T" "$W/out/w2_seam_view_lazy" "$W/specs" SeamViewLazySet SeamViewLazySet TLAC_THREADS=4
 check_eq "w2_seam_view_lazy_rc" "$LAST_RC" "0"
 check_eq "w2_seam_view_lazy_distinct (1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
-if grep -q 'TLAC_LAZY_FCN' "$(dirname "$LAST_MOD")/model.c" && grep -q 'mk_lzf(' "$(dirname "$LAST_MOD")/model.c"; then
+if grep -q 'mk_lzf(' "$(dirname "$LAST_MOD")/model.c"; then
   ok "w2_seam_view_lazy_is_lazy"
 else
-  fail "w2_seam_view_lazy_is_lazy" "model.c did not trigger TLAC_LAZY_FCN + mk_lzf"
+  fail "w2_seam_view_lazy_is_lazy" "model.c did not emit mk_lzf"
 fi
 run_san "w2_seam_view_lazy" asan "$W/specs" SeamViewLazySet SeamViewLazySet 0 TLAC_THREADS=4
 

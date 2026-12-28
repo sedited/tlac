@@ -58,15 +58,18 @@ run_spec() {
 
 assert_no_lazy() {
   local name=$1
-  if head -n 5 "$LAST_MC" | grep -q '^#define TLAC_LAZY_FCN'; then
-    fail "$name: unexpected #define TLAC_LAZY_FCN in $LAST_MC"
+  if grep -q 'TLAC_LAZY_FCN' "$LAST_MC"; then
+    fail "$name: unexpected TLAC_LAZY_FCN macro in zero-mode $LAST_MC"
   fi
 }
 
 assert_has_lazy() {
   local name=$1
-  if ! head -n 5 "$LAST_MC" | grep -q '^#define TLAC_LAZY_FCN'; then
-    fail "$name: missing expected #define TLAC_LAZY_FCN in $LAST_MC"
+  if grep -q 'TLAC_LAZY_FCN' "$LAST_MC"; then
+    fail "$name: unexpected TLAC_LAZY_FCN macro in zero-mode $LAST_MC"
+  fi
+  if ! grep -q 'mk_lzf(' "$LAST_MC"; then
+    fail "$name: missing expected mk_lzf( in $LAST_MC"
   fi
 }
 
@@ -113,8 +116,8 @@ assert_no_lazy gol
 if grep -q 'static __thread tl_mc _mc' "$LAST_MC"; then
   fail "gol: linear RECURSIVE Sum unexpectedly emitted tl_mc"
 fi
-if awk '/op_sc_/,/^}/' "$LAST_MC" | grep -q 'tl_lpos'; then
-  fail "gol: op_sc still calls tl_lpos instead of direct Interval x Interval indexing"
+if ! awk '/op_sc_/,/^}/' "$LAST_MC" | grep -q '\* 4ll + '; then
+  fail "gol: op_sc missing direct Interval x Interval O(1) indexing"
 fi
 echo "ok   1_GameOfLife (65536 states, no TLAC_LAZY_FCN, no tl_mc on Sum, O(1) 2D indexing)"
 
@@ -1243,5 +1246,178 @@ if [ "$lzf_cnt" -lt 7 ]; then
   fail "r7_const_bypasses: expected all 7 huge/expensive fcns to stay lazy, got $lzf_cnt lzf_a_"
 fi
 echo "ok   29_r7_const_expr_cheap_bypasses (1 state in <15s, all 7 bypasses stayed lazy)"
+
+# ============================================================================
+# 30. ZERO-MODE: pure RECURSIVE level-0 constant table cached on demand (lzf_cc)
+# ============================================================================
+mkdir -p "$W/sp/zm_cd_rec"
+cat > "$W/sp/zm_cd_rec/ZmCdRec.tla" << 'EOF'
+---- MODULE ZmCdRec ----
+EXTENDS Integers
+RECURSIVE Fact(_)
+Fact(n) == IF n <= 1 THEN 1 ELSE n * Fact(n - 1)
+Tbl == [i \in 0..6 |-> Fact(i)]
+VARIABLE x
+Init == x = 0
+Next == x' = IF x < 6 THEN x + 1 ELSE 0
+Inv == Tbl[x] >= 1 /\ Tbl[6] = 720
+====
+EOF
+cat > "$W/sp/zm_cd_rec/ZmCdRec.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+EOF
+run_spec zm_cd_rec ZmCdRec ZmCdRec 0 "7 distinct states found"
+assert_no_lazy zm_cd_rec
+grep -q 'cd_Tbl_' "$LAST_MC" || fail "zm_cd_rec: expected cd_Tbl_ for pure RECURSIVE constant Tbl"
+echo "ok   30_zm_cd_recursive_ondemand (7 states, pure RECURSIVE constant table cached on demand)"
+
+# ============================================================================
+# 31. ZERO-MODE: tl_cd_init infinite/dead-err/nested/concurrent safety + live error
+# ============================================================================
+mkdir -p "$W/sp/zm_cd_edge"
+cat > "$W/sp/zm_cd_edge/ZmCdEdge.tla" << 'EOF'
+---- MODULE ZmCdEdge ----
+EXTENDS Integers
+InfF == [k \in Nat |-> k + 1]
+PartF == [k \in 1..4 |-> IF k <= 2 THEN k * 10 ELSE 1 \div 0]
+ErrC == 1 \div 0
+NestPart == [k \in 1..3 |-> IF k = 1 THEN PartF[1] ELSE ErrC]
+VARIABLE x
+Init == x \in 1..2
+Next == x' = 3 - x
+Inv == InfF[x] = x + 1 /\ PartF[x] = x * 10 /\ NestPart[1] = 10
+====
+EOF
+cat > "$W/sp/zm_cd_edge/ZmCdEdge.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+EOF
+TLAC_THREADS=4 run_spec zm_cd_edge ZmCdEdge ZmCdEdge 0 "2 distinct states found"
+assert_has_lazy zm_cd_edge
+out_zm31_al=$(TLA_OUT="$W/o/zm_cd_edge_al" TLAC_NO_SHARD=1 TLAC_ASSERT_LAZY=1 TLAC_THREADS=4 "$T" "$W/sp/zm_cd_edge" ZmCdEdge ZmCdEdge 60 2>&1)
+printf '%s\n' "$out_zm31_al" | grep -q "2 distinct states found" || fail "zm_cd_edge ASSERT_LAZY failed: $out_zm31_al"
+echo "ok   31a_zm_cd_init_edges (2 states, 4t, infinite/partial/nested-err constants + ASSERT_LAZY clean)"
+
+mkdir -p "$W/sp/zm_cd_err"
+cat > "$W/sp/zm_cd_err/ZmCdErr.tla" << 'EOF'
+---- MODULE ZmCdErr ----
+EXTENDS Integers
+ErrB == 1 \div 0
+ErrA == ErrB + 1
+VARIABLE x
+Init == x = 0
+Next == x' = ErrA
+====
+EOF
+cat > "$W/sp/zm_cd_err/ZmCdErr.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec zm_cd_err ZmCdErr ZmCdErr 255 "Error:.*\\\\div is 0"
+echo "ok   31b_zm_cd_init_nested_err (nested failing constant fails exit 255 cleanly)"
+
+# ============================================================================
+# 32. ZERO-MODE: L_PROD domain parity under repeated lzf_ac lookups
+#     ("a" \in DOMAIN F is FALSE for L_PROD; 1 \in DOMAIN F throws exit 75)
+# ============================================================================
+mkdir -p "$W/sp/zm_prom_prod"
+cat > "$W/sp/zm_prom_prod/ZmPromProd.tla" << 'EOF'
+---- MODULE ZmPromProd ----
+EXTENDS Integers
+VARIABLE x
+F == [p \in (1..2) \X (1..2) |-> p[1] + p[2] + x]
+Init == x \in 0..2
+Next ==
+  /\ F[<<1, 1>>] + F[<<1, 2>>] + F[<<2, 1>>] + F[<<2, 2>>] +
+     F[<<1, 1>>] + F[<<1, 2>>] + F[<<2, 1>>] + F[<<2, 2>>] >= 0
+  /\ <<1, 1>> \in DOMAIN F
+  /\ ~(<<1, 3>> \in DOMAIN F)
+  /\ ~(<<0, "a">> \in DOMAIN F)
+  /\ ~(<<1, 2, 3>> \in DOMAIN F)
+  /\ DOMAIN F = (1..2) \X (1..2)
+  /\ x' = (x + 1) % 3
+====
+EOF
+cat > "$W/sp/zm_prom_prod/ZmPromProd.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec zm_prom_prod ZmPromProd ZmPromProd 0 "3 distinct states found"
+out_zm32_al=$(TLA_OUT="$W/o/zm_prom_prod_al" TLAC_NO_SHARD=1 TLAC_ASSERT_LAZY=1 "$T" "$W/sp/zm_prom_prod" ZmPromProd ZmPromProd 60 2>&1)
+printf '%s\n' "$out_zm32_al" | grep -q "3 distinct states found" || fail "zm_prom_prod ASSERT_LAZY failed: $out_zm32_al"
+echo "ok   32a_zm_lprod_domain_parity (3 states, L_PROD DOMAIN membership exact including \"a\" \\in DOMAIN F)"
+
+mkdir -p "$W/sp/zm_prom_prod_err"
+cat > "$W/sp/zm_prom_prod_err/ZmPromProdErr.tla" << 'EOF'
+---- MODULE ZmPromProdErr ----
+EXTENDS Integers
+VARIABLE x
+F == [p \in (1..2) \X (1..2) |-> p[1] + p[2] + x]
+Init == x = 0
+Next == ~(1 \in DOMAIN F) /\ x' = x
+====
+EOF
+cat > "$W/sp/zm_prom_prod_err/ZmPromProdErr.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec zm_prom_prod_err ZmPromProdErr ZmPromProdErr 75 "Error:"
+echo "ok   32b_zm_lprod_domain_int_err (1 \\in DOMAIN F fails exit 75 matching TLC)"
+
+# ============================================================================
+# 33. ZERO-MODE: mayCarryFcnCtor + tl_force_kl fast path vs lazy preservation
+# ============================================================================
+mkdir -p "$W/sp/zm_maycarry"
+cat > "$W/sp/zm_maycarry/ZmMayCarry.tla" << 'EOF'
+---- MODULE ZmMayCarry ----
+EXTENDS Integers, Sequences
+VARIABLE s
+Norm(seq) == IF Len(seq) > 0 THEN seq ELSE <<0>>
+Get1(f) == f[1]
+Init == s = <<1, 2>>
+Next ==
+  /\ Get1(Norm(s)) = s[1]
+  /\ Get1([i \in 1..2 |-> IF i = 1 THEN 1 ELSE 1 \div 0]) = 1
+  /\ s' = <<3 - s[1], s[2]>>
+====
+EOF
+cat > "$W/sp/zm_maycarry/ZmMayCarry.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec zm_maycarry ZmMayCarry ZmMayCarry 0 "2 distinct states found"
+assert_has_lazy zm_maycarry
+grep -q 'tl_force_kl(' "$LAST_MC" || fail "zm_maycarry: expected tl_force_kl on bare thunk lookup"
+echo "ok   33_zm_maycarry_and_tl_force_kl (2 states, tl_force_kl emitted & lazy fcn preserved)"
+
+# ============================================================================
+# 34. ZERO-MODE: hasLetIn through CONSTANT override & LAMBDA in Next guard
+# ============================================================================
+mkdir -p "$W/sp/zm_haslet"
+cat > "$W/sp/zm_haslet/ZmHasLet.tla" << 'EOF'
+---- MODULE ZmHasLet ----
+EXTENDS Integers
+CONSTANT G(_)
+VARIABLES x, y
+LetGuard(z) == LET v == z IN v = 1
+Apply(Op(_)) == Op(0)
+Init == x = 0 /\ y = 0
+Next ==
+  \/ (x = 0 /\ x' = 1 /\ G(x') /\ Apply(LAMBDA z : LET w == x' IN w = 1 + z) /\ y' = 1)
+  \/ (x = 1 /\ x' = 0 /\ y' = 0)
+Inv == y = x
+====
+EOF
+cat > "$W/sp/zm_haslet/ZmHasLet.cfg" << 'EOF'
+CONSTANT G <- LetGuard
+INIT Init
+NEXT Next
+INVARIANT Inv
+EOF
+run_spec zm_haslet ZmHasLet ZmHasLet 0 "2 distinct states found"
+echo "ok   34_zm_hasletin_override_lambda (2 states, LET in CONSTANT override & LAMBDA guard safe)"
 
 echo "ALL LAZY_TRIP TESTS PASSED!"

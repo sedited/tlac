@@ -1578,7 +1578,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     } else if (op instanceof OpDeclNode cd && g.length == 0 && cd.getKind() == ConstantDeclKind) {
       return null;
     }
-    if (specHasLazyFcn && exprHasLazyFcn(n)) return null;
+    if (hasFcnCtor(n, new HashSet<>(), 0)) return null;
     if (!isClosedConst(n, x) || !pure(n, new HashSet<>(), SIDE_EFFECTS)) return null;
     boolean any = mentionsAny(n);
     if (!any) {
@@ -1818,14 +1818,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return true;
   }
 
-  boolean specHasLazyFcn;
-  final Set<OpApplNode> lazyFcs = new HashSet<>();
-  final Map<OpDefNode, Integer> lazyOps = new HashMap<>();
-  final Map<FormalParamNode, Integer> lazyFormalParams = new HashMap<>();
-  final Map<OpDefNode, Integer> lazyLetDefs = new HashMap<>();
-  final Map<SymbolNode, Integer> lazySubstOps = new HashMap<>();
-  final Set<SymbolNode> lazyThunkSyms = new HashSet<>();
-  abstract boolean exprHasLazyFcn(SemanticNode n);
+  abstract boolean hasFcnCtor(SemanticNode n, Set<OpDefNode> seen, int depth);
 
   final Map<OpDefNode, Boolean> constDefs = new HashMap<>();
 
@@ -1851,13 +1844,11 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       fresh = svFresh;
     }
     String sig = "V " + c + "(void)";
-    String def;
-    if (specHasLazyFcn && (lazyOps.containsKey(d) || exprHasLazyFcn(d.getBody()))) {
-      def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = tl_keep_lazy ? VNONE : __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (tl_keep_lazy || VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
-    } else {
-      def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); m = tl_persist(" + body + "); TL_LEAVE(); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
-    }
-    addUnit(new CodeUnit(c, "cd:" + defBucketKey(d), UnitKind.OP, sig, def));
+    String bkt = "cd:" + defBucketKey(d);
+    boolean isPure = pure(d.getBody(), new HashSet<>(), SIDE_EFFECTS);
+    String load = isPure ? "__atomic_load_n(&_m, __ATOMIC_ACQUIRE)" : "tl_keep_lazy ? VNONE : __atomic_load_n(&_m, __ATOMIC_ACQUIRE)";
+    String def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = " + load + ";\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (tl_keep_lazy || VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
+    addUnit(new CodeUnit(c, bkt, UnitKind.OP, sig, def));
     return c;
   }
 

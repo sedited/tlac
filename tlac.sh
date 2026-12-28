@@ -372,7 +372,7 @@ front_rc() {
   exit 6
 }
 rt_obj() {
-  local any= lazy= sf= suf= _i _l _tok
+  local any= sf= suf= _i _l _tok
   local -a _toks=()
   if [ -r "$O/shards/manifest.txt" ]; then
     while IFS= read -r _l || [ -n "$_l" ]; do
@@ -383,7 +383,6 @@ rt_obj() {
           for _tok in "${_toks[@]}"; do
             case "$_tok" in
               -DTLAC_ANY|-DTLAC_ANY=*) any=1 ;;
-              -DTLAC_LAZY_FCN|-DTLAC_LAZY_FCN=*) lazy=1 ;;
             esac
           done
           ;;
@@ -396,28 +395,26 @@ rt_obj() {
         _l=${_l%$'\r'}
         case "$_l" in
           "#define TLAC_ANY"*) any=1 ;;
-          "#define TLAC_LAZY_FCN"*) lazy=1 ;;
         esac
       done
     } < "$O/model.c"
   fi
   [ -n "$any" ] && { sf="$sf -DTLAC_ANY"; suf="${suf}_any"; }
-  [ -n "$lazy" ] && { sf="$sf -DTLAC_LAZY_FCN"; suf="${suf}_lazy"; }
   TO="tlac${suf}.o"
-  BO="bfs${lazy:+_lazy}.o"
-  FO="fuzz_rt${lazy:+_lazy}.o"
+  BO="bfs.o"
+  FO="fuzz_rt.o"
   if [ ! -f "$LIB/$TO" ]; then
     $CC $CF $sf -c "$RT/tlac.c" -o "$LIB/$TO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$TO.tmp$$" "$LIB/$TO"
     rm -f "$LIB/$TO.tmp$$"
   fi
   if [ -n "$FUZZ_LIB" ]; then
     if [ ! -f "$LIB/$FO" ]; then
-      $CC $CF ${lazy:+-DTLAC_LAZY_FCN} -c "$RT/fuzz_rt.c" -o "$LIB/$FO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$FO.tmp$$" "$LIB/$FO"
+      $CC $CF -c "$RT/fuzz_rt.c" -o "$LIB/$FO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$FO.tmp$$" "$LIB/$FO"
       rm -f "$LIB/$FO.tmp$$"
     fi
   else
     if [ ! -f "$LIB/$BO" ]; then
-      $CC $CF ${lazy:+-DTLAC_LAZY_FCN} -c "$RT/bfs.c" -o "$LIB/$BO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$BO.tmp$$" "$LIB/$BO"
+      $CC $CF -c "$RT/bfs.c" -o "$LIB/$BO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$BO.tmp$$" "$LIB/$BO"
       rm -f "$LIB/$BO.tmp$$"
     fi
   fi

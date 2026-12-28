@@ -196,7 +196,6 @@ public class Tlac extends TlacLive {
     SemanticNode viewSpec = tool.getViewSpec();
     if (viewSpec != null && (!(viewSpec instanceof ExprNode ve) || levelOfNode(ve) > 1)) throw new Refuse("VIEW is not a state-level expression");
     deriveTypes();
-    scanLazyFcns();
     String sym = mc.getSymmetry();
     String symInit = "";
     if (sym != null && !sym.isEmpty()) {
@@ -488,7 +487,6 @@ public class Tlac extends TlacLive {
     for (String d : gqDefBodies) scanUsedUnivs(d, univByHid, uv, us, up, ua, ub);
     for (String d : workDefs) scanUsedUnivs(d, univByHid, uv, us, up, ua, ub);
 
-    boolean emitLazy = specHasLazyFcn && (!lzfDescs.isEmpty() || !lztFns.isEmpty());
     Map<String, Integer> ax = new LinkedHashMap<>();
     StringBuilder hdrOut = new StringBuilder(), globOut = new StringBuilder(), constDeclOut = new StringBuilder();
     StringBuilder atomInit = new StringBuilder(), cprogDecl = new StringBuilder(), cprogInit = new StringBuilder(), tcon = new StringBuilder();
@@ -511,11 +509,7 @@ public class Tlac extends TlacLive {
     if (!sharded) {
       StringBuilder out = new StringBuilder();
       if (anyUsed) out.append("#define TLAC_ANY 1\n");
-      if (emitLazy) out.append("#define TLAC_LAZY_FCN 1\n");
       out.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
-      if (specHasLazyFcn && !emitLazy) {
-        out.append("static __thread int tl_keep_lazy;\n#define tl_lzt_force(t, c) (t)\n#define VLAZYF(v) 0\n#define VHASLAZY(v) 0\n#define fcn_force(v) (v)\n#define tl_lazy_dom_set(v, n) VNONE\n#define tl_lazy_dom_force(v, n) VNONE\n");
-      }
       out.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
       out.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })\n");
       out.append("static __thread int tl_en_flag;\n");
@@ -531,10 +525,8 @@ public class Tlac extends TlacLive {
       for (String gn : sortedGpc) out.append("static int ").append(gn).append(";\n");
       for (String tn : sortedGpt) out.append("static int ").append(tn).append("[").append(gptSizes.get(tn)).append("];\n");
       for (int sn : subsetOrders) out.append("static const uint32_t SO").append(sn).append("[] = {").append(subsetOrderInit(sn)).append("};\n");
-      if (emitLazy) {
-        for (int i = 0; i < lzfIdSyms.size(); i++) out.append("#define ").append(lzfIdSyms.get(i)).append(" ").append(i).append("u\n");
-        for (int i = 0; i < lztIdSyms.size(); i++) out.append("#define ").append(lztIdSyms.get(i)).append(" ").append(i).append("u\n");
-      }
+      for (int i = 0; i < lzfIdSyms.size(); i++) out.append("#define ").append(lzfIdSyms.get(i)).append(" ").append(i).append("u\n");
+      for (int i = 0; i < lztIdSyms.size(); i++) out.append("#define ").append(lztIdSyms.get(i)).append(" ").append(i).append("u\n");
       for (Map.Entry<Integer, String> e : actIdSyms.entrySet()) out.append("#define ").append(e.getValue()).append(" ").append(e.getKey()).append("\n");
       out.append(cprogDecl);
       if (symTables) out.append("static void tl_sym_tables(void);\n");
@@ -543,11 +535,9 @@ public class Tlac extends TlacLive {
       out.append("static void tl_consts(void) {\n").append(atomInit).append(cprogInit).append(tcon).append(consts).append(assumePre).append(symInit).append("}\n");
       for (CodeUnit u : codeUnits) out.append(u.staticDef());
       out.append(bodies);
-      if (emitLazy) {
-        out.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u, 0u}" : String.join(", ", lzfDescs)).append("};\n");
-        out.append("const tl_lzt_fn tl_lzts[] = {").append(lztFns.isEmpty() ? "NULL" : String.join(", ", lztFns)).append("};\n");
-      }
-      out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(initSite).append(");\n").append(emitLazy ? "  tl_in_init = 1;\n" : "").append(initB).append(emitLazy ? "  tl_in_init = 0;\n" : "").append("}\n");
+      out.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u, 0u}" : String.join(", ", lzfDescs)).append("};\n");
+      out.append("const tl_lzt_fn tl_lzts[] = {").append(lztFns.isEmpty() ? "NULL" : String.join(", ", lztFns)).append("};\n");
+      out.append("static void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(initSite).append(");\n  tl_in_init = 1;\n").append(initB).append("  tl_in_init = 0;\n}\n");
       out.append("static void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(nextSite).append(");\n  const V *_eps = tl_ep_s0; tl_ep_s0 = s0;\n").append(nextB).append("  tl_ep_s0 = _eps;\n}\n");
       if (hasInvc) {
         out.append("static int tl_invc(V *s0, const V *p0) {\n  V *s1 = NULL; (void)s1;\n  uint64_t _d = ~0ull;\n");
@@ -627,10 +617,8 @@ public class Tlac extends TlacLive {
     for (String gn : sortedGpc) symDecl.put(gn, "extern int " + gn + ";\n");
     for (String tn : sortedGpt) symDecl.put(tn, "extern int " + tn + "[" + gptSizes.get(tn) + "];\n");
     for (int sn : subsetOrders) symDecl.put("SO" + sn, "extern const uint32_t SO" + sn + "[];\n");
-    if (emitLazy) {
-      for (String symId : lzfIdSyms) symDecl.put(symId, "extern const uint32_t " + symId + ";\n");
-      for (String symId : lztIdSyms) symDecl.put(symId, "extern const uint32_t " + symId + ";\n");
-    }
+    for (String symId : lzfIdSyms) symDecl.put(symId, "extern const uint32_t " + symId + ";\n");
+    for (String symId : lztIdSyms) symDecl.put(symId, "extern const uint32_t " + symId + ";\n");
     for (String aSym : actIdSyms.values()) symDecl.put(aSym, "extern const int " + aSym + ";\n");
     symDecl.put("tl_consts", "extern void tl_consts(void);\n");
     symDecl.put("tl_init", "extern void tl_init(V *s0);\n");
@@ -665,11 +653,7 @@ public class Tlac extends TlacLive {
     StringBuilder commonH = new StringBuilder();
     commonH.append("#ifndef TLAC_COMMON_H\n#define TLAC_COMMON_H\n");
     if (anyUsed) commonH.append("#ifndef TLAC_ANY\n#define TLAC_ANY 1\n#endif\n");
-    if (emitLazy) commonH.append("#ifndef TLAC_LAZY_FCN\n#define TLAC_LAZY_FCN 1\n#endif\n");
     commonH.append("#include \"tlac.h\"\n#include <stdlib.h>\n#include <string.h>\n");
-    if (specHasLazyFcn && !emitLazy) {
-      commonH.append("extern __thread int tl_keep_lazy;\n#define tl_lzt_force(t, c) (t)\n#define VLAZYF(v) 0\n#define VHASLAZY(v) 0\n#define fcn_force(v) (v)\n#define tl_lazy_dom_set(v, n) VNONE\n#define tl_lazy_dom_force(v, n) VNONE\n");
-    }
     commonH.append("#if defined(__GNUC__) && !defined(__clang__)\n#define TL_HOT __attribute__((optimize(\"O3\")))\n#else\n#define TL_HOT\n#endif\n");
     commonH.append("#define RV(s, i) ({ V _rv = (s)[i]; if (__builtin_expect(_rv == VNONE, 0)) tl_fail(75, \"undefined identifier\"); _rv; })\n");
     commonH.append("extern __thread int tl_en_flag;\n");
@@ -690,7 +674,6 @@ public class Tlac extends TlacLive {
     StringBuilder globBody = new StringBuilder();
     Set<String> globDefHere = new HashSet<>();
     globBody.append("__thread int tl_en_flag;\n");
-    if (specHasLazyFcn && !emitLazy) globBody.append("__thread int tl_keep_lazy;\n");
     globBody.append(globOut);
     for (Univ u : univs) {
       globDefHere.add(u.hid + "a"); globDefHere.add(u.hid + "v"); globDefHere.add(u.hid + "s"); globDefHere.add(u.hid + "p"); globDefHere.add(u.hid + "b");
@@ -700,20 +683,18 @@ public class Tlac extends TlacLive {
     for (String gn : sortedGpc) { globBody.append("int ").append(gn).append(";\n"); globDefHere.add(gn); }
     for (String tn : sortedGpt) { globBody.append("int ").append(tn).append("[").append(gptSizes.get(tn)).append("];\n"); globDefHere.add(tn); }
     for (int sn : subsetOrders) { globBody.append("const uint32_t SO").append(sn).append("[] = {").append(subsetOrderInit(sn)).append("};\n"); globDefHere.add("SO" + sn); }
-    if (emitLazy) {
-      for (int i = 0; i < lzfIdSyms.size(); i++) {
-        String s = lzfIdSyms.get(i);
-        globBody.append("const uint32_t ").append(s).append(" = ").append(i).append("u;\n");
-        globDefHere.add(s);
-      }
-      for (int i = 0; i < lztIdSyms.size(); i++) {
-        String s = lztIdSyms.get(i);
-        globBody.append("const uint32_t ").append(s).append(" = ").append(i).append("u;\n");
-        globDefHere.add(s);
-      }
-      globBody.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u, 0u}" : String.join(", ", lzfDescs)).append("};\n");
-      globBody.append("const tl_lzt_fn tl_lzts[] = {").append(lztFns.isEmpty() ? "NULL" : String.join(", ", lztFns)).append("};\n");
+    for (int i = 0; i < lzfIdSyms.size(); i++) {
+      String s = lzfIdSyms.get(i);
+      globBody.append("const uint32_t ").append(s).append(" = ").append(i).append("u;\n");
+      globDefHere.add(s);
     }
+    for (int i = 0; i < lztIdSyms.size(); i++) {
+      String s = lztIdSyms.get(i);
+      globBody.append("const uint32_t ").append(s).append(" = ").append(i).append("u;\n");
+      globDefHere.add(s);
+    }
+    globBody.append("const tl_lzf_desc tl_lzfs[] = {").append(lzfDescs.isEmpty() ? "{NULL, NULL, 0u, 0u}" : String.join(", ", lzfDescs)).append("};\n");
+    globBody.append("const tl_lzt_fn tl_lzts[] = {").append(lztFns.isEmpty() ? "NULL" : String.join(", ", lztFns)).append("};\n");
     List<Map.Entry<Integer, String>> sortedActIds = new ArrayList<>(actIdSyms.entrySet());
     sortedActIds.sort(Comparator.comparing(Map.Entry::getValue));
     for (Map.Entry<Integer, String> e : sortedActIds) {
@@ -769,7 +750,7 @@ public class Tlac extends TlacLive {
     // 5. init_inv.c
     StringBuilder iiBody = new StringBuilder();
     iiBody.append(postB);
-    iiBody.append("void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(initSite).append(");\n").append(emitLazy ? "  tl_in_init = 1;\n" : "").append(initB).append(emitLazy ? "  tl_in_init = 0;\n" : "").append("}\n");
+    iiBody.append("void tl_init(V *s0) {\n  V *s1 = NULL; (void)s1;\n  TL_SITE(").append(initSite).append(");\n  tl_in_init = 1;\n").append(initB).append("  tl_in_init = 0;\n}\n");
     iiBody.append("void tl_next(V *s0, V *s1) {\n  TL_SITE(").append(nextSite).append(");\n  const V *_eps = tl_ep_s0; tl_ep_s0 = s0;\n").append(nextB).append("  tl_ep_s0 = _eps;\n}\n");
     if (hasInvc) {
       iiBody.append("int tl_invc(V *s0, const V *p0) {\n  V *s1 = NULL; (void)s1;\n  uint64_t _d = ~0ull;\n");
@@ -879,16 +860,13 @@ public class Tlac extends TlacLive {
     // 7. manifest.txt
     StringBuilder man = new StringBuilder();
     man.append("SHARD_V1\nFLAGS=");
-    if (emitLazy && anyUsed) man.append("-DTLAC_LAZY_FCN=1 -DTLAC_ANY=1");
-    else if (emitLazy) man.append("-DTLAC_LAZY_FCN=1");
-    else if (anyUsed) man.append("-DTLAC_ANY=1");
+    if (anyUsed) man.append("-DTLAC_ANY=1");
     man.append("\nHEADER=common.h\n");
     for (String sh : shardOrder) man.append("SHARD=").append(sh).append("\n");
 
     // 8. Backward-compatible wrapper model.c
     StringBuilder wrap = new StringBuilder();
     if (anyUsed) wrap.append("#define TLAC_ANY 1\n");
-    if (emitLazy) wrap.append("#define TLAC_LAZY_FCN 1\n");
     wrap.append("/* SHARD_V1\n");
     wrap.append(" * common.h ").append(sha256Hex(shards.get("common.h"))).append("\n");
     wrap.append(" * sites.h ").append(sha256Hex(shards.get("sites.h"))).append("\n");

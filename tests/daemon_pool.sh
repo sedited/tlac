@@ -469,4 +469,27 @@ fi
 kill -9 "$M5_PID" 2>/dev/null || true
 echo "ok   m5_eager_fcn_isolation (TLAC_EAGER_FCN unset in spawned TlacDaemon)"
 
+# Step 8: Verify dynamic -Xmx sizing + TLAC_DAEMON_XMX override & env isolation
+mkdir -p "$W/c_xmx" "$W/o/xmx_1"
+for p in "$W"/c/classes-* "$W"/c/client-*; do
+  [ -e "$p" ] && ln -s "$p" "$W/c_xmx/" 2>/dev/null || true
+done
+for d in "$W"/c/rt-*; do
+  [ -d "$d" ] || continue
+  b=$(basename "$d")
+  mkdir -p "$W/c_xmx/$b"
+  for f in "$d"/*.o; do [ -f "$f" ] && ln -s "$f" "$W/c_xmx/$b/" 2>/dev/null || true; done
+done
+TLA_OUT="$W/o/xmx_1" TLAC_CACHE="$W/c_xmx" TLAC_DAEMON_IDLE=20 TLAC_DAEMON_XMX=3g TLAC_BUILD_ONLY=1 "$T" "$R/tests/specs/examples/transaction_commit" TwoPhase TwoPhase >/dev/null
+XMX_SOCK=$(ls "$W"/c_xmx/d-*/s 2>/dev/null | head -1 || true)
+[ -n "$XMX_SOCK" ] && [ -S "$XMX_SOCK" ] || fail "XMX daemon socket not created"
+XMX_PID=$(daemon_pid "$XMX_SOCK")
+[ -n "$XMX_PID" ] || fail "XMX daemon pid not found"
+tr '\0' '\n' < "/proc/$XMX_PID/cmdline" 2>/dev/null | grep -qx -- '-Xmx3g' || fail "TLAC_DAEMON_XMX=3g did not pass -Xmx3g to TlacDaemon"
+if tr '\0' '\n' < "/proc/$XMX_PID/environ" 2>/dev/null | grep -q '^TLAC_DAEMON_XMX='; then
+  fail "TLAC_DAEMON_XMX leaked into TlacDaemon environment"
+fi
+kill -9 "$XMX_PID" 2>/dev/null || true
+echo "ok   daemon_xmx_sizing (TLAC_DAEMON_XMX=3g applied and unset in TlacDaemon env)"
+
 echo "ALL DAEMON POOL TESTS PASSED"

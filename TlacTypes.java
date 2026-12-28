@@ -2308,20 +2308,16 @@ abstract class TlacTypes extends TlacFront {
         int n = l.kind == LFCN ? l.dom.n : l.fn.size();
         ru.append("  if (s[").append(b).append("] == VOOT) {\n    V v = s[NS + ").append(b).append("], ov = v;\n");
         ru.append("    if (VK(v) == K_LAZY) v = tl_force_fin_lazy(v);\n");
-        if (specHasLazyFcn) {
-          ru.append("    if (VLAZYF(v)) {\n      V _d = tl_lazy_dom_force(v, ").append(n).append("u);\n      if (_d != VNONE) {\n        int _ok = 1;\n");
-          if (l.kind == LFCN) {
-            String d = l.dom.hid + "v";
-            ru.append("        for (uint32_t _i = 0; _i < ").append(n).append("u; _i++) if (VD(_d)[_i] != ").append(d).append("[_i]").append(l.dom.comps != null ? " && !veq_safe(VD(_d)[_i], " + d + "[_i])" : "").append(") { _ok = 0; break; }\n");
-          } else {
-            for (int fi = 0; fi < n; fi++)
-              ru.append("        if (VD(_d)[").append(fi).append("] != ").append(l.fn.get(fi)).append(") _ok = 0;\n");
-          }
-          ru.append("        if (_ok) v = fcn_force(v);\n      }\n    }\n");
-          ru.append("    if (!VLAZYF(v)) v = tl_force_fin_deep(v);\n");
+        ru.append("    if (VLAZYF(v)) {\n      V _d = tl_lazy_dom_force(v, ").append(n).append("u);\n      if (_d != VNONE) {\n        int _ok = 1;\n");
+        if (l.kind == LFCN) {
+          String d = l.dom.hid + "v";
+          ru.append("        for (uint32_t _i = 0; _i < ").append(n).append("u; _i++) if (VD(_d)[_i] != ").append(d).append("[_i]").append(l.dom.comps != null ? " && !veq_safe(VD(_d)[_i], " + d + "[_i])" : "").append(") { _ok = 0; break; }\n");
         } else {
-          ru.append("    v = tl_force_fin_deep(v);\n");
+          for (int fi = 0; fi < n; fi++)
+            ru.append("        if (VD(_d)[").append(fi).append("] != ").append(l.fn.get(fi)).append(") _ok = 0;\n");
         }
+        ru.append("        if (_ok) v = fcn_force(v);\n      }\n    }\n");
+        ru.append("    if (!VLAZYF(v)) v = tl_force_fin_deep(v);\n");
         ru.append("    if (v != ov) {\n      s[NS + ").append(b).append("] = v;\n      V _lt[").append(l.n).append("];\n      if (LU_").append(l.hid).append("(v, _lt)) { memcpy(s + ").append(b).append(", _lt, ").append(l.n).append(" * sizeof(V)); s[NS + ").append(b).append("] = VNONE; chg = 1; }\n    }\n  }\n");
       } else if (vpack != null && vpack[i] != null) {
         ru.append("  if (VK(s[").append(b).append("]) == K_LAZY) {\n    V nv = tl_force_fin_lazy(s[").append(b).append("]);\n    if (nv != s[").append(b).append("]) { s[").append(b).append("] = tl_persist(nv); chg = 1; }\n  }\n");
@@ -2852,7 +2848,7 @@ abstract class TlacTypes extends TlacFront {
       } else if (allFast) {
         String tk = nm("_tk"), tp = nm("_tp");
         String[] kvs = new String[m];
-        StringBuilder b = new StringBuilder("({ V " + tk + " = " + ev(k, x) + "; int " + tp + "; if (__builtin_expect(VK(" + tk + ") == K_FCN && VSEQ(" + tk + ") && VN(" + tk + ") == " + m + "u" + (specHasLazyFcn ? " && !VLAZYF(" + tk + ")" : "") + ", 1)) { ");
+        StringBuilder b = new StringBuilder("({ V " + tk + " = " + ev(k, x) + "; int " + tp + "; if (__builtin_expect(VK(" + tk + ") == K_FCN && VSEQ(" + tk + ") && VN(" + tk + ") == " + m + "u && !VLAZYF(" + tk + "), 1)) { ");
         for (int i = 0; i < m; i++) {
           kvs[i] = nm("_kv");
           b.append("V ").append(kvs[i]).append(" = VD(").append(tk).append(")[").append(m + i).append("]; ");
@@ -2976,16 +2972,14 @@ abstract class TlacTypes extends TlacFront {
       int n = l.kind == LFCN ? l.dom.n : l.fn.size();
       StringBuilder b = new StringBuilder("V LB_" + id + "(const V *p) {\n  V k[" + n + "], v[" + n + "];\n");
       StringBuilder u = new StringBuilder("int LU_" + id + "(V v, V *p) {\n");
-      if (specHasLazyFcn) {
-        u.append("  if (VLAZYF(v)) {\n    V _ld = tl_lazy_dom_set(v, ").append(n).append("u);\n    if (_ld == VNONE) return 0;\n");
-        if (l.kind == LFCN) {
-          String d = l.dom.hid + "v";
-          u.append("    for (uint32_t i = 0; i < ").append(n).append("u; i++) if (VD(_ld)[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(VD(_ld)[i], " + d + "[i])" : "").append(") return 0;\n");
-        } else {
-          for (int i = 0; i < n; i++) u.append("    if (VD(_ld)[").append(i).append("] != ").append(l.fn.get(i)).append(") return 0;\n");
-        }
-        u.append("    v = fcn_force(v);\n  }\n");
+      u.append("  if (VLAZYF(v)) {\n    V _ld = tl_lazy_dom_set(v, ").append(n).append("u);\n    if (_ld == VNONE) return 0;\n");
+      if (l.kind == LFCN) {
+        String d = l.dom.hid + "v";
+        u.append("    for (uint32_t i = 0; i < ").append(n).append("u; i++) if (VD(_ld)[i] != ").append(d).append("[i]").append(l.dom.comps != null ? " && !veq_safe(VD(_ld)[i], " + d + "[i])" : "").append(") return 0;\n");
+      } else {
+        for (int i = 0; i < n; i++) u.append("    if (VD(_ld)[").append(i).append("] != ").append(l.fn.get(i)).append(") return 0;\n");
       }
+      u.append("    v = fcn_force(v);\n  }\n");
       u.append("  if (VK(v) != K_FCN || VN(v) != ").append(n).append("u) return 0;\n  const uint32_t *k = tl_fkeys(v), *x = tl_fvals(v);\n");
       StringBuilder m = new StringBuilder("int MK_" + id + "(const V *p) {\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n");
       if (l.kind == LFCN) {

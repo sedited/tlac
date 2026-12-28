@@ -126,7 +126,6 @@ verify_unseq() {
 
     if [ "$rmode" = "run" ]; then
       local mflags=""
-      grep -q '^#define TLAC_LAZY_FCN 1$' "$mc" && mflags="$mflags -DTLAC_LAZY_FCN=1"
       grep -q '^#define TLAC_ANY 1$' "$mc" && mflags="$mflags -DTLAC_ANY=1"
       # shellcheck disable=SC2086
       clang -O1 -std=gnu11 $mflags $xflags $ub -I "$RT" -c "$RT/tlac.c" -o "$odir/ub/tlac.o"
@@ -144,7 +143,6 @@ verify_unseq() {
       LAST_UB_OUT=$out
     elif [ "$rmode" = "fuzz" ]; then
       local mflags=""
-      grep -q '^#define TLAC_LAZY_FCN 1$' "$mc" && mflags="$mflags -DTLAC_LAZY_FCN=1"
       grep -q '^#define TLAC_ANY 1$' "$mc" && mflags="$mflags -DTLAC_ANY=1"
       # shellcheck disable=SC2086
       clang -O1 -std=gnu11 $mflags $xflags $ub -I "$RT" -c "$RT/tlac.c" -o "$odir/ub/tlac.o"
@@ -374,10 +372,17 @@ DeadBranchOk ==
       f == [k \in 1..64 |-> IF k = 1 THEN 42 ELSE base + base]
   IN f[1] = 42
 
+MkGuarded(b) == [k \in 1..64 |-> IF y = 0 THEN 0 ELSE k + b + b]
+
+RECURSIVE RecPick(_, _)
+RecPick(f, n) == IF n = 0 THEN f[1] ELSE RecPick(f, n - 1)
+
 GuardedOk ==
   LET base == 10 \div y
-      f == [k \in 1..64 |-> IF y = 0 THEN 0 ELSE k + base + base]
-  IN f[1] = (IF y = 0 THEN 0 ELSE 1 + 2 * (10 \div y))
+      f == MkGuarded(base)
+      r == LET b2 == 10 \div y
+           IN RecPick(IF y = 0 THEN [k \in 1..2 |-> 0] ELSE IF b2 + b2 > 0 THEN [k \in 1..2 |-> 1] ELSE [k \in 1..2 |-> 2], 0)
+  IN (IF y = 0 THEN TRUE ELSE base >= 0) /\ f[1] = (IF y = 0 THEN 0 ELSE 1 + 2 * (10 \div y)) /\ r = (IF y = 0 THEN 0 ELSE 1)
 
 Init == x = 0 /\ y = 0
 Next ==
@@ -403,8 +408,8 @@ EOF
 
 TLA_OUT="$W/o/lzf" TLAC_BUILD_ONLY=1 "$T" "$W/sp/lzf" LazyFcnMemo LazyFcnMemo 30 >/dev/null
 lzod=$(out_dir "$W/o/lzf" LazyFcnMemo)
-grep -q 'TLAC_LAZY_FCN' "$lzod/model.c" || fail "LazyFcnMemo did not emit TLAC_LAZY_FCN"
-grep -q '_lm0' "$lzod/model.c" || fail "LazyFcnMemo did not exercise remapLzEnv _lm0 path"
+grep -q 'mk_lzf(' "$lzod/model.c" || fail "LazyFcnMemo did not emit mk_lzf"
+grep -q 'mk_lzt(' "$lzod/model.c" || fail "LazyFcnMemo did not emit mk_lzt for lazy LET/param"
 verify_unseq "$lzod" "LazyFcnMemo/default" "" run "4 distinct states found"
 verify_unseq "$lzod" "LazyFcnMemo/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "4 distinct states found"
 verify_unseq "$lzod" "LazyFcnMemo/TLAC_COUNT" "-DTLAC_COUNT" run "4 distinct states found"
@@ -1099,7 +1104,7 @@ CHECK_DEADLOCK FALSE
 EOF
 TLA_OUT="$W/o/prsub" TLAC_BUILD_ONLY=1 "$T" "$W/sp/prsub" PrimedSubstMain PrimedSubstMain 30 >/dev/null
 psod=$(out_dir "$W/o/prsub" PrimedSubstMain)
-! grep -q 'TLAC_LAZY_FCN' "$psod/model.c" || fail "PrimedSubstMain should be non-lazy"
+! grep -q 'mk_lzf(' "$psod/model.c" || fail "PrimedSubstMain should not emit mk_lzf"
 grep -q 'TL_TH' "$psod/model.c" || fail "PrimedSubstMain did not emit TL_TH thunk for >=LETMIN big"
 grep -q 'mf_' "$psod/model.c" || fail "PrimedSubstMain did not emit mf_*"
 verify_unseq "$psod" "PrimedSubstMain" "" run "2 distinct states found"
@@ -1206,7 +1211,7 @@ CHECK_DEADLOCK FALSE
 EOF
 TLA_OUT="$W/o/seamlz" TLAC_BUILD_ONLY=1 "$T" "$W/sp/seamlz" SeamLzCapMutMemo SeamLzCapMutMemo 30 >/dev/null
 slod=$(out_dir "$W/o/seamlz" SeamLzCapMutMemo)
-grep -q 'TLAC_LAZY_FCN' "$slod/model.c" || fail "SeamLzCapMutMemo did not trigger TLAC_LAZY_FCN"
+grep -q 'mk_lzf(' "$slod/model.c" || fail "SeamLzCapMutMemo did not emit mk_lzf"
 grep -q '_lmc' "$slod/model.c" || fail "SeamLzCapMutMemo did not emit _lmc* capture for [0]-derived memo slot"
 verify_unseq "$slod" "SeamLzCapMutMemo/default" "" run "3 distinct states found"
 verify_unseq "$slod" "SeamLzCapMutMemo/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "3 distinct states found"
