@@ -741,7 +741,7 @@ abstract class TlacAct extends TlacExpr {
     ExprOrOpArgNode[] g = a.getArgs();
     if (op instanceof FormalParamNode fp) {
       Bind b = x.env.get(fp);
-      if (g.length == 0 && b instanceof BExpr e) { act(e.e(), x.withSubst(e.env(), e.subst()), k, o); return; }
+      if (g.length == 0 && b instanceof BExpr e && e.memo() == null) { act(e.e(), x.withSubst(e.env(), e.subst()), k, o); return; }
       if (b instanceof BOpArg oa) { actOpArg(oa, a, g, x, k, o); return; }
       guard(n, x, k, o);
       return;

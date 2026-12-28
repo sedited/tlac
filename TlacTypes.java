@@ -1055,11 +1055,11 @@ abstract class TlacTypes extends TlacFront {
     if (ps.length != g.length) return null;
     Env e = new Env(null);
     for (int i = 0; i < ps.length; i++) {
-      if (ps[i].getArity() > 0) return null;
+      if (ps[i].getArity() > 0 || !pureInCtx(g[i], x)) return null;
       TX a = tv(g[i], x);
       if (a == null) {
         Loc l = loc(g[i], x);
-        if (l == null || l.lay.kind == LLEAF) return null;
+        if (l == null || l.lay.kind == LLEAF || l.chk || !l.off.matches("[0-9]+")) return null;
         e.m.put(ps[i], new BLoc(l));
         continue;
       }
@@ -1074,6 +1074,102 @@ abstract class TlacTypes extends TlacFront {
     } finally {
       inlining--;
     }
+  }
+
+  private static final class PureKey {
+    final Object node;
+    final Env env, subst;
+    final int hash;
+    PureKey(Object node, Env env, Env subst) {
+      this.node = node; this.env = env; this.subst = subst;
+      this.hash = (System.identityHashCode(node) * 31 + System.identityHashCode(env)) * 31 + System.identityHashCode(subst);
+    }
+    @Override public int hashCode() { return hash; }
+    @Override public boolean equals(Object o) {
+      return o instanceof PureKey k && node == k.node && env == k.env && subst == k.subst;
+    }
+  }
+
+  boolean pureInCtx(SemanticNode n, Ctx c) {
+    return pureInCtx(n, c, IMPURE);
+  }
+
+  boolean pureInCtx(SemanticNode n, Ctx c, Set<String> bad) {
+    return pureInCtx(n, c, new HashSet<>(), bad);
+  }
+
+  boolean pureInCtx(SemanticNode n, Ctx c, Set<PureKey> seen, Set<String> bad) {
+    if (n == null) return true;
+    if (n instanceof LabelNode l) return pureInCtx(l.getBody(), c, seen, bad);
+    if (n instanceof SubstInNode s) {
+      Ctx sc = pushSubst(s, c);
+      if (!pureInCtx(s.getBody(), sc, seen, bad)) return false;
+      for (Subst u : s.getSubsts()) if (!pureInCtx(u.getExpr(), c, seen, bad)) return false;
+      return true;
+    }
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (d.getBody() != null && !pureInCtx(d.getBody(), c, seen, bad)) return false;
+      return pureInCtx(l.getBody(), c, seen, bad);
+    }
+    if (n instanceof OpArgNode oa) return pureSymInCtx(oa.getOp(), c, seen, bad);
+    if (!(n instanceof OpApplNode a)) return true;
+    if (!pureSymInCtx(a.getOperator(), c, seen, bad)) return false;
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null && !pureInCtx(g, c, seen, bad)) return false;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) if (!pureInCtx(b, c, seen, bad)) return false;
+    return true;
+  }
+
+  boolean pureSymInCtx(SymbolNode op, Ctx c, Set<PureKey> seen, Set<String> bad) {
+    if (op == null) return true;
+    if (op instanceof FormalParamNode) {
+      Bind b = c.env.get(op);
+      if (b == null || b instanceof BVal || b instanceof BTyped) return true;
+      if (b instanceof BLoc l) return !l.l().chk && l.l().off.matches("[0-9]+");
+      if (b instanceof BExpr be) return !seen.add(new PureKey(b, null, null)) || pureInCtx(be.e(), c.withSubst(be.env(), be.subst()), seen, bad);
+      return false;
+    }
+    if (op instanceof OpDeclNode cd) {
+      if (c.subst != null) {
+        Bind sb = lookupSubst(cd, c);
+        if (sb != null) {
+          if (sb instanceof BVal || sb instanceof BTyped) return true;
+          if (sb instanceof BSubst bs) return !seen.add(new PureKey(sb, null, null)) || pureInCtx(bs.e(), c.withSubst(bs.env(), bs.subst()), seen, bad);
+          if (sb instanceof BSubstOp bso) return !seen.add(new PureKey(sb, null, null)) || pureInCtx(bso.arg(), c.withSubst(bso.env(), bso.subst()), seen, bad);
+          if (sb instanceof BSubstOpDef bsd) return bsd.def().getBody() == null || !seen.add(new PureKey(sb, null, null)) || pureInCtx(bsd.def().getBody(), c.withSubst(bsd.env(), bsd.subst()), seen, bad);
+          return false;
+        }
+      }
+      OpDefNode ov = cfgOverrideOp(cd);
+      if (ov != null) return pureSymInCtx(ov, c, seen, bad);
+      return pureSym(tool, cd, new HashSet<>(), bad);
+    }
+    Bind lb = c.env.get(op);
+    if (lb != null) {
+      if (lb instanceof BVal || lb instanceof BTyped) return true;
+      if (lb instanceof BLoc l) return !l.l().chk && l.l().off.matches("[0-9]+");
+      if (lb instanceof BLet bl) return bl.env() != null && (bl.def().getBody() == null || !seen.add(new PureKey(lb, null, null)) || pureInCtx(bl.def().getBody(), c.withSubst(bl.env(), bl.subst()), seen, bad));
+      if (lb instanceof BExpr be) return !seen.add(new PureKey(lb, null, null)) || pureInCtx(be.e(), c.withSubst(be.env(), be.subst()), seen, bad);
+      if (lb instanceof BLetFn lf) return lf.def().getBody() == null || !seen.add(new PureKey(lb, null, null)) || pureInCtx(lf.def().getBody(), c.withSubst(lf.env(), lf.subst()), seen, bad);
+      if (lb instanceof BOpArg oa) return !seen.add(new PureKey(lb, null, null)) || pureInCtx(oa.arg(), c.withSubst(oa.env(), oa.subst()), seen, bad);
+      return false;
+    }
+    if (bad.contains(op.getName().toString())) return false;
+    String tgt = cfgOverrideName(tool, op);
+    if (tgt != null) {
+      if (bad.contains(tgt)) return false;
+      OpDefNode ov = rootOp(tool, tgt);
+      if (ov != null && ov != op && !pureSymInCtx(ov, c, seen, bad)) return false;
+    }
+    if (op instanceof OpDefNode d) {
+      Object o = tool.lookup(d, Context.Empty, false);
+      if (o instanceof tlc2.value.impl.MethodValue mv && bad.contains(((java.lang.reflect.Method) rf(mv, "md")).getName())) return false;
+      if (o instanceof OpDefNode od && od != d && !pureSymInCtx(od, c, seen, bad)) return false;
+      OpDefNode src = d.getSource();
+      if (src != null && src != d && !pureSymInCtx(src, c, seen, bad)) return false;
+      if (d.getKind() == UserDefinedOpKind && d.getBody() != null && seen.add(new PureKey(d, c.env, c.subst)) && !pureInCtx(d.getBody(), c, seen, bad)) return false;
+    }
+    return true;
   }
 
   int inlining;
