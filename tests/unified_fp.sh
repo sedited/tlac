@@ -593,18 +593,17 @@ for san in asan tsan; do
   run_san "r2_view_zero_static_str" "$san" "$W/specs" ViewZeroStaticStr ViewZeroStaticStr 0 TLAC_THREADS=8
 done
 
-# R2-2: fp_print_gid_path under VIEW (TLAC_WORK non-canonical edge replay)
+# R2-2 / R3: Non-vacuous 3-cycle fp_print_gid_path under VIEW (non-canonical edge 2->1 followed by 1->3 that crashes on non-canonical y=2)
 cat > "$W/specs/ViewWorkCrash.tla" << 'EOF'
 ---- MODULE ViewWorkCrash ----
 EXTENDS Naturals, Sequences
 VARIABLES x, y
 vars == <<x, y>>
-Init == x = 0 /\ y = 0
-Step01 == x = 0 /\ y = 0 /\ x' = 1 /\ y' = 1
-Step02 == x = 0 /\ y = 0 /\ x' = 2 /\ y' = 0
+Init == (x = 2 /\ y = 0) \/ (x = 1 /\ y = 1)
 Step21 == x = 2 /\ y = 0 /\ x' = 1 /\ y' = 2
-Step12 == x = 1 /\ y \in {1, 2} /\ x' = 2 /\ y' = <<0>>[y]
-Next == Step01 \/ Step02 \/ Step21 \/ Step12
+Step13 == x = 1 /\ y \in {1, 2} /\ x' = 3 /\ y' = <<0>>[y]
+Step32 == x = 3 /\ y = 0 /\ x' = 2 /\ y' = 0
+Next == Step21 \/ Step13 \/ Step32
 Spec == Init /\ [][Next]_vars
 V == x
 WorkOp == 1
@@ -619,6 +618,7 @@ EOF
 compare_with_base "r2_view_work_crash" "$W/specs" ViewWorkCrash ViewWorkCrash 1 \
   TLAC_WORK_CYCLE="WorkOp/CostOp" TLAC_THREADS=1
 check_re "r2_view_work_cycle_ok" "$(cat "$LAST_NEW_OUT")" "TLAC_WORK_CYCLE: 1\.000000"
+check_re "r3_view_work_nonvacuous_state2" "$(awk '/^State 2:/{f=1} /^State 3:/{f=0} f{print}' "$LAST_NEW_OUT")" "y = 1"
 
 # R2-3: VIEW error inside v_norm / lazy forcing reports PH_VIEW cleanly
 cat > "$W/specs/ViewLazyErr.tla" << 'EOF'
@@ -977,6 +977,277 @@ if [ "$term_rc" = 143 ] && grep -q "Terminated\." "$W/term.out" && grep -q "Maxi
 else
   fail "r2_sigterm_max" "rc=$term_rc $(tail -n 10 "$W/term.out")"
 fi
+
+echo "=== 10. Round-3 Audit Regressions ==="
+
+# R3-1: MtRaceFail with TLAC_DUMP_DOT (8t ASan+TSan) and TLAC_STATS=1 (8t ASan+TSan)
+for san in asan tsan; do
+  san_flags="-fsanitize=thread -fno-omit-frame-pointer -g"
+  [ "$san" = asan ] && san_flags="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+
+  od="$W/san_${san}_r3_mt_dot"
+  rc=0
+  env TMPDIR="$W/notmp" TLA_OUT="$od" TLAC_NO_CACHE=1 TLAC_NO_SHARD=1 TLAC_CC_JOBS=1 \
+    CC=clang CFLAGS="$san_flags" \
+    ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" \
+    UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+    TSAN_OPTIONS="halt_on_error=1" \
+    TLAC_DUMP_DOT="$W/mt_${san}.dot" TLAC_THREADS=8 \
+    "$T" "$W/specs" MtRaceFail MtRaceSafety 90 > "$W/san.line" 2>&1 || rc=$?
+  outf="$od/tlac/specs/MtRaceSafety/MtRaceSafety.out"
+  if { [ "$rc" = 12 ] || [ "$rc" = 75 ]; } && ! grep -qE "ERROR: (Address|Leak|Thread)Sanitizer|runtime error:|SUMMARY: .*Sanitizer" "$outf" 2>/dev/null; then
+    ok "san_${san}_r3_MtRaceDot (rc=$rc)"
+  else
+    fail "san_${san}_r3_MtRaceDot" "rc=$rc $(tail -n 25 "$outf" 2>/dev/null || cat "$W/san.line")"
+  fi
+
+  od="$W/san_${san}_r3_mt_stats"
+  rc=0
+  env TMPDIR="$W/notmp" TLA_OUT="$od" TLAC_NO_CACHE=1 TLAC_NO_SHARD=1 TLAC_CC_JOBS=1 \
+    CC=clang CFLAGS="$san_flags" \
+    ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" \
+    UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+    TSAN_OPTIONS="halt_on_error=1" \
+    TLAC_STATS=1 TLAC_THREADS=8 \
+    "$T" "$W/specs" MtRaceFail MtRaceSafety 90 > "$W/san.line" 2>&1 || rc=$?
+  outf="$od/tlac/specs/MtRaceSafety/MtRaceSafety.out"
+  if { [ "$rc" = 12 ] || [ "$rc" = 75 ]; } && ! grep -qE "ERROR: (Address|Leak|Thread)Sanitizer|runtime error:|SUMMARY: .*Sanitizer" "$outf" 2>/dev/null; then
+    ok "san_${san}_r3_MtRaceStats (rc=$rc)"
+  else
+    fail "san_${san}_r3_MtRaceStats" "rc=$rc $(tail -n 25 "$outf" 2>/dev/null || cat "$W/san.line")"
+  fi
+done
+
+# R3-2: vhash_try_force & set_force_raw nested lazy/empty/nonempty equivalences (no crashes, full veq parity)
+cat > "$W/specs/ViewForceEdge.tla" << 'EOF'
+---- MODULE ViewForceEdge ----
+EXTENDS Integers
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..20
+EmptyCap == ({1} \X {2}) \cap ({3} \X {4})
+V ==
+  IF t = 0 THEN 0
+  ELSE IF t = 1 THEN <<1, [{} -> Nat] \X {1}>>
+  ELSE IF t = 2 THEN <<1, {<<<<>>, 1>>}>>
+  ELSE IF t = 3 THEN <<2, [a : [{} -> Nat], b : {1}]>>
+  ELSE IF t = 4 THEN <<2, {[a |-> <<>>, b |-> 1]}>>
+  ELSE IF t = 5 THEN <<3, [{1} -> [{} -> Nat]]>>
+  ELSE IF t = 6 THEN <<3, {[i \in {1} |-> <<>>]}>>
+  ELSE IF t = 7 THEN <<4, SUBSET (Nat \X EmptyCap)>>
+  ELSE IF t = 8 THEN <<4, {{}}>>
+  ELSE IF t = 9 THEN <<5, SUBSET [EmptyCap -> Nat]>>
+  ELSE IF t = 10 THEN <<5, {{}, {<<>>}}>>
+  ELSE IF t = 11 THEN <<6, [Nat -> {}]>>
+  ELSE IF t = 12 THEN <<6, {}>>
+  ELSE IF t = 13 THEN <<7, [{1, "a"} -> {}]>>
+  ELSE IF t = 14 THEN <<7, {}>>
+  ELSE IF t = 15 THEN <<8, [1..268435457 -> {}]>>
+  ELSE IF t = 16 THEN <<8, {}>>
+  ELSE IF t = 17 THEN <<9, [SUBSET (1..21) -> {}]>>
+  ELSE IF t = 18 THEN <<9, {}>>
+  ELSE IF t = 19 THEN <<10, [Nat -> {}] \X {1}>>
+  ELSE <<10, {}>>
+====
+EOF
+cat > "$W/specs/ViewForceEdge.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r3_force_edge" "$W/specs" ViewForceEdge ViewForceEdge TLAC_THREADS=4
+check_eq "r3_vhash_force_edge_rc" "$LAST_RC" "0"
+check_eq "r3_vhash_force_edge_distinct (1+10=11)" "$(extract_distinct "$LAST_OUT")" "11"
+
+# Direct raw-K_LAZY C unit test exercising tl_vhash128() / vhash_try_force() / vhash_nonempty()
+# WITHOUT top-level v_norm() masking anything (compiled against rt/tlac.c with ASan+UBSan)
+cat > "$W/test_vhash128.c" << 'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "tlac.h"
+
+const tl_model tl_spec = {0};
+
+static void assert_same_hash(const char *label, V a, V b) {
+  uint64_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+  tl_vhash128(a, &a0, &a1);
+  tl_vhash128(b, &b0, &b1);
+  if (a0 != b0 || a1 != b1) {
+    fprintf(stderr, "HASH MISMATCH for %s: (%llx,%llx) != (%llx,%llx)\n",
+            label, (unsigned long long)a0, (unsigned long long)a1,
+            (unsigned long long)b0, (unsigned long long)b1);
+    assert(0);
+  }
+}
+
+int main(void) {
+  tl_rt_init();
+  tl_transient = 1;
+  V s_a = v_str(0, "a"), s_b = v_str(1, "b");
+  V nat = mk_lazy(L_NAT, NULL, 0);
+  V v1 = v_int(1), v2 = v_int(2), v3 = v_int(3), v4 = v_int(4);
+  V set1 = mk_set(&v1, 1), set2 = mk_set(&v2, 1), set3 = mk_set(&v3, 1), set4 = mk_set(&v4, 1);
+  V p12_a[2] = {set1, set2}, p34_a[2] = {set3, set4};
+  V cap_a[2] = {mk_lazy(L_PROD, p12_a, 2), mk_lazy(L_PROD, p34_a, 2)};
+  V empty_cap = mk_lazy(L_CAP, cap_a, 2);
+
+  /* 1. Raw L_PROD([{} -> Nat], {1}) == {<<<<>>, 1>>} */
+  V f0n_a[2] = {VEMPTY_SET, nat};
+  V f0n = mk_lazy(L_FCNS, f0n_a, 2);
+  V prod1_a[2] = {f0n, set1};
+  V raw_prod1 = mk_lazy(L_PROD, prod1_a, 2);
+  V tup_e[2] = {VEMPTY_SEQ, v1};
+  V t1 = mk_seq(tup_e, 2);
+  assert_same_hash("[{}->Nat] \\X {1}", raw_prod1, mk_set(&t1, 1));
+
+  /* 2. Raw L_RCDS([a : [{} -> Nat], b : {1}]) == {[a |-> <<>>, b |-> 1]} */
+  V rcd_a[4] = {s_a, s_b, f0n, set1};
+  V raw_rcd = mk_lazy(L_RCDS, rcd_a, 4);
+  V rk[2] = {s_a, s_b}, rv[2] = {VEMPTY_SEQ, v1};
+  V rec1 = mk_rec_kv(rk, rv, 2);
+  assert_same_hash("[a:[{}->Nat], b:{1}]", raw_rcd, mk_set(&rec1, 1));
+
+  /* 3. Raw L_FCNS({1}, [{} -> Nat]) == {[i \in {1} |-> <<>>]} */
+  V f1_a[2] = {set1, f0n};
+  V raw_f1 = mk_lazy(L_FCNS, f1_a, 2);
+  V fk[1] = {v1}, fv[1] = {VEMPTY_SEQ};
+  V fcn1 = mk_fcn(fk, fv, 1);
+  assert_same_hash("[{1} -> [{}->Nat]]", raw_f1, mk_set(&fcn1, 1));
+
+  /* 4. Raw L_SUBSET(L_PROD(Nat, empty_cap)) == {{}} */
+  V np_a[2] = {nat, empty_cap};
+  V np = mk_lazy(L_PROD, np_a, 2);
+  V raw_sub1 = mk_lazy(L_SUBSET, &np, 1);
+  V es = VEMPTY_SET;
+  assert_same_hash("SUBSET (Nat \\X EmptyCap)", raw_sub1, mk_set(&es, 1));
+
+  /* 5. Raw L_SUBSET(L_FCNS(empty_cap, Nat)) == {{}, {<<>>}} */
+  V ef_a[2] = {empty_cap, nat};
+  V ef = mk_lazy(L_FCNS, ef_a, 2);
+  V raw_sub2 = mk_lazy(L_SUBSET, &ef, 1);
+  V e2[2] = {VEMPTY_SET, mk_set(&fv[0], 1)};
+  assert_same_hash("SUBSET [EmptyCap -> Nat]", raw_sub2, mk_set(e2, 2));
+
+  /* 6. Raw L_FCNS(Nat, {}), L_FCNS(L_ENUM({1,"a"}), {}), L_FCNS(L_INTV(1,268435457), {}), L_FCNS(SUBSET(1..21), {}) == {} */
+  V fn0_a[2] = {nat, VEMPTY_SET};
+  V raw_fn0 = mk_lazy(L_FCNS, fn0_a, 2);
+  assert_same_hash("[Nat -> {}]", raw_fn0, VEMPTY_SET);
+
+  V mix_e[2] = {v1, s_a};
+  V mix_enum = mk_lazy(L_ENUM, mix_e, 2);
+  V fm0_a[2] = {mix_enum, VEMPTY_SET};
+  assert_same_hash("[{1, \"a\"} -> {}]", mk_lazy(L_FCNS, fm0_a, 2), VEMPTY_SET);
+
+  V big_i_a[2] = {v_int(1), v_int(268435457)};
+  V big_intv = mk_lazy(L_INTV, big_i_a, 2);
+  V fi0_a[2] = {big_intv, VEMPTY_SET};
+  assert_same_hash("[1..268435457 -> {}]", mk_lazy(L_FCNS, fi0_a, 2), VEMPTY_SET);
+
+  V s1_21 = v_interval(1, 21);
+  V sub21 = mk_lazy(L_SUBSET, &s1_21, 1);
+  V fs0_a[2] = {sub21, VEMPTY_SET};
+  assert_same_hash("[SUBSET (1..21) -> {}]", mk_lazy(L_FCNS, fs0_a, 2), VEMPTY_SET);
+
+  /* 7. Raw L_PROD(L_FCNS(Nat, {}), {1}) == {} */
+  V pn_a[2] = {raw_fn0, set1};
+  assert_same_hash("[Nat -> {}] \\X {1}", mk_lazy(L_PROD, pn_a, 2), VEMPTY_SET);
+
+  printf("vhash128_raw_ok\n");
+  return 0;
+}
+EOF
+clang -O2 -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+  -I"$ROOT/rt" "$W/test_vhash128.c" "$ROOT/rt/tlac.c" -o "$W/test_vhash128"
+if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+   "$W/test_vhash128" | grep -q "vhash128_raw_ok"; then
+  ok "r3_vhash128_raw_lazy_asan_ubsan"
+else
+  fail "r3_vhash128_raw_lazy_asan_ubsan" "failed"
+fi
+
+# R3-3: WorkMacroSO (macro_idle StackOverflowError vs Inv precedence + replay) & deep u >= ninit (plain + VIEW)
+cat > "$W/specs/WorkMacroSO.tla" << 'EOF'
+---- MODULE WorkMacroSO ----
+EXTENDS Naturals
+VARIABLE x
+vars == <<x>>
+RECURSIVE Inf(_)
+Inf(n) == IF n = 0 THEN 1 + Inf(0) ELSE 0
+Init == x = 0
+Next == x < 2 /\ x' = x + 1
+Spec == Init /\ [][Next]_vars
+Inv == x < 1
+WorkOp == 1
+Idle == IF x = 0 THEN (Inf(0) = 0) ELSE TRUE
+====
+EOF
+cat > "$W/specs/WorkMacroSOInv.cfg" << 'EOF'
+SPECIFICATION Spec
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/specs/WorkMacroSOErr.cfg" << 'EOF'
+SPECIFICATION Spec
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r3_macro_so_inv" "$W/specs" WorkMacroSO WorkMacroSOInv TLAC_WORK_MACRO="WorkOp:Idle" TLAC_THREADS=4
+check_eq "r3_work_macro_so_inv_rc (Inv wins over SO)" "$LAST_RC" "12"
+run_tlac "$T" "$W/out/r3_macro_so_err" "$W/specs" WorkMacroSO WorkMacroSOErr TLAC_WORK_MACRO="WorkOp:Idle" TLAC_THREADS=4
+check_eq "r3_work_macro_so_err_rc (deferred SO reported)" "$LAST_RC" "75"
+
+cat > "$W/specs/WorkMacroDeepErr.tla" << 'EOF'
+---- MODULE WorkMacroDeepErr ----
+EXTENDS Naturals, Sequences
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+Next ==
+  \/ (x = 0 /\ x' = 1 /\ y' = 0)
+  \/ (x = 1 /\ x' = 2 /\ y' = 1)
+  \/ (x = 2 /\ x' = 2 /\ y' = 2)
+Spec == Init /\ [][Next]_vars
+V == x
+WorkOp == 1
+Idle == IF x = 2 THEN (<<1>>[2] = 0) ELSE (x = 0)
+====
+EOF
+cat > "$W/specs/WorkMacroDeepPlain.cfg" << 'EOF'
+SPECIFICATION Spec
+CHECK_DEADLOCK FALSE
+EOF
+cat > "$W/specs/WorkMacroDeepView.cfg" << 'EOF'
+SPECIFICATION Spec
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r3_macro_deep_plain" "$W/specs" WorkMacroDeepErr WorkMacroDeepPlain TLAC_WORK_MACRO="WorkOp:Idle" TLAC_THREADS=4
+check_eq "r3_work_macro_deep_plain_rc (u>=ninit)" "$LAST_RC" "75"
+run_tlac "$T" "$W/out/r3_macro_deep_view" "$W/specs" WorkMacroDeepErr WorkMacroDeepView TLAC_WORK_MACRO="WorkOp:Idle" TLAC_THREADS=4
+check_eq "r3_work_macro_deep_view_rc (u>=ninit+VIEW)" "$LAST_RC" "75"
+
+# R3-4: Same-level multi-threaded VIEW collision under TLAC_STATS=1 TLAC_OBS_VARS=y (8t TSan & ASan)
+cat > "$W/specs/ViewObsRace.tla" << 'EOF'
+---- MODULE ViewObsRace ----
+EXTENDS Naturals
+VARIABLES a, x, y
+Init == a \in 0..63 /\ x = 0 /\ y = 0
+Step == x = 0 /\ x' = (a % 4) + 1 /\ y' = a /\ a' = a
+Next == Step
+V == IF x = 0 THEN a ELSE 100 + x
+====
+EOF
+cat > "$W/specs/ViewObsRace.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_san "r3_view_obs_race" tsan "$W/specs" ViewObsRace ViewObsRace 0 TLAC_STATS=1 TLAC_OBS_VARS=y TLAC_THREADS=8
+run_san "r3_view_obs_race" asan "$W/specs" ViewObsRace ViewObsRace 0 TLAC_STATS=1 TLAC_OBS_VARS=y TLAC_THREADS=8
 
 echo ""
 echo "unified_fp summary: $P passed, $F failed"

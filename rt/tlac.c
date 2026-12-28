@@ -46,7 +46,7 @@ static __thread size_t tmp_top;
 static pthread_mutex_t err_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 #define STR_CAP (1u << 24)
 static const char **strnames;
-static _Atomic uint32_t nstrnames;
+static _Atomic uint32_t nstr;
 static const char **mvnames;
 static char *mvtypes;
 int tl_mv_any_typed;
@@ -975,19 +975,16 @@ int truth_slow(V v) {
 
 typedef struct str_blk { struct str_blk *next; size_t used, cap; char data[]; } str_blk;
 static str_blk *str_blks;
-static _Atomic uint32_t nstr;
 static uint32_t *stab, stab_cap, stab_n;
 static atomic_int stab_lk;
 
 static inline const char *str_name_acq(uint32_t r) {
-  return r < atomic_load_explicit(&nstrnames, memory_order_acquire) && strnames[r] ? strnames[r] : NULL;
+  return r < atomic_load_explicit(&nstr, memory_order_acquire) && strnames[r] ? strnames[r] : NULL;
 }
 
 V v_str(uint32_t rank, const char *name) {
   if (!strnames) strnames = reserve((size_t)STR_CAP * sizeof(char *));
   strnames[rank] = name;
-  if (rank >= atomic_load_explicit(&nstrnames, memory_order_relaxed))
-    atomic_store_explicit(&nstrnames, rank + 1, memory_order_release);
   if (rank >= atomic_load_explicit(&nstr, memory_order_relaxed))
     atomic_store_explicit(&nstr, rank + 1, memory_order_release);
   return (K_STR << VKSHIFT) | rank;
@@ -1044,7 +1041,6 @@ V tl_str_of(const char *s, size_t n) {
   strnames[r] = c;
   stab[j] = r + 1;
   stab_n++;
-  atomic_store_explicit(&nstrnames, r + 1, memory_order_release);
   atomic_store_explicit(&nstr, r + 1, memory_order_release);
   spin_unlock(&stab_lk);
   return (K_STR << VKSHIFT) | r;
@@ -2089,6 +2085,73 @@ V set_force_slow(V s) {
   return r;
 }
 
+static int vhash_is_empty(V v) {
+  if (VK(v) == K_SET) return VN(v) == 0;
+  if (VK(v) == K_LAZY && VSUB(v) == L_ENUM) return VN(v) == 0;
+  return 0;
+}
+
+static int vhash_nonempty(V v) {
+#ifdef TLAC_LAZY_FCN
+  if (VLAZYT(v)) v = tl_lzt_force(v, 1);
+#endif
+  if (VK(v) == K_SET) return VN(v) > 0;
+  if (VK(v) != K_LAZY) return 0;
+  uint32_t sub = VSUB(v), n = VN(v), *a = VD(v);
+  switch (sub) {
+  case L_ENUM: return n > 0;
+  case L_INTV: return ival(a[0]) <= ival(a[1]);
+  case L_NAT: case L_INT: case L_STRING: case L_ANY: case L_SEQ: case L_SUBSET:
+    return 1;
+  case L_CUP: return vhash_nonempty(a[0]) || vhash_nonempty(a[1]);
+  case L_PROD:
+    for (uint32_t i = 0; i < n; i++) if (!vhash_nonempty(a[i])) return 0;
+    return 1;
+  case L_RCDS: {
+    uint32_t nf = n / 2;
+    for (uint32_t i = 0; i < nf; i++) if (!vhash_nonempty(a[nf + i])) return 0;
+    return 1;
+  }
+  case L_FCNS:
+    return vhash_is_empty(a[0]) || vhash_nonempty(a[1]);
+  default:
+    return 0;
+  }
+}
+
+static V force_subset_set(V b) {
+  uint32_t nb = VN(b);
+  if (nb > 28) tl_fail(75, "overflow");
+  uint64_t total = 1ull << nb;
+  size_t m = tmp_mark();
+  V *out = tmp_alloc(total), *el = tmp_alloc(nb + 1);
+  for (uint64_t mask = 0; mask < total; mask++) {
+    size_t c = 0;
+    for (uint32_t i = 0; i < nb; i++) if (mask >> i & 1) el[c++] = VD(b)[i];
+    out[mask] = mk_set_sorted(el, c);
+  }
+  V res = mk_set(out, total);
+  tmp_release(m);
+  return res;
+}
+
+static V force_prod_sets(const V *rs, uint32_t n) {
+  size_t m = tmp_mark();
+  V *keys = tmp_alloc(n);
+  for (uint32_t i = 0; i < n; i++) keys[i] = v_int((int64_t)i + 1);
+  V res = force_fcns(VNONE, VNONE, keys, n, rs, 1);
+  tmp_release(m);
+  return res;
+}
+
+static V force_rcds_sets(const V *keys, const V *rs, size_t nf) {
+  return force_fcns(VNONE, VNONE, keys, nf, rs, 1);
+}
+
+static V force_fcns_sets(V d, V r) {
+  return force_fcns(d, r, VD(d), VN(d), NULL, 0);
+}
+
 static V set_force_raw(V s) {
   uint32_t n = VN(s);
   V a[8];
@@ -2096,54 +2159,71 @@ static V set_force_raw(V s) {
   switch (VSUB(s)) {
   case L_FCNS: {
     if (VK(a[0]) == K_SET && VN(a[0]) == 0) { V ef = VEMPTY_SEQ; return mk_set_sorted(&ef, 1); }
-    if (VK(a[1]) == K_SET && VN(a[1]) == 0 && (VK(a[0]) == K_SET ? VN(a[0]) > 0 : !is_fin(a[0]))) return VEMPTY_SET;
-    if (!can_enum(a[0]) || !can_enum(a[1])) tl_fail(75, "non-enumerable");
-    V d = set_force(a[0]), r = set_force(a[1]);
-    return force_fcns(d, r, VD(d), VN(d), NULL, 0);
+    if (VK(a[1]) == K_SET && VN(a[1]) == 0 && vhash_nonempty(a[0])) return VEMPTY_SET;
+    if (!can_enum(a[0]) && can_enum(a[1]) && !(VK(a[1]) == K_LAZY && VSUB(a[1]) == L_INTV)) {
+      V r = set_force(a[1]);
+      if (VN(r) == 0 && vhash_nonempty(a[0])) return VEMPTY_SET;
+    }
+    V d = set_force(a[0]);
+    if (VN(d) == 0) { V ef = VEMPTY_SEQ; return mk_set_sorted(&ef, 1); }
+    V r = set_force(a[1]);
+    return force_fcns_sets(d, r);
   }
   case L_RCDS: {
-    size_t nf = n / 2;
-    for (size_t i = 0; i < nf; i++) if (VK(VD(s)[nf + i]) == K_SET && VN(VD(s)[nf + i]) == 0) return VEMPTY_SET;
-    size_t m = tmp_mark();
+    size_t nf = n / 2, m = tmp_mark();
     V *keys = tmp_alloc(nf), *rs = tmp_alloc(nf);
     for (size_t i = 0; i < nf; i++) {
-      if (!can_enum(VD(s)[nf + i])) tl_fail(75, "non-enumerable");
-      keys[i] = VD(s)[i]; rs[i] = set_force(VD(s)[nf + i]);
+      keys[i] = VD(s)[i];
+      V fi = VD(s)[nf + i];
+      if (VK(fi) == K_SET) {
+        if (VN(fi) == 0) { tmp_release(m); return VEMPTY_SET; }
+        rs[i] = fi;
+      } else if (can_enum(fi) && !(VK(fi) == K_LAZY && VSUB(fi) == L_INTV)) {
+        rs[i] = set_force(fi);
+        if (VN(rs[i]) == 0) { tmp_release(m); return VEMPTY_SET; }
+      } else {
+        rs[i] = VNONE;
+      }
     }
-    V res = force_fcns(VNONE, VNONE, keys, nf, rs, 1);
+    for (size_t i = 0; i < nf; i++) {
+      if (rs[i] != VNONE) continue;
+      rs[i] = set_force(VD(s)[nf + i]);
+      if (VN(rs[i]) == 0) { tmp_release(m); return VEMPTY_SET; }
+    }
+    V res = force_rcds_sets(keys, rs, nf);
     tmp_release(m);
     return res;
   }
   case L_PROD: {
-    for (uint32_t i = 0; i < n; i++) if (VK(VD(s)[i]) == K_SET && VN(VD(s)[i]) == 0) return VEMPTY_SET;
     size_t m = tmp_mark();
-    V *keys = tmp_alloc(n), *rs = tmp_alloc(n);
+    V *rs = tmp_alloc(n);
     for (uint32_t i = 0; i < n; i++) {
-      if (!can_enum(VD(s)[i])) tl_fail(75, "non-enumerable");
-      keys[i] = v_int(i + 1); rs[i] = set_force(VD(s)[i]);
+      V fi = VD(s)[i];
+      if (VK(fi) == K_SET) {
+        if (VN(fi) == 0) { tmp_release(m); return VEMPTY_SET; }
+        rs[i] = fi;
+      } else if (can_enum(fi) && !(VK(fi) == K_LAZY && VSUB(fi) == L_INTV)) {
+        rs[i] = set_force(fi);
+        if (VN(rs[i]) == 0) { tmp_release(m); return VEMPTY_SET; }
+      } else {
+        rs[i] = VNONE;
+      }
     }
-    V res = force_fcns(VNONE, VNONE, keys, n, rs, 1);
+    for (uint32_t i = 0; i < n; i++) {
+      if (rs[i] != VNONE) continue;
+      rs[i] = set_force(VD(s)[i]);
+      if (VN(rs[i]) == 0) { tmp_release(m); return VEMPTY_SET; }
+    }
+    V res = force_prod_sets(rs, n);
     tmp_release(m);
     return res;
   }
   case L_SUBSET: {
     if (!can_enum(a[0]) && (VK(a[0]) != K_LAZY || ovr(a[0]))) tl_fail(75, "non-enumerable");
     V b = set_force(a[0]);
-    uint32_t nb = VN(b);
-    if (nb > 28) tl_fail(75, "overflow");
-    uint64_t total = 1ull << nb;
-    size_t m = tmp_mark();
-    V *out = tmp_alloc(total), *el = tmp_alloc(nb + 1);
-    for (uint64_t mask = 0; mask < total; mask++) {
-      size_t c = 0;
-      for (uint32_t i = 0; i < nb; i++) if (mask >> i & 1) el[c++] = VD(b)[i];
-      out[mask] = mk_set_sorted(el, c);
-    }
-    V res = mk_set(out, total);
-    tmp_release(m);
-    return res;
+    return force_subset_set(b);
   }
-  case L_CUP: if (!can_enum(a[0]) || !can_enum(a[1])) tl_fail(75, "non-enumerable"); return set_union(set_force(a[0]), set_force(a[1]));
+  case L_CUP: return set_union(set_force(a[0]), set_force(a[1]));
   case L_DIFF: return set_diff(set_force(a[0]), a[1]);
   case L_CAP:
     if (VK(a[0]) == K_SET) return set_inter(a[0], a[1]);
@@ -3234,7 +3314,8 @@ V set_bigunion(V s) {
 
 V set_subset(V s) { if (VK(s) != K_SET && VK(s) != K_LAZY) tl_fail(75, "SUBSET"); return mk_lazy(L_SUBSET, &s, 1); }
 V set_fcns(V d, V r) {
-  V a[2] = {can_enum(d) ? set_force(d) : d, r};
+  if (VK(r) == K_SET && VN(r) == 0 && vhash_nonempty(d)) return VEMPTY_SET;
+  V a[2] = {can_enum(d) && !(VK(d) == K_LAZY && (VSUB(d) == L_INTV || VSUB(d) == L_ENUM)) ? set_force(d) : d, r};
   return mk_lazy(L_FCNS, a, 2);
 }
 V set_seqs(V s) { return mk_lazy(L_SEQ, &s, 1); }
@@ -4057,12 +4138,6 @@ static int vh_pair_cmp(const void *pa, const void *pb) {
   return 0;
 }
 
-static int vhash_is_empty(V v) {
-  if (VK(v) == K_SET) return VN(v) == 0;
-  if (VK(v) == K_LAZY && VSUB(v) == L_ENUM) return VN(v) == 0;
-  return 0;
-}
-
 static V vhash_try_force(V v) {
 #ifdef TLAC_LAZY_FCN
   if (VLAZYT(v)) v = tl_lzt_force(v, 1);
@@ -4082,42 +4157,52 @@ static V vhash_try_force(V v) {
     V b = vhash_try_force(a[0]);
     if (b == VNONE || VK(b) != K_SET) return VNONE;
     if (VN(b) > 20u) return VNONE;
-    return set_force(v);
+    return force_subset_set(b);
   }
   case L_PROD: {
+    size_t m = tmp_mark();
+    V *rs = tmp_alloc(n);
     uint64_t tot = 1;
     int all_fin = 1;
     for (uint32_t i = 0; i < n; i++) {
       V fi = vhash_try_force(a[i]);
       if (fi == VNONE || VK(fi) != K_SET) {
-        if (vhash_is_empty(a[i])) return VEMPTY_SET;
+        if (vhash_is_empty(a[i])) { tmp_release(m); return VEMPTY_SET; }
         all_fin = 0;
       } else {
         uint32_t c = VN(fi);
-        if (c == 0) return VEMPTY_SET;
+        if (c == 0) { tmp_release(m); return VEMPTY_SET; }
+        rs[i] = fi;
         if (tot <= 1048576u) tot *= c;
       }
     }
-    if (!all_fin || tot > 1048576u) return VNONE;
-    return set_force(v);
+    if (!all_fin || tot > 1048576u) { tmp_release(m); return VNONE; }
+    V res = force_prod_sets(rs, n);
+    tmp_release(m);
+    return res;
   }
   case L_RCDS: {
     uint32_t nf = n / 2;
+    size_t m = tmp_mark();
+    V *rs = tmp_alloc(nf);
     uint64_t tot = 1;
     int all_fin = 1;
     for (uint32_t i = 0; i < nf; i++) {
       V fi = vhash_try_force(a[nf + i]);
       if (fi == VNONE || VK(fi) != K_SET) {
-        if (vhash_is_empty(a[nf + i])) return VEMPTY_SET;
+        if (vhash_is_empty(a[nf + i])) { tmp_release(m); return VEMPTY_SET; }
         all_fin = 0;
       } else {
         uint32_t c = VN(fi);
-        if (c == 0) return VEMPTY_SET;
+        if (c == 0) { tmp_release(m); return VEMPTY_SET; }
+        rs[i] = fi;
         if (tot <= 1048576u) tot *= c;
       }
     }
-    if (!all_fin || tot > 1048576u) return VNONE;
-    return set_force(v);
+    if (!all_fin || tot > 1048576u) { tmp_release(m); return VNONE; }
+    V res = force_rcds_sets(a, rs, nf);
+    tmp_release(m);
+    return res;
   }
   case L_FCNS: {
     V d = vhash_try_force(a[0]);
@@ -4126,7 +4211,8 @@ static V vhash_try_force(V v) {
       return mk_set_sorted(&ef, 1);
     }
     V r = vhash_try_force(a[1]);
-    if (r != VNONE && VK(r) == K_SET && VN(r) == 0 && d != VNONE && VK(d) == K_SET && VN(d) > 0)
+    if (r != VNONE && VK(r) == K_SET && VN(r) == 0 &&
+        ((d != VNONE && VK(d) == K_SET && VN(d) > 0) || vhash_nonempty(a[0])))
       return VEMPTY_SET;
     if (d == VNONE || VK(d) != K_SET || r == VNONE || VK(r) != K_SET) return VNONE;
     uint32_t nd = VN(d), nr = VN(r);
@@ -4135,7 +4221,7 @@ static V vhash_try_force(V v) {
       tot *= nr;
       if (tot > 1048576u) return VNONE;
     }
-    return set_force(v);
+    return force_fcns_sets(d, r);
   }
   case L_CUP: {
     V x = vhash_try_force(a[0]);
