@@ -913,7 +913,7 @@ abstract class TlacAct extends TlacExpr {
           } finally {
             fresh = svFresh;
           }
-          if (bb.length() >= 400) {
+          if (bb.length() >= 400 || bb.indexOf("goto ") >= 0) {
             String actNm = actionStableName(b);
             String actBkt = actionStableBucket(b, actNm);
             String fnBase = "tl_next_act_" + safeShort(actNm) + "_" + hash8("actfn:" + astKey(b));
