@@ -590,10 +590,22 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return sb.toString();
   }
 
+  static String liveParamDecl(String v) {
+    if (v.endsWith("->memo")) return "tl_th *" + v.substring(0, v.length() - 6);
+    if (v.endsWith("[0]")) return "V *" + v.substring(0, v.length() - 3);
+    return "V " + v;
+  }
+
+  static String liveArgExpr(String v) {
+    if (v.endsWith("->memo")) return v.substring(0, v.length() - 6);
+    if (v.endsWith("[0]")) return v.substring(0, v.length() - 3);
+    return v;
+  }
+
   static int maxLiveSuffix(List<String> live) {
     int max = -1;
     for (String v : live) {
-      String s = v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v;
+      String s = liveArgExpr(v);
       int i = s.length();
       while (i > 0 && Character.isDigit(s.charAt(i - 1))) i--;
       if (i < s.length()) {
@@ -1691,10 +1703,17 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return null;
   }
 
-  boolean isCfgValued(OpDefNode d) {
+  boolean isCfgValued(OpDefNode d) { return isCfgValued(d, new HashSet<>()); }
+
+  boolean isCfgValued(OpDefNode d, Set<OpDefNode> seen) {
+    if (d == null || !seen.add(d)) return false;
     Set<String> cv = cfgValued();
-    return findSource(d, cur -> cv.contains(cur.getName().toString())
-        || cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName()) ? Boolean.TRUE : null) != null;
+    if (findSource(d, cur -> cv.contains(cur.getName().toString())
+        || cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName()) ? Boolean.TRUE : null) != null) return true;
+    String ov = cfgOverrideName(tool, d);
+    if (ov != null && cv.contains(ov)) return true;
+    OpDefNode ovd = cfgOverrideOp(d);
+    return ovd != null && isCfgValued(ovd, seen);
   }
 
   static OpDefNode rootOp(FastTool tool, String name) {
