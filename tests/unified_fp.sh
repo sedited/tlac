@@ -1606,18 +1606,21 @@ int main(void) {
   tl_rt_init();
   tl_transient = 1;
   V s_a = v_str(0, "a"), s_b = v_str(1, "b");
-  V v1 = v_int(1), v2 = v_int(2);
+  V v1 = v_int(1);
   V set1 = mk_set(&v1, 1);
   V dom12 = v_interval(1, 2);
   V nat = mk_lazy(L_NAT, NULL, 0);
 
   V lf = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
   V ef = lzf_fin_force(lf);
+  V ef2 = mk_fcn((V[]){v_int(1), v_int(2)}, (V[]){v_int(21), v_int(22)}, 2);
   V f_nat = mk_lzf(1u, 1, NULL, NULL, nat, NULL, 0u);
   V f_div0 = mk_lzf(2u, 1, NULL, NULL, dom12, NULL, 0u);
 
   V set_lf = mk_set(&lf, 1);
   V set_ef = mk_set(&ef, 1);
+  V set_ef2 = mk_set(&ef2, 1);
+  V set_ef12 = mk_set((V[]){ef, ef2}, 2);
   V set_fnat = mk_set(&f_nat, 1);
   V set_fdiv0 = mk_set(&f_div0, 1);
   assert(VHASLAZY(set_lf));
@@ -1652,9 +1655,18 @@ int main(void) {
   assert_same_hash("L_CAP({}, {f_nat})", mk_lazy(L_CAP, (V[]){VEMPTY_SET, set_fnat}, 2), VEMPTY_SET);
   assert_same_hash("L_DIFF({}, {f_nat})", mk_lazy(L_DIFF, (V[]){VEMPTY_SET, set_fnat}, 2), VEMPTY_SET);
 
-  /* 6. Non-empty L_CUP/L_DIFF/L_CAP with VLAZYF short-circuit & never throw */
+  /* 6. Non-empty L_CUP/L_DIFF/L_CAP with VLAZYF match veq-equivalent K_SETs & never throw on mixed */
   assert_same_hash("L_CUP({}, {lf})", mk_lazy(L_CUP, (V[]){VEMPTY_SET, set_lf}, 2), set_ef);
   assert_same_hash("L_DIFF({lf}, {})", mk_lazy(L_DIFF, (V[]){set_lf, VEMPTY_SET}, 2), set_ef);
+  assert_same_hash("L_CUP({lf}, {ef})", mk_lazy(L_CUP, (V[]){set_lf, set_ef}, 2), set_ef);
+  assert_same_hash("L_CUP({lf}, {ef2})", mk_lazy(L_CUP, (V[]){set_lf, set_ef2}, 2), set_ef12);
+  assert_same_hash("L_DIFF({lf}, {ef})", mk_lazy(L_DIFF, (V[]){set_lf, set_ef}, 2), VEMPTY_SET);
+  assert_same_hash("L_CAP({lf}, {ef})", mk_lazy(L_CAP, (V[]){set_lf, set_ef}, 2), set_ef);
+  assert_same_hash("L_CAP({lf}, {ef2})", mk_lazy(L_CAP, (V[]){set_lf, set_ef2}, 2), VEMPTY_SET);
+  V cup_ef_nat = mk_lazy(L_CUP, (V[]){set_ef, nat}, 2);
+  assert_same_hash("L_CAP(L_CUP({ef}, Nat), {lf})", mk_lazy(L_CAP, (V[]){cup_ef_nat, set_lf}, 2), set_ef);
+  assert_same_hash("L_DIFF({lf}, L_CUP({ef}, Nat))", mk_lazy(L_DIFF, (V[]){set_lf, cup_ef_nat}, 2), VEMPTY_SET);
+  assert_same_hash("L_PROD({f_nat}, L_DIFF({lf}, {ef}))", mk_lazy(L_PROD, (V[]){set_fnat, mk_lazy(L_DIFF, (V[]){set_lf, set_ef}, 2)}, 2), VEMPTY_SET);
   V mixed_cases[] = {
     mk_lazy(L_CUP, (V[]){set_lf, set1}, 2),
     mk_lazy(L_CAP, (V[]){set_lf, set1}, 2),
@@ -1669,7 +1681,6 @@ int main(void) {
   /* 7. L_PROD(Nat, L_PROD({f_nat}, {})) == {} via set_force_raw / try_force_cap */
   V nested_empty = mk_lazy(L_PROD, (V[]){nat, mk_lazy(L_PROD, (V[]){set_fnat, VEMPTY_SET}, 2)}, 2);
   assert_same_hash("Nat \\X ({f_nat} \\X {})", nested_empty, VEMPTY_SET);
-  (void)v2;
   printf("vhash_lazy_ok\n");
   return 0;
 }
@@ -1690,9 +1701,11 @@ cat > "$W/specs/SeamViewLazySet.tla" << 'EOF'
 EXTENDS Integers
 VARIABLE t
 Init == t = 0
-Next == t = 0 /\ t' \in 1..3
+Next == t = 0 /\ t' \in 1..7
 D == (1..2) \X (1..(IF t >= 0 THEN 2 ELSE 100))
 Lf == [p \in D |-> IF p[1] = 9 THEN 1 \div 0 ELSE p[1] + p[2]]
+Ef == [p \in {<<1, 1>>, <<1, 2>>, <<2, 1>>, <<2, 2>>} |-> p[1] + p[2]]
+Ef2 == [p \in {<<1, 1>>, <<1, 2>>, <<2, 1>>, <<2, 2>>} |-> p[1] + p[2] + 10]
 FNat == [x \in Nat |-> x]
 Inv ==
   /\ Lf[<<1, 1>>] = 2
@@ -1700,11 +1713,20 @@ Inv ==
   /\ Nat \X ({Lf} \X {}) = {}
   /\ Nat \X ([a : {Lf}, b : {}]) = {}
   /\ Nat \X ({FNat} \X {}) = {}
+  /\ Nat \X (({Lf} \X {1}) \ ({Lf} \X {1})) = {}
+  /\ Nat \X (({Lf} \X {1}) \ ({Ef} \X {1})) = {}
+  /\ Nat \X (({Lf} \X {1}) \cap ({Ef2} \X {1})) = {}
+  /\ [Nat -> (({Lf} \X {1}) \ ({Ef} \X {1}))] = {}
+  /\ [a : Nat, b : ({Lf} \X {1}) \ ({Ef} \X {1})] = {}
 V ==
   IF t = 0 THEN {}
   ELSE IF t = 1 THEN Nat \X ({Lf} \X {})
   ELSE IF t = 2 THEN Nat \X ([a : {Lf}, b : {}])
-  ELSE Nat \X ({FNat} \X {})
+  ELSE IF t = 3 THEN Nat \X ({FNat} \X {})
+  ELSE IF t = 4 THEN Nat \X (({Lf} \X {1}) \ ({Lf} \X {1}))
+  ELSE IF t = 5 THEN Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))
+  ELSE IF t = 6 THEN Nat \X (({Lf} \X {1}) \cap ({Ef2} \X {1}))
+  ELSE [Nat -> (({Lf} \X {1}) \ ({Ef} \X {1}))]
 ====
 EOF
 cat > "$W/specs/SeamViewLazySet.cfg" << 'EOF'
