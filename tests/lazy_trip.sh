@@ -1871,4 +1871,73 @@ EOF
 run_spec r4_let_choose_sort ReproLetChooseLazy ReproLetChooseLazy 0 "2 distinct states found"
 echo "ok   49_r4_let_choose_union_sortseq (2 states, CHOOSE/UNION/SortSeq kept LET fcn lazy)"
 
+# ============================================================================
+# 50. R5 HIGH (#1): collectUsedThunks/collectLzCaps/collectMemoCaps through
+#     module-level OpDefNode under INSTANCE WITH substitution
+# ============================================================================
+mkdir -p "$W/sp/r5_inst_thunk"
+cat > "$W/sp/r5_inst_thunk/InstThunkSub.tla" << 'EOF'
+---- MODULE InstThunkSub ----
+EXTENDS Integers
+CONSTANT K
+Helper == K + 1
+====
+EOF
+cat > "$W/sp/r5_inst_thunk/InstThunkMain.tla" << 'EOF'
+---- MODULE InstThunkMain ----
+EXTENDS Integers
+VARIABLE x
+I(v) == INSTANCE InstThunkSub WITH K <- v
+Init == x = 0
+Next ==
+  x' = 1 /\
+  LET f == (x + 1) + (x + 2) + (x + 3) + (x + 4) + (x + 5) + (x + 6) + (x + 7) + (x + 8) + (x + 9) + (x + 10) + (x + 11) + (x + 12) + (x + 13) + (x + 14) + (x + 15) + (x + 16)
+      RECURSIVE R(_)
+      R(n) == IF n = 0 THEN (IF x = 0 THEN I(f)!Helper ELSE 1) ELSE R(n - 1)
+  IN R(0) > 0 /\ [k \in 1..2 |-> IF k = 1 THEN I(f)!Helper ELSE 0][1] > 0
+====
+EOF
+cat > "$W/sp/r5_inst_thunk/InstThunkMain.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r5_inst_thunk InstThunkMain InstThunkMain 0 "2 distinct states found"
+echo "ok   50_r5_inst_thunk_helper (2 states, collectUsedThunks/collectLzCaps trace INSTANCE Helper)"
+
+# ============================================================================
+# 51. R5 HIGH (#2): symUnderFa through \cup, \, SUBSET, [S->T], [a:S], \X
+#     + least-fixed-point cycle check on recursive Swap(a, b)
+# ============================================================================
+mkdir -p "$W/sp/r5_let_setops"
+cat > "$W/sp/r5_let_setops/ReproLetSetOpsLazy.tla" << 'EOF'
+---- MODULE ReproLetSetOpsLazy ----
+EXTENDS Integers
+VARIABLE x
+RECURSIVE Swap(_, _, _)
+Swap(n, a, b) == IF n = 0 THEN a[1] ELSE Swap(n - 1, b, a)
+Init == x = 0
+Next ==
+  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN (CHOOSE y \in ({f} \cup {}) : TRUE)[1] = 42
+  /\ LET g == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN (CHOOSE y \in ({g} \ {}) : TRUE)[1] = 42
+  /\ LET h == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN (CHOOSE m \in [1..1 -> {h}] : TRUE)[1][1] = 42
+  /\ LET r == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN (CHOOSE q \in [a : {r}] : TRUE).a[1] = 42
+  /\ LET p == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN (CHOOSE t \in ({p} \X {1}) : TRUE)[1][1] = 42
+  /\ LET s == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN (CHOOSE y \in (CHOOSE u \in SUBSET {s} : u # {}) : TRUE)[1] = 42
+  /\ Swap(1, [k \in 1..2 |-> 0], [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]) = 42
+  /\ x' = 1
+====
+EOF
+cat > "$W/sp/r5_let_setops/ReproLetSetOpsLazy.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r5_let_setops ReproLetSetOpsLazy ReproLetSetOpsLazy 0 "2 distinct states found"
+echo "ok   51_r5_let_setops_and_rec_swap (2 states, \\cup/\\/SUBSET/[S->T]/[a:S]/\\X + Swap lazy)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"

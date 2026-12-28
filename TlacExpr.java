@@ -672,11 +672,13 @@ abstract class TlacExpr extends TlacTypes {
     return false;
   }
 
+  record UfaKey(OpDefNode d, int idx, boolean underFa) {}
+
   boolean symUnderFa(SemanticNode n, SymbolNode sym) {
     return symUnderFa(n, sym, false, new HashSet<>(), 0);
   }
 
-  boolean symUnderFa(SemanticNode n, SymbolNode sym, boolean underFa, Set<OpDefNode> seen, int depth) {
+  boolean symUnderFa(SemanticNode n, SymbolNode sym, boolean underFa, Set<Object> seen, int depth) {
     if (n == null) return false;
     if (depth > 24) return true;
     if (n instanceof LabelNode l) return symUnderFa(l.getBody(), sym, underFa, seen, depth);
@@ -757,7 +759,9 @@ abstract class TlacExpr extends TlacTypes {
         }
         return false;
       }
-      if (oc == OPCODE_tup || oc == OPCODE_se || oc == OPCODE_union) {
+      if (oc == OPCODE_tup || oc == OPCODE_se || oc == OPCODE_union
+          || oc == OPCODE_cup || oc == OPCODE_cap || oc == OPCODE_setdiff
+          || oc == OPCODE_subset || oc == OPCODE_sof || oc == OPCODE_cp) {
         for (ExprOrOpArgNode arg : g) if (symUnderFa(arg, sym, underFa, seen, depth + 1)) return true;
         return false;
       }
@@ -769,7 +773,7 @@ abstract class TlacExpr extends TlacTypes {
         for (ExprNode bd : a.getBdedQuantBounds()) if (symUnderFa(bd, sym, false, seen, depth + 1)) return true;
         return symUnderFa(g[0], sym, underFa, seen, depth + 1);
       }
-      if (oc == OPCODE_rc) {
+      if (oc == OPCODE_rc || oc == OPCODE_sor) {
         for (ExprOrOpArgNode p : g) if (symUnderFa(((OpApplNode) p).getArgs()[1], sym, underFa, seen, depth + 1)) return true;
         return false;
       }
@@ -800,9 +804,14 @@ abstract class TlacExpr extends TlacTypes {
         FormalParamNode[] ps = dd.getParams();
         for (int i = 0; i < g.length; i++) {
           boolean pFa = true;
-          if (dd.getBody() != null && i < ps.length && ps[i].getArity() == 0 && !dd.getInRecursive() && depth < 12 && seen.add(dd)) {
-            pFa = symUnderFa(dd.getBody(), ps[i], underFa, seen, depth + 1);
-            seen.remove(dd);
+          if (dd.getBody() != null && i < ps.length && ps[i].getArity() == 0 && depth < 16) {
+            UfaKey uk = new UfaKey(dd, i, underFa);
+            if (!seen.add(uk)) {
+              pFa = false;
+            } else {
+              try { pFa = symUnderFa(dd.getBody(), ps[i], underFa, seen, depth + 1); }
+              finally { seen.remove(uk); }
+            }
           }
           if (symUnderFa(g[i], sym, pFa, seen, depth + 1)) return true;
         }
@@ -828,7 +837,7 @@ abstract class TlacExpr extends TlacTypes {
     return lfc;
   }
 
-  boolean[] letUfaFlags(LetInNode l, boolean underFa, Set<OpDefNode> seen, int depth) {
+  boolean[] letUfaFlags(LetInNode l, boolean underFa, Set<Object> seen, int depth) {
     OpDefNode[] lets = l.getLets();
     boolean[] lufa = new boolean[lets.length];
     for (int i = lets.length - 1; i >= 0; i--) {
@@ -1118,7 +1127,11 @@ abstract class TlacExpr extends TlacTypes {
   boolean lztParam(OpDefNode d, int i) {
     FormalParamNode[] ps = d.getParams();
     if (i >= ps.length || ps[i].getArity() > 0 || d.getBody() == null) return false;
-    if (d.getInRecursive()) return symUnderFa(d.getBody(), ps[i]) || (!strictParams(d)[i] && symInFcnCtor(d.getBody(), ps[i]));
+    if (d.getInRecursive()) {
+      Set<Object> seen = new HashSet<>();
+      seen.add(new UfaKey(d, i, false));
+      return symUnderFa(d.getBody(), ps[i], false, seen, 0) || (!strictParams(d)[i] && symInFcnCtor(d.getBody(), ps[i]));
+    }
     return lazyParams(d)[i] && symInFcnCtor(d.getBody(), ps[i]);
   }
 
@@ -1206,6 +1219,16 @@ abstract class TlacExpr extends TlacTypes {
             for (FormalParamNode p : bsd.def().getParams()) fb.add(p);
             collectLzCaps(bsd.def().getBody(), x.withSubst(bsd.env(), bsd.subst()), fb, capMap, capExprs, seen);
           }
+        } else if (x.subst != null && b == null && sop instanceof OpDefNode od
+            && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od) && od.getKind() == UserDefinedOpKind) {
+          OpDefNode dd = resolveOpDef(od);
+          if (dd.getBody() != null && seen.add(dd)) {
+            try {
+              Set<SymbolNode> fb = new HashSet<>();
+              for (FormalParamNode p : dd.getParams()) fb.add(p);
+              collectLzCaps(dd.getBody(), x.env(new Env(null)), fb, capMap, capExprs, seen);
+            } finally { seen.remove(dd); }
+          }
         }
       }
       return;
@@ -1260,6 +1283,23 @@ abstract class TlacExpr extends TlacTypes {
           for (String lv : rf.live()) addLzCap(capMap, capExprs, "LV:" + lv, lzLiveCapExpr(lv, cc));
         } else if (b instanceof BRecAct ra) {
           for (String lv : ra.capLive()) addLzCap(capMap, capExprs, "LV:" + lv, lzLiveCapExpr(lv, cc));
+        } else if (b == null && x.subst != null) {
+          if (op instanceof ThmOrAssumpDefNode td && a.getArgs().length == 0) {
+            ExprNode tb = thmBody(td);
+            if (tb != null && seen.add(td)) {
+              try { collectLzCaps(tb, x.env(new Env(null)), Set.of(), capMap, capExprs, seen); }
+              finally { seen.remove(td); }
+            }
+          } else if (op instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od) && od.getKind() == UserDefinedOpKind) {
+            OpDefNode dd = resolveOpDef(od);
+            if (dd.getBody() != null && seen.add(dd)) {
+              try {
+                Set<SymbolNode> fb = new HashSet<>();
+                for (FormalParamNode p : dd.getParams()) fb.add(p);
+                collectLzCaps(dd.getBody(), x.env(new Env(null)), fb, capMap, capExprs, seen);
+              } finally { seen.remove(dd); }
+            }
+          }
         }
       }
     }
@@ -3436,6 +3476,16 @@ abstract class TlacExpr extends TlacTypes {
             for (FormalParamNode p : bsd.def().getParams()) fb.add(p);
             collectMemoCaps(bsd.def().getBody(), x.withSubst(bsd.env(), bsd.subst()), fb, capMap, caps, seen);
           }
+        } else if (x.subst != null && b == null && sop instanceof OpDefNode od
+            && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od) && od.getKind() == UserDefinedOpKind) {
+          OpDefNode dd = resolveOpDef(od);
+          if (dd.getBody() != null && seen.add(dd)) {
+            try {
+              Set<SymbolNode> fb = new HashSet<>();
+              for (FormalParamNode p : dd.getParams()) fb.add(p);
+              collectMemoCaps(dd.getBody(), x.env(new Env(null)), fb, capMap, caps, seen);
+            } finally { seen.remove(dd); }
+          }
         }
       }
       return;
@@ -3504,6 +3554,23 @@ abstract class TlacExpr extends TlacTypes {
           collectMemoLive(rf.live(), capMap, caps);
         } else if (b instanceof BRecAct ra) {
           collectMemoLive(ra.capLive(), capMap, caps);
+        } else if (b == null && x.subst != null) {
+          if (op instanceof ThmOrAssumpDefNode td && a.getArgs().length == 0) {
+            ExprNode tb = thmBody(td);
+            if (tb != null && seen.add(td)) {
+              try { collectMemoCaps(tb, x.env(new Env(null)), Set.of(), capMap, caps, seen); }
+              finally { seen.remove(td); }
+            }
+          } else if (op instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od) && od.getKind() == UserDefinedOpKind) {
+            OpDefNode dd = resolveOpDef(od);
+            if (dd.getBody() != null && seen.add(dd)) {
+              try {
+                Set<SymbolNode> fb = new HashSet<>();
+                for (FormalParamNode p : dd.getParams()) fb.add(p);
+                collectMemoCaps(dd.getBody(), x.env(new Env(null)), fb, capMap, caps, seen);
+              } finally { seen.remove(dd); }
+            }
+          }
         }
       }
     }
@@ -3686,8 +3753,20 @@ abstract class TlacExpr extends TlacTypes {
         for (FormalParamNode p : od.getParams()) b2.add(p);
         collectUsedThunks(od.getBody(), x, b2, used, seen);
       } else if (!bound.contains(sop)) {
-        collectBindThunks(x.env.get(sop), x, used, seen);
-        if (sop instanceof OpDeclNode cd && x.subst != null) collectBindThunks(lookupSubst(cd, x), x, used, seen);
+        Bind b = x.env.get(sop);
+        if (b != null) collectBindThunks(b, x, used, seen);
+        else if (sop instanceof OpDeclNode cd && x.subst != null) collectBindThunks(lookupSubst(cd, x), x, used, seen);
+        else if (x.subst != null && sop instanceof OpDefNode od
+            && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od) && od.getKind() == UserDefinedOpKind) {
+          OpDefNode dd = resolveOpDef(od);
+          if (dd.getBody() != null && seen.add(dd)) {
+            try {
+              Set<SymbolNode> fb = new HashSet<>();
+              for (FormalParamNode p : dd.getParams()) fb.add(p);
+              collectUsedThunks(dd.getBody(), x.env(new Env(null)), fb, used, seen);
+            } finally { seen.remove(dd); }
+          }
+        }
       }
       return;
     }
@@ -3708,7 +3787,28 @@ abstract class TlacExpr extends TlacTypes {
     SymbolNode op = a.getOperator();
     if (!b2.contains(op)) {
       if (op instanceof OpDeclNode cd && x.subst != null) collectBindThunks(lookupSubst(cd, x), x, used, seen);
-      else collectBindThunks(x.env.get(op), x, used, seen);
+      else {
+        Bind b = x.env.get(op);
+        if (b != null) collectBindThunks(b, x, used, seen);
+        else if (x.subst != null) {
+          if (op instanceof ThmOrAssumpDefNode td && a.getArgs().length == 0) {
+            ExprNode tb = thmBody(td);
+            if (tb != null && seen.add(td)) {
+              try { collectUsedThunks(tb, x.env(new Env(null)), Set.of(), used, seen); }
+              finally { seen.remove(td); }
+            }
+          } else if (op instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == 0 && !isStd(od) && od.getKind() == UserDefinedOpKind) {
+            OpDefNode dd = resolveOpDef(od);
+            if (dd.getBody() != null && seen.add(dd)) {
+              try {
+                Set<SymbolNode> fb = new HashSet<>();
+                for (FormalParamNode p : dd.getParams()) fb.add(p);
+                collectUsedThunks(dd.getBody(), x.env(new Env(null)), fb, used, seen);
+              } finally { seen.remove(dd); }
+            }
+          }
+        }
+      }
     }
     for (ExprOrOpArgNode g : a.getArgs()) if (g != null) collectUsedThunks(g, x, b2, used, seen);
   }
@@ -3717,6 +3817,7 @@ abstract class TlacExpr extends TlacTypes {
     if (b == null) return;
     if (b instanceof BThunk t) { used.add(t.p() + "->memo"); return; }
     if (b instanceof BLet l) {
+      if (l.lzt() != null) return;
       if (l.th() != null) {
         used.add(l.th() + "->memo");
         for (String dp : l.deps()) used.add(dp + "->memo");
@@ -4047,7 +4148,7 @@ abstract class TlacExpr extends TlacTypes {
     c = canonId(usedUnitNames, "ch_", "ch:" + body);
     hoisted.put(n, c);
     String sig = "V " + c + "(void)";
-    String def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { uint64_t _rm = TL_MARK(); V _r = " + body + "; if (tl_keep_lazy || VHASLAZY(_r)) { TL_REL(_rm, 1, &_r); return _r; } m = tl_persist(_r); TL_REL0(_rm); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
+    String def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { uint64_t _rm = TL_MARK(); V _r = " + body + "; if (VHASLAZY(_r)) { TL_REL(_rm, 1, &_r); return _r; } m = tl_persist(_r); TL_REL0(_rm); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
     addUnit(new CodeUnit(c, c, UnitKind.OP, sig, def));
     return c + "()";
   }
