@@ -589,6 +589,18 @@ abstract class TlacExpr extends TlacTypes {
   List<long[]> constIntervalProd(ExprNode bd, int expectedLen, int depth) {
     if (bd == null || depth > 16 || expectedLen <= 0) return null;
     if (bd instanceof LabelNode l) return constIntervalProd(unlabel(l), expectedLen, depth + 1);
+    if (levelOfNode(bd) == 0 && stateFree(bd, new HashSet<>()) && pure(bd, new HashSet<>())) {
+      tlc2.value.impl.Value v = constBoundEval(bd);
+      if (v != null) {
+        if (!(v instanceof SetOfTuplesValue st) || st.sets.length != expectedLen) return null;
+        List<long[]> res = new ArrayList<>(expectedLen);
+        for (tlc2.value.impl.Value s : st.sets) {
+          if (!(s instanceof IntervalValue iv) || iv.low > iv.high) return null;
+          res.add(new long[]{iv.low, iv.high});
+        }
+        return res;
+      }
+    }
     if (bd instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
       int oc = BuiltInOPs.getOpCode(d.getName());
       if (oc == OPCODE_nop && a.getArgs()[0] instanceof ExprNode e) return constIntervalProd(e, expectedLen, depth + 1);
@@ -601,20 +613,10 @@ abstract class TlacExpr extends TlacTypes {
         }
         return res;
       }
-      if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)
-          && !isCfgValued(d) && !(tool.lookup(d, Context.Empty, false) instanceof tlc2.value.impl.Value)) {
+      if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d) && !isCfgValued(d)) {
         OpDefNode dd = resolveOpDef(d);
-        if (dd.getBody() != null && !dd.getInRecursive()) return constIntervalProd(dd.getBody(), expectedLen, depth + 1);
+        if (!isCfgValued(dd) && dd.getBody() != null && !dd.getInRecursive()) return constIntervalProd(dd.getBody(), expectedLen, depth + 1);
       }
-    }
-    if (levelOfNode(bd) != 0 || !stateFree(bd, new HashSet<>()) || !pure(bd, new HashSet<>())) return null;
-    if (constBoundEval(bd) instanceof SetOfTuplesValue st && st.sets.length == expectedLen) {
-      List<long[]> res = new ArrayList<>(expectedLen);
-      for (tlc2.value.impl.Value s : st.sets) {
-        if (!(s instanceof IntervalValue iv) || iv.low > iv.high) return null;
-        res.add(new long[]{iv.low, iv.high});
-      }
-      return res;
     }
     return null;
   }
@@ -1031,9 +1033,9 @@ abstract class TlacExpr extends TlacTypes {
       return true;
     }
     if (v instanceof SetEnumValue s) {
-      if (s.elems.size() > 65536 || !safeNormalize(s)) return false;
+      if (s.elems.size() > 65536) return false;
       for (int i = 0; i < s.elems.size(); i++) if (!deepForceOk(s.elems.elementAt(i), depth + 1)) return false;
-      return true;
+      return safeNormalize(s);
     }
     return v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue;
   }
@@ -1116,16 +1118,21 @@ abstract class TlacExpr extends TlacTypes {
       return;
     }
     if (n instanceof OpArgNode oa) {
-      if (oa.getOp() instanceof OpDefNode od) {
-        OpDefNode dd = resolveOpDef(od);
+      OpDefNode dd = null;
+      if (oa.getOp() instanceof OpDefNode od) dd = resolveOpDef(od);
+      else if (oa.getOp() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+        Object o = tool.lookup(cd, Context.Empty, false);
+        dd = o instanceof OpDefNode od ? resolveOpDef(od) : cfgOverrideOp(cd);
+      } else if (oa.getOp() instanceof FormalParamNode fp && !s0Safe && s.symsUnsafe.add(fp)) {
+        s.chg = true;
+      }
+      if (dd != null) {
         boolean isLam = dd.getName().toString().equals("LAMBDA");
         if (dd.getBody() != null && s.active.add(dd)) {
           if (!isLam && (s.opsUnderFa.add(dd) | s.symsUnsafe.add(dd))) s.chg = true;
           scanNode(dd.getBody(), isLam ? underFa : true, isLam ? underDom : true, isLam ? strictPre : Set.of(), isLam && s0Safe, s);
           s.active.remove(dd);
         }
-      } else if (oa.getOp() instanceof FormalParamNode fp && !s0Safe && s.symsUnsafe.add(fp)) {
-        s.chg = true;
       }
       return;
     }
@@ -1159,7 +1166,7 @@ abstract class TlacExpr extends TlacTypes {
           }
           FormalParamNode[] ps = od.getParams();
           for (int i = 0; i < g.length; i++)
-            scanNode(g[i], i < ps.length && s.symsUnderFa.contains(ps[i]), i < ps.length && s.symsUnderDom.contains(ps[i]), strictPre, s0Safe && (i >= ps.length || !s.symsUnsafe.contains(ps[i])), s);
+            scanNode(g[i], i < ps.length && (ps[i].getArity() > 0 || s.symsUnderFa.contains(ps[i])), i < ps.length && (ps[i].getArity() > 0 || s.symsUnderDom.contains(ps[i])), strictPre, s0Safe && (i >= ps.length || !s.symsUnsafe.contains(ps[i])), s);
           return;
         }
       }
@@ -1894,8 +1901,13 @@ abstract class TlacExpr extends TlacTypes {
       return;
     }
     if (n instanceof OpArgNode oa) {
-      if (oa.getOp() instanceof OpDefNode od) {
-        OpDefNode dd = resolveOpDef(od);
+      OpDefNode dd = null;
+      if (oa.getOp() instanceof OpDefNode od) dd = resolveOpDef(od);
+      else if (oa.getOp() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+        Object o = tool.lookup(cd, Context.Empty, false);
+        dd = o instanceof OpDefNode od ? resolveOpDef(od) : cfgOverrideOp(cd);
+      }
+      if (dd != null) {
         for (FormalParamNode p : dd.getParams()) if (p.getArity() == 0 && mlPut(lazyFormalParams, p, 15)) chg[0] = true;
         if (dd.getBody() != null && seen.add(dd)) {
           propLazy(dd.getBody(), symsUnderFa, symsUnderDom, seen, chg);

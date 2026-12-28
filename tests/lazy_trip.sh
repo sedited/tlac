@@ -940,4 +940,168 @@ run_spec r3_unnorm_set R3UnnormSet R3UnnormSet 0 "1 distinct states found"
 assert_has_lazy r3_unnorm_set
 echo "ok   23_r3_unnorm_set_enum (1 state, {<<1>>, <<\"a\">>} dead branch stayed lazy in fc & nrfs)"
 
+# ============================================================================
+# 24. ADVERSARIAL (R4): True .cfg value overrides (CONSTANT Dom = {} & chained)
+# ============================================================================
+mkdir -p "$W/sp/r4_cfg_dom_empty"
+cat > "$W/sp/r4_cfg_dom_empty/R4CfgDomEmpty.tla" << 'EOF'
+---- MODULE R4CfgDomEmpty ----
+EXTENDS Integers
+VARIABLE x
+Dom == (1..2) \X (1..2)
+Init == x = 0
+Next ==
+  LET g == [<<a, b>> \in Dom |-> IF a = 1 THEN 0 ELSE 1 \div 0]
+  IN x' = g[<<1, 1>>]
+====
+EOF
+cat > "$W/sp/r4_cfg_dom_empty/R4CfgDomEmpty.cfg" << 'EOF'
+CONSTANT Dom = {}
+INIT Init
+NEXT Next
+EOF
+run_spec r4_cfg_dom_empty R4CfgDomEmpty R4CfgDomEmpty 75 "failed|domain|exit 75"
+echo "ok   24a_r4_cfg_dom_empty (exit 75 domain error, CONSTANT Dom = {} not bypassed)"
+
+mkdir -p "$W/sp/r4_cfg_dom_chained"
+cat > "$W/sp/r4_cfg_dom_chained/R4CfgDomChained.tla" << 'EOF'
+---- MODULE R4CfgDomChained ----
+EXTENDS Integers
+VARIABLE x
+Dom == (1..2) \X (1..2)
+AltDom == (1..2) \X (1..2)
+Init == x = 0
+Next ==
+  LET g == [<<a, b>> \in Dom |-> IF a = 1 THEN 0 ELSE 1 \div 0]
+  IN x' = g[<<1, 1>>]
+====
+EOF
+cat > "$W/sp/r4_cfg_dom_chained/R4CfgDomChained.cfg" << 'EOF'
+CONSTANT Dom <- AltDom
+CONSTANT AltDom = {}
+INIT Init
+NEXT Next
+EOF
+run_spec r4_cfg_dom_chained R4CfgDomChained R4CfgDomChained 75 "failed|domain|exit 75"
+echo "ok   24b_r4_cfg_dom_chained_empty (exit 75 domain error, chained Dom <- AltDom = {} not bypassed)"
+
+# ============================================================================
+# 25. ADVERSARIAL (R4): OpArgNode CONSTANT override, P(e'), Pass(Q), CONSTANT A <- Apply
+# ============================================================================
+mkdir -p "$W/sp/r4_apply_prime_cfg_op"
+cat > "$W/sp/r4_apply_prime_cfg_op/R4ApplyPrimeCfgOp.tla" << 'EOF'
+---- MODULE R4ApplyPrimeCfgOp ----
+EXTENDS Integers
+CONSTANT P(_)
+VARIABLE f
+TypeOK == f \in [1..3 -> 0..1]
+MyOp(z) == LET h == [x \in 1..3 |-> IF x = 1 THEN z ELSE f[x]] IN h[1]
+ApplyPrime(Op(_)) == (Op(0))'
+Init == f = [x \in 1..3 |-> 0]
+Next ==
+  /\ f' = [i \in 1..2 |-> 0]
+  /\ ApplyPrime(P) = 0
+====
+EOF
+cat > "$W/sp/r4_apply_prime_cfg_op/R4ApplyPrimeCfgOp.cfg" << 'EOF'
+CONSTANT P <- MyOp
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r4_apply_prime_cfg_op R4ApplyPrimeCfgOp R4ApplyPrimeCfgOp 12 "Invariant TypeOK is violated"
+assert_has_lazy r4_apply_prime_cfg_op
+echo "ok   25a_r4_apply_prime_cfg_op (exit 12 blaming TypeOK, ApplyPrime(P <- MyOp) kept h lazy)"
+
+mkdir -p "$W/sp/r4_const_prime_it"
+cat > "$W/sp/r4_const_prime_it/R4ConstPrimeIt.tla" << 'EOF'
+---- MODULE R4ConstPrimeIt ----
+EXTENDS Integers
+CONSTANT P(_)
+VARIABLE f
+TypeOK == f \in [1..3 -> 0..1]
+PrimeIt(e) == e'
+Init == f = [x \in 1..3 |-> 0]
+Next ==
+  /\ f' = [i \in 1..2 |-> 0]
+  /\ P([x \in 1..3 |-> IF x = 1 THEN 0 ELSE f[x]][1]) = 0
+====
+EOF
+cat > "$W/sp/r4_const_prime_it/R4ConstPrimeIt.cfg" << 'EOF'
+CONSTANT P <- PrimeIt
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r4_const_prime_it R4ConstPrimeIt R4ConstPrimeIt 12 "Invariant TypeOK is violated"
+assert_has_lazy r4_const_prime_it
+echo "ok   25b_r4_const_prime_it (exit 12 blaming TypeOK, P <- PrimeIt kept fcn lazy)"
+
+mkdir -p "$W/sp/r4_pass_apply_prime"
+cat > "$W/sp/r4_pass_apply_prime/R4PassApplyPrime.tla" << 'EOF'
+---- MODULE R4PassApplyPrime ----
+EXTENDS Integers
+VARIABLE f
+TypeOK == f \in [1..3 -> 0..1]
+ApplyPrime(Op(_)) == (Op(0))'
+Pass(Q(_)) == ApplyPrime(Q)
+Init == f = [x \in 1..3 |-> 0]
+Next ==
+  /\ f' = [i \in 1..2 |-> 0]
+  /\ Pass(LAMBDA z : LET h == [x \in 1..3 |-> IF x = 1 THEN z ELSE f[x]] IN h[1]) = 0
+====
+EOF
+cat > "$W/sp/r4_pass_apply_prime/R4PassApplyPrime.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r4_pass_apply_prime R4PassApplyPrime R4PassApplyPrime 12 "Invariant TypeOK is violated"
+assert_has_lazy r4_pass_apply_prime
+echo "ok   25c_r4_pass_apply_prime (exit 12 blaming TypeOK, Pass(LAMBDA) via ApplyPrime kept h lazy)"
+
+mkdir -p "$W/sp/r4_const_ho_apply"
+cat > "$W/sp/r4_const_ho_apply/R4ConstHoApply.tla" << 'EOF'
+---- MODULE R4ConstHoApply ----
+EXTENDS Integers
+VARIABLE x
+A(Op(_)) == 0
+Apply(Op(_)) == Op(0)[1]
+Init == x = 0
+Next == x' = A(LAMBDA z : [i \in 1..2 |-> IF i = 1 THEN z ELSE 1 \div 0])
+====
+EOF
+cat > "$W/sp/r4_const_ho_apply/R4ConstHoApply.cfg" << 'EOF'
+CONSTANT A <- Apply
+INIT Init
+NEXT Next
+EOF
+run_spec r4_const_ho_apply R4ConstHoApply R4ConstHoApply 0 "1 distinct states found"
+assert_has_lazy r4_const_ho_apply
+echo "ok   25d_r4_const_ho_apply (1 state, A(Op(_)) <- Apply kept LAMBDA fcn lazy)"
+
+# ============================================================================
+# 26. ADVERSARIAL (R4): deepForceOk must not materialize {SUBSET(1..100), SUBSET(1..101)}
+# ============================================================================
+mkdir -p "$W/sp/r4_huge_subset_enum"
+cat > "$W/sp/r4_huge_subset_enum/R4HugeSubsetEnum.tla" << 'EOF'
+---- MODULE R4HugeSubsetEnum ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE {SUBSET (1..100), SUBSET (1..101)}][1]
+====
+EOF
+cat > "$W/sp/r4_huge_subset_enum/R4HugeSubsetEnum.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+timeout 15 bash -c "
+  TLA_OUT='$W/o/r4_huge_subset_enum' '$T' '$W/sp/r4_huge_subset_enum' R4HugeSubsetEnum R4HugeSubsetEnum > '$W/r4_huge_subset_enum.log' 2>&1
+" || fail "r4_huge_subset_enum: timed out or failed! log: $(cat "$W/r4_huge_subset_enum.log")"
+grep -q "1 distinct states found" "$W/r4_huge_subset_enum.log" || fail "r4_huge_subset_enum: unexpected output: $(cat "$W/r4_huge_subset_enum.log")"
+LAST_MC="$(out_dir "$W/o/r4_huge_subset_enum" R4HugeSubsetEnum)/model.c"
+assert_has_lazy r4_huge_subset_enum
+echo "ok   26_r4_huge_subset_enum (1 state in <15s, no OOM/hang in deepForceOk)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"
