@@ -89,7 +89,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   record BLetRec(OpDefNode def, String fn, List<String> live) implements Bind {}
   record BRecFn(OpDefNode def, String fn, List<String> live, int np) implements Bind {}
   record BThunk(String p) implements Bind {}
-  record BLzt(String v) implements Bind {}
+  record BLzt(String v, boolean actLv) implements Bind {
+    BLzt(String v) { this(v, false); }
+  }
   record BSetPred(SetPredValue spv, Env env, Env subst) implements Bind {}
   record BFcnLambda(FcnLambdaValue flv, Env env, Env subst) implements Bind {}
   record BRecAct(OpDefNode def, String fn, int[] valIdx, int[] staticIdx, FormalParamNode[] params, List<String> capLive) implements Bind {}
@@ -482,7 +484,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (b instanceof BRecFn rf) return "rf:" + rf.fn() + ":" + String.join(",", rf.live()) + ":" + rf.np();
     if (b instanceof BRecAct ra) return "ra:" + ra.fn() + ":" + String.join(",", ra.capLive());
     if (b instanceof BThunk th) return "th:" + th.p();
-    if (b instanceof BLzt lz) return "lz:" + lz.v();
+    if (b instanceof BLzt lz) return "lz:" + (lz.actLv() ? "a:" : "") + lz.v();
     if (b instanceof BSetPred sp) return "sp:" + astKey(sp.spv().pred) + ":" + canonEnvKeyRec(sp.env(), active, depth + 1) + ":" + canonEnvKeyRec(sp.subst(), active, depth + 1);
     if (b instanceof BFcnLambda fl) return "fl:" + astKey(fl.flv().body) + ":" + canonEnvKeyRec(fl.env(), active, depth + 1) + ":" + canonEnvKeyRec(fl.subst(), active, depth + 1);
     return b.getClass().getSimpleName();
@@ -2427,7 +2429,8 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         } else if (b instanceof BLetFn lf && lf.def().getBody() != null)
           ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1, truncated, envMemo), null);
         else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1, truncated, envMemo), null);
-        else if (b instanceof BThunk || b instanceof BLzt) ls = LV_ACTION;
+        else if (b instanceof BThunk) ls = LV_ACTION;
+        else if (b instanceof BLzt lz) { if (lz.actLv()) ls = LV_ACTION; }
         else {
           int ml = bindMinLevel(b);
           if (ml >= 2) ls = LV_ACTION;

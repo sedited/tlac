@@ -704,8 +704,8 @@ CHECK_DEADLOCK FALSE
 EOF
 TLA_OUT="$W/o/thlzm" TLAC_BUILD_ONLY=1 "$T" "$W/sp/thlzm" ThunkLazyMemo ThunkLazyMemo 30 >/dev/null
 tlod=$(out_dir "$W/o/thlzm" ThunkLazyMemo)
-grep -q 'tl_force(' "$tlod/model.c" || fail "ThunkLazyMemo did not exercise tl_force (>=LETMIN thunk)"
-grep -q 'tl_val(' "$tlod/model.c" || fail "ThunkLazyMemo did not exercise tl_val in lzf+rec"
+grep -q 'mk_lzt(' "$tlod/model.c" || fail "ThunkLazyMemo did not exercise mk_lzt (>=LETMIN lazy thunk)"
+grep -q 'tl_lzt_force(' "$tlod/model.c" || fail "ThunkLazyMemo did not exercise tl_lzt_force in lzf+rec"
 grep -q 'mf_' "$tlod/model.c" || fail "ThunkLazyMemo did not exercise mf_*"
 verify_unseq "$tlod" "ThunkLazyMemo/default" "" run "2 distinct states found"
 verify_unseq "$tlod" "ThunkLazyMemo/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "2 distinct states found"
