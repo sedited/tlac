@@ -490,8 +490,8 @@ abstract class TlacExpr extends TlacTypes {
   tlc2.value.impl.Value constBoundEval(ExprNode b) {
     Optional<tlc2.value.impl.Value> m = boundConstMemo.get(b);
     if (m != null) return m.orElse(null);
-    tlc2.value.impl.Value v = constEval(b);
-    if (v == null && pure(b, new HashSet<>(), SIDE_EFFECTS)
+    tlc2.value.impl.Value v = null;
+    if (pure(b, new HashSet<>(), SIDE_EFFECTS) && constExprCheap(b, 1, new long[]{4096}, 0)
         && smallAst(tool, b, Map.of(), new HashSet<>(), new int[]{4096}, 65536, 0, false)) {
       try {
         Object o = tool.eval(b, Context.Empty, TLCState.Empty);
@@ -505,13 +505,16 @@ abstract class TlacExpr extends TlacTypes {
 
   int constValBoundKind(tlc2.value.impl.Value v) {
     if (v instanceof SetEnumValue || v instanceof IntervalValue) return 3;
-    if (!isFinVal(v)) return 0;
-    try {
-      int sz = v.size();
-      if (sz >= 0 && sz <= 4096 && v.toSetEnum() != null) return 2;
-    } catch (Throwable t) {
+    if (v instanceof SetOfTuplesValue st) {
+      long sz = 1;
+      for (tlc2.value.impl.Value s : st.sets) {
+        long c = s instanceof IntervalValue iv ? Math.max(0L, (long) iv.high - iv.low + 1)
+               : s instanceof SetEnumValue se ? se.elems.size() : -1;
+        if (c < 0 || (sz = c == 0 ? 0 : sz * c) > 4096) return 1;
+      }
+      return 2;
     }
-    return 1;
+    return isFinVal(v) ? 1 : 0;
   }
 
   OpDefNode resolveOpDef(OpDefNode d) {
@@ -1013,29 +1016,29 @@ abstract class TlacExpr extends TlacTypes {
     return strictAtZero(n);
   }
 
-  boolean deepForceOk(tlc2.value.impl.Value v, int depth) {
-    if (v == null || depth > 16 || v instanceof LazyValue) return false;
+  boolean deepForceOk(tlc2.value.impl.Value v, int depth, int[] budget) {
+    if (v == null || depth > 16 || --budget[0] <= 0 || v instanceof LazyValue) return false;
     if (v instanceof FcnLambdaValue lv) {
       if (depth > 0) return false;
       tlc2.value.impl.Value f = lv.toFcnRcd();
-      return f != null && deepForceOk(f, depth + 1);
+      return f != null && deepForceOk(f, depth + 1, budget);
     }
     if (v instanceof FcnRcdValue f) {
       if (f.values.length > 65536) return false;
-      for (tlc2.value.impl.Value e : f.values) if (!deepForceOk(e, depth + 1)) return false;
+      for (tlc2.value.impl.Value e : f.values) if (!deepForceOk(e, depth + 1, budget)) return false;
       return true;
     }
     if (v instanceof TupleValue t) {
-      for (tlc2.value.impl.Value e : t.elems) if (!deepForceOk(e, depth + 1)) return false;
+      for (tlc2.value.impl.Value e : t.elems) if (!deepForceOk(e, depth + 1, budget)) return false;
       return true;
     }
     if (v instanceof RecordValue r) {
-      for (tlc2.value.impl.Value e : r.values) if (!deepForceOk(e, depth + 1)) return false;
+      for (tlc2.value.impl.Value e : r.values) if (!deepForceOk(e, depth + 1, budget)) return false;
       return true;
     }
     if (v instanceof SetEnumValue s) {
       if (s.elems.size() > 65536) return false;
-      for (int i = 0; i < s.elems.size(); i++) if (!deepForceOk(s.elems.elementAt(i), depth + 1)) return false;
+      for (int i = 0; i < s.elems.size(); i++) if (!deepForceOk(s.elems.elementAt(i), depth + 1, budget)) return false;
       return safeNormalize(s);
     }
     return v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue;
@@ -1044,10 +1047,10 @@ abstract class TlacExpr extends TlacTypes {
   boolean constExprCheap(SemanticNode n, long mult, long[] work, int depth) {
     if (n == null) return true;
     if (depth > 16 || mult > 4096 || (work[0] -= Math.max(1L, mult)) <= 0) return false;
-    if (n instanceof NumeralNode || n instanceof StringNode || n instanceof DecimalNode || n instanceof AtNode) return true;
+    if (n instanceof NumeralNode || n instanceof StringNode || n instanceof DecimalNode) return true;
     if (n instanceof LabelNode l) return constExprCheap(l.getBody(), mult, work, depth + 1);
     if (n instanceof LetInNode l) {
-      for (OpDefNode d : l.getLets()) if (d.getInRecursive() || !constExprCheap(d.getBody(), mult, work, depth + 1)) return false;
+      for (OpDefNode d : l.getLets()) if (d.getArity() > 0 || d.getInRecursive() || !constExprCheap(d.getBody(), mult, work, depth + 1)) return false;
       return constExprCheap(l.getBody(), mult, work, depth + 1);
     }
     if (n instanceof SubstInNode s) return s.getSubsts().length == 0 && constExprCheap(s.getBody(), mult, work, depth + 1);
@@ -1056,16 +1059,13 @@ abstract class TlacExpr extends TlacTypes {
     ExprOrOpArgNode[] g = a.getArgs();
     if (op instanceof FormalParamNode fp) return fp.getArity() == 0 && g.length == 0;
     if (op instanceof OpDeclNode cd) {
-      if (cd.getKind() != ConstantDeclKind) return false;
+      if (cd.getKind() != ConstantDeclKind || g.length > 0) return false;
       Object o = tool.lookup(cd, Context.Empty, false);
       OpDefNode od = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
       if (od != null) {
         OpDefNode dd = resolveOpDef(od);
-        if (dd.getInRecursive() || dd.getBody() == null || !constExprCheap(dd.getBody(), mult, work, depth + 1)) return false;
-        for (ExprOrOpArgNode arg : g) if (!constExprCheap(arg, mult, work, depth + 1)) return false;
-        return true;
+        return !dd.getInRecursive() && dd.getBody() != null && constExprCheap(dd.getBody(), mult, work, depth + 1);
       }
-      if (g.length > 0) return false;
       if (o instanceof IntValue || o instanceof BoolValue || o instanceof StringValue || o instanceof ModelValue) return true;
       long c = o instanceof IntervalValue iv ? Math.max(0L, (long) iv.high - iv.low + 1)
              : o instanceof SetEnumValue se ? se.elems.size() : -1;
@@ -1090,14 +1090,17 @@ abstract class TlacExpr extends TlacTypes {
       for (ExprOrOpArgNode p : g)
         if (!(p instanceof OpApplNode pa) || !constExprCheap(pa.getArgs()[1], mult, work, depth + 1)) return false;
       return true;
-    case OPCODE_exc:
-      if (!constExprCheap(g[0], mult, work, depth + 1)) return false;
-      for (int i = 1; i < g.length; i++) {
-        if (!(g[i] instanceof OpApplNode pa) || !(pa.getArgs()[0] instanceof OpApplNode pk)) return false;
-        for (ExprOrOpArgNode k : pk.getArgs()) if (!constExprCheap(k, mult, work, depth + 1)) return false;
-        if (!constExprCheap(pa.getArgs()[1], mult, work, depth + 1)) return false;
+    case OPCODE_cp: {
+      long sz = 1;
+      for (ExprOrOpArgNode arg : g) {
+        if (!(arg instanceof ExprNode e) || !constExprCheap(e, mult, work, depth + 1)) return false;
+        tlc2.value.impl.Value bv = levelOfNode(e) == 0 && stateFree(e, new HashSet<>()) && pure(e, new HashSet<>()) ? constBoundEval(e) : null;
+        long c = bv instanceof IntervalValue iv ? Math.max(0L, (long) iv.high - iv.low + 1)
+               : bv instanceof SetEnumValue se ? se.elems.size() : -1;
+        if (c < 0 || (sz = c == 0 ? 0 : sz * c) > 4096) return false;
       }
-      return true;
+      return (work[0] -= sz * mult) > 0;
+    }
     case OPCODE_be: case OPCODE_bf: case OPCODE_bc: {
       ExprNode[] bs = a.getBdedQuantBounds();
       FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
@@ -1126,10 +1129,13 @@ abstract class TlacExpr extends TlacTypes {
       if (isStd(d)) {
         String sn = d.getName().toString();
         if (sn.equals("..")) {
-          if (g.length != 2 || !constExprCheap(g[0], mult, work, depth + 1) || !constExprCheap(g[1], mult, work, depth + 1)) return false;
-          long[] iv = constInterval(a, 0);
-          long c = iv != null ? iv[1] - iv[0] + 1 : -1;
-          return c >= 0 && c <= 4096 && (work[0] -= c * mult) > 0;
+          if (g.length != 2 || !(g[0] instanceof ExprNode e0) || !(g[1] instanceof ExprNode e1)
+              || !constExprCheap(e0, mult, work, depth + 1) || !constExprCheap(e1, mult, work, depth + 1)) return false;
+          if (levelOfNode(a) != 0 || !stateFree(a, new HashSet<>()) || !pure(a, new HashSet<>())) return false;
+          tlc2.value.impl.Value v0 = constBoundEval(e0), v1 = constBoundEval(e1);
+          if (!(v0 instanceof IntValue i0) || !(v1 instanceof IntValue i1)) return false;
+          long c = Math.max(0L, (long) i1.val - i0.val + 1);
+          return c <= 4096 && (work[0] -= c * mult) > 0;
         }
         switch (sn) {
         case "+": case "-": case "*": case "\\div": case "%": case "-.":
@@ -1140,11 +1146,9 @@ abstract class TlacExpr extends TlacTypes {
         default: return false;
         }
       }
-      if (d.getKind() == UserDefinedOpKind) {
+      if (d.getKind() == UserDefinedOpKind && g.length == 0) {
         OpDefNode dd = resolveOpDef(d);
-        if (dd.getInRecursive() || dd.getBody() == null || !constExprCheap(dd.getBody(), mult, work, depth + 1)) return false;
-        for (ExprOrOpArgNode arg : g) if (!constExprCheap(arg, mult, work, depth + 1)) return false;
-        return true;
+        return !dd.getInRecursive() && dd.getBody() != null && constExprCheap(dd.getBody(), mult, work, depth + 1);
       }
       return false;
     default: return false;
@@ -1170,7 +1174,7 @@ abstract class TlacExpr extends TlacTypes {
       }
       if (!constExprCheap(a.getArgs()[0], Math.max(1L, sz), work, 0)) return false;
       Object o = tool.eval(a, Context.Empty, TLCState.Empty);
-      return o instanceof tlc2.value.impl.Value v && deepForceOk(v, 0);
+      return o instanceof tlc2.value.impl.Value v && deepForceOk(v, 0, new int[]{65536});
     } catch (Throwable t) {
       return false;
     }
@@ -1660,7 +1664,7 @@ abstract class TlacExpr extends TlacTypes {
         if (sb != null) return false;
       }
       if (cd.getKind() == VariableDeclKind) return !x.primed && !x.init && s0Unsure == 0;
-      return cd.getKind() == ConstantDeclKind && constEval(a) != null;
+      return cd.getKind() == ConstantDeclKind && constBoundEval(a) != null;
     }
     if (!(op instanceof OpDefNode d)) return false;
     int oc = BuiltInOPs.getOpCode(d.getName());
@@ -1695,7 +1699,7 @@ abstract class TlacExpr extends TlacTypes {
     case 0:
       if (d.getKind() == BuiltInKind) return g.length == 0;
       if (isStd(d)) return false;
-      if (x.subst == null && g.length == 0 && levelOfNode(a) == 0 && stateFree(a, new HashSet<>()) && pure(a, new HashSet<>(), SIDE_EFFECTS) && constEval(a) != null) return true;
+      if (x.subst == null && g.length == 0 && levelOfNode(a) == 0 && stateFree(a, new HashSet<>()) && pure(a, new HashSet<>(), SIDE_EFFECTS) && constBoundEval(a) != null) return true;
       return false;
     default: return false;
     }
@@ -2804,7 +2808,7 @@ abstract class TlacExpr extends TlacTypes {
       }
     }
     if (subst == null && levelOfNode(b) == 0 && stateFree(b, new HashSet<>()) && pure(b, new HashSet<>())) {
-      tlc2.value.impl.Value v = constEval(b);
+      tlc2.value.impl.Value v = constBoundEval(b);
       if (v != null) return !isFinVal(v);
     }
     return false;
