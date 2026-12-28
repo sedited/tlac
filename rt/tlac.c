@@ -2013,7 +2013,7 @@ static V force_fcns(V d, V r, const V *keys, size_t nk, const V *ranges, int per
       ix[i] = 0;
     }
   }
-  V res = mk_set(out, total);
+  V res = mk_set_sorted(out, total);
   tmp_release(m);
   (void)d;
   return res;
@@ -2122,12 +2122,23 @@ static V force_subset_set(V b) {
   uint64_t total = 1ull << nb;
   size_t m = tmp_mark();
   V *out = tmp_alloc(total), *el = tmp_alloc(nb + 1);
-  for (uint64_t mask = 0; mask < total; mask++) {
-    size_t c = 0;
-    for (uint32_t i = 0; i < nb; i++) if (mask >> i & 1) el[c++] = VD(b)[i];
-    out[mask] = mk_set_sorted(el, c);
+  uint32_t *d = VD(b);
+  uint32_t idx[32];
+  uint64_t w = 0;
+  out[w++] = VEMPTY_SET;
+  for (uint32_t k = 1; k <= nb; k++) {
+    for (uint32_t i = 0; i < k; i++) idx[i] = i;
+    for (;;) {
+      for (uint32_t i = 0; i < k; i++) el[i] = d[idx[i]];
+      out[w++] = mk_set_sorted(el, k);
+      uint32_t p = k;
+      while (p > 0 && idx[p - 1] == nb - k + p - 1) p--;
+      if (p == 0) break;
+      idx[p - 1]++;
+      for (uint32_t j = p; j < k; j++) idx[j] = idx[j - 1] + 1;
+    }
   }
-  V res = mk_set(out, total);
+  V res = mk_set_sorted(out, w);
   tmp_release(m);
   return res;
 }
@@ -2192,10 +2203,14 @@ static int vcmp_safe(V a, V b, int *ok) {
   case K_FCN: {
     uint32_t na = VN(a), nb = VN(b);
     int ca = fcls(a), cb = fcls(b);
-    if (ca != cb && !(ca == RC_FD && cb == RC_REC)) {
-      if (ca == RC_REC) { if (cb == RC_TUP && nb == 0) return na != 0 ? 1 : 0; *ok = 0; return 0; }
+    if (ca != cb) {
+      if (ca == RC_REC || cb == RC_REC) {
+        if (ca == RC_REC && cb == RC_TUP && nb == 0) return na != 0 ? 1 : 0;
+        if (cb == RC_REC && ca == RC_TUP && na == 0) return nb != 0 ? -1 : 0;
+        *ok = 0;
+        return 0;
+      }
       if (na != nb) return na < nb ? -1 : 1;
-      if (cb == RC_REC) { *ok = 0; return 0; }
       uint32_t *k = ca == RC_TUP ? fkeys(b) : fkeys(a), *xa = fvals(a), *xb = fvals(b);
       for (uint32_t i = 0; i < na; i++) {
         if (VK(k[i]) != K_INT) { *ok = 0; return 0; }
@@ -2312,6 +2327,7 @@ static V try_force_cap(V v, uint64_t cap) {
     return VNONE;
   }
   case L_SUBSET: {
+    if (cap == 0) return VNONE;
     uint32_t max_nb = 0;
     while (max_nb < 20u && (1ull << (max_nb + 1u)) <= cap) max_nb++;
     V b = try_force_cap(a[0], max_nb);
@@ -2415,6 +2431,23 @@ static V try_force_cap(V v, uint64_t cap) {
     }
     while (i < nx) { if (w >= cap) { tmp_release(m); return VNONE; } o[w++] = dx[i++]; }
     while (j < ny) { if (w >= cap) { tmp_release(m); return VNONE; } o[w++] = dy[j++]; }
+    if (set_mixed(o, w)) { tmp_release(m); return VNONE; }
+    if (mv_any_typed) {
+      char tmv = 0;
+      int non_mv = 0;
+      for (size_t k = 0; k < w; k++) {
+        if (VK(o[k]) == K_MV) {
+          char tk = mv_type(o[k]);
+          if (tk) {
+            if ((tmv && tmv != tk) || non_mv) { tmp_release(m); return VNONE; }
+            tmv = tk;
+          }
+        } else {
+          if (tmv) { tmp_release(m); return VNONE; }
+          non_mv = 1;
+        }
+      }
+    }
     V res = mk_set_sorted(o, w);
     tmp_release(m);
     return res;
@@ -2458,9 +2491,11 @@ static V try_force_cap(V v, uint64_t cap) {
   }
   case L_CAP: {
     V x = try_force_cap(a[0], cap);
-    V y = try_force_cap(a[1], cap);
     int hx = (x != VNONE && VK(x) == K_SET && VN(x) <= cap);
+    if (hx && VN(x) == 0) return VEMPTY_SET;
+    V y = try_force_cap(a[1], cap);
     int hy = (y != VNONE && VK(y) == K_SET && VN(y) <= cap);
+    if (hy && VN(y) == 0) return VEMPTY_SET;
     if (hx && hy) {
       uint32_t nx = VN(x), ny = VN(y);
       if (nx == 0 || ny == 0) return VEMPTY_SET;
@@ -4614,7 +4649,16 @@ static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
     vhash_mix(h0, h1, 7u);
     vhash_mix(h0, h1, sub);
     vhash_mix(h0, h1, n);
-    for (uint32_t i = 0; i < n; i++) vhash128_rec(a[i], h0, h1);
+    if ((sub == L_CUP || sub == L_CAP) && n == 2) {
+      uint64_t a0 = 0x243f6a8885a308d3ull, a1 = 0x13198a2e03707344ull;
+      uint64_t b0 = 0x243f6a8885a308d3ull, b1 = 0x13198a2e03707344ull;
+      vhash128_rec(a[0], &a0, &a1);
+      vhash128_rec(a[1], &b0, &b1);
+      vhash_mix(h0, h1, a0 + b0);
+      vhash_mix(h0, h1, a1 ^ b1);
+    } else {
+      for (uint32_t i = 0; i < n; i++) vhash128_rec(a[i], h0, h1);
+    }
     return;
   }
   }

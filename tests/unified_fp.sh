@@ -1455,6 +1455,49 @@ int main(void) {
     tl_vhash128(cases[i], &h0, &h1);
     assert(h0 != 0 || h1 != 0);
   }
+  /* Round 7: symmetric L_CUP(rcd, p12) vs L_CUP(p12, rcd) + SUBSET(L_CUP) + typed/untyped MV */
+  {
+    V s_b = v_str(1, "b"), s_c = v_str(2, "c");
+    V v3 = v_int(3), set3 = mk_set(&v3, 1);
+    V r3_a[6] = {s_a, s_b, s_c, set1, set2, set3};
+    V rcd3 = mk_lazy(L_RCDS, r3_a, 6);
+    V c_pr = mk_lazy(L_CUP, (V[]){p12, rcd3}, 2);
+    V c_rp = mk_lazy(L_CUP, (V[]){rcd3, p12}, 2);
+    V sub_pr = mk_lazy(L_SUBSET, &c_pr, 1);
+    V sub_rp = mk_lazy(L_SUBSET, &c_rp, 1);
+    uint64_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+    tl_vhash128(sub_pr, &a0, &a1);
+    tl_vhash128(sub_rp, &b0, &b1);
+    assert(a0 == b0 && a1 == b1);
+    /* Direct L_CUP(rcd, p12) vs L_CUP(p12, rcd) exact 128-bit hash equality */
+    V e_pr = mk_lazy(L_CUP, (V[]){p12, rcd}, 2);
+    V e_rp = mk_lazy(L_CUP, (V[]){rcd, p12}, 2);
+    uint64_t p0 = 0, p1 = 0, q0 = 0, q1 = 0;
+    tl_vhash128(e_pr, &p0, &p1);
+    tl_vhash128(e_rp, &q0, &q1);
+    assert(p0 == q0 && p1 == q1);
+    /* Verify 5+ nested SUBSET doesn't crash when cap hits 0 */
+    V sn = set1;
+    for (int d = 0; d < 6; d++) sn = mk_lazy(L_SUBSET, &sn, 1);
+    uint64_t n0 = 0, n1 = 0;
+    tl_vhash128(sn, &n0, &n1);
+    assert(n0 != 0 || n1 != 0);
+    /* Typed + untyped MV L_CUP & SUBSET never throws or builds mixed K_SET */
+    V mv_u = v_mv(0, "u"), mv_a = v_mv(1, "a_1"), mv_b = v_mv(2, "b_1");
+    V sm_u = mk_set(&mv_u, 1), sm_a = mk_set(&mv_a, 1), sm_b = mk_set(&mv_b, 1);
+    V mv_cup1 = mk_lazy(L_CUP, (V[]){sm_a, sm_b}, 2);
+    V mv_cup2 = mk_lazy(L_CUP, (V[]){sm_a, set1}, 2);
+    V mv_cup3 = mk_lazy(L_CUP, (V[]){sm_u, sm_a}, 2);
+    V mv_sub1 = mk_lazy(L_SUBSET, &mv_cup1, 1);
+    V mv_sub2 = mk_lazy(L_SUBSET, &mv_cup2, 1);
+    V mv_sub3 = mk_lazy(L_SUBSET, &mv_cup3, 1);
+    V mv_cases[] = {mv_cup1, mv_cup2, mv_cup3, mv_sub1, mv_sub2, mv_sub3};
+    for (size_t i = 0; i < sizeof mv_cases / sizeof mv_cases[0]; i++) {
+      uint64_t m0 = 0, m1 = 0;
+      tl_vhash128(mv_cases[i], &m0, &m1);
+      assert(m0 != 0 || m1 != 0);
+    }
+  }
   printf("vhash_nonthrow_ok\n");
   return 0;
 }
@@ -1467,6 +1510,37 @@ if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace
 else
   fail "r6_vhash128_nonthrow_raw_asan_ubsan" "failed"
 fi
+
+echo "=== 14. Round-7 Audit Regressions (symmetric vcmp_safe, sound L_CUP, top-level L_CAP) ==="
+cat > "$W/specs/ViewForceR7.tla" << 'EOF'
+---- MODULE ViewForceR7 ----
+EXTENDS Integers
+CONSTANTS a_1, b_1, u
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..6
+EmptyCap == ({1} \X {2}) \cap ({3} \X {4})
+RTProd == ({t} \X {2})
+V ==
+  IF t = 0 THEN {}
+  ELSE IF t = 1 THEN (SUBSET (RTProd \cup [a : {1}, b : {2}, c : {3}])) \X EmptyCap
+  ELSE IF t = 2 THEN (SUBSET (([{2} -> {1}]) \cup [a : {1}, b : {2}])) \X EmptyCap
+  ELSE IF t = 3 THEN (SUBSET (({a_1} \cup EmptyCap) \cup {b_1})) \X EmptyCap
+  ELSE IF t = 4 THEN (SUBSET (({a_1} \cup EmptyCap) \cup {1})) \X EmptyCap
+  ELSE IF t = 5 THEN (SUBSET (({u} \cup EmptyCap) \cup {a_1})) \X EmptyCap
+  ELSE ((1..5000) \X {0}) \cap EmptyCap
+====
+EOF
+cat > "$W/specs/ViewForceR7.cfg" << 'EOF'
+INIT Init
+NEXT Next
+CONSTANTS a_1 = a_1 b_1 = b_1 u = u
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r7_force_top" "$W/specs" ViewForceR7 ViewForceR7 TLAC_THREADS=4
+check_eq "r7_force_top_rc" "$LAST_RC" "0"
+check_eq "r7_force_top_distinct (all == {}, 1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
 
 echo ""
 echo "unified_fp summary: $P passed, $F failed"
