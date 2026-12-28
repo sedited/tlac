@@ -1314,6 +1314,36 @@ run_tlac "$T" "$W/out/r4_force_top" "$W/specs" ViewForceTopR4 ViewForceTopR4 TLA
 check_eq "r4_force_top_rc" "$LAST_RC" "0"
 check_eq "r4_force_top_distinct (all == {}, 1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
 
+echo "=== 12. Round-5 Audit Regressions (try_force_cap huge/nested lazy sets) ==="
+cat > "$W/specs/ViewForceR5.tla" << 'EOF'
+---- MODULE ViewForceR5 ----
+EXTENDS Integers
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..7
+EmptyCap == ({1} \X {2}) \cap ({3} \X {4})
+BigProd == (1..100000) \X (1..100000)
+V ==
+  IF t = 0 THEN <<0, {}>>
+  ELSE IF t = 1 THEN <<0, BigProd \X EmptyCap>>
+  ELSE IF t = 2 THEN <<0, [a : BigProd, b : EmptyCap]>>
+  ELSE IF t = 3 THEN <<0, [BigProd -> EmptyCap]>>
+  ELSE IF t = 4 THEN <<0, [1..30 -> {0, 1}] \X EmptyCap>>
+  ELSE IF t = 5 THEN <<0, ((1..268435457) \X {1}) \X EmptyCap>>
+  ELSE IF t = 6 THEN <<1, (SUBSET (1..29)) \cap (SUBSET {1})>>
+  ELSE <<1, {{}, {1}}>>
+====
+EOF
+cat > "$W/specs/ViewForceR5.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r5_force_nested" "$W/specs" ViewForceR5 ViewForceR5 TLAC_THREADS=4
+check_eq "r5_force_nested_rc" "$LAST_RC" "0"
+check_eq "r5_force_nested_distinct (2 distinct)" "$(extract_distinct "$LAST_OUT")" "2"
+
 echo ""
 echo "unified_fp summary: $P passed, $F failed"
 [ "$F" = 0 ]
