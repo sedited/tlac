@@ -2170,6 +2170,9 @@ static int vcmp_safe(V a, V b, int *ok, int flz) {
 #endif
 #ifdef TLAC_ANY
   if (has_any(a) || has_any(b)) { *ok = 0; return 0; }
+#ifdef TLAC_LAZY_FCN
+  if (a == b && VHASLAZY(a)) { *ok = 0; return 0; }
+#endif
 #endif
   if (a == b) return 0;
   uint32_t ka = VK(a), kb = VK(b);
@@ -2570,12 +2573,6 @@ static V try_force_cap(V v, uint64_t cap, int flz) {
   }
 }
 
-static int may_short_empty(V v) {
-  if (VK(v) != K_LAZY) return 0;
-  uint32_t sub = VSUB(v);
-  return sub == L_PROD || sub == L_RCDS || sub == L_FCNS || sub == L_CAP;
-}
-
 static V set_force_raw(V s) {
   uint32_t n = VN(s);
   V a[8];
@@ -2587,10 +2584,13 @@ static V set_force_raw(V s) {
     V r = VNONE;
     if (VK(a[0]) != K_SET && vhash_nonempty(a[0])) {
       V fr = try_force_cap(a[1], 4096u, 0);
+#ifdef TLAC_LAZY_FCN
+      if (fr == VNONE && VHASLAZY(a[1])) fr = try_force_cap(a[1], 4096u, 1);
+#endif
       if (fr != VNONE && VK(fr) == K_SET) {
         if (VN(fr) == 0) return VEMPTY_SET;
         r = fr;
-      } else if (!can_enum(a[0]) && (can_enum(a[1]) || may_short_empty(a[1]))) {
+      } else if (!can_enum(a[0]) && can_enum(a[1])) {
         r = set_force(a[1]);
         if (VN(r) == 0) return VEMPTY_SET;
       }
@@ -2616,11 +2616,25 @@ static V set_force_raw(V s) {
         rs[i] = VNONE;
       }
     }
-    for (int pass = 0; pass < 3; pass++) {
+#ifdef TLAC_LAZY_FCN
+    for (int fin = 1; fin >= 0; fin--) {
       for (size_t i = 0; i < nf; i++) {
         if (rs[i] != VNONE) continue;
         V fi = VD(s)[nf + i];
-        if ((pass == 0 && !can_enum(fi)) || (pass == 1 && !may_short_empty(fi))) continue;
+        if (!VHASLAZY(fi) || (fin ? !can_enum(fi) : can_enum(fi))) continue;
+        V f = try_force_cap(fi, 4096u, 1);
+        if (f != VNONE && VK(f) == K_SET) {
+          if (VN(f) == 0) { tmp_release(m); return VEMPTY_SET; }
+          rs[i] = f;
+        }
+      }
+    }
+#endif
+    for (int fin = 1; fin >= 0; fin--) {
+      for (size_t i = 0; i < nf; i++) {
+        if (rs[i] != VNONE) continue;
+        V fi = VD(s)[nf + i];
+        if (fin && !can_enum(fi)) continue;
         rs[i] = set_force(fi);
         if (VN(rs[i]) == 0) { tmp_release(m); return VEMPTY_SET; }
       }
@@ -2643,11 +2657,25 @@ static V set_force_raw(V s) {
         rs[i] = VNONE;
       }
     }
-    for (int pass = 0; pass < 3; pass++) {
+#ifdef TLAC_LAZY_FCN
+    for (int fin = 1; fin >= 0; fin--) {
       for (uint32_t i = 0; i < n; i++) {
         if (rs[i] != VNONE) continue;
         V fi = VD(s)[i];
-        if ((pass == 0 && !can_enum(fi)) || (pass == 1 && !may_short_empty(fi))) continue;
+        if (!VHASLAZY(fi) || (fin ? !can_enum(fi) : can_enum(fi))) continue;
+        V f = try_force_cap(fi, 4096u, 1);
+        if (f != VNONE && VK(f) == K_SET) {
+          if (VN(f) == 0) { tmp_release(m); return VEMPTY_SET; }
+          rs[i] = f;
+        }
+      }
+    }
+#endif
+    for (int fin = 1; fin >= 0; fin--) {
+      for (uint32_t i = 0; i < n; i++) {
+        if (rs[i] != VNONE) continue;
+        V fi = VD(s)[i];
+        if (fin && !can_enum(fi)) continue;
         rs[i] = set_force(fi);
         if (VN(rs[i]) == 0) { tmp_release(m); return VEMPTY_SET; }
       }
@@ -2670,6 +2698,15 @@ static V set_force_raw(V s) {
     if (f0 != VNONE && VK(f0) == K_SET && VN(f0) <= 4096u) return set_inter(f0, a[1]);
     V f1 = try_force_cap(a[1], 4096u, 0);
     if (f1 != VNONE && VK(f1) == K_SET && VN(f1) <= 4096u) return set_inter(f1, a[0]);
+#ifdef TLAC_LAZY_FCN
+    for (int fin = 1; fin >= 0; fin--) {
+      for (int k = 0; k < 2; k++) {
+        if (!VHASLAZY(a[k]) || (fin ? !can_enum(a[k]) : can_enum(a[k]))) continue;
+        V fk = try_force_cap(a[k], 4096u, 1);
+        if (fk != VNONE && VK(fk) == K_SET && VN(fk) <= 4096u) return set_inter(fk, a[1 - k]);
+      }
+    }
+#endif
     if (VK(a[0]) == K_SET) return set_inter(a[0], a[1]);
     if (VK(a[1]) == K_SET) return set_inter(a[1], a[0]);
     if (can_enum(a[0]) && !(VK(a[0]) == K_LAZY && VSUB(a[0]) == L_INTV)) return set_inter(set_force(a[0]), a[1]);

@@ -1667,11 +1667,12 @@ int main(void) {
   assert_same_hash("L_DIFF({}, {f_nat})", mk_lazy(L_DIFF, (V[]){VEMPTY_SET, set_fnat}, 2), VEMPTY_SET);
 
   /* 6. Fresh unforced VLAZYF in L_CUP/L_DIFF/L_CAP match veq-equivalent K_SETs & never throw */
+  V lf_fresh0 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  assert_same_hash("L_CUP({}, {lf})", mk_lazy(L_CUP, (V[]){VEMPTY_SET, mk_set(&lf_fresh0, 1)}, 2), set_ef);
+  V lf_fresh0b = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
+  assert_same_hash("L_DIFF({lf}, {})", mk_lazy(L_DIFF, (V[]){mk_set(&lf_fresh0b, 1), VEMPTY_SET}, 2), set_ef);
   V lf_fresh = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
-  V set_lf_fresh = mk_set(&lf_fresh, 1);
-  assert_same_hash("L_CUP({}, {lf})", mk_lazy(L_CUP, (V[]){VEMPTY_SET, set_lf_fresh}, 2), set_ef);
-  assert_same_hash("L_DIFF({lf}, {})", mk_lazy(L_DIFF, (V[]){set_lf_fresh, VEMPTY_SET}, 2), set_ef);
-  assert_same_hash("L_CUP({lf}, {ef})", mk_lazy(L_CUP, (V[]){set_lf_fresh, set_ef}, 2), set_ef);
+  assert_same_hash("L_CUP({lf}, {ef})", mk_lazy(L_CUP, (V[]){mk_set(&lf_fresh, 1), set_ef}, 2), set_ef);
   V lf_fresh2 = mk_lzf(0u, 1, NULL, NULL, dom12, NULL, 0u);
   V set_lf_fresh2 = mk_set(&lf_fresh2, 1);
   assert_same_hash("L_CUP({lf}, {ef2})", mk_lazy(L_CUP, (V[]){set_lf_fresh2, set_ef2}, 2), set_ef12);
@@ -1769,6 +1770,11 @@ Inv ==
   /\ Nat \X (Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))) = {}
   /\ [Nat -> (Nat \X (({Lf} \X {1}) \ ({Ef} \X {1})))] = {}
   /\ [a : Nat, b : Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))] = {}
+  /\ (Nat \X Nat) \X (Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))) = {}
+  /\ Nat \cap (Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))) = {}
+  /\ Nat \X ((Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))) \ {1}) = {}
+  /\ Nat \X ((Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))) \cup {}) = {}
+  /\ [Nat -> ((Nat \X (({Lf} \X {1}) \ ({Ef} \X {1}))) \cup {})] = {}
 V ==
   IF t = 0 THEN {}
   ELSE IF t = 1 THEN Nat \X ({Lf} \X {})
