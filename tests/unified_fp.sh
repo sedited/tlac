@@ -1855,6 +1855,26 @@ else
 fi
 run_san "w2_seam_view_lazy" asan "$W/specs" SeamViewLazySet SeamViewLazySet 0 TLAC_THREADS=4
 
+# 15c. Fuzz seed 640 regression: VIEW + TLAC_STATS + TLAC_OBS_VARS on 0-edge deadlocked spec must report 0 obs states
+cat > "$W/specs/ViewObsZeroEdge.tla" << 'EOF'
+---- MODULE ViewObsZeroEdge ----
+EXTENDS Naturals
+VARIABLES x, y
+Init == x \in {0, 1} /\ y = 0
+Next == FALSE /\ x' = x /\ y' = y
+V == x
+====
+EOF
+cat > "$W/specs/ViewObsZeroEdge.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+compare_with_base "fuzz640_view_obs_zero_edge" "$W/specs" ViewObsZeroEdge ViewObsZeroEdge 0 \
+  TLAC_STATS=1 TLAC_OBS_VARS=x TLAC_THREADS=4
+check_re "fuzz640_view_obs_0_states" "$(cat "$LAST_NEW_OUT")" "0 obs states"
+
 echo ""
 echo "unified_fp summary: $P passed, $F failed"
 [ "$F" = 0 ]

@@ -692,15 +692,20 @@ static void act_stats_report(void) {
     size_t tot_raw = 0;
     for (int t = 0; t < NT; t++) tot_raw += act_tstat[t].obs_en;
     uint64_t n_obs_states = 0;
-    for (uint32_t si = 0; si < OBS_NSHARD; si++) n_obs_states += obs_shards[si].cnt;
     uint64_t *o_edges = calloc((size_t)na, sizeof(uint64_t));
     uint64_t *o_pairs = calloc((size_t)na, sizeof(uint64_t));
     uint64_t *o_nondet = calloc((size_t)na, sizeof(uint64_t));
     uint64_t *o_maxb = calloc((size_t)na, sizeof(uint64_t));
     if (!o_edges || !o_pairs || !o_nondet || !o_maxb) { perror("calloc"); exit(75); }
     if (tot_raw > 0) {
+      uint64_t sh_off[OBS_NSHARD], tot_alloc = 0;
+      for (uint32_t si = 0; si < OBS_NSHARD; si++) {
+        sh_off[si] = tot_alloc;
+        tot_alloc += obs_shards[si].cnt;
+      }
+      uint8_t *obs_seen = calloc((size_t)((tot_alloc + 7u) >> 3), 1);
       obs_edge_t *all = malloc(tot_raw * sizeof(obs_edge_t));
-      if (!all) { perror("malloc"); exit(75); }
+      if (!obs_seen || !all) { perror("malloc"); exit(75); }
       size_t pos = 0;
       for (int t = 0; t < NT; t++) {
         if (act_tstat[t].obs_en) {
@@ -712,6 +717,15 @@ static void act_stats_report(void) {
         act_tstat[t].obs_en = 0;
         act_tstat[t].obs_ecap = 0;
       }
+      for (size_t k = 0; k < tot_raw; k++) {
+        uint32_t ids[2] = {all[k].u, all[k].v};
+        for (int e = 0; e < 2; e++) {
+          uint64_t b = sh_off[ids[e] >> 24] + (ids[e] & 0xFFFFFFu);
+          uint8_t mask = (uint8_t)(1u << (b & 7u));
+          if (!(obs_seen[b >> 3] & mask)) { obs_seen[b >> 3] |= mask; n_obs_states++; }
+        }
+      }
+      free(obs_seen);
       qsort(all, tot_raw, sizeof(obs_edge_t), obs_edge_qcmp);
       size_t idx = 0;
       while (idx < tot_raw) {

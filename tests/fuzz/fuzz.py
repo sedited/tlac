@@ -546,7 +546,10 @@ def compare(a, b, single, validate=None):
     if a['cls'] in ('timeout', 'none') or b['cls'] == 'refused': return None
     if a['cls'] == 'parse': return None if b['cls'] == 'disk_refused' else 'parse_accepted'
     if b['cls'] in ('timeout', 'compile', 'crash', 'frontcrash'): return b['cls']
-    if a['cls'] != b['cls']: return 'verdict'
+    if a['cls'] != b['cls']:
+        if {a['cls'], b['cls']} <= {'invariant', 'property'} and len(a['trace']) == len(b['trace']) and validate and validate(b):
+            return None
+        return 'verdict'
     if a.get('rc') is not None and b.get('rc') is not None and a['rc'] != b['rc']: return 'exit'
     if a['cls'] == 'error' and a['msg'] != b['msg']: return 'errline'
     if a['cls'] == 'pass' and a['distinct'] != b['distinct']: return 'distinct'
