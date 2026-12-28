@@ -762,9 +762,174 @@ CHECK_DEADLOCK FALSE
 EOF
 TLA_OUT="$W/o/dblpr" TLAC_BUILD_ONLY=1 "$T" "$W/sp/dblpr" ThunkDoublePrint ThunkDoublePrint 30 >/dev/null
 dpod=$(out_dir "$W/o/dblpr" ThunkDoublePrint)
+grep -q 'mf_' "$dpod/model.c" || fail "ThunkDoublePrint did not emit mf_*"
 verify_unseq "$dpod" "ThunkDoublePrint" "" run "3 distinct states found"
 cnt_dp=$(echo "$LAST_UB_OUT" | grep -c '"ONCE_R3"' || true)
 [ "$cnt_dp" = "1" ] || fail "ThunkDoublePrint printed ONCE_R3 $cnt_dp times (expected 1)"
 echo "ok   reg_r2_high6_thunk_double_print (Act(Print(\"ONCE_R3\", y)) with LET b == p + 1 printed 1x: 3 states)"
+
+# ============================================================================
+# 15. RedTeam R3 Crit-1a: Dynamic/fallible BLoc offset in inlineCall
+#     Op(arr[idx]) with dead branch (flag=TRUE, idx=0) + Print idx single-eval
+# ============================================================================
+mkdir -p "$W/sp/dynbloc"
+cat > "$W/sp/dynbloc/DynBLocInlineCall.tla" <<'EOF'
+---- MODULE DynBLocInlineCall ----
+EXTENDS Integers, TLC
+VARIABLES flag, idx, arr
+Op(p) == IF flag THEN 0 ELSE (LET r == p.a + p.b IN r + r)
+OpStrict(p) == LET r == p.a + p.b IN r + r
+TypeOK == flag \in BOOLEAN /\ idx \in 0..2 /\ arr \in [1..2 -> [a: 1..2, b: 2..3]]
+Init == flag = TRUE /\ idx = 0 /\ arr = [i \in 1..2 |-> [a |-> i, b |-> i + 1]]
+Next ==
+  \/ (flag = TRUE /\ flag' = FALSE /\ idx' = 1 /\ arr' = [arr EXCEPT ![1].a = 1])
+  \/ (flag = FALSE /\ flag' = TRUE /\ idx' = 0 /\ arr' = [arr EXCEPT ![2].b = 3])
+Inv ==
+  /\ Op(arr[idx]) = (IF flag THEN 0 ELSE 6)
+  /\ (LET li == idx
+          LocalOp(p) == IF flag THEN 0 ELSE (LET r == p.a + p.b IN r + r)
+      IN LocalOp(arr[li]) = (IF flag THEN 0 ELSE 6))
+  /\ (flag \/ OpStrict(arr[Print("IDX_ONCE", idx)]) = 6)
+====
+EOF
+cat > "$W/sp/dynbloc/DynBLocInlineCall.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANTS TypeOK Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/dynbloc" TLAC_BUILD_ONLY=1 "$T" "$W/sp/dynbloc" DynBLocInlineCall DynBLocInlineCall 30 >/dev/null
+dbod=$(out_dir "$W/o/dynbloc" DynBLocInlineCall)
+verify_unseq "$dbod" "DynBLocInlineCall" "" run "2 distinct states found"
+cnt_idx=$(echo "$LAST_UB_OUT" | grep -c '"IDX_ONCE"' || true)
+[ "$cnt_idx" = "1" ] || fail "DynBLocInlineCall printed IDX_ONCE $cnt_idx times (expected 1)"
+echo "ok   reg_r3_crit1a_dyn_bloc_inlineCall (Op(arr[idx]) dead-branch safe + IDX_ONCE printed 1x: 2 states)"
+
+# ============================================================================
+# 16. RedTeam R3 Crit-1b: emitAggTmp BLoc inside memoFn with LET RECURSIVE
+#     and ENABLED (boxed V _Lc capture — valid in lr_*, en_*, TL_REL, lzf)
+# ============================================================================
+mkdir -p "$W/sp/aggm"
+cat > "$W/sp/aggm/AggBLocMemoRec.tla" <<'EOF'
+---- MODULE AggBLocMemoRec ----
+EXTENDS Integers
+VARIABLE y
+Init == y = 0
+Next == y' = 1 - y
+Inv ==
+  /\ (LET agg == [x |-> y, z |-> 1]
+          res == (LET RECURSIVE Lr(_)
+                      Lr(n) == IF n = 0 THEN agg.x ELSE Lr(n - 1) + 1
+                  IN Lr(1))
+          en == ENABLED(y' = agg.x + agg.z)
+      IN agg.z + res + res = 3 + 2 * y /\ (en = en) /\ en)
+====
+EOF
+cat > "$W/sp/aggm/AggBLocMemoRec.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/aggm" TLAC_BUILD_ONLY=1 "$T" "$W/sp/aggm" AggBLocMemoRec AggBLocMemoRec 30 >/dev/null
+amod=$(out_dir "$W/o/aggm" AggBLocMemoRec)
+grep -q 'mf_' "$amod/model.c" || fail "AggBLocMemoRec did not emit mf_*"
+grep -q 'lr_' "$amod/model.c" || fail "AggBLocMemoRec did not emit lr_*"
+verify_unseq "$amod" "AggBLocMemoRec" "" run "2 distinct states found"
+echo "ok   reg_r3_crit1b_agg_bloc_memo_rec (emitAggTmp BLoc inside mf_* + lr_* + ENABLED: 2 states)"
+
+# ============================================================================
+# 17. RedTeam R3 Crit-2 & Med-4: Level-0 >=LETMIN thunked BLet used ONLY
+#     under OPCODE_prime inside memoFn + INSTANCE Helper == K' + 1 with big
+# ============================================================================
+mkdir -p "$W/sp/thpr"
+cat > "$W/sp/thpr/InstPrimeSub.tla" <<'EOF'
+---- MODULE InstPrimeSub ----
+EXTENDS Integers
+VARIABLE K
+Helper == K' + 1
+Op == LET a == Helper IN a + a
+====
+EOF
+cat > "$W/sp/thpr/ThunkPrimedMain.tla" <<'EOF'
+---- MODULE ThunkPrimedMain ----
+EXTENDS Integers
+VARIABLE y
+S(v) == INSTANCE InstPrimeSub WITH K <- v
+MakeF(G(_)) == [k \in 1..64 |-> IF k = 1 THEN 42 ELSE G(k)]
+Init == y = 0
+Next ==
+  /\ y' = 1 - y
+  /\ (LET big ==
+            (y + 1) + (y + 2) + (y + 3) + (y + 4) + (y + 5)
+            + (y + 6) + (y + 7) + (y + 8) + (y + 9) + (y + 10)
+            + (y + 11) + (y + 12) + (y + 13) + (y + 14) + (y + 15)
+            + (y + 16) + (y + 17) + (y + 18) + (y + 19) + (y + 20)
+          onlyPrimed == big' + 1
+      IN (onlyPrimed + onlyPrimed = 2 * (210 + 20 * (1 - y) + 1))
+         /\ S(big)!Op = 2 * (210 + 20 * (1 - y) + 1))
+Inv ==
+  LET big ==
+        (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y)
+        + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y)
+        + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y)
+        + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y) + (1 \div y)
+      LocalG(k) == big + k
+      f == MakeF(LocalG)
+  IN y \in {0, 1} /\ f[1] = 42 /\ f[1] = 42
+====
+EOF
+cat > "$W/sp/thpr/ThunkPrimedMain.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/thpr" TLAC_BUILD_ONLY=1 "$T" "$W/sp/thpr" ThunkPrimedMain ThunkPrimedMain 30 >/dev/null
+tpod=$(out_dir "$W/o/thpr" ThunkPrimedMain)
+grep -q 'mf_' "$tpod/model.c" || fail "ThunkPrimedMain did not emit mf_*"
+verify_unseq "$tpod" "ThunkPrimedMain/default" "" run "2 distinct states found"
+verify_unseq "$tpod" "ThunkPrimedMain/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "2 distinct states found"
+echo "ok   reg_r3_crit2_med4_thunk_primed_inst (level-0 >=LETMIN big' + INSTANCE Helper == K'+1 + lazy fcn: 2 states)"
+
+# ============================================================================
+# 18. RedTeam R3 High-3: pureInCtx prevents eager-init Print reordering
+#     through FormalParamNode (Act(Print A, Print B)) and INSTANCE subst
+# ============================================================================
+mkdir -p "$W/sp/pctx"
+cat > "$W/sp/pctx/PureCtxSub.tla" <<'EOF'
+---- MODULE PureCtxSub ----
+EXTENDS Integers
+VARIABLES A, B, y
+Step == LET a == A IN <<B, a>> = <<0, 0>> /\ y' = 1 - y
+====
+EOF
+cat > "$W/sp/pctx/PureInCtxOrder.tla" <<'EOF'
+---- MODULE PureInCtxOrder ----
+EXTENDS Integers, TLC
+VARIABLE y
+Act(p, q) ==
+  \/ (y = 1 /\ y' = 0)
+  \/ (y = 0 /\ (LET a == p IN <<q, a>> = <<0, 0>> /\ y' = 1))
+I == INSTANCE PureCtxSub WITH A <- Print("INST_A", y), B <- Print("INST_B", y)
+Init == y = 0
+Next ==
+  \/ Act(Print("ORD_A", y), Print("ORD_B", y))
+  \/ (y = 0 /\ I!Step)
+Inv == y \in {0, 1}
+====
+EOF
+cat > "$W/sp/pctx/PureInCtxOrder.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/pctx" TLAC_BUILD_ONLY=1 "$T" "$W/sp/pctx" PureInCtxOrder PureInCtxOrder 30 >/dev/null
+pcod=$(out_dir "$W/o/pctx" PureInCtxOrder)
+verify_unseq "$pcod" "PureInCtxOrder" "" run "2 distinct states found"
+oseq=$(echo "$LAST_UB_OUT" | grep -oE '(ORD|INST)_[AB]' | tr '\n' ',')
+[ "$oseq" = "ORD_B,ORD_A,INST_B,INST_A," ] || fail "PureInCtxOrder reordered prints: got '$oseq' (want 'ORD_B,ORD_A,INST_B,INST_A,')"
+echo "ok   reg_r3_high3_pureInCtx_order (Act(Print A, Print B) + INSTANCE WITH A/B Print: ORD_B,ORD_A,INST_B,INST_A)"
 
 echo "ALL UNSEQ UB TESTS PASSED (0 -Wunsequenced, 0 -Wsequence-point, 0 -Wmissing-prototypes, 0 UBSan errors)"
