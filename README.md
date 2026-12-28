@@ -2,7 +2,7 @@
 
 `tlac` compiles TLA+ specs and TLC configs to C. It runs as a standalone model checker that matches TLC's verdicts,
 distinct state counts, and counterexample traces. It compiles a static C library for
-differential checking and fuzzing a real implementation against the models. Typically runs 30x-60x faster than TLC.
+differential checking and fuzzing a real implementation against the models. Typically runs 30x-100x faster than TLC.
 
 `tlac` terminates where it cannot faithfully match TLC, allowing callers to fall back to TLC.
 Runtime errors in a spec are replayed through TLC to produce identical error messages.
