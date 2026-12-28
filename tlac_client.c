@@ -1576,7 +1576,6 @@ static int cmd_prep(int argc, char **argv) {
       const char *ns_env = env_nonempty("TLAC_NO_SHARD");
       if (ns_env && strcmp(ns_env, "0") != 0) sha256_update_str(&kctx, " noshard");
     }
-    if (env_nonempty("TLAC_EAGER_FCN")) sha256_update_str(&kctx, " eagerfcn");
     if (env_nonempty("TLAC_ASSERT_LAZY")) sha256_update_str(&kctx, " assertlazy");
     if (env_nonempty("TLAC_ORACLE")) sha256_update_str(&kctx, " oracle");
     if (fuzz_lib) sha256_update_str(&kctx, " fuzzlib");
@@ -2164,7 +2163,157 @@ static void close_extra_fds(void) {
   for (int fd = 3; fd < (int)mx; fd++) close(fd);
 }
 
+#ifdef __linux__
+static uint64_t parse_cgroup_mem_file(const char *path) {
+  FILE *fp = fopen(path, "r");
+  if (!fp) return 0;
+  char line[64];
+  int ok = fgets(line, sizeof(line), fp) != NULL;
+  fclose(fp);
+  if (!ok || line[0] < '0' || line[0] > '9') return 0;
+  errno = 0;
+  char *end = NULL;
+  unsigned long long bytes = strtoull(line, &end, 10);
+  if (errno == 0 && end && end != line && (*end == '\0' || *end == '\n' || *end == '\r' || *end == ' ')
+      && bytes >= (64ull << 20) && bytes < (1ull << 50)) {
+    return (uint64_t)(bytes >> 20);
+  }
+  return 0;
+}
+
+static void walk_cgroup_mem(const char *root, const char *rel_in, const char *leaf, uint64_t *best) {
+  if (!rel_in || rel_in[0] != '/') return;
+  char rel[PATH_MAX];
+  int rl = snprintf(rel, sizeof(rel), "%s", rel_in);
+  if (rl <= 0 || rl >= (int)sizeof(rel)) return;
+  size_t len = (size_t)rl;
+  for (;;) {
+    char p[PATH_MAX];
+    int n = snprintf(p, sizeof(p), "%s%s/%s", root, (len == 1 && rel[0] == '/') ? "" : rel, leaf);
+    if (n > 0 && n < (int)sizeof(p)) {
+      uint64_t mb = parse_cgroup_mem_file(p);
+      if (mb && (!*best || mb < *best)) *best = mb;
+    }
+    if (len <= 1) break;
+    char *sl = strrchr(rel, '/');
+    if (!sl) break;
+    if (sl == rel) { rel[1] = 0; len = 1; }
+    else { *sl = 0; len = (size_t)(sl - rel); }
+  }
+}
+#endif
+
+static uint64_t read_cgroup_mem_mb(void) {
+#ifdef __linux__
+  uint64_t best = 0;
+  int saw_v2 = 0, saw_v1 = 0;
+  FILE *cg = fopen("/proc/self/cgroup", "r");
+  if (cg) {
+    char line[PATH_MAX];
+    while (fgets(line, sizeof(line), cg)) {
+      size_t len = strlen(line);
+      if (len > 0 && line[len - 1] != '\n' && !feof(cg)) {
+        int ch;
+        while ((ch = fgetc(cg)) != EOF && ch != '\n') {}
+        continue;
+      }
+      while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+      if (strncmp(line, "0::", 3) == 0) {
+        saw_v2 = 1;
+        walk_cgroup_mem("/sys/fs/cgroup", line + 3, "memory.max", &best);
+      } else {
+        char *c1 = strchr(line, ':');
+        char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+        if (c2) {
+          /* Check if "memory" is one of the comma-separated controllers */
+          const char *s = c1 + 1;
+          while (s < c2) {
+            const char *comma = memchr(s, ',', (size_t)(c2 - s));
+            size_t clen = comma ? (size_t)(comma - s) : (size_t)(c2 - s);
+            if (clen == 6 && memcmp(s, "memory", 6) == 0) {
+              saw_v1 = 1;
+              walk_cgroup_mem("/sys/fs/cgroup/memory", c2 + 1, "memory.limit_in_bytes", &best);
+              break;
+            }
+            if (!comma) break;
+            s = comma + 1;
+          }
+        }
+      }
+    }
+    fclose(cg);
+  }
+  if (!saw_v2) {
+    uint64_t mb = parse_cgroup_mem_file("/sys/fs/cgroup/memory.max");
+    if (mb && (!best || mb < best)) best = mb;
+  }
+  if (!saw_v1) {
+    uint64_t mb = parse_cgroup_mem_file("/sys/fs/cgroup/memory/memory.limit_in_bytes");
+    if (mb && (!best || mb < best)) best = mb;
+  }
+  return best;
+#endif
+  return 0;
+}
+
+static void daemon_mem_flags(char *xmx, size_t xmx_cap, char *min_meta, size_t min_meta_cap, char *max_meta, size_t max_meta_cap) {
+  uint64_t xmx_mb = 0;
+  const char *env = getenv("TLAC_DAEMON_XMX");
+  if (env && env[0]) {
+    errno = 0;
+    char *end = NULL;
+    unsigned long long n = strtoull(env, &end, 10);
+    if (errno == 0 && end && end != env && env[0] >= '0' && env[0] <= '9' && end[0] != 0 && end[1] == 0) {
+      uint64_t mb = 0;
+      if (end[0] == 'm' || end[0] == 'M') mb = n;
+      else if (end[0] == 'g' || end[0] == 'G') mb = (n <= 512ull) ? n * 1024ull : 0;
+      else if (end[0] == 'k' || end[0] == 'K') mb = n / 1024ull;
+      if (mb >= 256ull && mb <= 524288ull) {
+        snprintf(xmx, xmx_cap, "-Xmx%llum", (unsigned long long)mb);
+        xmx_mb = mb;
+      }
+    }
+    if (!xmx_mb) {
+      fprintf(stderr, "tlac: ignoring invalid TLAC_DAEMON_XMX='%s' (expected 256m..512g)\n", env);
+    }
+  }
+  if (!xmx_mb) {
+    uint64_t total_mb = 0;
+#ifdef _SC_PHYS_PAGES
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long psize = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && psize > 0) {
+      uint64_t p = (uint64_t)pages, s = (uint64_t)psize;
+      total_mb = (s >= 1024ull) ? ((p / 1024ull) * (s / 1024ull) + ((p % 1024ull) * (s / 1024ull)) / 1024ull)
+                                : ((p / 1024ull) * s / 1024ull);
+    }
+#endif
+    uint64_t cg_mb = read_cgroup_mem_mb();
+    if (cg_mb && (!total_mb || cg_mb < total_mb)) total_mb = cg_mb;
+    if (!total_mb) {
+      xmx_mb = 2048ull;
+    } else if (total_mb < 1024ull) {
+      xmx_mb = total_mb / 2ull;
+      if (xmx_mb < 64ull) xmx_mb = 64ull;
+    } else if (total_mb < 8192ull) {
+      xmx_mb = total_mb / 4ull;
+      if (xmx_mb < 512ull) xmx_mb = 512ull;
+    } else {
+      xmx_mb = total_mb / 8ull;
+      if (xmx_mb < 2048ull) xmx_mb = 2048ull;
+      if (xmx_mb > 16384ull) xmx_mb = 16384ull;
+    }
+    snprintf(xmx, xmx_cap, "-Xmx%llum", (unsigned long long)xmx_mb);
+  }
+  uint64_t max_meta_mb = xmx_mb > 2048ull ? 1024ull : xmx_mb >= 512ull ? 512ull : (xmx_mb / 2ull < 64ull ? 64ull : xmx_mb / 2ull);
+  uint64_t min_meta_mb = max_meta_mb < 128ull ? max_meta_mb : 128ull;
+  snprintf(min_meta, min_meta_cap, "-XX:MetaspaceSize=%llum", (unsigned long long)min_meta_mb);
+  snprintf(max_meta, max_meta_cap, "-XX:MaxMetaspaceSize=%llum", (unsigned long long)max_meta_mb);
+}
+
 static int spawn_daemon(const char *sock, const char *stddir, const char *idle, const char *cp) {
+  char xmx[32], min_meta[40], max_meta[40];
+  daemon_mem_flags(xmx, sizeof(xmx), min_meta, sizeof(min_meta), max_meta, sizeof(max_meta));
   pid_t p = fork();
   if (p < 0) return -1;
   if (p == 0) {
@@ -2180,6 +2329,7 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
       if (devnull > 2) close(devnull);
     }
     close_extra_fds();
+    unsetenv("TLAC_DAEMON_XMX");
     unsetenv("TLAC_NOFAST");
     unsetenv("TLAC_NO_SHARD");
     unsetenv("TLAC_MAX");
@@ -2187,9 +2337,8 @@ static int spawn_daemon(const char *sock, const char *stddir, const char *idle, 
     unsetenv("TLAC_WORK_MACRO");
     unsetenv("TLAC_WORK_ACTION");
     unsetenv("TLAC_DEBUG");
-    unsetenv("TLAC_EAGER_FCN");
     unsetenv("TLA_LIBRARY");
-    execlp("java", "java", "-Xmx2g", "-XX:MetaspaceSize=128m", "-XX:MaxMetaspaceSize=512m",
+    execlp("java", "java", xmx, min_meta, max_meta,
            "-XX:-OmitStackTraceInFastThrow", "-XX:SoftRefLRUPolicyMSPerMB=0", "-Xss16m",
            "-cp", cp, "TlacDaemon", sock, stddir, idle, (char *)NULL);
     _exit(127);
@@ -3016,7 +3165,7 @@ static int cmd_build_shards(int argc, char **argv) {
       "NIX_HARDENING_ENABLE", "NIX_ENFORCE_NO_NATIVE",
       "TLAC_FUZZ_CFLAGS", "TLAC_LTO", "TLAC_COUNT", "TLAC_FUZZ_LIB",
       "TLAC_LIB_ONLY", "TLAC_NOFAST", "TLAC_STATS", "TLAC_DUMP_DOT",
-      "TLAC_ASSERT_LAZY", "TLAC_ORACLE", "TLAC_LAZY_FCN", "TLAC_ANY",
+      "TLAC_ASSERT_LAZY", "TLAC_ORACLE", "TLAC_ANY",
       "TLAC_WORK_CYCLE", "TLAC_WORK_MACRO", "TLAC_WORK_ACTION", "TLAC_WORK64"
     };
     for (size_t i = 0; i < sizeof(env_keys) / sizeof(env_keys[0]); i++) {

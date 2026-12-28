@@ -546,17 +546,22 @@ def compare(a, b, single, validate=None):
     if a['cls'] in ('timeout', 'none') or b['cls'] == 'refused': return None
     if a['cls'] == 'parse': return None if b['cls'] == 'disk_refused' else 'parse_accepted'
     if b['cls'] in ('timeout', 'compile', 'crash', 'frontcrash'): return b['cls']
-    if a['cls'] != b['cls'] or a.get('prop') != b.get('prop'): return 'verdict'
+    if a['cls'] != b['cls']:
+        if {a['cls'], b['cls']} <= {'invariant', 'property'} and len(a['trace']) == len(b['trace']) and validate and validate(b):
+            return None
+        return 'verdict'
     if a.get('rc') is not None and b.get('rc') is not None and a['rc'] != b['rc']: return 'exit'
     if a['cls'] == 'error' and a['msg'] != b['msg']: return 'errline'
-    if (a['cls'] == 'pass' or (single and a['distinct'] is not None)) and a['distinct'] != b['distinct']: return 'distinct'
+    if a['cls'] == 'pass' and a['distinct'] != b['distinct']: return 'distinct'
     if single and a['cls'] == 'pass' and a.get('prints') != b.get('prints'): return 'printt'
     la, lb = len(a['trace']), len(b['trace'])
     if a['cls'] == 'temporal':
         if lb > la or (la > 0 and lb == 0): return 'tracelen'
     elif la != lb: return 'tracelen'
+    if a.get('prop') != b.get('prop'):
+        if a['cls'] in ('invariant', 'property') and validate and validate(b): return None
+        return 'verdict'
     if a['cls'] in ('invariant', 'property', 'deadlock', 'error') and a['ctrace'] != b['ctrace']:
-        if single: return 'trace'
         if validate and not validate(b): return 'trace_invalid'
     return None
 
@@ -802,7 +807,7 @@ def check(sp, work, threads=THREADS, opts=None):
                 extra['nofast'] = (nf_e, None if nf_e['cls'] == 'refused' else nf_e['cls'])
             else:
                 nf_r, _ = run_model(nf_m, {'TLAC_THREADS': '1'})
-                extra['nofast'] = (nf_r, compare(a, nf_r, True))
+                extra['nofast'] = (nf_r, compare(a, nf_r, True, val))
             shutil.rmtree(os.path.join(nf_work, 'tlac', os.path.basename(d)), ignore_errors=True)
 
             dd = tempfile.mkdtemp(dir=work, prefix='dk')

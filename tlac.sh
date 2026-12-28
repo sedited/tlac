@@ -46,12 +46,12 @@ run_model() {
   wait $!
   RC=$?
   if [ $RC = 4 ]; then
-    echo "$C | refused | $(grep -m1 -oE 'TLAC_FP refused: .*|TLAC_DISK refused: .*|refused: .*' "$O/$C.out" | head -c 300) | ? | trace 0 states"
+    echo "$C | refused | $(grep -m1 -oE 'TLAC_DISK refused: .*|refused: .*' "$O/$C.out" | head -c 300) | ? | trace 0 states"
     exit 4
   fi
   V= S= T=0 F=
   { IFS= read -r V; IFS= read -r S; IFS= read -r T; IFS= read -r F; } < <(awk '
-    !v && match($0, /Model checking completed\. No error has been found\.|Stopped at [^.]*|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*|TLAC_FP: [^;]*/) {
+    !v && match($0, /Model checking completed\. No error has been found\.|Stopped at [^.]*|Invariant [A-Za-z0-9_]+ is violated|Action property [A-Za-z0-9_]+ is violated|Temporal properties were violated|Deadlock reached|Error: [^.]*|TLAC_DISK: [^;]*/) {
       v = substr($0, RSTART, RLENGTH)
     }
     match($0, /[0-9,]+ distinct states found/) {
@@ -316,7 +316,7 @@ run_front() {
   elif [ -n "$ns" ]; then
     f6="${TLAC_NOFAST:+1}"$'\x1f\x1f\x1f\x1f'"$ns"
   fi
-  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ -z "$TLAC_EAGER_FCN" ] && [ "$wf_ok" = 1 ] && client_bin; then
+  if [ -z "$TLAC_NO_DAEMON" ] && [ -z "$TLAC_DEBUG" ] && [ "$wf_ok" = 1 ] && client_bin; then
     daemon_paths
     if [ ${#SOCK} -le 100 ]; then
       [ -d "$DDIR" ] || { mkdir -m 0700 -p "$DDIR" 2>/dev/null || true; chmod 0700 "$DDIR" 2>/dev/null || true; }
@@ -372,7 +372,7 @@ front_rc() {
   exit 6
 }
 rt_obj() {
-  local any= lazy= sf= suf= _i _l _tok
+  local any= sf= suf= _i _l _tok
   local -a _toks=()
   if [ -r "$O/shards/manifest.txt" ]; then
     while IFS= read -r _l || [ -n "$_l" ]; do
@@ -383,7 +383,6 @@ rt_obj() {
           for _tok in "${_toks[@]}"; do
             case "$_tok" in
               -DTLAC_ANY|-DTLAC_ANY=*) any=1 ;;
-              -DTLAC_LAZY_FCN|-DTLAC_LAZY_FCN=*) lazy=1 ;;
             esac
           done
           ;;
@@ -396,28 +395,26 @@ rt_obj() {
         _l=${_l%$'\r'}
         case "$_l" in
           "#define TLAC_ANY"*) any=1 ;;
-          "#define TLAC_LAZY_FCN"*) lazy=1 ;;
         esac
       done
     } < "$O/model.c"
   fi
   [ -n "$any" ] && { sf="$sf -DTLAC_ANY"; suf="${suf}_any"; }
-  [ -n "$lazy" ] && { sf="$sf -DTLAC_LAZY_FCN"; suf="${suf}_lazy"; }
   TO="tlac${suf}.o"
-  BO="bfs${lazy:+_lazy}.o"
-  FO="fuzz_rt${lazy:+_lazy}.o"
+  BO="bfs.o"
+  FO="fuzz_rt.o"
   if [ ! -f "$LIB/$TO" ]; then
     $CC $CF $sf -c "$RT/tlac.c" -o "$LIB/$TO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$TO.tmp$$" "$LIB/$TO"
     rm -f "$LIB/$TO.tmp$$"
   fi
   if [ -n "$FUZZ_LIB" ]; then
     if [ ! -f "$LIB/$FO" ]; then
-      $CC $CF ${lazy:+-DTLAC_LAZY_FCN} -c "$RT/fuzz_rt.c" -o "$LIB/$FO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$FO.tmp$$" "$LIB/$FO"
+      $CC $CF -c "$RT/fuzz_rt.c" -o "$LIB/$FO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$FO.tmp$$" "$LIB/$FO"
       rm -f "$LIB/$FO.tmp$$"
     fi
   else
     if [ ! -f "$LIB/$BO" ]; then
-      $CC $CF ${lazy:+-DTLAC_LAZY_FCN} -c "$RT/bfs.c" -o "$LIB/$BO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$BO.tmp$$" "$LIB/$BO"
+      $CC $CF -c "$RT/bfs.c" -o "$LIB/$BO.tmp$$" >> "$O/cc.log" 2>&1 && mv -f "$LIB/$BO.tmp$$" "$LIB/$BO"
       rm -f "$LIB/$BO.tmp$$"
     fi
   fi

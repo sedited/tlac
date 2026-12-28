@@ -97,7 +97,7 @@ EOF
 #endif
 int shard_fn_0(void) {
   int bonus = 0;
-#ifdef TLAC_LAZY_FCN
+#ifdef TEST_MFLAG
   bonus += 1000;
 #endif
 #ifdef TLAC_ANY
@@ -251,14 +251,14 @@ check_flag_miss nix_nonat "$MF" "" NIX_ENFORCE_NO_NATIVE="0"
 check_flag_miss nofast "$MF -DTLAC_NOFAST" "" TLAC_NOFAST=1
 check_flag_miss count "$MF -DTLAC_COUNT" "" TLAC_COUNT=1
 check_flag_miss assert_lazy "$MF -DTLAC_ASSERT_LAZY" "" TLAC_ASSERT_LAZY=1
-check_flag_miss lazy_fcn "$MF" "-DTLAC_LAZY_FCN=1"
+check_flag_miss test_mflag "$MF" "-DTEST_MFLAG=1"
 check_flag_miss any_flag "$MF" "-DTLAC_ANY=1"
 check_flag_miss lto "-O3 -std=gnu11 -pthread -w -flto=auto" "" TLAC_LTO=1
 check_flag_miss fuzz_cflags "$MF -DTLAC_FUZZ_TEST_X" "" TLAC_FUZZ_CFLAGS="-DTLAC_FUZZ_TEST_X"
 check_flag_miss nix_cf "$MF" "" NIX_CFLAGS_COMPILE="${NIX_CFLAGS_COMPILE:-} -DTEST_NIX_CF_ISO=1"
 
-# Verify TLAC_LAZY_FCN and TLAC_ANY actually took effect in the built binaries
-[ "$("$W/of_lazy_fcn/prog")" = "SUM=1145" ] || fail "test6 lazy_fcn value wrong: $("$W/of_lazy_fcn/prog")"
+# Verify TEST_MFLAG and TLAC_ANY actually took effect in the built binaries
+[ "$("$W/of_test_mflag/prog")" = "SUM=1145" ] || fail "test6 test_mflag value wrong: $("$W/of_test_mflag/prog")"
 [ "$("$W/of_any_flag/prog")" = "SUM=2145" ] || fail "test6 any_flag value wrong: $("$W/of_any_flag/prog")"
 [ "$("$W/of_lto/prog")" = "SUM=145" ] || fail "test6 lto binary failed: $("$W/of_lto/prog")"
 

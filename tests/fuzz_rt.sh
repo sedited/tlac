@@ -211,7 +211,7 @@ run_case() {
   local od
   od=$(find "$outd/tlac" -type d -name "$cfg" | head -1)
   if [ "$mode" = lazy ] || [ "$mode" = typed ]; then
-    head -4 "$od/model.c" | grep -q '^#define TLAC_LAZY_FCN' || { echo "FAIL $mod did not enable TLAC_LAZY_FCN"; exit 1; }
+    grep -q 'mk_lzf(' "$od/model.c" || { echo "FAIL $mod did not emit mk_lzf"; exit 1; }
   fi
   if [ "$mode" = typed ]; then
     grep -q '^static const unsigned char tl_typed\[\] = {.*1,.*0,' "$od/model.c" || { echo "FAIL FuzzTyped did not emit mixed typed+boxed tl_typed[]"; exit 1; }

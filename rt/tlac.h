@@ -15,12 +15,10 @@ enum { L_SEQ, L_FCNS, L_RCDS, L_SUBSET, L_NAT, L_INT, L_PROD, L_CUP, L_INTV, L_S
 #define F_SEQ 0x100u
 #define F_REC 0x200u
 #define F_FCN 0x1000u
-#ifdef TLAC_LAZY_FCN
 #define F_LAZY 0x400u
 #define F_HAS_LAZY 0x800u
 #define LZF_HDR 6u
 enum { L_THUNK = L_ANY + 1 };
-#endif
 
 extern uint32_t *tl_heap;
 extern uint64_t *tl_off;
@@ -36,9 +34,7 @@ extern __thread const V *tl_ep_s0;
 void tl_ep_reset(void);
 V tl_ep_pin(V v);
 void tl_release_slow(uint64_t m, V *const *roots, int n);
-V tl_keep_slow(uint64_t m, V r);
 #define TL_MARK() tl_ta_top
-#define TL_KEEP(m, r) ({ V _kr = (r); if (tl_ta_top != (m)) _kr = tl_keep_slow((m), _kr); _kr; })
 #define TL_REL(m, n, ...) do { if (tl_ta_top != (m)) tl_release_slow((m), (V *[]){__VA_ARGS__}, (n)); } while (0)
 #define TL_REL0(m) do { if (tl_ta_top != (m)) tl_release_slow((m), NULL, 0); } while (0)
 enum { TLC_BOX, TLC_UNBOX, TLC_IHIT, TLC_INEW, TLC_TRANS, TLC_APPLY, TLC_RECGET, TLC_SETMK, TLC_SETMEM, TLC_SEQ, TLC_EXCEPT, TLC_FCNMK, TLC_MHIT, TLC_MMISS, TLC_NK };
@@ -91,16 +87,14 @@ static inline uint32_t VSUB(V v) { return (vp(v)[0] >> 16) & 0xffu; }
 static inline uint32_t VN(V v) { return VRS(v) ? rchunk(v)->n : vp(v)[1]; }
 static inline uint32_t *VD(V v) { return vp(v) + 4; }
 static inline int VSEQ(V v) { return !VRS(v) && (vp(v)[0] & F_SEQ) != 0; }
-#ifdef TLAC_LAZY_FCN
 extern __thread int tl_keep_lazy;
 extern __thread int tl_in_init;
 extern __thread int tl_no_cache;
 extern __thread int tl_any_lazy;
+extern __thread int tl_pin_lazy;
 extern __thread uint64_t tl_lazy_min;
 typedef struct { V (*apply)(V f, V arg, int sel); V (*force)(V f); uint32_t ncaps; uint32_t pure; } tl_lzf_desc;
-extern const tl_lzf_desc tl_lzfs[];
 typedef V (*tl_lzt_fn)(V t);
-extern const tl_lzt_fn tl_lzts[];
 static inline int VLAZYF(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && ((v >> VKSHIFT) & 7u) == K_FCN && (tl_ta[(size_t)(v & VIDX) << 2] & F_LAZY) != 0; }
 static inline int VLAZYT(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && ((v >> VKSHIFT) & 7u) == K_LAZY && ((tl_ta[(size_t)(v & VIDX) << 2] >> 16) & 0xffu) == L_THUNK; }
 static inline int VHASLAZY(V v) { return __builtin_expect((v & VT) != 0, 0) && __builtin_expect(tl_any_lazy, 0) && v < VOOT && (tl_ta[(size_t)(v & VIDX) << 2] & F_HAS_LAZY) != 0; }
@@ -126,17 +120,14 @@ int tl_v_has_lazy_walk(V v);
 #endif
 static inline V tl_lzt_force(V t, int cache) {
   if (!__builtin_expect(VLAZYT(t), 0)) return t;
-  if (cache) {
-    uint32_t *e = tl_ta + ((size_t)(t & VIDX) << 2);
-    if (!(e[5] & 1u) && e[4 + LZF_HDR] != VNONE) { V r = e[4 + LZF_HDR]; TL_CHECK_HAS_LAZY(r); return r; }
+  uint32_t *e = tl_ta + ((size_t)(t & VIDX) << 2);
+  if (!(e[5] & 1u) && e[4 + LZF_HDR] != VNONE && ((cache && !tl_no_cache) || !VHASLAZY(e[4 + LZF_HDR]))) {
+    V r = e[4 + LZF_HDR];
+    TL_CHECK_HAS_LAZY(r);
+    return r;
   }
   return tl_lzt_force_slow(t, cache);
 }
-#else
-#define TL_FORCE_LAZY(v) ((void)0)
-#define TL_ASSERT_NOT_LAZY(v) ((void)0)
-#define TL_CHECK_HAS_LAZY(v) ((void)0)
-#endif
 
 void tl_rt_init(void);
 void tl_thread_init(void);
@@ -159,6 +150,7 @@ void tl_print(FILE *f, V v);
 void tl_oprint(FILE *f, V v);
 void tl_print_dot(FILE *f, V v);
 void tl_vhash(V v, uint64_t *h0, uint64_t *h1);
+void tl_vhash128(V v, uint64_t *h0, uint64_t *h1);
 
 extern V VEMPTY_SET, VEMPTY_SEQ, VBOOL_SET;
 #define VINT_HEAP 0x08000000u
@@ -218,10 +210,8 @@ static inline V tl_norm_state(V v) {
 }
 V tl_force_fin_lazy(V v);
 V tl_force_fin_deep(V v);
-#ifdef TLAC_LAZY_FCN
 V tl_lazy_dom_set(V v, uint32_t n);
 V tl_lazy_dom_force(V v, uint32_t n);
-#endif
 int veq_safe(V a, V b);
 int veq_slow(V a, V b);
 int veq_fr(V a, V b);
@@ -229,15 +219,9 @@ extern int tl_mv_any_typed;
 #if defined(TLAC_NOFAST) || defined(TLAC_ANY)
 static inline int veq(V a, V b) { return a == VNONE || b == VNONE ? a == b : veq_slow(a, b); }
 #else
-#ifdef TLAC_LAZY_FCN
 int veq_self_slow(V a);
-#endif
 static inline int veq(V a, V b) {
-#ifdef TLAC_LAZY_FCN
   if (a == b) return __builtin_expect((a & VT) && tl_any_lazy, 0) ? veq_self_slow(a) : 1;
-#else
-  if (a == b) return 1;
-#endif
   uint32_t ka = VK(a);
   if (ka == VK(b)) {
     if (ka == K_STR || (ka == K_MV && !tl_mv_any_typed) || ka == K_BOOL || (ka == K_INT && !((a | b) & VINT_HEAP))) return 0;
@@ -373,42 +357,17 @@ static inline V tl_memo_get(tl_mc *c, int n, const V *k, V **slot) {
   TLC(TLC_MHIT);
   return e[n] - 1;
 }
-#ifdef TLAC_LAZY_FCN
 V tl_memo_getp_lazy(tl_mc *c, int n, int np, V *k, V **slot);
 V tl_memo_put_lazy(tl_mc *c, V *e, int n, const V *k, V r);
-#endif
-static inline __attribute__((always_inline)) V tl_memo_getp_eager(tl_mc *c, int n, int np, V *k, V **slot) {
-#ifdef TLAC_ASSERT_LAZY
-  for (int i = 0; i < n; i++) if (k[i] != VNONE) TL_ASSERT_NOT_LAZY(k[i]);
-#endif
-  if (!c->off && !c->keep) for (int i = 0; i < np; i++) if ((k[i] & VT) && k[i] != VNONE) k[i] = tl_persist(k[i]);
-  return tl_memo_get(c, n, k, slot);
-}
-static inline V tl_memo_put_eager(tl_mc *c, V *e, int n, const V *k, V r) {
-#ifdef TLAC_ASSERT_LAZY
-  TL_ASSERT_NOT_LAZY(r);
-#endif
-  if (!e) return r;
-  TLC(TLC_MMISS);
-  r = tl_persist(r);
-  e = c->t + (size_t)(tl_mhash(n, k) & (c->cap - 1)) * (size_t)(n + 1);
-  for (int i = 0; i < n; i++) e[i] = k[i];
-  e[n] = r + 1;
-  return r;
-}
 static inline __attribute__((always_inline)) V tl_memo_getp(tl_mc *c, int n, int np, V *k, V **slot) {
   if (__builtin_expect(c->off, 0)) { *slot = NULL; return VNONE; }
-#ifdef TLAC_LAZY_FCN
   if (__builtin_expect(tl_keep_lazy | tl_any_lazy, 0)) return tl_memo_getp_lazy(c, n, np, k, slot);
-#endif
   if (!c->off && !c->keep) for (int i = 0; i < np; i++) if ((k[i] & VT) && k[i] != VNONE) k[i] = tl_persist(k[i]);
   return tl_memo_get(c, n, k, slot);
 }
 static inline V tl_memo_put(tl_mc *c, V *e, int n, const V *k, V r) {
   if (!e) return r;
-#ifdef TLAC_LAZY_FCN
   if (__builtin_expect(tl_keep_lazy | tl_any_lazy, 0)) return tl_memo_put_lazy(c, e, n, k, r);
-#endif
   TLC(TLC_MMISS);
   r = tl_persist(r);
   e = c->t + (size_t)(tl_mhash(n, k) & (c->cap - 1)) * (size_t)(n + 1);
@@ -425,7 +384,7 @@ static inline int64_t seq_len(V s) {
   return seq_len_slow(s);
 #endif
   TLC(TLC_SEQ);
-  if (__builtin_expect(VK(s) == K_FCN && (VSEQ(s) || VN(s) == 0), 1)) return (int64_t)VN(s);
+  if (__builtin_expect(VK(s) == K_FCN && !VLAZYF(s) && (VSEQ(s) || VN(s) == 0), 1)) return (int64_t)VN(s);
   return seq_len_slow(s);
 }
 static inline V seq_head(V s) {
@@ -523,11 +482,28 @@ static inline int64_t i_pow(int64_t x, int64_t y) {
   for (int64_t i = 0; i < y; i++) { r *= x; if (r > 2147483647ll || r < -2147483648ll) tl_fail(255, "overflow"); }
   return r;
 }
-typedef struct tl_th { V (*f)(struct tl_th *); V *s0, *s1; V memo; V *c; void **p; } tl_th;
-#define tl_val(v) (&(tl_th){NULL, NULL, NULL, (v), NULL, NULL})
-#define TL_TH(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, NULL}; tl_th *n = &n##s;
-#define TL_THP(n, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, n##p}; tl_th *n = &n##s;
-static inline V tl_force(tl_th *t) { if (t->memo == VNONE) t->memo = t->f(t); return t->memo; }
+typedef struct tl_th { V (*f)(struct tl_th *); V *s0, *s1; V memo; V *c; void **p; uint32_t flags; } tl_th;
+V tl_lzt_th_call(tl_th *t);
+#define tl_val(v) (&(tl_th){NULL, NULL, NULL, (v), NULL, NULL, 0u})
+#define tl_lzt_th(v) (&(tl_th){tl_lzt_th_call, NULL, NULL, VNONE, &(V){(v)}, NULL, 0u})
+#define TL_THF(n, fl, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, NULL, (fl)}; tl_th *n = &n##s;
+#define TL_THPF(n, fl, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, n##p, (fl)}; tl_th *n = &n##s;
+static inline V tl_force_c(tl_th *t, int cache) {
+  if (__builtin_expect(t->f == tl_lzt_th_call, 0)) return tl_lzt_force(t->c[0], cache);
+  if (t->memo != VNONE && (!t->f || __builtin_expect(cache, 1) || !VHASLAZY(t->memo))) return t->memo;
+  V r = t->f(t);
+  if (__builtin_expect(!VHASLAZY(r), 1) || (cache && !(t->flags & 1u) && !tl_no_cache && !((t->flags & 2u) && tl_in_init)))
+    t->memo = r;
+  return r;
+}
+static inline V tl_force_kl(tl_th *t, int cache) {
+  if (__builtin_expect(t->memo != VNONE && (!t->f || (cache || !VHASLAZY(t->memo))), 1)) return t->memo;
+  tl_keep_lazy++;
+  V r = tl_force_c(t, cache);
+  tl_keep_lazy--;
+  return r;
+}
+static inline V tl_force(tl_th *t) { return tl_force_c(t, 1); }
 
 void tl_assert(V cond, V msg);
 V tl_merge(V f, V g);
@@ -581,6 +557,8 @@ typedef struct {
   const char *const *actopnames;
   V (*view)(V *s0);
   int (*reunbox)(V *s);
+  const tl_lzf_desc *lzfs;
+  const tl_lzt_fn *lzts;
 } tl_model;
 
 extern const tl_model tl_spec;

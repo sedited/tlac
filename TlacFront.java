@@ -67,22 +67,31 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       this(def, env, subst, memo, th, pr, in, s1, deps, lzt, null);
     }
   }
-  record BLetFn(OpDefNode def, Env env, Env subst) implements Bind {
-    BLetFn(OpDefNode def, Env env) { this(def, env, null); }
+  record BLetFn(OpDefNode def, Env env, Env subst, String at) implements Bind {
+    BLetFn(OpDefNode def, Env env) { this(def, env, null, null); }
+    BLetFn(OpDefNode def, Env env, Env subst) { this(def, env, subst, null); }
   }
-  record BOpArg(ExprOrOpArgNode arg, Env env, Env subst) implements Bind {
-    BOpArg(ExprOrOpArgNode arg, Env env) { this(arg, env, null); }
+  record BOpArg(ExprOrOpArgNode arg, Env env, Env subst, String at) implements Bind {
+    BOpArg(ExprOrOpArgNode arg, Env env) { this(arg, env, null, null); }
+    BOpArg(ExprOrOpArgNode arg, Env env, Env subst) { this(arg, env, subst, null); }
   }
-  record BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo) implements Bind {
-    BExpr(ExprOrOpArgNode e, Env env, String memo) { this(e, env, null, memo); }
+  record BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo, String at) implements Bind {
+    BExpr(ExprOrOpArgNode e, Env env, String memo) { this(e, env, null, memo, null); }
+    BExpr(ExprOrOpArgNode e, Env env, Env subst, String memo) { this(e, env, subst, memo, null); }
   }
-  record BSubst(ExprOrOpArgNode e, Env env, Env subst) implements Bind {}
-  record BSubstOp(ExprOrOpArgNode arg, Env env, Env subst) implements Bind {}
+  record BSubst(ExprOrOpArgNode e, Env env, Env subst, String at) implements Bind {
+    BSubst(ExprOrOpArgNode e, Env env, Env subst) { this(e, env, subst, null); }
+  }
+  record BSubstOp(ExprOrOpArgNode arg, Env env, Env subst, String at) implements Bind {
+    BSubstOp(ExprOrOpArgNode arg, Env env, Env subst) { this(arg, env, subst, null); }
+  }
   record BSubstOpDef(OpDefNode def, Env env, Env subst) implements Bind {}
   record BLetRec(OpDefNode def, String fn, List<String> live) implements Bind {}
   record BRecFn(OpDefNode def, String fn, List<String> live, int np) implements Bind {}
   record BThunk(String p) implements Bind {}
-  record BLzt(String v) implements Bind {}
+  record BLzt(String v, boolean actLv) implements Bind {
+    BLzt(String v) { this(v, false); }
+  }
   record BSetPred(SetPredValue spv, Env env, Env subst) implements Bind {}
   record BFcnLambda(FcnLambdaValue flv, Env env, Env subst) implements Bind {}
   record BRecAct(OpDefNode def, String fn, int[] valIdx, int[] staticIdx, FormalParamNode[] params, List<String> capLive) implements Bind {}
@@ -149,6 +158,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     Ctx withSubst(Env e, Env s) {
       boolean same = s == subst;
       return new Ctx(e, primed, init, at, live, mayAssign, mustAssign, scope, s0Known, same ? fcnCse : Map.of(), same ? recCse : Map.of(), s, en);
+    }
+    Ctx withSubstAt(Env e, Env s, String a) {
+      boolean same = s == subst;
+      return new Ctx(e, primed, init, a != null ? a : at, live, mayAssign, mustAssign, scope, s0Known, same ? fcnCse : Map.of(), same ? recCse : Map.of(), s, en);
     }
     Ctx prime() { return new Ctx(env, true, init, at, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse, subst, en); }
     Ctx at(String a) { return new Ctx(env, primed, init, a, live, mayAssign, mustAssign, scope, s0Known, fcnCse, recCse, subst, en); }
@@ -461,17 +474,17 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         + ":" + String.join(",", l.deps())
         + ":" + canonEnvKeyRec(l.env(), active, depth + 1)
         + ":" + canonEnvKeyRec(l.subst(), active, depth + 1);
-    if (b instanceof BLetFn lf) return "lf:" + defKey(lf.def()) + ":" + canonEnvKeyRec(lf.env(), active, depth + 1) + ":" + canonEnvKeyRec(lf.subst(), active, depth + 1);
-    if (b instanceof BOpArg oa) return "oa:" + astKey(oa.arg()) + ":" + canonEnvKeyRec(oa.env(), active, depth + 1) + ":" + canonEnvKeyRec(oa.subst(), active, depth + 1);
-    if (b instanceof BExpr be) return "e:" + astKey(be.e()) + ":" + (be.memo() != null ? be.memo() : "") + ":" + canonEnvKeyRec(be.env(), active, depth + 1) + ":" + canonEnvKeyRec(be.subst(), active, depth + 1);
-    if (b instanceof BSubst bs) return "s:" + astKey(bs.e()) + ":" + canonEnvKeyRec(bs.env(), active, depth + 1) + ":" + canonEnvKeyRec(bs.subst(), active, depth + 1);
-    if (b instanceof BSubstOp bso) return "so:" + astKey(bso.arg()) + ":" + canonEnvKeyRec(bso.env(), active, depth + 1) + ":" + canonEnvKeyRec(bso.subst(), active, depth + 1);
+    if (b instanceof BLetFn lf) return "lf:" + defKey(lf.def()) + ":" + (lf.at() != null ? lf.at() : "") + ":" + canonEnvKeyRec(lf.env(), active, depth + 1) + ":" + canonEnvKeyRec(lf.subst(), active, depth + 1);
+    if (b instanceof BOpArg oa) return "oa:" + astKey(oa.arg()) + ":" + (oa.at() != null ? oa.at() : "") + ":" + canonEnvKeyRec(oa.env(), active, depth + 1) + ":" + canonEnvKeyRec(oa.subst(), active, depth + 1);
+    if (b instanceof BExpr be) return "e:" + astKey(be.e()) + ":" + (be.memo() != null ? be.memo() : "") + ":" + (be.at() != null ? be.at() : "") + ":" + canonEnvKeyRec(be.env(), active, depth + 1) + ":" + canonEnvKeyRec(be.subst(), active, depth + 1);
+    if (b instanceof BSubst bs) return "s:" + astKey(bs.e()) + ":" + (bs.at() != null ? bs.at() : "") + ":" + canonEnvKeyRec(bs.env(), active, depth + 1) + ":" + canonEnvKeyRec(bs.subst(), active, depth + 1);
+    if (b instanceof BSubstOp bso) return "so:" + astKey(bso.arg()) + ":" + (bso.at() != null ? bso.at() : "") + ":" + canonEnvKeyRec(bso.env(), active, depth + 1) + ":" + canonEnvKeyRec(bso.subst(), active, depth + 1);
     if (b instanceof BSubstOpDef bsd) return "sd:" + defKey(bsd.def()) + ":" + canonEnvKeyRec(bsd.env(), active, depth + 1) + ":" + canonEnvKeyRec(bsd.subst(), active, depth + 1);
     if (b instanceof BLetRec lr) return "lr:" + lr.fn() + ":" + String.join(",", lr.live());
     if (b instanceof BRecFn rf) return "rf:" + rf.fn() + ":" + String.join(",", rf.live()) + ":" + rf.np();
     if (b instanceof BRecAct ra) return "ra:" + ra.fn() + ":" + String.join(",", ra.capLive());
     if (b instanceof BThunk th) return "th:" + th.p();
-    if (b instanceof BLzt lz) return "lz:" + lz.v();
+    if (b instanceof BLzt lz) return "lz:" + (lz.actLv() ? "a:" : "") + lz.v();
     if (b instanceof BSetPred sp) return "sp:" + astKey(sp.spv().pred) + ":" + canonEnvKeyRec(sp.env(), active, depth + 1) + ":" + canonEnvKeyRec(sp.subst(), active, depth + 1);
     if (b instanceof BFcnLambda fl) return "fl:" + astKey(fl.flv().body) + ":" + canonEnvKeyRec(fl.env(), active, depth + 1) + ":" + canonEnvKeyRec(fl.subst(), active, depth + 1);
     return b.getClass().getSimpleName();
@@ -590,10 +603,22 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return sb.toString();
   }
 
+  static String liveParamDecl(String v) {
+    if (v.endsWith("->memo")) return "tl_th *" + v.substring(0, v.length() - 6);
+    if (v.endsWith("[0]")) return "V *" + v.substring(0, v.length() - 3);
+    return "V " + v;
+  }
+
+  static String liveArgExpr(String v) {
+    if (v.endsWith("->memo")) return v.substring(0, v.length() - 6);
+    if (v.endsWith("[0]")) return v.substring(0, v.length() - 3);
+    return v;
+  }
+
   static int maxLiveSuffix(List<String> live) {
     int max = -1;
     for (String v : live) {
-      String s = v.endsWith("->memo") ? v.substring(0, v.length() - 6) : v;
+      String s = liveArgExpr(v);
       int i = s.length();
       while (i > 0 && Character.isDigit(s.charAt(i - 1))) i--;
       if (i < s.length()) {
@@ -839,7 +864,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     for (Subst u : s.getSubsts()) {
       OpDeclNode op = u.getOp();
       ExprOrOpArgNode expr = u.getExpr();
-      se.m.put(op, op.getArity() > 0 || expr instanceof OpArgNode ? new BSubstOp(expr, x.env, x.subst) : new BSubst(expr, x.env, x.subst));
+      se.m.put(op, op.getArity() > 0 || expr instanceof OpArgNode ? new BSubstOp(expr, x.env, x.subst, x.at) : new BSubst(expr, x.env, x.subst, x.at));
     }
     return x.withSubst(x.env, se);
   }
@@ -1566,7 +1591,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     } else if (op instanceof OpDeclNode cd && g.length == 0 && cd.getKind() == ConstantDeclKind) {
       return null;
     }
-    if (specHasLazyFcn && exprHasLazyFcn(n)) return null;
+    if (hasFcnCtor(n, new HashSet<>(), 0)) return null;
     if (!isClosedConst(n, x) || !pure(n, new HashSet<>(), SIDE_EFFECTS)) return null;
     boolean any = mentionsAny(n);
     if (!any) {
@@ -1691,10 +1716,17 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return null;
   }
 
-  boolean isCfgValued(OpDefNode d) {
+  boolean isCfgValued(OpDefNode d) { return isCfgValued(d, new HashSet<>()); }
+
+  boolean isCfgValued(OpDefNode d, Set<OpDefNode> seen) {
+    if (d == null || !seen.add(d)) return false;
     Set<String> cv = cfgValued();
-    return findSource(d, cur -> cv.contains(cur.getName().toString())
-        || cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName()) ? Boolean.TRUE : null) != null;
+    if (findSource(d, cur -> cv.contains(cur.getName().toString())
+        || cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName()) ? Boolean.TRUE : null) != null) return true;
+    String ov = cfgOverrideName(tool, d);
+    if (ov != null && cv.contains(ov)) return true;
+    OpDefNode ovd = cfgOverrideOp(d);
+    return ovd != null && isCfgValued(ovd, seen);
   }
 
   static OpDefNode rootOp(FastTool tool, String name) {
@@ -1799,14 +1831,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     return true;
   }
 
-  boolean specHasLazyFcn;
-  final Set<OpApplNode> lazyFcs = new HashSet<>();
-  final Map<OpDefNode, Integer> lazyOps = new HashMap<>();
-  final Map<FormalParamNode, Integer> lazyFormalParams = new HashMap<>();
-  final Map<OpDefNode, Integer> lazyLetDefs = new HashMap<>();
-  final Map<SymbolNode, Integer> lazySubstOps = new HashMap<>();
-  final Set<SymbolNode> lazyThunkSyms = new HashSet<>();
-  abstract boolean exprHasLazyFcn(SemanticNode n);
+  abstract boolean hasFcnCtor(SemanticNode n, Set<OpDefNode> seen, int depth);
 
   final Map<OpDefNode, Boolean> constDefs = new HashMap<>();
 
@@ -1832,13 +1857,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       fresh = svFresh;
     }
     String sig = "V " + c + "(void)";
-    String def;
-    if (specHasLazyFcn && (lazyOps.containsKey(d) || exprHasLazyFcn(d.getBody()))) {
-      def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = tl_keep_lazy ? VNONE : __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (tl_keep_lazy || VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
-    } else {
-      def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); m = tl_persist(" + body + "); TL_LEAVE(); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
-    }
-    addUnit(new CodeUnit(c, "cd:" + defBucketKey(d), UnitKind.OP, sig, def));
+    String bkt = "cd:" + defBucketKey(d);
+    String def = sig + " {\n  static V _m = VNONE;\n  V *s0 = NULL, *s1 = NULL; (void)s0; (void)s1;\n  V m = __atomic_load_n(&_m, __ATOMIC_ACQUIRE);\n  if (m == VNONE) { TL_ENTER(" + site("constant " + d.getName()) + "); V _r = " + body + "; TL_LEAVE(); if (VHASLAZY(_r)) return _r; m = tl_persist(_r); __atomic_store_n(&_m, m, __ATOMIC_RELEASE); }\n  return m;\n}\n";
+    addUnit(new CodeUnit(c, bkt, UnitKind.OP, sig, def));
     return c;
   }
 
@@ -2108,9 +2129,31 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   int recActDepth = 0, nra = 0;
   final Set<OpDefNode> rpStack = new HashSet<>();
-  record LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets) {}
+  record LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets, int minLv) {
+    LevelSubst(ExprOrOpArgNode expr, Map<SymbolNode, LevelSubst> subst, Set<OpDefNode> lets) { this(expr, subst, lets, 0); }
+  }
+  static final LevelSubst LV_STATE = new LevelSubst(null, null, null, 1);
+  static final LevelSubst LV_ACTION = new LevelSubst(null, null, null, 2);
+
+  int bindMinLevel(Bind b) { return 0; }
   final Map<OpDefNode, Integer> opLevelMemo = new HashMap<>();
   final Map<OpDefNode, Integer> opLevelMemoPrime = new HashMap<>();
+  Set<OpDefNode> modOpDefs;
+
+  boolean isModuleLevelOp(OpDefNode d) {
+    if (modOpDefs == null) {
+      modOpDefs = Collections.newSetFromMap(new IdentityHashMap<>());
+      for (ModuleNode m : tool.getSpecProcessor().getModuleTbl().getModuleNodes())
+        for (OpDefNode od : m.getOpDefs()) modOpDefs.add(od);
+    }
+    return modOpDefs.contains(d);
+  }
+
+  private static boolean hasDeclSubst(Map<SymbolNode, LevelSubst> m) {
+    if (m == null) return false;
+    for (SymbolNode k : m.keySet()) if (k instanceof OpDeclNode) return true;
+    return false;
+  }
 
   static ExprNode thmBody(ThmOrAssumpDefNode td) {
     LevelNode b = td.getBody();
@@ -2162,6 +2205,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (isStd(dd)) return sanyLevel(dd);
     Map<SymbolNode, LevelSubst> dSubst = dd == d ? subst : null;
     Set<OpDefNode> dLets = dd == d ? lets : null;
+    if (dSubst != null && isModuleLevelOp(dd) && !hasDeclSubst(dSubst)) dSubst = null;
     boolean canMemo = dSubst == null && (dLets == null || !dLets.contains(dd));
     Map<OpDefNode, Integer> memo = inPrime ? opLevelMemoPrime : opLevelMemo;
     LocalLevelKey lkey = null;
@@ -2219,6 +2263,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
     if (op == null) return 0;
     if (subst != null && subst.containsKey(op)) {
       LevelSubst sb = subst.get(op);
+      if (sb.expr() == null) return sb.minLv();
       if (op instanceof OpDefNode od) {
         if (!active.add(od)) return sanyLevel(od);
         try { return calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles, localMemo); }
@@ -2280,7 +2325,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
     if (subst != null && subst.containsKey(op)) {
       LevelSubst sb = subst.get(op);
-      if (op instanceof OpDefNode od) {
+      if (sb.expr() == null) {
+        lv = Math.max(lv, sb.minLv());
+      } else if (op instanceof OpDefNode od) {
         if (active.add(od)) {
           try { lv = Math.max(lv, calcLevel(sb.expr(), sb.subst(), sb.lets(), inPrime, active, cycles, localMemo)); }
           finally { active.remove(od); }
@@ -2350,8 +2397,23 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   int levelOf(OpDefNode d) { return d == null ? 0 : calcOpDefLevel(d, null, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>()); }
   int levelOfNode(SemanticNode e) { return e == null ? 0 : calcLevel(e, null, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>()); }
 
-  private Map<SymbolNode, LevelSubst> ctxLevelSubst(Env env, Env subst, int depth) {
-    if (depth > 32 || (env == null && subst == null)) return null;
+  private static final class EnvPair {
+    final Env env, subst;
+    final int hash;
+    EnvPair(Env env, Env subst) {
+      this.env = env; this.subst = subst;
+      this.hash = System.identityHashCode(env) * 31 + System.identityHashCode(subst);
+    }
+    @Override public int hashCode() { return hash; }
+    @Override public boolean equals(Object o) { return o instanceof EnvPair p && env == p.env && subst == p.subst; }
+  }
+
+  private Map<SymbolNode, LevelSubst> ctxLevelSubst(Env env, Env subst, int depth, boolean[] truncated,
+      Map<EnvPair, Map<SymbolNode, LevelSubst>> envMemo) {
+    if (depth > 32) { truncated[0] = true; return null; }
+    if (env == null && subst == null) return null;
+    EnvPair ep = new EnvPair(env, subst);
+    if (envMemo.containsKey(ep)) return envMemo.get(ep);
     Map<SymbolNode, LevelSubst> m = null;
     for (Env e = env; e != null; e = e.up) {
       for (Map.Entry<SymbolNode, Bind> me : e.m.entrySet()) {
@@ -2359,12 +2421,21 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         if (m != null && m.containsKey(k)) continue;
         Bind b = me.getValue();
         LevelSubst ls = null;
-        if (b instanceof BExpr be) ls = new LevelSubst(be.e(), ctxLevelSubst(be.env(), be.subst(), depth + 1), null);
-        else if (b instanceof BLet bl && bl.def().getBody() != null && bl.memo() == null && bl.th() == null && bl.lzt() == null)
-          ls = new LevelSubst(bl.def().getBody(), ctxLevelSubst(bl.env() != null ? bl.env().up : null, bl.subst(), depth + 1), null);
-        else if (b instanceof BLetFn lf && lf.def().getBody() != null)
-          ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1), null);
-        else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1), null);
+        if (b instanceof BExpr be) ls = new LevelSubst(be.e(), ctxLevelSubst(be.env(), be.subst(), depth + 1, truncated, envMemo), null);
+        else if (b instanceof BLet bl) {
+          if (bl.env() == null || (bl.th() != null && bl.s1())) ls = LV_ACTION;
+          else if (bl.def().getBody() != null)
+            ls = new LevelSubst(bl.def().getBody(), ctxLevelSubst(bl.env().up, bl.subst(), depth + 1, truncated, envMemo), null);
+        } else if (b instanceof BLetFn lf && lf.def().getBody() != null)
+          ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1, truncated, envMemo), null);
+        else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1, truncated, envMemo), null);
+        else if (b instanceof BThunk) ls = LV_ACTION;
+        else if (b instanceof BLzt lz) { if (lz.actLv()) ls = LV_ACTION; }
+        else {
+          int ml = bindMinLevel(b);
+          if (ml >= 2) ls = LV_ACTION;
+          else if (ml == 1) ls = LV_STATE;
+        }
         if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
       }
     }
@@ -2374,19 +2445,22 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         if (m != null && m.containsKey(k)) continue;
         Bind b = me.getValue();
         LevelSubst ls = null;
-        if (b instanceof BSubst bs) ls = new LevelSubst(bs.e(), ctxLevelSubst(bs.env(), bs.subst(), depth + 1), null);
-        else if (b instanceof BSubstOp bso) ls = new LevelSubst(bso.arg(), ctxLevelSubst(bso.env(), bso.subst(), depth + 1), null);
+        if (b instanceof BSubst bs) ls = new LevelSubst(bs.e(), ctxLevelSubst(bs.env(), bs.subst(), depth + 1, truncated, envMemo), null);
+        else if (b instanceof BSubstOp bso) ls = new LevelSubst(bso.arg(), ctxLevelSubst(bso.env(), bso.subst(), depth + 1, truncated, envMemo), null);
         else if (b instanceof BSubstOpDef bsd && bsd.def().getBody() != null)
-          ls = new LevelSubst(bsd.def().getBody(), ctxLevelSubst(bsd.env(), bsd.subst(), depth + 1), null);
+          ls = new LevelSubst(bsd.def().getBody(), ctxLevelSubst(bsd.env(), bsd.subst(), depth + 1, truncated, envMemo), null);
         if (ls != null) { if (m == null) m = new HashMap<>(); m.put(k, ls); }
       }
     }
+    envMemo.put(ep, m);
     return m;
   }
 
   int levelInCtx(SemanticNode e, Ctx x) {
     if (e == null) return 0;
-    Map<SymbolNode, LevelSubst> s = x == null ? null : ctxLevelSubst(x.env, x.subst, 0);
+    boolean[] truncated = {false};
+    Map<SymbolNode, LevelSubst> s = x == null ? null : ctxLevelSubst(x.env, x.subst, 0, truncated, new HashMap<>());
+    if (truncated[0]) return 2;
     return s == null ? levelOfNode(e) : calcLevel(e, s, null, false, new HashSet<>(), new HashSet<>(), new HashMap<>());
   }
   static final int TB = 0, TI = 1, TE = 2, TS = 3;
