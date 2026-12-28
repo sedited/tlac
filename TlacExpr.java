@@ -601,7 +601,8 @@ abstract class TlacExpr extends TlacTypes {
         }
         return res;
       }
-      if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+      if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)
+          && !isCfgValued(d) && !(tool.lookup(d, Context.Empty, false) instanceof tlc2.value.impl.Value)) {
         OpDefNode dd = resolveOpDef(d);
         if (dd.getBody() != null && !dd.getInRecursive()) return constIntervalProd(dd.getBody(), expectedLen, depth + 1);
       }
@@ -1030,7 +1031,7 @@ abstract class TlacExpr extends TlacTypes {
       return true;
     }
     if (v instanceof SetEnumValue s) {
-      if (s.elems.size() > 65536) return false;
+      if (s.elems.size() > 65536 || !safeNormalize(s)) return false;
       for (int i = 0; i < s.elems.size(); i++) if (!deepForceOk(s.elems.elementAt(i), depth + 1)) return false;
       return true;
     }
@@ -1060,8 +1061,8 @@ abstract class TlacExpr extends TlacTypes {
   }
 
   static final class ScanSt {
-    final Set<OpDefNode> opsUnderFa = new HashSet<>(), opsUnderDom = new HashSet<>(), letDefs = new HashSet<>(), letUnsafe = new HashSet<>();
-    final Set<SymbolNode> symsUnderFa = new HashSet<>(), symsUnderDom = new HashSet<>();
+    final Set<OpDefNode> opsUnderFa = new HashSet<>(), opsUnderDom = new HashSet<>(), letDefs = new HashSet<>();
+    final Set<SymbolNode> symsUnderFa = new HashSet<>(), symsUnderDom = new HashSet<>(), symsUnsafe = new HashSet<>();
     final Map<OpDefNode, Set<SymbolNode>> letPre = new HashMap<>();
     final boolean rankFilter;
     Map<OpDefNode, Integer> visited;
@@ -1110,7 +1111,7 @@ abstract class TlacExpr extends TlacTypes {
         boolean du = (d.getArity() == 0 && s.symsUnderFa.contains(d)) || (d.getArity() > 0 && s.opsUnderFa.contains(d));
         boolean dd = (d.getArity() == 0 && s.symsUnderDom.contains(d)) || (d.getArity() > 0 && s.opsUnderDom.contains(d));
         Set<SymbolNode> lp = d.getArity() == 0 ? s.letPre.getOrDefault(d, Set.of()) : Set.of();
-        scanNode(d.getBody(), du, dd, lp, s0Safe && !s.letUnsafe.contains(d), s);
+        scanNode(d.getBody(), du, dd, lp, s0Safe && !s.symsUnsafe.contains(d), s);
       }
       return;
     }
@@ -1119,10 +1120,12 @@ abstract class TlacExpr extends TlacTypes {
         OpDefNode dd = resolveOpDef(od);
         boolean isLam = dd.getName().toString().equals("LAMBDA");
         if (dd.getBody() != null && s.active.add(dd)) {
-          if (!isLam && (s.opsUnderFa.add(dd) | s.letUnsafe.add(dd))) s.chg = true;
+          if (!isLam && (s.opsUnderFa.add(dd) | s.symsUnsafe.add(dd))) s.chg = true;
           scanNode(dd.getBody(), isLam ? underFa : true, isLam ? underDom : true, isLam ? strictPre : Set.of(), isLam && s0Safe, s);
           s.active.remove(dd);
         }
+      } else if (oa.getOp() instanceof FormalParamNode fp && !s0Safe && s.symsUnsafe.add(fp)) {
+        s.chg = true;
       }
       return;
     }
@@ -1130,11 +1133,12 @@ abstract class TlacExpr extends TlacTypes {
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
     if (op instanceof FormalParamNode fp) {
+      if (!s0Safe && s.symsUnsafe.add(fp)) s.chg = true;
       if (g.length == 0) {
         if (underFa && !strictPre.contains(fp) && s.symsUnderFa.add(fp)) s.chg = true;
         if (underDom && s.symsUnderDom.add(fp)) s.chg = true;
       } else {
-        for (ExprOrOpArgNode arg : g) scanNode(arg, true, true, strictPre, s0Safe, s);
+        for (ExprOrOpArgNode arg : g) scanNode(arg, true, true, strictPre, false, s);
       }
       return;
     }
@@ -1153,8 +1157,9 @@ abstract class TlacExpr extends TlacTypes {
             scanNode(od.getBody(), u, ud, Set.of(), cs, s);
             s.active.remove(od);
           }
+          FormalParamNode[] ps = od.getParams();
           for (int i = 0; i < g.length; i++)
-            scanNode(g[i], i < od.getParams().length && s.symsUnderFa.contains(od.getParams()[i]), i < od.getParams().length && s.symsUnderDom.contains(od.getParams()[i]), strictPre, s0Safe, s);
+            scanNode(g[i], i < ps.length && s.symsUnderFa.contains(ps[i]), i < ps.length && s.symsUnderDom.contains(ps[i]), strictPre, s0Safe && (i >= ps.length || !s.symsUnsafe.contains(ps[i])), s);
           return;
         }
       }
@@ -1262,7 +1267,7 @@ abstract class TlacExpr extends TlacTypes {
       return;
     }
     if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
-      if (!s0Safe && s.letUnsafe.add(d)) s.chg = true;
+      if (!s0Safe && s.symsUnsafe.add(d)) s.chg = true;
       if (g.length == 0 && d.getBody() != null) {
         if (underFa && !strictPre.contains(d) && s.symsUnderFa.add(d)) s.chg = true;
         if (underDom && s.symsUnderDom.add(d)) s.chg = true;
@@ -1282,7 +1287,7 @@ abstract class TlacExpr extends TlacTypes {
         for (int i = 0; i < g.length; i++) {
           boolean af = i < ps.length && (ps[i].getArity() > 0 || s.symsUnderFa.contains(ps[i]));
           boolean ad = i < ps.length && (ps[i].getArity() > 0 || s.symsUnderDom.contains(ps[i]));
-          scanNode(g[i], af, ad, strictPre, s0Safe, s);
+          scanNode(g[i], af, ad, strictPre, s0Safe && (i >= ps.length || !s.symsUnsafe.contains(ps[i])), s);
         }
         return;
       }
@@ -1561,6 +1566,7 @@ abstract class TlacExpr extends TlacTypes {
       for (ExprOrOpArgNode p : g) if (!fcnSafeInCtx(((OpApplNode) p).getArgs()[1], x, depth + 1)) return false;
       return true;
     case OPCODE_tup: case OPCODE_se:
+      if (oc == OPCODE_se && g.length > 1) return false;
       for (ExprOrOpArgNode p : g) if (!fcnSafeInCtx(p, x, depth + 1)) return false;
       return true;
     case 0:

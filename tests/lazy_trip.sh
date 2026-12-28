@@ -625,27 +625,47 @@ assert_has_lazy r2_non_set
 echo "ok   17_r2_non_set (1 state, SUBSET 42 dead branch stayed lazy)"
 
 # ============================================================================
-# 18. ADVERSARIAL (R2): BugConstOverride — .cfg CONSTANT K <- Bad & non-scalar K
+# 18. ADVERSARIAL (R2/R3): BugConstOverride — ConstantDeclKind .cfg overrides
 # ============================================================================
 mkdir -p "$W/sp/r2_const_override"
 cat > "$W/sp/r2_const_override/R2ConstOverride.tla" << 'EOF'
 ---- MODULE R2ConstOverride ----
 EXTENDS Integers
+CONSTANT K
+BadSet == {1, 2}
 VARIABLE x
-K == 0
-Bad == 1 \div 0
 Init == x = 0
-Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE K][1]
+Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE K + 1][1]
 ====
 EOF
 cat > "$W/sp/r2_const_override/R2ConstOverride.cfg" << 'EOF'
-CONSTANT K <- Bad
+CONSTANT K <- BadSet
 INIT Init
 NEXT Next
 EOF
 run_spec r2_const_override R2ConstOverride R2ConstOverride 0 "1 distinct states found"
 assert_has_lazy r2_const_override
-echo "ok   18a_r2_const_override (1 state, .cfg CONSTANT K <- Bad stayed lazy)"
+echo "ok   18a_r2_const_override (1 state, CONSTANT K <- BadSet stayed lazy)"
+
+mkdir -p "$W/sp/r2_const_op_override"
+cat > "$W/sp/r2_const_op_override/R2ConstOpOverride.tla" << 'EOF'
+---- MODULE R2ConstOpOverride ----
+EXTENDS Integers
+CONSTANT K(_)
+Bad(z) == 1 \div 0
+VARIABLE x
+Init == x = 0
+Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE K(i)][1]
+====
+EOF
+cat > "$W/sp/r2_const_op_override/R2ConstOpOverride.cfg" << 'EOF'
+CONSTANT K <- Bad
+INIT Init
+NEXT Next
+EOF
+run_spec r2_const_op_override R2ConstOpOverride R2ConstOpOverride 0 "1 distinct states found"
+assert_has_lazy r2_const_op_override
+echo "ok   18b_r2_const_op_override (1 state, CONSTANT K(_) <- Bad stayed lazy)"
 
 mkdir -p "$W/sp/r2_const_nonscalar"
 cat > "$W/sp/r2_const_nonscalar/R2ConstNonScalar.tla" << 'EOF'
@@ -664,7 +684,7 @@ NEXT Next
 EOF
 run_spec r2_const_nonscalar R2ConstNonScalar R2ConstNonScalar 0 "1 distinct states found"
 assert_has_lazy r2_const_nonscalar
-echo "ok   18b_r2_const_nonscalar (1 state, non-scalar CONSTANT K stayed lazy)"
+echo "ok   18c_r2_const_nonscalar (1 state, non-scalar CONSTANT K = {1,2} stayed lazy)"
 
 # ============================================================================
 # 19. ADVERSARIAL (R2): MarkVisitedCollision — Foo(a)[1] + DOMAIN Foo(b)
@@ -757,5 +777,167 @@ timeout 20 bash -c "
 " || fail "r2_dag: timed out or failed! log: $(cat "$W/r2_dag.log")"
 grep -q "1 distinct states found" "$W/r2_dag.log" || fail "r2_dag: unexpected output: $(cat "$W/r2_dag.log")"
 echo "ok   20b_r2_dag_no_blowup (22-level op DAG compiled & ran cleanly in <20s)"
+
+# ============================================================================
+# 21. ADVERSARIAL (R3): symsUnsafe across FormalParamNode & higher-order LAMBDA
+# ============================================================================
+mkdir -p "$W/sp/r3_prime_it"
+cat > "$W/sp/r3_prime_it/R3PrimeIt.tla" << 'EOF'
+---- MODULE R3PrimeIt ----
+EXTENDS Integers
+VARIABLE f
+TypeOK == f \in [1..3 -> 0..1]
+PrimeIt(e) == e'
+Init == f = [x \in 1..3 |-> 0]
+Next ==
+  /\ f' = [i \in 1..2 |-> 0]
+  /\ PrimeIt(LET h == [x \in 1..3 |-> IF x = 1 THEN 0 ELSE f[x]] IN h[1]) = 0
+====
+EOF
+cat > "$W/sp/r3_prime_it/R3PrimeIt.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r3_prime_it R3PrimeIt R3PrimeIt 12 "Invariant TypeOK is violated"
+assert_has_lazy r3_prime_it
+echo "ok   21a_r3_prime_it (exit 12 blaming TypeOK, PrimeIt(e) == e' kept h lazy)"
+
+mkdir -p "$W/sp/r3_apply_prime"
+cat > "$W/sp/r3_apply_prime/R3ApplyPrime.tla" << 'EOF'
+---- MODULE R3ApplyPrime ----
+EXTENDS Integers
+VARIABLE f
+TypeOK == f \in [1..3 -> 0..1]
+ApplyPrime(Op(_)) == (Op(0))'
+Init == f = [x \in 1..3 |-> 0]
+Next ==
+  /\ f' = [i \in 1..2 |-> 0]
+  /\ ApplyPrime(LAMBDA z : LET h == [x \in 1..3 |-> IF x = 1 THEN z ELSE f[x]] IN h[1]) = 0
+====
+EOF
+cat > "$W/sp/r3_apply_prime/R3ApplyPrime.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r3_apply_prime R3ApplyPrime R3ApplyPrime 12 "Invariant TypeOK is violated"
+assert_has_lazy r3_apply_prime
+echo "ok   21b_r3_apply_prime (exit 12 blaming TypeOK, ApplyPrime(LAMBDA) kept h lazy)"
+
+mkdir -p "$W/sp/r3_apply_lam_prime"
+cat > "$W/sp/r3_apply_lam_prime/R3ApplyLamPrime.tla" << 'EOF'
+---- MODULE R3ApplyLamPrime ----
+EXTENDS Integers
+VARIABLE f
+TypeOK == f \in [1..3 -> 0..1]
+Apply(Op(_)) == Op(LET h == [x \in 1..3 |-> IF x = 1 THEN 0 ELSE f[x]] IN h[1])
+Init == f = [x \in 1..3 |-> 0]
+Next ==
+  /\ f' = [i \in 1..2 |-> 0]
+  /\ Apply(LAMBDA z : z') = 0
+====
+EOF
+cat > "$W/sp/r3_apply_lam_prime/R3ApplyLamPrime.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r3_apply_lam_prime R3ApplyLamPrime R3ApplyLamPrime 12 "Invariant TypeOK is violated"
+echo "ok   21c_r3_apply_lam_prime (exit 12 blaming TypeOK, Apply(LAMBDA z : z') safe)"
+
+mkdir -p "$W/sp/r3_apply_cfg_prime"
+cat > "$W/sp/r3_apply_cfg_prime/R3ApplyCfgPrime.tla" << 'EOF'
+---- MODULE R3ApplyCfgPrime ----
+EXTENDS Integers
+CONSTANT P(_)
+VARIABLE f
+TypeOK == f \in [1..3 -> 0..1]
+PrimeIt(z) == z'
+Apply(Op(_)) == Op(LET h == [x \in 1..3 |-> IF x = 1 THEN 0 ELSE f[x]] IN h[1])
+Init == f = [x \in 1..3 |-> 0]
+Next ==
+  /\ f' = [i \in 1..2 |-> 0]
+  /\ Apply(P) = 0
+====
+EOF
+cat > "$W/sp/r3_apply_cfg_prime/R3ApplyCfgPrime.cfg" << 'EOF'
+CONSTANT P <- PrimeIt
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+EOF
+run_spec r3_apply_cfg_prime R3ApplyCfgPrime R3ApplyCfgPrime 12 "Invariant TypeOK is violated"
+assert_has_lazy r3_apply_cfg_prime
+echo "ok   21d_r3_apply_cfg_prime (exit 12 blaming TypeOK, Apply(P <- PrimeIt) kept h lazy)"
+
+# ============================================================================
+# 22. ADVERSARIAL (R3): constIntervalProd respects .cfg overrides on Dom
+# ============================================================================
+mkdir -p "$W/sp/r3_cfg_dom_lzf"
+cat > "$W/sp/r3_cfg_dom_lzf/R3CfgDomLzf.tla" << 'EOF'
+---- MODULE R3CfgDomLzf ----
+EXTENDS Integers
+VARIABLE x
+Dom == (1..2) \X (1..2)
+AltDom == {<<1, 3>>, <<2, 1>>}
+Init == x = 0
+Next ==
+  LET g == [<<a, b>> \in Dom |-> IF a = 1 THEN b ELSE 1 \div 0]
+  IN x' = g[<<1, 3>>]
+====
+EOF
+cat > "$W/sp/r3_cfg_dom_lzf/R3CfgDomLzf.cfg" << 'EOF'
+CONSTANT Dom <- AltDom
+INIT Init
+NEXT Next
+EOF
+run_spec r3_cfg_dom_lzf R3CfgDomLzf R3CfgDomLzf 0 "2 distinct states found"
+assert_has_lazy r3_cfg_dom_lzf
+echo "ok   22a_r3_cfg_dom_lzf (2 states, .cfg Dom <- {<<1,3>>} accepted by lzf_a_*)"
+
+mkdir -p "$W/sp/r3_cfg_dom_str"
+cat > "$W/sp/r3_cfg_dom_str/R3CfgDomStr.tla" << 'EOF'
+---- MODULE R3CfgDomStr ----
+EXTENDS Integers
+VARIABLE x
+Dom == (1..2) \X (1..2)
+AltDom == {<<"a", "b">>}
+Init == x = 0
+Next ==
+  LET g == [<<a, b>> \in Dom |-> IF a = "a" THEN 0 ELSE a + 1]
+  IN x' = g[<<"a", "b">>]
+====
+EOF
+cat > "$W/sp/r3_cfg_dom_str/R3CfgDomStr.cfg" << 'EOF'
+CONSTANT Dom <- AltDom
+INIT Init
+NEXT Next
+EOF
+run_spec r3_cfg_dom_str R3CfgDomStr R3CfgDomStr 0 "1 distinct states found"
+echo "ok   22b_r3_cfg_dom_str (1 state, .cfg Dom <- {<<\"a\",\"b\">>} did not mis-type tuple)"
+
+# ============================================================================
+# 23. ADVERSARIAL (R3): deepForceOk normalizes SetEnumValue ({<<1>>, <<"a">>})
+# ============================================================================
+mkdir -p "$W/sp/r3_unnorm_set"
+cat > "$W/sp/r3_unnorm_set/R3UnnormSet.tla" << 'EOF'
+---- MODULE R3UnnormSet ----
+EXTENDS Integers
+VARIABLE x
+F[i \in 1..2] == IF i = 1 THEN 0 ELSE {<<1>>, <<"a">>}
+Init == x = 0
+Next ==
+  LET g == [i \in 1..2 |-> IF i = 1 THEN 0 ELSE {<<1>>, <<"a">>}]
+  IN x' = g[1] + F[1]
+====
+EOF
+cat > "$W/sp/r3_unnorm_set/R3UnnormSet.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r3_unnorm_set R3UnnormSet R3UnnormSet 0 "1 distinct states found"
+assert_has_lazy r3_unnorm_set
+echo "ok   23_r3_unnorm_set_enum (1 state, {<<1>>, <<\"a\">>} dead branch stayed lazy in fc & nrfs)"
 
 echo "ALL LAZY_TRIP TESTS PASSED!"
