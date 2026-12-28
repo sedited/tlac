@@ -2219,4 +2219,67 @@ timeout 30 env TLA_OUT="$W/o/reg_rec10_dag" "$T" "$W/sp/reg_rec10_dag" Rec10LetD
 grep -q "2 distinct states found" "$W/reg_rec10_dag.sum" || { cat "$W/reg_rec10_dag.sum"; fail "63_reg_rec10_dag wrong states"; }
 echo "ok   63_reg_10param_rec_let_dag (2 states in <30s, O(N) symUnderFa/symInFcnCtor on 10-param REC + 20-deep LET DAG + 16-deep Wrap)"
 
+# ============================================================================
+# 64. Regression: M_two_inbound zero-mode perf fixes — strict non-fc args to
+#     lztParam ops stay concrete, tl_lzt_th preserves concrete memo keys,
+#     BThunk.actLv avoids 3x re-eval in state-level ops, and trivially-total
+#     small-domain fcs stay eager while failing/huge-domain fcs stay lazy
+# ============================================================================
+mkdir -p "$W/sp/reg_m2i_memo"
+cat > "$W/sp/reg_m2i_memo/M2iMemo.tla" << 'EOF'
+---- MODULE M2iMemo ----
+EXTENDS Integers, Sequences, TLC
+CONSTANT Small
+VARIABLE x, y
+
+\* Always-eager small constant-domain fc with trivially total body
+ResetF == [q \in Small |-> "none"]
+
+\* Non-trivial fc that references its param p (makes p a lztParam of CheckSeq)
+MapSeq(s) == [i \in DOMAIN s |-> s[i] + 1]
+HeavyHelper(s) == Len(s) + s[1] + s[2] + s[3] + (s[1] * s[2]) + (s[2] * s[3]) + (s[1] * s[3])
+CheckSeq(s) == MapSeq(s) /= <<2, 3, 4>> \/ HeavyHelper(s) = 0
+
+\* State-level op with non-strict param (BThunk) whose LET uses a dynamic small-domain
+\* trivially-total fc under KeepLazy and is read 3 times
+ScanLike(m, opt) ==
+  IF m = 0 THEN [a |-> 0, b |-> 0, c |-> 0]
+  ELSE LET base == [p \in 1..m |-> "none"]
+           s2 == IF opt = <<>> THEN [tag |-> Print("SCAN_ONCE", m), f |-> base]
+                 ELSE [tag |-> Print("SCAN_ONCE", m), f |-> [base EXCEPT ![1] = "hit"]]
+       IN [a |-> s2.f[1], b |-> s2.tag, c |-> s2.tag + 1]
+
+\* Huge-domain and failing-body fcs MUST still stay lazy!
+HugeLazy == [i \in 1..1000000 |-> "none"]
+FailLazy == [q \in Small |-> IF q = 1 THEN "ok" ELSE 1 \div 0]
+
+Init == x = 1 /\ y = <<1, 2, 3>>
+Next ==
+  LET b == y
+      r == ScanLike(x, <<>>)
+  IN /\ ~CheckSeq(b)
+     /\ ResetF[1] = "none"
+     /\ HugeLazy[1] = "none"
+     /\ FailLazy[1] = "ok"
+     /\ r.a = "none" /\ r.b = x /\ r.c = x + 1
+     /\ x' = IF x = 1 THEN 2 ELSE 1
+     /\ y' = y
+====
+EOF
+cat > "$W/sp/reg_m2i_memo/M2iMemo.cfg" << 'EOF'
+CONSTANT Small = {1, 2}
+INIT Init
+NEXT Next
+EOF
+TLA_OUT="$W/o/reg_m2i_memo" TLAC_THREADS=1 "$T" "$W/sp/reg_m2i_memo" M2iMemo M2iMemo 30 > "$W/reg_m2i_memo.sum" 2>&1 || { cat "$W/reg_m2i_memo.sum"; fail "64_reg_m2i_memo failed"; }
+grep -q "2 distinct states found" "$W/reg_m2i_memo.sum" || { cat "$W/reg_m2i_memo.sum"; fail "64_reg_m2i_memo wrong states"; }
+cnt64=$(grep -c '"SCAN_ONCE"' "$W/o/reg_m2i_memo"/tlac/*/M2iMemo/M2iMemo.out || true)
+[ "$cnt64" = "2" ] || fail "64_reg_m2i_memo expected 2 SCAN_ONCE prints (1 per state, cached across 3 uses), got $cnt64"
+# Verify ResetF did NOT generate a lazy mk_lzf (always eager on small constant Small)
+m2i_c=$(find "$W/o/reg_m2i_memo" -name 'model.c' -o -name 's_*.c')
+if grep -q 'op_ResetF_.*mk_lzf(' $m2i_c; then
+  fail "64_reg_m2i_memo: ResetF unexpectedly emitted mk_lzf for small constant domain!"
+fi
+echo "ok   64_reg_m2i_memo_and_eager_small_fc (2 states, 2 prints/2 states, small-const fc eager, huge & failing fcs lazy)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"

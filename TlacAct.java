@@ -2153,7 +2153,7 @@ abstract class TlacAct extends TlacExpr {
                 continue;
               }
               String th;
-              if (!st[i] && !safe(g[i], x) && (th = thunk(g[i], x, o)) != null) { en.m.put(ps[i], new BThunk(th)); lv.add(th + "->memo"); continue; }
+              if (!st[i] && !safe(g[i], x) && (th = thunk(g[i], x, o)) != null) { en.m.put(ps[i], new BThunk(th, levelInCtx(g[i], x) >= 2)); lv.add(th + "->memo"); continue; }
               if (!st[i] && !safe(g[i], x)) {
                 String m = nm("_A");
                 o.append("V ").append(m).append(" = VNONE;\n");

@@ -88,7 +88,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
   record BSubstOpDef(OpDefNode def, Env env, Env subst) implements Bind {}
   record BLetRec(OpDefNode def, String fn, List<String> live) implements Bind {}
   record BRecFn(OpDefNode def, String fn, List<String> live, int np) implements Bind {}
-  record BThunk(String p) implements Bind {}
+  record BThunk(String p, boolean actLv) implements Bind {
+    BThunk(String p) { this(p, false); }
+  }
   record BLzt(String v, boolean actLv) implements Bind {
     BLzt(String v) { this(v, false); }
   }
@@ -2429,7 +2431,7 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
         } else if (b instanceof BLetFn lf && lf.def().getBody() != null)
           ls = new LevelSubst(lf.def().getBody(), ctxLevelSubst(lf.env() != null ? lf.env().up : null, lf.subst(), depth + 1, truncated, envMemo), null);
         else if (b instanceof BOpArg oa) ls = new LevelSubst(oa.arg(), ctxLevelSubst(oa.env(), oa.subst(), depth + 1, truncated, envMemo), null);
-        else if (b instanceof BThunk) ls = LV_ACTION;
+        else if (b instanceof BThunk th) { if (th.actLv()) ls = LV_ACTION; }
         else if (b instanceof BLzt lz) { if (lz.actLv()) ls = LV_ACTION; }
         else {
           int ml = bindMinLevel(b);

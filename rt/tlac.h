@@ -485,7 +485,17 @@ static inline int64_t i_pow(int64_t x, int64_t y) {
 typedef struct tl_th { V (*f)(struct tl_th *); V *s0, *s1; V memo; V *c; void **p; uint32_t flags; } tl_th;
 V tl_lzt_th_call(tl_th *t);
 #define tl_val(v) (&(tl_th){NULL, NULL, NULL, (v), NULL, NULL, 0u})
-#define tl_lzt_th(v) (&(tl_th){tl_lzt_th_call, NULL, NULL, VNONE, &(V){(v)}, NULL, 0u})
+static inline tl_th *tl_lzt_th_init(tl_th *t, V *slot) {
+  V v = *slot;
+  if (!VLAZYT(v)) { *t = (tl_th){NULL, NULL, NULL, v, NULL, NULL, 0u}; return t; }
+  uint32_t *e = tl_ta + ((size_t)(v & VIDX) << 2);
+  if (!(e[5] & 1u) && e[4 + LZF_HDR] != VNONE && !VHASLAZY(e[4 + LZF_HDR])) {
+    *t = (tl_th){NULL, NULL, NULL, e[4 + LZF_HDR], NULL, NULL, 0u}; return t;
+  }
+  *t = (tl_th){tl_lzt_th_call, NULL, NULL, VNONE, slot, NULL, 0u};
+  return t;
+}
+#define tl_lzt_th(v) tl_lzt_th_init(&(tl_th){0}, &(V){(v)})
 #define TL_THF(n, fl, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, NULL, (fl)}; tl_th *n = &n##s;
 #define TL_THPF(n, fl, f, ...) V n##c[] = {__VA_ARGS__}; tl_th n##s = {f, s0, s1, VNONE, n##c, n##p, (fl)}; tl_th *n = &n##s;
 static inline V tl_force_c(tl_th *t, int cache) {
