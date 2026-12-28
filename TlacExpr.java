@@ -577,42 +577,789 @@ abstract class TlacExpr extends TlacTypes {
     }
   }
 
-  boolean fcnMayFail(SemanticNode n, Set<OpDefNode> seen, int depth) {
-    if (n == null || depth > 24) return true;
+  long[] valAsInterval(tlc2.value.impl.Value v) {
+    if (v instanceof IntervalValue iv && iv.low <= iv.high) return new long[]{iv.low, iv.high};
+    if (v instanceof SetEnumValue se && safeNormalize(se) && se.elems.size() > 0) {
+      long lo = Long.MAX_VALUE, hi = Long.MIN_VALUE;
+      int n = se.elems.size();
+      for (int i = 0; i < n; i++) {
+        if (!(se.elems.elementAt(i) instanceof IntValue iv)) return null;
+        if (iv.val < lo) lo = iv.val;
+        if (iv.val > hi) hi = iv.val;
+      }
+      if (hi - lo + 1 == n) return new long[]{lo, hi};
+    }
+    return null;
+  }
+
+  long[] constInterval(ExprNode bd, int depth) {
+    if (bd == null || depth > 16) return null;
+    if (bd instanceof LabelNode l) return constInterval(unlabel(l), depth + 1);
+    if (bd instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_nop && a.getArgs()[0] instanceof ExprNode e) return constInterval(e, depth + 1);
+    }
+    if (levelOfNode(bd) != 0 || !stateFree(bd, new HashSet<>()) || !pure(bd, new HashSet<>())) return null;
+    return valAsInterval(constBoundEval(bd));
+  }
+
+  List<long[]> constIntervalProd(ExprNode bd, int expectedLen, int depth) {
+    if (bd == null || depth > 16 || expectedLen <= 0) return null;
+    if (bd instanceof LabelNode l) return constIntervalProd(unlabel(l), expectedLen, depth + 1);
+    if (bd instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_nop && a.getArgs()[0] instanceof ExprNode e) return constIntervalProd(e, expectedLen, depth + 1);
+      if (oc == OPCODE_cp && a.getArgs().length == expectedLen) {
+        List<long[]> res = new ArrayList<>(expectedLen);
+        for (ExprOrOpArgNode g : a.getArgs()) {
+          long[] iv = g instanceof ExprNode e ? constInterval(e, depth + 1) : null;
+          if (iv == null) return null;
+          res.add(iv);
+        }
+        return res;
+      }
+      if (oc == 0 && a.getArgs().length == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        OpDefNode dd = resolveOpDef(d);
+        if (dd.getBody() != null && !dd.getInRecursive()) {
+          List<long[]> r = constIntervalProd(dd.getBody(), expectedLen, depth + 1);
+          if (r != null) return r;
+        }
+      }
+    }
+    if (levelOfNode(bd) != 0 || !stateFree(bd, new HashSet<>()) || !pure(bd, new HashSet<>())) return null;
+    tlc2.value.impl.Value v = constBoundEval(bd);
+    if (v instanceof SetOfTuplesValue st && st.sets.length == expectedLen) {
+      List<long[]> res = new ArrayList<>(expectedLen);
+      for (int i = 0; i < expectedLen; i++) {
+        long[] iv = valAsInterval(st.sets[i]);
+        if (iv == null) return null;
+        res.add(iv);
+      }
+      return res;
+    }
+    if (v instanceof SetEnumValue se && safeNormalize(se) && se.elems.size() > 0 && se.elems.size() <= 4096) {
+      int n = se.elems.size();
+      long[] lo = new long[expectedLen], hi = new long[expectedLen];
+      Arrays.fill(lo, Long.MAX_VALUE);
+      Arrays.fill(hi, Long.MIN_VALUE);
+      for (int i = 0; i < n; i++) {
+        if (!(se.elems.elementAt(i) instanceof TupleValue tv) || tv.elems.length != expectedLen) return null;
+        for (int c = 0; c < expectedLen; c++) {
+          if (!(tv.elems[c] instanceof IntValue iv)) return null;
+          if (iv.val < lo[c]) lo[c] = iv.val;
+          if (iv.val > hi[c]) hi[c] = iv.val;
+        }
+      }
+      long prod = 1;
+      List<long[]> res = new ArrayList<>(expectedLen);
+      for (int c = 0; c < expectedLen; c++) {
+        long sz = hi[c] - lo[c] + 1;
+        if (sz <= 0 || prod > (long) n / sz + 1) return null;
+        prod *= sz;
+        res.add(new long[]{lo[c], hi[c]});
+      }
+      if (prod == n) return res;
+    }
+    return null;
+  }
+
+  sealed interface FVal permits FInt, FBool, FStr, FUniv, FTup, FFcn, FRec, FSet, FAny {}
+  record FInt(long lo, long hi) implements FVal {}
+  record FBool() implements FVal {}
+  record FStr() implements FVal {}
+  record FUniv(Univ u) implements FVal {}
+  record FTup(List<FVal> comps) implements FVal {}
+  record FFcn(Univ dom, long[] intDom, FVal rng) implements FVal {}
+  record FRec(Map<String, FVal> fields) implements FVal {}
+  record FSet(Univ u, long[] intDom) implements FVal {}
+  record FAny() implements FVal {}
+
+  static final FBool F_BOOL = new FBool();
+  static final FStr F_STR = new FStr();
+  static final FAny F_ANY = new FAny();
+
+  static final class FEnv {
+    static final FEnv EMPTY_UNSAFE = new FEnv(Map.of(), false, false);
+    static final FEnv EMPTY_SAFE = new FEnv(Map.of(), true, false);
+    static final FEnv UNREACHABLE = new FEnv(Map.of(), false, true);
+    final Map<SymbolNode, FVal> vars;
+    final boolean s0Safe;
+    final boolean unreachable;
+    FEnv(Map<SymbolNode, FVal> vars, boolean s0Safe, boolean unreachable) {
+      this.vars = vars; this.s0Safe = s0Safe; this.unreachable = unreachable;
+    }
+    FEnv with(SymbolNode s, FVal v) {
+      if (unreachable) return this;
+      Map<SymbolNode, FVal> m = new HashMap<>(vars);
+      m.put(s, v);
+      return new FEnv(m, s0Safe, false);
+    }
+    FEnv withS0Safe(boolean safe) {
+      if (unreachable || safe == s0Safe) return this;
+      return new FEnv(vars, safe, false);
+    }
+    FEnv clearLocals() {
+      if (unreachable || vars.isEmpty()) return this;
+      return s0Safe ? EMPTY_SAFE : EMPTY_UNSAFE;
+    }
+    FEnv refineInt(SymbolNode s, long nlo, long nhi) {
+      if (unreachable) return this;
+      FVal cur = vars.get(s);
+      long lo = cur instanceof FInt fi ? Math.max(fi.lo, nlo) : nlo;
+      long hi = cur instanceof FInt fi ? Math.min(fi.hi, nhi) : nhi;
+      if (lo > hi) return UNREACHABLE;
+      if (cur instanceof FInt fi && fi.lo == lo && fi.hi == hi) return this;
+      return with(s, new FInt(lo, hi));
+    }
+    FEnv refineUniv(SymbolNode s, Univ u) {
+      if (unreachable || u == null) return this;
+      if (u.n == 0) return UNREACHABLE;
+      if (u.ints) return refineInt(s, u.lo, u.lo + u.n - 1);
+      return with(s, new FUniv(u));
+    }
+  }
+
+  FVal fValOfTy(Ty t) {
+    if (t == null) return F_ANY;
+    switch (t.k) {
+    case TB: return F_BOOL;
+    case TI: return new FInt(t.lo, t.hi);
+    case TE: return t.fixed != null ? new FUniv(t.fixed) : F_ANY;
+    case TS: return t.fixed != null ? new FSet(t.fixed, null) : F_ANY;
+    default: return F_ANY;
+    }
+  }
+
+  FVal fValOfLay(Lay l) {
+    if (l == null) return F_ANY;
+    if (l.kind == LLEAF) return fValOfTy(l.t);
+    if (l.kind == LFCN) return new FFcn(l.dom, l.dom.ints ? new long[]{l.dom.lo, l.dom.lo + l.dom.n - 1} : null, fValOfLay(l.el));
+    Map<String, FVal> fs = new HashMap<>();
+    for (int i = 0; i < l.fn.size(); i++) {
+      String txt = atomText.get(l.fn.get(i));
+      if (txt != null) fs.put(txt, fValOfLay(l.fl.get(i)));
+    }
+    return new FRec(fs);
+  }
+
+  FVal fValOfConst(tlc2.value.impl.Value v) {
+    if (v instanceof IntValue iv) return new FInt(iv.val, iv.val);
+    if (v instanceof BoolValue) return F_BOOL;
+    if (v instanceof StringValue) return F_STR;
+    if (v instanceof IntervalValue iv) return new FSet(null, iv.low <= iv.high ? new long[]{iv.low, iv.high} : new long[]{1, 0});
+    if (v instanceof TupleValue tv) {
+      List<FVal> cs = new ArrayList<>(tv.elems.length);
+      for (tlc2.value.impl.Value e : tv.elems) cs.add(fValOfConst(e));
+      return new FTup(cs);
+    }
+    if (v instanceof RecordValue rv) {
+      Map<String, FVal> fs = new HashMap<>();
+      for (int i = 0; i < rv.names.length; i++) fs.put(rv.names[i].toString(), fValOfConst(rv.values[i]));
+      return new FRec(fs);
+    }
+    if (v instanceof FcnRcdValue fv) {
+      long[] id = null;
+      if (fv.intv != null) id = new long[]{fv.intv.low, fv.intv.high};
+      else if (fv.domain != null && fv.domain.length > 0) {
+        long lo = Long.MAX_VALUE, hi = Long.MIN_VALUE;
+        boolean allI = true;
+        for (tlc2.value.impl.Value dk : fv.domain) {
+          if (dk instanceof IntValue iv) { lo = Math.min(lo, iv.val); hi = Math.max(hi, iv.val); }
+          else { allI = false; break; }
+        }
+        if (allI && hi - lo + 1 == fv.domain.length) id = new long[]{lo, hi};
+      }
+      if (id != null) {
+        FVal rng = null;
+        for (tlc2.value.impl.Value rv : fv.values) rng = rng == null ? fValOfConst(rv) : fJoin(rng, fValOfConst(rv));
+        return new FFcn(null, id, rng != null ? rng : F_ANY);
+      }
+    }
+    if (v instanceof SetEnumValue se) {
+      long[] iv = valAsInterval(se);
+      if (iv != null) return new FSet(null, iv);
+    }
+    return F_ANY;
+  }
+
+  FVal fJoin(FVal a, FVal b) {
+    if (a == null || b == null) return null;
+    if (a instanceof FInt ia && b instanceof FInt ib) return new FInt(Math.min(ia.lo, ib.lo), Math.max(ia.hi, ib.hi));
+    if (a == F_BOOL && b == F_BOOL) return F_BOOL;
+    if (a == F_STR && b == F_STR) return F_STR;
+    if (a instanceof FUniv ua && b instanceof FUniv ub && ua.u == ub.u) return a;
+    if (a instanceof FFcn fa && b instanceof FFcn fb && fa.dom == fb.dom && Arrays.equals(fa.intDom, fb.intDom))
+      return new FFcn(fa.dom, fa.intDom, fJoin(fa.rng, fb.rng));
+    return F_ANY;
+  }
+
+  boolean fComparable(FVal a, FVal b) {
+    if (a instanceof FInt && b instanceof FInt) return true;
+    if (a == F_BOOL && b == F_BOOL) return true;
+    if (a == F_STR && b == F_STR) return true;
+    if (a == F_STR && b instanceof FUniv ub && ub.u.at != null && !ub.u.hasMv()) return true;
+    if (b == F_STR && a instanceof FUniv ua && ua.u.at != null && !ua.u.hasMv()) return true;
+    if (a instanceof FUniv ua && b instanceof FUniv ub && ua.u.at != null && ub.u.at != null)
+      return !hasTypedMv() || (!ua.u.hasMv() && !ub.u.hasMv());
+    if (a instanceof FTup ta && b instanceof FTup tb && ta.comps.size() == tb.comps.size()) {
+      for (int i = 0; i < ta.comps.size(); i++) if (!fComparable(ta.comps.get(i), tb.comps.get(i))) return false;
+      return true;
+    }
+    return false;
+  }
+
+  boolean fSubUniv(FVal k, Univ dom) {
+    if (dom == null || dom.n == 0) return false;
+    if (dom.ints) return k instanceof FInt fi && fi.lo >= dom.lo && fi.hi <= dom.lo + dom.n - 1;
+    if (dom.comps != null) {
+      if (k instanceof FUniv ku && ku.u == dom) return true;
+      if (k instanceof FTup kt && kt.comps.size() == dom.comps.size()) {
+        for (int i = 0; i < dom.comps.size(); i++) if (!fSubUniv(kt.comps.get(i), dom.comps.get(i))) return false;
+        return true;
+      }
+      return false;
+    }
+    return k instanceof FUniv ku && dom.has(ku.u);
+  }
+
+  boolean fComparableWithUniv(FVal k, Univ u) {
+    if (u == null) return false;
+    if (u.n == 0) return true;
+    if (u.ints) return k instanceof FInt;
+    if (u.comps != null) {
+      if (k instanceof FUniv ku && ku.u == u) return true;
+      if (k instanceof FTup kt && kt.comps.size() == u.comps.size()) {
+        for (int i = 0; i < u.comps.size(); i++) if (!fComparableWithUniv(kt.comps.get(i), u.comps.get(i))) return false;
+        return true;
+      }
+      return false;
+    }
+    if (u.at != null) return fComparable(k, new FUniv(u));
+    return false;
+  }
+
+  Long fConstInt(SemanticNode n, FEnv env) {
+    if (n == null) return null;
+    if (n instanceof LabelNode l) return fConstInt(l.getBody(), env);
+    if (n instanceof NumeralNode nn) return nn.bigVal() == null ? (long) nn.val() : null;
+    if (n instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_nop)
+      return fConstInt(a.getArgs()[0], env);
+    if (n instanceof ExprNode e && levelOfNode(e) == 0 && stateFree(e, new HashSet<>()) && pure(e, new HashSet<>())) {
+      tlc2.value.impl.Value v = constBoundEval(e);
+      if (v instanceof IntValue iv) return (long) iv.val;
+    }
+    return null;
+  }
+
+  SymbolNode fBoundSym(SemanticNode n, FEnv env) {
+    if (n instanceof LabelNode l) return fBoundSym(l.getBody(), env);
+    if (n instanceof OpApplNode a) {
+      if (a.getOperator() instanceof OpDefNode d && BuiltInOPs.getOpCode(d.getName()) == OPCODE_nop) return fBoundSym(a.getArgs()[0], env);
+      if (a.getArgs().length == 0 && env.vars.containsKey(a.getOperator())) return a.getOperator();
+    }
+    return null;
+  }
+
+  FEnv fBindBound(FEnv env, FormalParamNode[] ps, ExprNode bd, boolean isTup, int depth) {
+    if (env.unreachable) return env;
+    if (depth > 24) return null;
+    if (isTup) {
+      List<long[]> ivs = constIntervalProd(bd, ps.length, 0);
+      if (ivs != null) {
+        FEnv r = env;
+        for (int k = 0; k < ps.length; k++) r = r.with(ps[k], new FInt(ivs.get(k)[0], ivs.get(k)[1]));
+        return r;
+      }
+      if (bd instanceof OpApplNode ba && ba.getOperator() instanceof OpDefNode bdOp && BuiltInOPs.getOpCode(bdOp.getName()) == OPCODE_domain) {
+        FVal fv = evalFVal(ba.getArgs()[0], env, new HashSet<>(), depth + 1);
+        if (fv instanceof FFcn ff && ff.dom != null && ff.dom.comps != null && ff.dom.comps.size() == ps.length) {
+          FEnv r = env;
+          for (int k = 0; k < ps.length; k++) {
+            Univ cu = ff.dom.comps.get(k);
+            r = r.with(ps[k], cu.ints ? new FInt(cu.lo, cu.lo + cu.n - 1) : new FUniv(cu));
+          }
+          return r;
+        }
+      }
+      if (levelOfNode(bd) == 0 && stateFree(bd, new HashSet<>()) && pure(bd, new HashSet<>())) {
+        tlc2.value.impl.Value cv = constBoundEval(bd);
+        if (cv instanceof SetEnumValue se && safeNormalize(se) && se.elems.size() == 0) return FEnv.UNREACHABLE;
+        if (cv instanceof SetOfTuplesValue st && st.sets.length == ps.length) {
+          FEnv r = env;
+          for (int k = 0; k < ps.length; k++) {
+            long[] iv = valAsInterval(st.sets[k]);
+            r = r.with(ps[k], iv != null ? new FInt(iv[0], iv[1]) : F_ANY);
+          }
+          return r;
+        }
+      }
+      return null;
+    }
+    FVal ev = fElemValOfBound(bd, env, depth + 1);
+    if (ev == null) return FEnv.UNREACHABLE;
+    FEnv r = env;
+    for (FormalParamNode fp : ps) r = r.with(fp, ev);
+    return r;
+  }
+
+  FVal fElemValOfBound(ExprNode bd, FEnv env, int depth) {
+    if (bd == null || depth > 24) return F_ANY;
+    if (bd instanceof LabelNode l) return fElemValOfBound(unlabel(l), env, depth + 1);
+    if (bd instanceof OpApplNode a && a.getOperator() instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      ExprOrOpArgNode[] g = a.getArgs();
+      if (oc == OPCODE_nop && g[0] instanceof ExprNode e) return fElemValOfBound(e, env, depth + 1);
+      if (oc == OPCODE_domain) {
+        FVal fv = evalFVal(g[0], env, new HashSet<>(), depth + 1);
+        if (fv instanceof FFcn ff) {
+          if (ff.intDom != null) return ff.intDom[0] > ff.intDom[1] ? null : new FInt(ff.intDom[0], ff.intDom[1]);
+          if (ff.dom != null) return ff.dom.n == 0 ? null : ff.dom.ints ? new FInt(ff.dom.lo, ff.dom.lo + ff.dom.n - 1) : new FUniv(ff.dom);
+        }
+      }
+      if (oc == OPCODE_cp) {
+        List<FVal> cs = new ArrayList<>(g.length);
+        for (ExprOrOpArgNode c : g) {
+          FVal cv = c instanceof ExprNode ce ? fElemValOfBound(ce, env, depth + 1) : F_ANY;
+          if (cv == null) return null;
+          cs.add(cv);
+        }
+        return new FTup(cs);
+      }
+      if (oc == 0 && d.getKind() == BuiltInKind && d.getName().toString().equals("BOOLEAN")) return F_BOOL;
+      if (oc == 0 && isStd(d)) {
+        String sn = d.getName().toString();
+        if (sn.equals("Nat")) return new FInt(0, Integer.MAX_VALUE);
+        if (sn.equals("Int")) return new FInt(Integer.MIN_VALUE, Integer.MAX_VALUE);
+      }
+    }
+    long[] iv = constInterval(bd, 0);
+    if (iv != null) return new FInt(iv[0], iv[1]);
+    if (levelOfNode(bd) == 0 && stateFree(bd, new HashSet<>()) && pure(bd, new HashSet<>())) {
+      tlc2.value.impl.Value cv = constBoundEval(bd);
+      if (cv instanceof IntervalValue itv) return itv.low > itv.high ? null : new FInt(itv.low, itv.high);
+      if (cv instanceof SetEnumValue se && safeNormalize(se)) {
+        if (se.elems.size() == 0) return null;
+        boolean allB = true, allS = true, allI = true;
+        long lo = Long.MAX_VALUE, hi = Long.MIN_VALUE;
+        for (int i = 0; i < se.elems.size(); i++) {
+          tlc2.value.impl.Value el = se.elems.elementAt(i);
+          if (!(el instanceof BoolValue)) allB = false;
+          if (!(el instanceof StringValue)) allS = false;
+          if (el instanceof IntValue iel) { lo = Math.min(lo, iel.val); hi = Math.max(hi, iel.val); } else allI = false;
+        }
+        if (allI) return new FInt(lo, hi);
+        if (allB) return F_BOOL;
+        if (allS) return F_STR;
+      }
+      if (cv instanceof SetOfTuplesValue st) {
+        List<FVal> cs = new ArrayList<>(st.sets.length);
+        for (tlc2.value.impl.Value s : st.sets) {
+          long[] siv = valAsInterval(s);
+          cs.add(siv != null ? new FInt(siv[0], siv[1]) : F_ANY);
+        }
+        return new FTup(cs);
+      }
+    }
+    FVal sv = evalFVal(bd, env, new HashSet<>(), depth + 1);
+    if (sv instanceof FSet fs) {
+      if (fs.intDom != null) return fs.intDom[0] > fs.intDom[1] ? null : new FInt(fs.intDom[0], fs.intDom[1]);
+      if (fs.u != null) return fs.u.n == 0 ? null : fs.u.ints ? new FInt(fs.u.lo, fs.u.lo + fs.u.n - 1) : new FUniv(fs.u);
+    }
+    return F_ANY;
+  }
+
+  FEnv fRefine(FEnv env, SemanticNode pred, boolean truth, int depth) {
+    if (env.unreachable || pred == null || depth > 24) return env;
+    if (pred instanceof LabelNode l) return fRefine(env, l.getBody(), truth, depth + 1);
+    if (!(pred instanceof OpApplNode a) || !(a.getOperator() instanceof OpDefNode d)) return env;
+    int oc = BuiltInOPs.getOpCode(d.getName());
+    ExprOrOpArgNode[] g = a.getArgs();
+    switch (oc) {
+    case OPCODE_nop: return fRefine(env, g[0], truth, depth + 1);
+    case OPCODE_lnot: return fRefine(env, g[0], !truth, depth + 1);
+    case OPCODE_land: case OPCODE_cl:
+      if (!truth) return env;
+      for (ExprOrOpArgNode x : g) { env = fRefine(env, x, true, depth + 1); if (env.unreachable) return env; }
+      return env;
+    case OPCODE_lor: case OPCODE_dl:
+      if (truth) return env;
+      for (ExprOrOpArgNode x : g) { env = fRefine(env, x, false, depth + 1); if (env.unreachable) return env; }
+      return env;
+    case OPCODE_implies:
+      if (truth) return env;
+      env = fRefine(env, g[0], true, depth + 1);
+      return fRefine(env, g[1], false, depth + 1);
+    case OPCODE_eq: case OPCODE_noteq: {
+      boolean eq = (oc == OPCODE_eq) == truth;
+      SymbolNode sym = fBoundSym(g[0], env);
+      Long c = sym != null ? fConstInt(g[1], env) : null;
+      if (c == null) { sym = fBoundSym(g[1], env); c = sym != null ? fConstInt(g[0], env) : null; }
+      if (sym != null && c != null && env.vars.get(sym) instanceof FInt fi) {
+        if (eq) return env.refineInt(sym, c, c);
+        if (c == fi.lo) return env.refineInt(sym, fi.lo + 1, fi.hi);
+        if (c == fi.hi) return env.refineInt(sym, fi.lo, fi.hi - 1);
+      }
+      return env;
+    }
+    case OPCODE_in: case OPCODE_notin: {
+      boolean in = (oc == OPCODE_in) == truth;
+      if (!in) return env;
+      SymbolNode sym = fBoundSym(g[0], env);
+      if (sym != null && g[1] instanceof ExprNode rh) {
+        FVal ev = fElemValOfBound(rh, env, depth + 1);
+        if (ev == null) return FEnv.UNREACHABLE;
+        if (ev instanceof FInt fi) return env.refineInt(sym, fi.lo, fi.hi);
+        if (ev instanceof FUniv fu) return env.refineUniv(sym, fu.u);
+      }
+      if (g[0] instanceof OpApplNode ta && ta.getOperator() instanceof OpDefNode td && BuiltInOPs.getOpCode(td.getName()) == OPCODE_tup && g[1] instanceof ExprNode rh) {
+        ExprOrOpArgNode[] tg = ta.getArgs();
+        List<long[]> ivs = constIntervalProd(rh, tg.length, 0);
+        if (ivs != null) {
+          for (int i = 0; i < tg.length; i++) {
+            SymbolNode s = fBoundSym(tg[i], env);
+            if (s != null) env = env.refineInt(s, ivs.get(i)[0], ivs.get(i)[1]);
+          }
+          return env;
+        }
+        if (rh instanceof OpApplNode da && da.getOperator() instanceof OpDefNode dd && BuiltInOPs.getOpCode(dd.getName()) == OPCODE_domain) {
+          FVal fv = evalFVal(da.getArgs()[0], env, new HashSet<>(), depth + 1);
+          if (fv instanceof FFcn ff && ff.dom != null && ff.dom.comps != null && ff.dom.comps.size() == tg.length) {
+            for (int i = 0; i < tg.length; i++) {
+              SymbolNode s = fBoundSym(tg[i], env);
+              if (s != null) env = env.refineUniv(s, ff.dom.comps.get(i));
+            }
+          }
+        }
+      }
+      return env;
+    }
+    case 0:
+      if (isStd(d) && g.length == 2) {
+        String co = cmpOp(d.getName().toString());
+        if (co != null) {
+          SymbolNode sym = fBoundSym(g[0], env);
+          Long c = sym != null ? fConstInt(g[1], env) : null;
+          boolean flip = false;
+          if (c == null) { sym = fBoundSym(g[1], env); c = sym != null ? fConstInt(g[0], env) : null; flip = true; }
+          if (sym != null && c != null && env.vars.get(sym) instanceof FInt) {
+            String op = flip ? (co.equals("<") ? ">" : co.equals(">") ? "<" : co.equals("<=") ? ">=" : "<=") : co;
+            if (!truth) op = op.equals("<") ? ">=" : op.equals("<=") ? ">" : op.equals(">") ? "<=" : "<";
+            switch (op) {
+            case "<": return env.refineInt(sym, Integer.MIN_VALUE, c - 1);
+            case "<=": return env.refineInt(sym, Integer.MIN_VALUE, c);
+            case ">": return env.refineInt(sym, c + 1, Integer.MAX_VALUE);
+            case ">=": return env.refineInt(sym, c, Integer.MAX_VALUE);
+            default: break;
+            }
+          }
+        }
+      }
+      return env;
+    default: return env;
+    }
+  }
+
+  FVal evalFVal(SemanticNode n, FEnv env, Set<OpDefNode> seen, int depth) {
+    if (env.unreachable) return F_ANY;
+    if (n == null || depth > 24) return null;
     switch (n.getKind()) {
-    case NumeralKind: return ((NumeralNode) n).bigVal() != null;
-    case StringKind: return false;
-    case LabelKind: return fcnMayFail(((LabelNode) n).getBody(), seen, depth + 1);
-    case SubstInKind: return fcnMayFail(((SubstInNode) n).getBody(), seen, depth + 1);
+    case NumeralKind: {
+      NumeralNode nn = (NumeralNode) n;
+      return nn.bigVal() == null ? new FInt(nn.val(), nn.val()) : null;
+    }
+    case StringKind: return F_STR;
+    case LabelKind: return evalFVal(((LabelNode) n).getBody(), env, seen, depth + 1);
+    case SubstInKind: {
+      SubstInNode sn = (SubstInNode) n;
+      return sn.getSubsts().length == 0 ? evalFVal(sn.getBody(), env, seen, depth + 1) : null;
+    }
+    case LetInKind: {
+      LetInNode l = (LetInNode) n;
+      FEnv cur = env;
+      for (OpDefNode ld : l.getLets()) {
+        if (ld.getArity() != 0 || ld.getInRecursive() || ld.getBody() == null) return null;
+        FVal lv = evalFVal(ld.getBody(), cur, seen, depth + 1);
+        if (lv == null) return null;
+        cur = cur.with(ld, lv);
+      }
+      return evalFVal(l.getBody(), cur, seen, depth + 1);
+    }
     case OpApplKind: break;
-    default: return true;
+    default: return null;
     }
     OpApplNode a = (OpApplNode) n;
     SymbolNode op = a.getOperator();
     ExprOrOpArgNode[] g = a.getArgs();
-    if (op instanceof FormalParamNode || op instanceof OpDeclNode) return g.length > 0;
-    if (!(op instanceof OpDefNode d)) return true;
+    if (op instanceof FormalParamNode fp) {
+      if (g.length > 0) return null;
+      return env.vars.getOrDefault(fp, F_ANY);
+    }
+    if (op instanceof OpDeclNode cd) {
+      if (g.length > 0 || badSubsts.contains(cd) || aliasedVars.contains(cd)) return null;
+      if (cd.getKind() == VariableDeclKind) {
+        if (env.s0Safe) {
+          Integer vi = varIndex.get(cd);
+          if (vi != null) {
+            if (agg(vi)) return fValOfLay(vlay[vi]);
+            if (typed(vi)) return fValOfTy(vty[vi]);
+          }
+        }
+        return F_ANY;
+      }
+      if (cd.getKind() == ConstantDeclKind) {
+        if (!pureSym(tool, cd, new HashSet<>(), SIDE_EFFECTS)) return null;
+        Object o = tool.lookup(cd, Context.Empty, false);
+        if (o instanceof tlc2.value.impl.Value cv) return fValOfConst(cv);
+        if (o instanceof OpDefNode od && od.getArity() == 0 && od.getBody() != null && !od.getInRecursive() && seen.add(od)) {
+          FVal r = evalFVal(od.getBody(), env.clearLocals(), seen, depth + 1);
+          seen.remove(od);
+          return r;
+        }
+        return F_ANY;
+      }
+      return null;
+    }
+    if (!(op instanceof OpDefNode d)) return null;
+    if (g.length == 0 && env.vars.containsKey(d)) return env.vars.get(d);
     int oc = BuiltInOPs.getOpCode(d.getName());
     switch (oc) {
-    case OPCODE_tup: case OPCODE_se: case OPCODE_nop: case OPCODE_cp: case OPCODE_sof: case OPCODE_subset:
-      for (ExprOrOpArgNode x : g) if (fcnMayFail(x, seen, depth + 1)) return true;
-      return false;
-    case OPCODE_rc: case OPCODE_sor:
-      for (ExprOrOpArgNode p : g) if (!(p instanceof OpApplNode pa) || fcnMayFail(pa.getArgs()[1], seen, depth + 1)) return true;
-      return false;
+    case OPCODE_nop: return evalFVal(g[0], env, seen, depth + 1);
+    case OPCODE_tup: {
+      List<FVal> cs = new ArrayList<>(g.length);
+      for (ExprOrOpArgNode x : g) {
+        FVal v = evalFVal(x, env, seen, depth + 1);
+        if (v == null) return null;
+        cs.add(v);
+      }
+      return new FTup(cs);
+    }
+    case OPCODE_se: {
+      FVal[] vs = new FVal[g.length];
+      boolean allInt = g.length > 0;
+      long lo = Long.MAX_VALUE, hi = Long.MIN_VALUE;
+      for (int i = 0; i < g.length; i++) {
+        vs[i] = evalFVal(g[i], env, seen, depth + 1);
+        if (vs[i] == null) return null;
+        if (vs[i] instanceof FInt fi) { lo = Math.min(lo, fi.lo); hi = Math.max(hi, fi.hi); }
+        else allInt = false;
+      }
+      if (g.length >= 2) {
+        for (int i = 1; i < g.length; i++) if (!fComparable(vs[0], vs[i])) return null;
+      }
+      if (g.length == 0) return new FSet(null, new long[]{1, 0});
+      if (allInt) return new FSet(null, new long[]{lo, hi});
+      return F_ANY;
+    }
+    case OPCODE_cp: case OPCODE_sof: case OPCODE_subset:
+      for (ExprOrOpArgNode x : g) if (evalFVal(x, env, seen, depth + 1) == null) return null;
+      return F_ANY;
+    case OPCODE_rc: {
+      Map<String, FVal> fs = new HashMap<>();
+      for (ExprOrOpArgNode p : g) {
+        if (!(p instanceof OpApplNode pa)) return null;
+        FVal fv = evalFVal(pa.getArgs()[1], env, seen, depth + 1);
+        if (fv == null) return null;
+        if (pa.getArgs()[0] instanceof StringNode sn) fs.put(sn.getRep().toString(), fv);
+      }
+      return new FRec(fs);
+    }
+    case OPCODE_sor:
+      for (ExprOrOpArgNode p : g) if (!(p instanceof OpApplNode pa) || evalFVal(pa.getArgs()[1], env, seen, depth + 1) == null) return null;
+      return F_ANY;
+    case OPCODE_lnot: {
+      FVal v = evalFVal(g[0], env, seen, depth + 1);
+      return v == F_BOOL ? F_BOOL : null;
+    }
+    case OPCODE_land: case OPCODE_cl: {
+      FEnv cur = env;
+      for (ExprOrOpArgNode x : g) {
+        if (cur.unreachable) break;
+        if (evalFVal(x, cur, seen, depth + 1) != F_BOOL) return null;
+        cur = fRefine(cur, x, true, depth + 1);
+      }
+      return F_BOOL;
+    }
+    case OPCODE_lor: case OPCODE_dl: {
+      FEnv cur = env;
+      for (ExprOrOpArgNode x : g) {
+        if (cur.unreachable) break;
+        if (evalFVal(x, cur, seen, depth + 1) != F_BOOL) return null;
+        cur = fRefine(cur, x, false, depth + 1);
+      }
+      return F_BOOL;
+    }
+    case OPCODE_implies: {
+      if (evalFVal(g[0], env, seen, depth + 1) != F_BOOL) return null;
+      FEnv cur = fRefine(env, g[0], true, depth + 1);
+      if (!cur.unreachable && evalFVal(g[1], cur, seen, depth + 1) != F_BOOL) return null;
+      return F_BOOL;
+    }
+    case OPCODE_equiv:
+      return evalFVal(g[0], env, seen, depth + 1) == F_BOOL && evalFVal(g[1], env, seen, depth + 1) == F_BOOL ? F_BOOL : null;
+    case OPCODE_eq: case OPCODE_noteq: {
+      FVal a0 = evalFVal(g[0], env, seen, depth + 1), a1 = evalFVal(g[1], env, seen, depth + 1);
+      return a0 != null && a1 != null && fComparable(a0, a1) ? F_BOOL : null;
+    }
+    case OPCODE_in: case OPCODE_notin: {
+      FVal lv = evalFVal(g[0], env, seen, depth + 1);
+      if (lv == null) return null;
+      if (g[1] instanceof OpApplNode sa && sa.getOperator() instanceof OpDefNode sd) {
+        int soc = BuiltInOPs.getOpCode(sd.getName());
+        if (soc == 0 && sd.getKind() == BuiltInKind && sd.getName().toString().equals("BOOLEAN")) return lv == F_BOOL ? F_BOOL : null;
+        if (soc == 0 && isStd(sd) && (sd.getName().toString().equals("Nat") || sd.getName().toString().equals("Int"))) return lv instanceof FInt ? F_BOOL : null;
+        if (soc == OPCODE_domain) {
+          FVal fv = evalFVal(sa.getArgs()[0], env, seen, depth + 1);
+          if (fv instanceof FFcn ff) {
+            if (ff.intDom != null) return lv instanceof FInt ? F_BOOL : null;
+            if (ff.dom != null) return fComparableWithUniv(lv, ff.dom) ? F_BOOL : null;
+          }
+          return null;
+        }
+      }
+      if (g[1] instanceof ExprNode re) {
+        long[] iv = constInterval(re, 0);
+        if (iv != null) return lv instanceof FInt ? F_BOOL : null;
+        FVal rv = evalFVal(re, env, seen, depth + 1);
+        if (rv instanceof FSet fs) {
+          if (fs.intDom != null) return lv instanceof FInt ? F_BOOL : null;
+          if (fs.u != null) return fComparableWithUniv(lv, fs.u) ? F_BOOL : null;
+        }
+      }
+      return null;
+    }
+    case OPCODE_ite: {
+      if (evalFVal(g[0], env, seen, depth + 1) != F_BOOL) return null;
+      FEnv eT = fRefine(env, g[0], true, depth + 1), eF = fRefine(env, g[0], false, depth + 1);
+      FVal vT = eT.unreachable ? null : evalFVal(g[1], eT, seen, depth + 1);
+      if (!eT.unreachable && vT == null) return null;
+      FVal vF = eF.unreachable ? null : evalFVal(g[2], eF, seen, depth + 1);
+      if (!eF.unreachable && vF == null) return null;
+      if (eT.unreachable && eF.unreachable) return F_ANY;
+      if (eT.unreachable) return vF;
+      if (eF.unreachable) return vT;
+      return fJoin(vT, vF);
+    }
+    case OPCODE_case: {
+      FEnv cur = env;
+      FVal res = null;
+      boolean hasOther = false;
+      for (ExprOrOpArgNode p : g) {
+        if (!(p instanceof OpApplNode pa)) return null;
+        if (cur.unreachable) continue;
+        if (pa.getArgs()[0] == null) {
+          hasOther = true;
+          FVal v = evalFVal(pa.getArgs()[1], cur, seen, depth + 1);
+          if (v == null) return null;
+          res = res == null ? v : fJoin(res, v);
+          cur = FEnv.UNREACHABLE;
+        } else {
+          if (evalFVal(pa.getArgs()[0], cur, seen, depth + 1) != F_BOOL) return null;
+          FEnv eArm = fRefine(cur, pa.getArgs()[0], true, depth + 1);
+          if (!eArm.unreachable) {
+            FVal v = evalFVal(pa.getArgs()[1], eArm, seen, depth + 1);
+            if (v == null) return null;
+            res = res == null ? v : fJoin(res, v);
+          }
+          cur = fRefine(cur, pa.getArgs()[0], false, depth + 1);
+        }
+      }
+      if (!hasOther && !cur.unreachable) return null;
+      return res != null ? res : F_ANY;
+    }
+    case OPCODE_fa: {
+      FVal fv = evalFVal(g[0], env, seen, depth + 1);
+      FVal kv = evalFVal(g[1], env, seen, depth + 1);
+      if (fv == null || kv == null) return null;
+      if (fv instanceof FFcn ff) {
+        if (ff.intDom != null && kv instanceof FInt ki && ki.lo >= ff.intDom[0] && ki.hi <= ff.intDom[1]) return ff.rng;
+        if (ff.dom != null && fSubUniv(kv, ff.dom)) return ff.rng;
+      }
+      if (fv instanceof FTup ft && kv instanceof FInt ki && ki.lo == ki.hi && ki.lo >= 1 && ki.lo <= ft.comps.size())
+        return ft.comps.get((int) ki.lo - 1);
+      return null;
+    }
+    case OPCODE_rs: {
+      if (!(g[1] instanceof StringNode sn)) return null;
+      FVal rv = evalFVal(g[0], env, seen, depth + 1);
+      return rv instanceof FRec fr ? fr.fields.get(sn.getRep().toString()) : null;
+    }
     case 0:
-      if (d.getKind() == BuiltInKind) return g.length > 0;
-      if (isStd(d)) return true;
+      if (d.getKind() == BuiltInKind) {
+        if (g.length > 0) return null;
+        String nm = d.getName().toString();
+        if (nm.equals("TRUE") || nm.equals("FALSE")) return F_BOOL;
+        return F_ANY;
+      }
+      if (isStd(d)) {
+        String sn = d.getName().toString();
+        String co = cmpOp(sn);
+        if (co != null && g.length == 2) {
+          FVal a0 = evalFVal(g[0], env, seen, depth + 1), a1 = evalFVal(g[1], env, seen, depth + 1);
+          return a0 instanceof FInt && a1 instanceof FInt ? F_BOOL : null;
+        }
+        if (sn.equals("-.") && g.length == 1) {
+          FVal a0 = evalFVal(g[0], env, seen, depth + 1);
+          if (!(a0 instanceof FInt fi) || fi.lo == Integer.MIN_VALUE) return null;
+          return new FInt(-fi.hi, -fi.lo);
+        }
+        if ((sn.equals("+") || sn.equals("-") || sn.equals("*")) && g.length == 2) {
+          FVal a0 = evalFVal(g[0], env, seen, depth + 1), a1 = evalFVal(g[1], env, seen, depth + 1);
+          if (!(a0 instanceof FInt f0) || !(a1 instanceof FInt f1)) return null;
+          long lo, hi;
+          if (sn.equals("+")) { lo = f0.lo + f1.lo; hi = f0.hi + f1.hi; }
+          else if (sn.equals("-")) { lo = f0.lo - f1.hi; hi = f0.hi - f1.lo; }
+          else {
+            long p1 = f0.lo * f1.lo, p2 = f0.lo * f1.hi, p3 = f0.hi * f1.lo, p4 = f0.hi * f1.hi;
+            lo = Math.min(Math.min(p1, p2), Math.min(p3, p4));
+            hi = Math.max(Math.max(p1, p2), Math.max(p3, p4));
+          }
+          if (lo < Integer.MIN_VALUE || hi > Integer.MAX_VALUE) return null;
+          return new FInt(lo, hi);
+        }
+        if (sn.equals("\\div") && g.length == 2) {
+          FVal a0 = evalFVal(g[0], env, seen, depth + 1), a1 = evalFVal(g[1], env, seen, depth + 1);
+          if (!(a0 instanceof FInt f0) || !(a1 instanceof FInt f1)) return null;
+          if (f1.lo <= 0 && f1.hi >= 0) return null;
+          if (f0.lo == Integer.MIN_VALUE && f1.lo <= -1 && f1.hi >= -1) return null;
+          return new FInt(Integer.MIN_VALUE, Integer.MAX_VALUE);
+        }
+        if (sn.equals("%") && g.length == 2) {
+          FVal a0 = evalFVal(g[0], env, seen, depth + 1), a1 = evalFVal(g[1], env, seen, depth + 1);
+          if (!(a0 instanceof FInt) || !(a1 instanceof FInt f1) || f1.lo < 1) return null;
+          return new FInt(0, f1.hi - 1);
+        }
+        return null;
+      }
       OpDefNode dd = resolveOpDef(d);
-      if (dd.getKind() == UserDefinedOpKind && !dd.getInRecursive() && dd.getBody() != null && seen.add(dd)) {
-        for (ExprOrOpArgNode x : g) if (fcnMayFail(x, seen, depth + 1)) return true;
-        boolean r = fcnMayFail(dd.getBody(), seen, depth + 1);
+      if (dd.getKind() == UserDefinedOpKind && !dd.getInRecursive() && dd.getBody() != null && dd.getArity() == g.length && seen.add(dd)) {
+        FEnv ce = env.clearLocals();
+        FormalParamNode[] dps = dd.getParams();
+        for (int i = 0; i < g.length; i++) {
+          if (dps[i].getArity() > 0) { seen.remove(dd); return null; }
+          FVal av = evalFVal(g[i], env, seen, depth + 1);
+          if (av == null) { seen.remove(dd); return null; }
+          ce = ce.with(dps[i], av);
+        }
+        FVal r = evalFVal(dd.getBody(), ce, seen, depth + 1);
         seen.remove(dd);
         return r;
       }
-      return true;
-    default: return true;
+      return null;
+    default: return null;
     }
+  }
+
+  boolean fcnMayFail(OpApplNode fc, FEnv outerEnv) {
+    FEnv env = outerEnv;
+    FormalParamNode[][] ps = fc.getBdedQuantSymbolLists();
+    ExprNode[] bs = fc.getBdedQuantBounds();
+    boolean[] tup = fc.isBdedQuantATuple();
+    for (int i = 0; i < bs.length; i++) {
+      FEnv next = fBindBound(env, ps[i], bs[i], tup[i], 0);
+      if (next == null) return true;
+      env = next;
+    }
+    return evalFVal(fc.getArgs()[0], env, new HashSet<>(), 0) == null;
   }
 
   Boolean constBoolVal(SemanticNode n) { return constBoolVal(n, 0); }
@@ -782,11 +1529,16 @@ abstract class TlacExpr extends TlacTypes {
     if (levelOfNode(a) != 0 || !stateFree(a, new HashSet<>()) || !pure(a, new HashSet<>(), SIDE_EFFECTS)) return false;
     try {
       long sz = 1;
-      for (ExprNode bd : a.getBdedQuantBounds()) {
-        Object bo = tool.eval(bd, Context.Empty, TLCState.Empty);
+      FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
+      ExprNode[] bs = a.getBdedQuantBounds();
+      boolean[] tup = a.isBdedQuantATuple();
+      for (int i = 0; i < bs.length; i++) {
+        Object bo = tool.eval(bs[i], Context.Empty, TLCState.Empty);
         if (!(bo instanceof tlc2.value.impl.Value bv) || !isFinVal(bv)) return false;
         int n = bv.size();
-        if (n < 0 || (sz *= n) > 4096) return false;
+        if (n < 0) return false;
+        int reps = tup[i] ? 1 : ps[i].length;
+        for (int k = 0; k < reps; k++) if ((sz *= n) > 4096) return false;
       }
       Object o = tool.eval(a, Context.Empty, TLCState.Empty);
       return o instanceof tlc2.value.impl.Value v && deepForceOk(v, 0);
@@ -800,12 +1552,20 @@ abstract class TlacExpr extends TlacTypes {
     final Set<SymbolNode> symsUnderFa = new HashSet<>(), symsUnderDom = new HashSet<>();
     final Map<OpDefNode, Set<SymbolNode>> letPre = new HashMap<>();
     final boolean rankFilter;
-    Set<OpDefNode> d0, d1, d2, active;
+    Map<OpDefNode, Integer> visited;
+    Set<OpDefNode> active;
     int substDepth;
     boolean chg;
     ScanSt() { this(false); }
     ScanSt(boolean rf) { this.rankFilter = rf; }
-    void resetIter() { d0 = new HashSet<>(); d1 = new HashSet<>(); d2 = new HashSet<>(); active = new HashSet<>(); letPre.clear(); chg = false; }
+    void resetIter() { visited = new HashMap<>(); active = new HashSet<>(); letPre.clear(); chg = false; }
+    boolean markVisited(OpDefNode od, boolean u, boolean ud, boolean s0Safe) {
+      int bit = 1 << ((s0Safe ? 0 : 3) + (u ? 2 : ud ? 1 : 0));
+      int old = visited.getOrDefault(od, 0);
+      if ((old & bit) != 0) return false;
+      visited.put(od, old | bit);
+      return true;
+    }
     void recLetPre(OpDefNode d, Set<SymbolNode> sp) {
       Set<SymbolNode> cur = letPre.get(d);
       if (cur == null) letPre.put(d, new HashSet<>(sp));
@@ -813,16 +1573,16 @@ abstract class TlacExpr extends TlacTypes {
     }
   }
 
-  void scanNode(SemanticNode n, boolean underFa, boolean underDom, Set<SymbolNode> strictPre, ScanSt s) {
+  void scanNode(SemanticNode n, boolean underFa, boolean underDom, Set<SymbolNode> strictPre, FEnv fenv, ScanSt s) {
     if (n == null) return;
-    if (n instanceof LabelNode l) { scanNode(l.getBody(), underFa, underDom, strictPre, s); return; }
+    if (n instanceof LabelNode l) { scanNode(l.getBody(), underFa, underDom, strictPre, fenv, s); return; }
     if (n instanceof SubstInNode sn) {
       for (Subst u : sn.getSubsts())
-        scanNode(u.getExpr(), underFa || s.symsUnderFa.contains(u.getOp()), underDom || s.symsUnderDom.contains(u.getOp()), Set.of(), s);
+        scanNode(u.getExpr(), underFa || s.symsUnderFa.contains(u.getOp()), underDom || s.symsUnderDom.contains(u.getOp()), Set.of(), fenv.withS0Safe(fenv.s0Safe && s.substDepth == 0), s);
       boolean simple = isSimpleSubst(sn, null);
       if (!simple) s.substDepth++;
       try {
-        scanNode(sn.getBody(), underFa, underDom, strictPre, s);
+        scanNode(sn.getBody(), underFa, underDom, strictPre, sn.getSubsts().length > 0 ? FEnv.EMPTY_UNSAFE : fenv, s);
       } finally {
         if (!simple) s.substDepth--;
       }
@@ -831,14 +1591,14 @@ abstract class TlacExpr extends TlacTypes {
     if (n instanceof LetInNode l) {
       OpDefNode[] lets = l.getLets();
       for (OpDefNode d : lets) if (d.getArity() == 0 && !d.getInRecursive()) s.letDefs.add(d);
-      scanNode(l.getBody(), underFa, underDom, strictPre, s);
+      scanNode(l.getBody(), underFa, underDom, strictPre, fenv, s);
       for (int i = lets.length - 1; i >= 0; i--) {
         OpDefNode d = lets[i];
         if (d.getBody() == null) continue;
         boolean du = (d.getArity() == 0 && s.symsUnderFa.contains(d)) || (d.getArity() > 0 && s.opsUnderFa.contains(d));
         boolean dd = (d.getArity() == 0 && s.symsUnderDom.contains(d)) || (d.getArity() > 0 && s.opsUnderDom.contains(d));
         Set<SymbolNode> lp = d.getArity() == 0 ? s.letPre.getOrDefault(d, Set.of()) : Set.of();
-        scanNode(d.getBody(), du, dd, lp, s);
+        scanNode(d.getBody(), du, dd, lp, fenv, s);
       }
       return;
     }
@@ -848,7 +1608,7 @@ abstract class TlacExpr extends TlacTypes {
         boolean isLam = dd.getName().toString().equals("LAMBDA");
         if (dd.getBody() != null && s.active.add(dd)) {
           if (!isLam && s.opsUnderFa.add(dd)) s.chg = true;
-          scanNode(dd.getBody(), isLam ? underFa : true, isLam ? underDom : true, isLam ? strictPre : Set.of(), s);
+          scanNode(dd.getBody(), isLam ? underFa : true, isLam ? underDom : true, isLam ? strictPre : Set.of(), isLam ? fenv : FEnv.EMPTY_UNSAFE, s);
           s.active.remove(dd);
         }
       }
@@ -862,7 +1622,7 @@ abstract class TlacExpr extends TlacTypes {
         if (underFa && !strictPre.contains(fp) && s.symsUnderFa.add(fp)) s.chg = true;
         if (underDom && s.symsUnderDom.add(fp)) s.chg = true;
       } else {
-        for (ExprOrOpArgNode arg : g) scanNode(arg, true, true, strictPre, s);
+        for (ExprOrOpArgNode arg : g) scanNode(arg, true, true, strictPre, fenv, s);
       }
       return;
     }
@@ -876,38 +1636,39 @@ abstract class TlacExpr extends TlacTypes {
           if (underFa && s.opsUnderFa.add(od)) s.chg = true;
           if (underDom && s.opsUnderDom.add(od)) s.chg = true;
           boolean u = underFa || s.opsUnderFa.contains(od), ud = underDom || s.opsUnderDom.contains(od);
-          if ((u ? s.d1 : ud ? s.d2 : s.d0).add(od) && s.active.add(od)) {
-            scanNode(od.getBody(), u, ud, Set.of(), s);
+          boolean cs = fenv.s0Safe && s.substDepth == 0;
+          if (s.markVisited(od, u, ud, cs) && s.active.add(od)) {
+            scanNode(od.getBody(), u, ud, Set.of(), cs ? FEnv.EMPTY_SAFE : FEnv.EMPTY_UNSAFE, s);
             s.active.remove(od);
           }
           for (int i = 0; i < g.length; i++)
-            scanNode(g[i], i < od.getParams().length && s.symsUnderFa.contains(od.getParams()[i]), i < od.getParams().length && s.symsUnderDom.contains(od.getParams()[i]), strictPre, s);
+            scanNode(g[i], i < od.getParams().length && s.symsUnderFa.contains(od.getParams()[i]), i < od.getParams().length && s.symsUnderDom.contains(od.getParams()[i]), strictPre, fenv, s);
           return;
         }
       }
-      for (ExprOrOpArgNode arg : g) scanNode(arg, false, false, strictPre, s);
+      for (ExprOrOpArgNode arg : g) scanNode(arg, false, false, strictPre, fenv, s);
       return;
     }
     if (op instanceof ThmOrAssumpDefNode td && g.length == 0) {
       ExprNode tb = thmBody(td);
-      if (tb != null) scanNode(tb, underFa, underDom, Set.of(), s);
+      if (tb != null) scanNode(tb, underFa, underDom, Set.of(), FEnv.EMPTY_UNSAFE, s);
       return;
     }
     if (!(op instanceof OpDefNode d)) return;
     int oc = BuiltInOPs.getOpCode(d.getName());
     if (oc == OPCODE_fa) {
-      scanNode(g[0], !s.rankFilter || underFa || (mayReturnLazyRank(g[0], new HashSet<>(), 0) & 1) != 0, false, strictPre, s);
-      scanNode(g[1], false, false, strictPre, s);
+      scanNode(g[0], !s.rankFilter || underFa || (mayReturnLazyRank(g[0], new HashSet<>(), 0) & 1) != 0, false, strictPre, fenv, s);
+      scanNode(g[1], false, false, strictPre, fenv, s);
       return;
     }
     if (oc == OPCODE_domain) {
-      scanNode(g[0], false, true, strictPre, s);
+      scanNode(g[0], false, true, strictPre, fenv, s);
       return;
     }
     if (oc == OPCODE_rfs) {
       ExprNode[] bs = a.getBdedQuantBounds();
-      for (ExprNode bd : bs) scanNode(bd, false, false, strictPre, s);
-      scanNode(g[0], underFa, false, strictPre, s);
+      for (ExprNode bd : bs) scanNode(bd, false, false, strictPre, fenv, s);
+      scanNode(g[0], underFa, false, strictPre, fenv, s);
       return;
     }
     if (oc == OPCODE_fc || oc == OPCODE_nrfs) {
@@ -915,7 +1676,7 @@ abstract class TlacExpr extends TlacTypes {
       int mk = 3;
       Set<SymbolNode> bsp = strictPre;
       for (ExprNode bd : bs) {
-        scanNode(bd, false, false, strictPre, s);
+        scanNode(bd, false, false, strictPre, fenv, s);
         if (!s.rankFilter) mk = Math.min(mk, s.substDepth == 0 ? boundKind(bd, new HashSet<>(), 0) : 0);
         Set<SymbolNode> sb = strictAtZero(bd);
         if (!sb.isEmpty()) { if (bsp == strictPre) bsp = new HashSet<>(strictPre); bsp.addAll(sb); }
@@ -924,20 +1685,21 @@ abstract class TlacExpr extends TlacTypes {
       if (s.rankFilter) {
         lz = lazyFcs.contains(a);
       } else {
+        FEnv checkEnv = s.substDepth == 0 ? fenv : FEnv.EMPTY_UNSAFE;
         if (mk == 0) lz = true;
-        else if (mk == 1) lz = underFa || (underDom && fcnMayFail(g[0], new HashSet<>(), 0));
-        else if (mk == 2) lz = (underFa || underDom) && fcnMayFail(g[0], new HashSet<>(), 0);
-        else lz = underFa && fcnMayFail(g[0], new HashSet<>(), 0);
-        if (lz && oc == OPCODE_fc && mk >= 1 && s.substDepth == 0 && constFcnOk(a)) lz = false;
+        else if (mk == 1) lz = underFa || (underDom && fcnMayFail(a, checkEnv));
+        else if (mk == 2) lz = (underFa || underDom) && fcnMayFail(a, checkEnv);
+        else lz = underFa && fcnMayFail(a, checkEnv);
+        if (lz && (oc == OPCODE_fc || oc == OPCODE_nrfs) && mk >= 1 && s.substDepth == 0 && constFcnOk(a)) lz = false;
         if (lz && lazyFcs.add(a)) s.chg = true;
       }
-      scanNode(g[0], lz, false, bsp, s);
+      scanNode(g[0], lz, false, bsp, fenv, s);
       return;
     }
     if (oc == OPCODE_cl || oc == OPCODE_land || oc == OPCODE_dl || oc == OPCODE_lor || oc == OPCODE_implies) {
       Set<SymbolNode> sp = strictPre;
       for (int i = 0; i < g.length; i++) {
-        scanNode(g[i], false, false, sp, s);
+        scanNode(g[i], false, false, sp, fenv, s);
         if (i + 1 < g.length) {
           Set<SymbolNode> s0 = strictAtZero(g[i]);
           if (!s0.isEmpty()) { if (sp == strictPre) sp = new HashSet<>(strictPre); sp.addAll(s0); }
@@ -946,44 +1708,44 @@ abstract class TlacExpr extends TlacTypes {
       return;
     }
     if (oc == OPCODE_ite) {
-      scanNode(g[0], false, false, strictPre, s);
+      scanNode(g[0], false, false, strictPre, fenv, s);
       Boolean cb = s.substDepth == 0 ? constBoolVal(g[0]) : null;
       Set<SymbolNode> sT = strictAtZeroOn(g[0], true, 0), sF = strictAtZeroOn(g[0], false, 0);
       Set<SymbolNode> spT = sT.isEmpty() ? strictPre : new HashSet<>(strictPre);
       if (!sT.isEmpty()) spT.addAll(sT);
       Set<SymbolNode> spF = sF.isEmpty() ? strictPre : new HashSet<>(strictPre);
       if (!sF.isEmpty()) spF.addAll(sF);
-      if (!Boolean.FALSE.equals(cb)) scanNode(g[1], underFa, underDom, spT, s);
-      if (!Boolean.TRUE.equals(cb)) scanNode(g[2], underFa, underDom, spF, s);
+      if (!Boolean.FALSE.equals(cb)) scanNode(g[1], underFa, underDom, spT, fenv, s);
+      if (!Boolean.TRUE.equals(cb)) scanNode(g[2], underFa, underDom, spF, fenv, s);
       return;
     }
     if (oc == OPCODE_case) {
       for (ExprOrOpArgNode p : g) {
         ExprOrOpArgNode[] pa = ((OpApplNode) p).getArgs();
-        if (pa[0] != null) scanNode(pa[0], false, false, strictPre, s);
-        scanNode(pa[1], underFa, underDom, strictPre, s);
+        if (pa[0] != null) scanNode(pa[0], false, false, strictPre, fenv, s);
+        scanNode(pa[1], underFa, underDom, strictPre, fenv, s);
       }
       return;
     }
     if (oc == OPCODE_tup || oc == OPCODE_nop) {
-      for (ExprOrOpArgNode x : g) scanNode(x, underFa, underDom, strictPre, s);
+      for (ExprOrOpArgNode x : g) scanNode(x, underFa, underDom, strictPre, fenv, s);
       return;
     }
     if (oc == OPCODE_rc) {
-      for (ExprOrOpArgNode p : g) scanNode(((OpApplNode) p).getArgs()[1], underFa, underDom, strictPre, s);
+      for (ExprOrOpArgNode p : g) scanNode(((OpApplNode) p).getArgs()[1], underFa, underDom, strictPre, fenv, s);
       return;
     }
     if (oc == OPCODE_rs) {
-      scanNode(g[0], underFa, underDom, strictPre, s);
-      scanNode(g[1], false, false, strictPre, s);
+      scanNode(g[0], underFa, underDom, strictPre, fenv, s);
+      scanNode(g[1], false, false, strictPre, fenv, s);
       return;
     }
     if (oc == OPCODE_exc) {
-      scanNode(g[0], underFa, underDom, strictPre, s);
+      scanNode(g[0], underFa, underDom, strictPre, fenv, s);
       for (int i = 1; i < g.length; i++) {
         ExprOrOpArgNode[] pa = ((OpApplNode) g[i]).getArgs();
-        for (ExprOrOpArgNode pk : ((OpApplNode) pa[0]).getArgs()) scanNode(pk, false, false, strictPre, s);
-        scanNode(pa[1], underFa, underDom, strictPre, s);
+        for (ExprOrOpArgNode pk : ((OpApplNode) pa[0]).getArgs()) scanNode(pk, false, false, strictPre, fenv, s);
+        scanNode(pa[1], underFa, underDom, strictPre, fenv, s);
       }
       return;
     }
@@ -998,15 +1760,16 @@ abstract class TlacExpr extends TlacTypes {
       if (underDom && s.opsUnderDom.add(dd)) s.chg = true;
       if (dd.getBody() != null) {
         boolean u = underFa || s.opsUnderFa.contains(dd), ud = underDom || s.opsUnderDom.contains(dd);
-        if ((u ? s.d1 : ud ? s.d2 : s.d0).add(dd) && s.active.add(dd)) {
-          scanNode(dd.getBody(), u, ud, Set.of(), s);
+        boolean cs = fenv.s0Safe && s.substDepth == 0;
+        if (s.markVisited(dd, u, ud, cs) && s.active.add(dd)) {
+          scanNode(dd.getBody(), u, ud, Set.of(), cs ? FEnv.EMPTY_SAFE : FEnv.EMPTY_UNSAFE, s);
           s.active.remove(dd);
         }
         FormalParamNode[] ps = dd.getParams();
         for (int i = 0; i < g.length; i++) {
           boolean af = i < ps.length && (ps[i].getArity() > 0 || s.symsUnderFa.contains(ps[i]));
           boolean ad = i < ps.length && (ps[i].getArity() > 0 || s.symsUnderDom.contains(ps[i]));
-          scanNode(g[i], af, ad, strictPre, s);
+          scanNode(g[i], af, ad, strictPre, fenv, s);
         }
         return;
       }
@@ -1014,32 +1777,41 @@ abstract class TlacExpr extends TlacTypes {
     if (oc == 0 && isStd(d)) {
       String sn = d.getName().toString();
       if (sn.equals("@@") || sn.equals("TLCEval")) {
-        for (ExprOrOpArgNode x : g) scanNode(x, underFa, underDom, strictPre, s);
+        for (ExprOrOpArgNode x : g) scanNode(x, underFa, underDom, strictPre, fenv, s);
         return;
       }
       if (sn.equals("Print")) {
-        scanNode(g[0], false, false, strictPre, s);
-        scanNode(g[1], underFa, underDom, strictPre, s);
+        scanNode(g[0], false, false, strictPre, fenv, s);
+        scanNode(g[1], underFa, underDom, strictPre, fenv, s);
         return;
       }
       if (sn.equals("SelectSeq") && g.length >= 2) {
-        scanNode(g[0], false, false, strictPre, s);
+        scanNode(g[0], false, false, strictPre, fenv, s);
         Set<SymbolNode> sp = strictPre, s0 = strictAtZero(g[0]);
         if (!s0.isEmpty()) { sp = new HashSet<>(strictPre); sp.addAll(s0); }
-        scanNode(g[1], false, false, sp, s);
+        scanNode(g[1], false, false, sp, fenv, s);
         return;
       }
     }
+    boolean childSafe = fenv.s0Safe && oc != OPCODE_prime && oc != OPCODE_enabled && oc != OPCODE_unchanged && oc != OPCODE_sa && oc != OPCODE_aa;
+    FEnv cfenv = childSafe ? fenv : fenv.withS0Safe(false);
     ExprNode[] bs = a.getBdedQuantBounds();
+    FormalParamNode[][] qps = a.getBdedQuantSymbolLists();
+    boolean[] qtup = a.isBdedQuantATuple();
     Set<SymbolNode> bsp = strictPre;
     if (bs != null && bs.length > 0) {
-      for (ExprNode bd : bs) {
-        scanNode(bd, false, false, strictPre, s);
+      for (int i = 0; i < bs.length; i++) {
+        ExprNode bd = bs[i];
+        scanNode(bd, false, false, strictPre, cfenv, s);
         Set<SymbolNode> sb = strictAtZero(bd);
         if (!sb.isEmpty()) { if (bsp == strictPre) bsp = new HashSet<>(strictPre); bsp.addAll(sb); }
+        if (!s.rankFilter && s.substDepth == 0 && qps != null && i < qps.length && qtup != null && i < qtup.length) {
+          FEnv bf = fBindBound(cfenv, qps[i], bd, qtup[i], 0);
+          if (bf != null && !bf.unreachable) cfenv = bf;
+        }
       }
     }
-    for (ExprOrOpArgNode x : g) scanNode(x, false, false, bsp, s);
+    for (ExprOrOpArgNode x : g) scanNode(x, false, false, bsp, cfenv, s);
   }
 
   static int mlJoin(int a, int b) { return a | b; }
@@ -1254,14 +2026,18 @@ abstract class TlacExpr extends TlacTypes {
         if (sb instanceof BSubst bs) return fcnSafeInCtx(bs.e(), x.withSubst(bs.env(), bs.subst()), depth + 1);
         if (sb != null) return false;
       }
-      if (cd.getKind() == VariableDeclKind) return true;
+      if (cd.getKind() == VariableDeclKind) return !x.primed && !x.init && s0Unsure == 0;
       return cd.getKind() == ConstantDeclKind && constEval(a) != null;
     }
     if (!(op instanceof OpDefNode d)) return false;
     int oc = BuiltInOPs.getOpCode(d.getName());
     switch (oc) {
     case OPCODE_nop: return fcnSafeInCtx(g[0], x, depth + 1);
-    case OPCODE_eq: case OPCODE_noteq: return fcnSafeInCtx(g[0], x, depth + 1) && fcnSafeInCtx(g[1], x, depth + 1);
+    case OPCODE_eq: case OPCODE_noteq: {
+      if (!fcnSafeInCtx(g[0], x, depth + 1) || !fcnSafeInCtx(g[1], x, depth + 1)) return false;
+      TX t0 = tv(g[0], x), t1 = tv(g[1], x);
+      return t0 != null && t1 != null && t0.t.k == t1.t.k && (t0.t.k == TB || t0.t.k == TI || (t0.t.k == TE && !hasTypedMv()));
+    }
     case OPCODE_ite: {
       if (!(g[0] instanceof OpApplNode ca && ca.getOperator() instanceof OpDefNode cd)) return false;
       int coc = BuiltInOPs.getOpCode(cd.getName());
@@ -1272,7 +2048,7 @@ abstract class TlacExpr extends TlacTypes {
       if (g[0] instanceof OpApplNode fa && fa.getArgs().length == 0 && fa.getOperator() instanceof FormalParamNode fp && x.env.get(fp) instanceof BVal bv && bv.idxUniv() != null && bv.idxUniv().comps != null && g[1] instanceof NumeralNode nn && nn.bigVal() == null)
         return nn.val() >= 1 && nn.val() <= bv.idxUniv().comps.size();
       Loc fl = loc(g[0], x);
-      if (fl != null && fl.lay.kind == LFCN && g[1] instanceof OpApplNode ka && ka.getArgs().length == 0 && ka.getOperator() instanceof FormalParamNode kfp && x.env.get(kfp) instanceof BVal kbv && kbv.idxUniv() == fl.lay.dom)
+      if (fl != null && !fl.chk && fl.lay.kind == LFCN && g[1] instanceof OpApplNode ka && ka.getArgs().length == 0 && ka.getOperator() instanceof FormalParamNode kfp && x.env.get(kfp) instanceof BVal kbv && kbv.idxUniv() == fl.lay.dom)
         return true;
       return false;
     }
@@ -1422,7 +2198,8 @@ abstract class TlacExpr extends TlacTypes {
         tlc2.value.impl.Value dv = x.subst == null && levelOfNode(bd) == 0 && stateFree(bd, new HashSet<>()) ? constBoundEval(bd) : null;
         if (dv != null && domUniv(dv) != null) {
           Univ u = domUniv(dv);
-          BVal kbv = new BVal("__nonlazy__", null, null, null, false, null, null, null, false, null, null, -1, u, "0", x.scope);
+          Ty kt = u.comps != null || u.vals != null ? null : u.ints ? tInt(u.lo, u.lo + u.n - 1) : new Ty(TE, 0, 0, u, null);
+          BVal kbv = new BVal("__nonlazy__", kt, null, null, false, null, null, null, false, null, null, -1, u, "0", x.scope);
           Ctx kx = x.env(x.env.with(a.getBdedQuantSymbolLists()[0][0], kbv));
           if (fcnSafeInCtx(g[0], kx, 0) && !mayBeLazyInCtx(g[0], kx, seen, depth + 1)) return false;
         }
@@ -1665,11 +2442,13 @@ abstract class TlacExpr extends TlacTypes {
     if (sym != null && !sym.isEmpty())
       for (OpDefNode od : tool.getSpecProcessor().getRootModule().getOpDefs())
         if (od.getName().toString().equals(sym) && od.getBody() != null) roots.add(od.getBody());
+    Action nextAct = tool.getNextStateSpec();
+    SemanticNode nextSafeRoot = (!NOFAST && !boxedMode && nextAct != null && nextAct.con == Context.Empty) ? nextAct.pred : null;
     ScanSt st = new ScanSt();
     boolean conv = false;
     for (int iter = 0; iter < 256; iter++) {
       st.resetIter();
-      for (SemanticNode r : roots) scanNode(r, false, false, Set.of(), st);
+      for (SemanticNode r : roots) scanNode(r, false, false, Set.of(), r == nextSafeRoot ? FEnv.EMPTY_SAFE : FEnv.EMPTY_UNSAFE, st);
       if (!st.chg) { conv = true; break; }
     }
     if (!conv) throw refuse("lazy analysis did not converge", null);
@@ -1687,7 +2466,7 @@ abstract class TlacExpr extends TlacTypes {
     conv = false;
     for (int iter = 0; iter < 256; iter++) {
       st2.resetIter();
-      for (SemanticNode r : roots) scanNode(r, false, false, Set.of(), st2);
+      for (SemanticNode r : roots) scanNode(r, false, false, Set.of(), FEnv.EMPTY_UNSAFE, st2);
       if (!st2.chg) { conv = true; break; }
     }
     if (!conv) throw refuse("lazy analysis did not converge", null);
@@ -2189,16 +2968,46 @@ abstract class TlacExpr extends TlacTypes {
       Ctx hx = new Ctx(he, x.primed, x.init, hat, lv, -1L, 0L, ++fnScope, false, Map.of(), Map.of(), hs, x.en);
       Ctx[] acx = { hx.live("_arg") };
       if (ps.length == 1 && !tup[0] && ps[0].length == 1) {
-        abBody.append("  if (!set_mem(_dom, _arg)) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
-        acx[0] = acx[0].bindVal(ps[0][0], "_arg");
+        long[] iv = x.subst == null ? constInterval(bs[0], 0) : null;
+        if (iv != null) {
+          abBody.append("  if (__builtin_expect(VK(_arg) == K_INT, 1)) { int64_t _iv = int_of(_arg); if (_iv < ").append(iv[0]).append("ll || _iv > ").append(iv[1]).append("ll) { if (_sel) return VNONE; tl_fail(75, \"domain\"); } } else if (!set_mem(_dom, _arg)) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+          acx[0] = acx[0].bindValT(ps[0][0], "_arg", tInt(iv[0], iv[1]));
+        } else {
+          abBody.append("  if (!set_mem(_dom, _arg)) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+          acx[0] = acx[0].bindVal(ps[0][0], "_arg");
+        }
       } else if (ps.length == 1 && tup[0]) {
-        abBody.append("  if (!set_mem(_dom, _arg)) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
-        abBody.append("  if (VLAZYF(_arg)) _arg = fcn_force(_arg);\n");
-        abBody.append("  if (VK(_arg) != K_FCN || !(VSEQ(_arg) || VN(_arg) == 0) || VN(_arg) != ").append(ps[0].length).append(") { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
-        for (int k = 0; k < ps[0].length; k++) {
-          String tv = nm("_t");
-          abBody.append("  V ").append(tv).append(" = VD(_arg)[").append(ps[0].length + k).append("];\n");
-          acx[0] = acx[0].bindVal(ps[0][k], tv);
+        List<long[]> ivs = x.subst == null ? constIntervalProd(bs[0], ps[0].length, 0) : null;
+        if (ivs != null) {
+          int m = ps[0].length;
+          abBody.append("  if (__builtin_expect(VK(_arg) == K_FCN && VSEQ(_arg) && VN(_arg) == ").append(m).append("u && !VLAZYF(_arg), 1)) {\n");
+          StringBuilder kc = new StringBuilder(), rc = new StringBuilder();
+          for (int k = 0; k < m; k++) {
+            abBody.append("    V _tk").append(k).append(" = VD(_arg)[").append(m + k).append("];\n");
+            if (k > 0) { kc.append(" && "); rc.append(" || "); }
+            kc.append("VK(_tk").append(k).append(") == K_INT");
+            rc.append("int_of(_tk").append(k).append(") < ").append(ivs.get(k)[0]).append("ll || int_of(_tk").append(k).append(") > ").append(ivs.get(k)[1]).append("ll");
+          }
+          abBody.append("    if (__builtin_expect(").append(kc).append(", 1)) { if (").append(rc).append(") { if (_sel) return VNONE; tl_fail(75, \"domain\"); } } else if (!set_mem(_dom, _arg)) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+          abBody.append("  } else {\n");
+          abBody.append("    if (!set_mem(_dom, _arg)) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+          abBody.append("    if (VLAZYF(_arg)) _arg = fcn_force(_arg);\n");
+          abBody.append("    if (VK(_arg) != K_FCN || !(VSEQ(_arg) || VN(_arg) == 0) || VN(_arg) != ").append(m).append(") { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+          abBody.append("  }\n");
+          for (int k = 0; k < m; k++) {
+            String tv = nm("_t");
+            abBody.append("  V ").append(tv).append(" = VD(_arg)[").append(m + k).append("];\n");
+            acx[0] = acx[0].bindValT(ps[0][k], tv, tInt(ivs.get(k)[0], ivs.get(k)[1]));
+          }
+        } else {
+          abBody.append("  if (!set_mem(_dom, _arg)) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+          abBody.append("  if (VLAZYF(_arg)) _arg = fcn_force(_arg);\n");
+          abBody.append("  if (VK(_arg) != K_FCN || !(VSEQ(_arg) || VN(_arg) == 0) || VN(_arg) != ").append(ps[0].length).append(") { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+          for (int k = 0; k < ps[0].length; k++) {
+            String tv = nm("_t");
+            abBody.append("  V ").append(tv).append(" = VD(_arg)[").append(ps[0].length + k).append("];\n");
+            acx[0] = acx[0].bindVal(ps[0][k], tv);
+          }
         }
       } else {
         abBody.append("  if (VLAZYF(_arg)) _arg = fcn_force(_arg);\n");
@@ -2219,11 +3028,17 @@ abstract class TlacExpr extends TlacTypes {
             }
             cci++;
           } else {
+            long[] iv = x.subst == null ? constInterval(bs[i], 0) : null;
             for (FormalParamNode fp : ps[i]) {
               String cv = nm("_lc");
               abBody.append("  V ").append(cv).append(" = VD(_arg)[").append(total + cci).append("];\n");
-              abBody.append("  if (!set_mem(VD(_dom)[").append(cci).append("], ").append(cv).append(")) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
-              acx[0] = acx[0].bindVal(fp, cv);
+              if (iv != null) {
+                abBody.append("  if (__builtin_expect(VK(").append(cv).append(") == K_INT, 1)) { int64_t _iv = int_of(").append(cv).append("); if (_iv < ").append(iv[0]).append("ll || _iv > ").append(iv[1]).append("ll) { if (_sel) return VNONE; tl_fail(75, \"domain\"); } } else if (!set_mem(VD(_dom)[").append(cci).append("], ").append(cv).append(")) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+                acx[0] = acx[0].bindValT(fp, cv, tInt(iv[0], iv[1]));
+              } else {
+                abBody.append("  if (!set_mem(VD(_dom)[").append(cci).append("], ").append(cv).append(")) { if (_sel) return VNONE; tl_fail(75, \"domain\"); }\n");
+                acx[0] = acx[0].bindVal(fp, cv);
+              }
               cci++;
             }
           }
@@ -2923,10 +3738,11 @@ abstract class TlacExpr extends TlacTypes {
       if (specHasLazyFcn) o.append("if (VLAZYF(").append(e).append(")) ").append(e).append(" = fcn_force(").append(e).append("); ");
       o.append("if (VK(").append(e).append(") != K_FCN || !VSEQ(").append(e).append(") || VN(").append(e).append(") != ").append(t.length).append(") tl_fail(75, \"arg mismatch\"); ");
       Ctx c = cx[0].live(e);
+      List<long[]> ivs = !boxedMode && cx[0].subst == null ? constIntervalProd(bs[gi], t.length, 0) : null;
       for (int k = 0; k < t.length; k++) {
         String tv = nm("_t");
         o.append("V ").append(tv).append(" = VD(").append(e).append(")[").append(t.length + k).append("]; ");
-        c = c.bindVal(t[k], tv);
+        c = ivs != null ? c.bindValT(t[k], tv, tInt(ivs.get(k)[0], ivs.get(k)[1])) : c.bindVal(t[k], tv);
       }
       cx[0] = c;
     } else if (dv != null) {
@@ -4696,8 +5512,169 @@ abstract class TlacExpr extends TlacTypes {
     return readVars(d.getBody(), new HashSet<>(), rv) && rv.size() == vars.length && work(d.getBody(), new HashSet<>(), 0) >= 1;
   }
 
+  void collectRecCallees(SemanticNode n, Set<OpDefNode> out, int depth) {
+    if (n == null || depth > 40) return;
+    if (n instanceof LabelNode l) { collectRecCallees(l.getBody(), out, depth + 1); return; }
+    if (n instanceof SubstInNode s) {
+      for (Subst u : s.getSubsts()) collectRecCallees(u.getExpr(), out, depth + 1);
+      collectRecCallees(s.getBody(), out, depth + 1);
+      return;
+    }
+    if (n instanceof LetInNode l) {
+      for (OpDefNode ld : l.getLets()) if (ld.getBody() != null) collectRecCallees(ld.getBody(), out, depth + 1);
+      collectRecCallees(l.getBody(), out, depth + 1);
+      return;
+    }
+    if (n instanceof OpArgNode oa) {
+      if (oa.getOp() instanceof OpDefNode od) {
+        OpDefNode dd = resolveOpDef(od);
+        if (dd.getName().toString().equals("LAMBDA")) collectRecCallees(dd.getBody(), out, depth + 1);
+        else if (dd.getKind() == UserDefinedOpKind && !isStd(dd) && dd.getBody() != null) out.add(dd);
+      } else if (oa.getOp() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+        Object o = tool.lookup(cd, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(cd);
+        if (dd != null && dd.getBody() != null) out.add(dd);
+      }
+      return;
+    }
+    if (!(n instanceof OpApplNode a)) return;
+    SymbolNode op = a.getOperator();
+    if (op instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+      Object o = tool.lookup(cd, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(cd);
+      if (dd != null && dd.getBody() != null) out.add(dd);
+    } else if (op instanceof OpDefNode od && BuiltInOPs.getOpCode(od.getName()) == 0 && od.getKind() == UserDefinedOpKind && !isStd(od)) {
+      OpDefNode dd = resolveOpDef(od);
+      if (dd.getBody() != null) out.add(dd);
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) if (g != null) collectRecCallees(g, out, depth + 1);
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) collectRecCallees(b, out, depth + 1);
+  }
+
+  int recCallCount(SemanticNode n, Set<OpDefNode> scc, int depth) {
+    if (n == null) return 0;
+    if (depth > 40) return 2;
+    if (n instanceof LabelNode l) return recCallCount(l.getBody(), scc, depth + 1);
+    if (n instanceof SubstInNode s) return 2;
+    if (n instanceof LetInNode l) {
+      int c = 0;
+      for (OpDefNode ld : l.getLets()) {
+        if (ld.getBody() == null) continue;
+        int lc = recCallCount(ld.getBody(), scc, depth + 1);
+        if (lc > 0 && (ld.getArity() > 0 || ld.getInRecursive())) return 2;
+        c = Math.min(2, c + lc);
+      }
+      return Math.min(2, c + recCallCount(l.getBody(), scc, depth + 1));
+    }
+    if (n instanceof OpArgNode oa) {
+      if (oa.getOp() instanceof OpDefNode od) {
+        OpDefNode dd = resolveOpDef(od);
+        if (dd.getName().toString().equals("LAMBDA")) return recCallCount(dd.getBody(), scc, depth + 1) > 0 ? 2 : 0;
+        if (scc.contains(dd)) return 2;
+      } else if (oa.getOp() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+        Object o = tool.lookup(cd, Context.Empty, false);
+        OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(cd);
+        if (dd != null && scc.contains(dd)) return 2;
+      }
+      return 0;
+    }
+    if (!(n instanceof OpApplNode a)) return 0;
+    SymbolNode op = a.getOperator();
+    ExprOrOpArgNode[] g = a.getArgs();
+    if (op instanceof FormalParamNode && g.length > 0) return 2;
+    int bc = 0;
+    ExprNode[] bs = a.getBdedQuantBounds();
+    if (bs != null) for (ExprNode b : bs) bc = Math.min(2, bc + recCallCount(b, scc, depth + 1));
+    if (bc >= 2) return 2;
+    if (op instanceof OpDefNode od) {
+      int oc = BuiltInOPs.getOpCode(od.getName());
+      if (oc == OPCODE_ite) {
+        int c0 = recCallCount(g[0], scc, depth + 1);
+        int c1 = recCallCount(g[1], scc, depth + 1);
+        int c2 = recCallCount(g[2], scc, depth + 1);
+        return Math.min(2, bc + c0 + Math.max(c1, c2));
+      }
+      if (oc == OPCODE_case) {
+        int gs = 0, mx = 0;
+        for (ExprOrOpArgNode p : g) {
+          ExprOrOpArgNode[] pa = ((OpApplNode) p).getArgs();
+          if (pa[0] != null) gs = Math.min(2, gs + recCallCount(pa[0], scc, depth + 1));
+          mx = Math.max(mx, recCallCount(pa[1], scc, depth + 1));
+        }
+        return Math.min(2, bc + gs + mx);
+      }
+      switch (oc) {
+      case OPCODE_be: case OPCODE_bf: case OPCODE_bc: case OPCODE_sso: case OPCODE_soa:
+      case OPCODE_fc: case OPCODE_nrfs: case OPCODE_rfs: case OPCODE_ue: case OPCODE_uf: case OPCODE_uc: {
+        for (ExprOrOpArgNode x : g) if (recCallCount(x, scc, depth + 1) > 0) return 2;
+        return bc;
+      }
+      default: break;
+      }
+      int self = 0;
+      if (oc == 0 && od.getKind() == UserDefinedOpKind && !isStd(od) && scc.contains(resolveOpDef(od))) self = 1;
+      int ac = bc + self;
+      for (ExprOrOpArgNode x : g) {
+        if (x != null) ac = Math.min(2, ac + recCallCount(x, scc, depth + 1));
+        if (ac >= 2) return 2;
+      }
+      return ac;
+    }
+    int self = 0;
+    if (op instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+      Object o = tool.lookup(cd, Context.Empty, false);
+      OpDefNode dd = o instanceof OpDefNode od ? od : cfgOverrideOp(cd);
+      if (dd != null && scc.contains(dd)) self = 1;
+    }
+    int ac = bc + self;
+    for (ExprOrOpArgNode x : g) {
+      if (x != null) ac = Math.min(2, ac + recCallCount(x, scc, depth + 1));
+      if (ac >= 2) return 2;
+    }
+    return ac;
+  }
+
+  boolean isLinearRec(OpDefNode d) {
+    if (!d.getInRecursive() || d.getBody() == null) return false;
+    Map<OpDefNode, Set<OpDefNode>> adj = new HashMap<>();
+    ArrayDeque<OpDefNode> q = new ArrayDeque<>();
+    Set<OpDefNode> reach = new HashSet<>();
+    q.add(d);
+    reach.add(d);
+    while (!q.isEmpty()) {
+      OpDefNode u = q.poll();
+      Set<OpDefNode> cs = new HashSet<>();
+      if (u.getBody() != null) collectRecCallees(u.getBody(), cs, 0);
+      adj.put(u, cs);
+      for (OpDefNode v : cs) if (reach.add(v)) q.add(v);
+    }
+    Map<OpDefNode, Set<OpDefNode>> rev = new HashMap<>();
+    for (Map.Entry<OpDefNode, Set<OpDefNode>> e : adj.entrySet())
+      for (OpDefNode v : e.getValue()) rev.computeIfAbsent(v, k -> new HashSet<>()).add(e.getKey());
+    Set<OpDefNode> scc = new HashSet<>();
+    boolean cyclic = false;
+    ArrayDeque<OpDefNode> rq = new ArrayDeque<>();
+    for (OpDefNode p : rev.getOrDefault(d, Set.of())) {
+      cyclic = true;
+      if (scc.add(p)) rq.add(p);
+    }
+    if (!cyclic) return false;
+    while (!rq.isEmpty()) {
+      OpDefNode u = rq.poll();
+      for (OpDefNode p : rev.getOrDefault(u, Set.of())) if (scc.add(p)) rq.add(p);
+    }
+    scc.add(d);
+    for (OpDefNode o : scc) {
+      for (FormalParamNode p : o.getParams()) if (p.getArity() > 0) return false;
+      if (recCallCount(o.getBody(), scc, 0) > 1) return false;
+    }
+    return true;
+  }
+
   List<String> memoKey(OpDefNode d, boolean[] lz) {
     if (NOFAST || d.getBody() == null || !pure(d.getBody(), new HashSet<>(), SIDE_EFFECTS)) return null;
+    if (d.getInRecursive() && isLinearRec(d)) return null;
     Set<Integer> rv = new TreeSet<>();
     if (!readVars(d.getBody(), new HashSet<>(), rv) || (d.getArity() == 0 && rv.isEmpty()) || work(d.getBody(), new HashSet<>(), 0) < (d.getArity() == 0 ? 1 : 4)) return null;
     List<String> k = new ArrayList<>();
@@ -5209,7 +6186,7 @@ abstract class TlacExpr extends TlacTypes {
       FormalParamNode[][] ps = n.getBdedQuantSymbolLists();
       ExprNode[] bs = n.getBdedQuantBounds();
       boolean[] tup = n.isBdedQuantATuple();
-      boolean single = ps.length == 1 && !tup[0] && ps[0].length == 1;
+      boolean single = ps.length == 1 && (tup[0] || ps[0].length == 1);
       String kb = nm("_k"), vb = nm("_v"), w = nm("_w"), mk = nm("_m"), cap = nm("_n");
       StringBuilder o = new StringBuilder("({ size_t " + cap + " = 1; ");
       PreBounds pb = evalBounds(o, ps, bs, tup, x, cap);
@@ -5218,13 +6195,6 @@ abstract class TlacExpr extends TlacTypes {
       if (single) {
         String[] elemVar = new String[1];
         loops(o, ps, bs, tup, 0, 0, cx, new String[] {vb + "[" + w + " - 1]"}, false, elemVar, pb, null, false, null, () -> kb + "[" + w + "] = " + elemVar[0] + "; " + vb + "[" + w + "++] = " + ev(g[0], cx[0]) + "; ");
-      } else if (ps.length == 1 && tup[0]) {
-        loops(o, ps, bs, tup, 0, 0, cx, new String[] {kb + "[" + w + " - 1]", vb + "[" + w + " - 1]"}, false, null, pb, null, false, null, () -> {
-          StringBuilder t = new StringBuilder("{ V _kt[" + ps[0].length + "]; ");
-          for (int i = 0; i < ps[0].length; i++) t.append("_kt[").append(i).append("] = ").append(((BVal) cx[0].env.get(ps[0][i])).c()).append("; ");
-          t.append(kb).append("[").append(w).append("] = mk_seq(_kt, ").append(ps[0].length).append("); ").append(vb).append("[").append(w).append("++] = ").append(ev(g[0], cx[0])).append("; } ");
-          return t.toString();
-        });
       } else {
         int ncomp = 0;
         for (int i = 0; i < ps.length; i++) ncomp += tup[i] ? 1 : ps[i].length;
