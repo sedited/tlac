@@ -951,7 +951,7 @@ VARIABLE x
 Dom == (1..2) \X (1..2)
 Init == x = 0
 Next ==
-  LET g == [<<a, b>> \in Dom |-> IF a = 1 THEN 0 ELSE 1 \div 0]
+  LET g == [<<a, b>> \in Dom |-> IF a = 1 THEN x ELSE 1 \div 0]
   IN x' = g[<<1, 1>>]
 ====
 EOF
@@ -961,7 +961,8 @@ INIT Init
 NEXT Next
 EOF
 run_spec r4_cfg_dom_empty R4CfgDomEmpty R4CfgDomEmpty 75 "failed|domain|exit 75"
-echo "ok   24a_r4_cfg_dom_empty (exit 75 domain error, CONSTANT Dom = {} not bypassed)"
+assert_has_lazy r4_cfg_dom_empty
+echo "ok   24a_r4_cfg_dom_empty (exit 75 domain error, CONSTANT Dom = {} stayed lazy & not bypassed)"
 
 mkdir -p "$W/sp/r4_cfg_dom_chained"
 cat > "$W/sp/r4_cfg_dom_chained/R4CfgDomChained.tla" << 'EOF'
@@ -972,7 +973,7 @@ Dom == (1..2) \X (1..2)
 AltDom == (1..2) \X (1..2)
 Init == x = 0
 Next ==
-  LET g == [<<a, b>> \in Dom |-> IF a = 1 THEN 0 ELSE 1 \div 0]
+  LET g == [<<a, b>> \in Dom |-> IF a = 1 THEN x ELSE 1 \div 0]
   IN x' = g[<<1, 1>>]
 ====
 EOF
@@ -983,7 +984,8 @@ INIT Init
 NEXT Next
 EOF
 run_spec r4_cfg_dom_chained R4CfgDomChained R4CfgDomChained 75 "failed|domain|exit 75"
-echo "ok   24b_r4_cfg_dom_chained_empty (exit 75 domain error, chained Dom <- AltDom = {} not bypassed)"
+assert_has_lazy r4_cfg_dom_chained
+echo "ok   24b_r4_cfg_dom_chained_empty (exit 75 domain error, chained Dom <- AltDom = {} stayed lazy & not bypassed)"
 
 # ============================================================================
 # 25. ADVERSARIAL (R4): OpArgNode CONSTANT override, P(e'), Pass(Q), CONSTANT A <- Apply
@@ -1103,5 +1105,29 @@ grep -q "1 distinct states found" "$W/r4_huge_subset_enum.log" || fail "r4_huge_
 LAST_MC="$(out_dir "$W/o/r4_huge_subset_enum" R4HugeSubsetEnum)/model.c"
 assert_has_lazy r4_huge_subset_enum
 echo "ok   26_r4_huge_subset_enum (1 state in <15s, no OOM/hang in deepForceOk)"
+
+# ============================================================================
+# 27. ADVERSARIAL (R5): deepForceOk must not materialize huge nested FcnLambdaValue
+# ============================================================================
+mkdir -p "$W/sp/r5_huge_nested_fcn"
+cat > "$W/sp/r5_huge_nested_fcn/R5HugeNestedFcn.tla" << 'EOF'
+---- MODULE R5HugeNestedFcn ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next == x' = [i \in 1..2 |-> IF i = 1 THEN 0 ELSE [j \in 1..100000000 |-> j]][1]
+====
+EOF
+cat > "$W/sp/r5_huge_nested_fcn/R5HugeNestedFcn.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+timeout 15 bash -c "
+  TLA_OUT='$W/o/r5_huge_nested_fcn' '$T' '$W/sp/r5_huge_nested_fcn' R5HugeNestedFcn R5HugeNestedFcn > '$W/r5_huge_nested_fcn.log' 2>&1
+" || fail "r5_huge_nested_fcn: timed out or failed! log: $(cat "$W/r5_huge_nested_fcn.log")"
+grep -q "1 distinct states found" "$W/r5_huge_nested_fcn.log" || fail "r5_huge_nested_fcn: unexpected output: $(cat "$W/r5_huge_nested_fcn.log")"
+LAST_MC="$(out_dir "$W/o/r5_huge_nested_fcn" R5HugeNestedFcn)/model.c"
+assert_has_lazy r5_huge_nested_fcn
+echo "ok   27_r5_huge_nested_fcn (1 state in <15s, no OOM/hang on nested 10^8 FcnLambdaValue)"
 
 echo "ALL LAZY_TRIP TESTS PASSED!"

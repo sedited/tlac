@@ -1705,8 +1705,10 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
 
   boolean isCfgValued(OpDefNode d) {
     Set<String> cv = cfgValued();
-    return findSource(d, cur -> cv.contains(cur.getName().toString())
-        || cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName()) ? Boolean.TRUE : null) != null;
+    if (findSource(d, cur -> cv.contains(cur.getName().toString())
+        || cur.getOriginallyDefinedInModuleNode() != null && cv.contains(cur.getOriginallyDefinedInModuleNode().getName() + "!" + cur.getName()) ? Boolean.TRUE : null) != null) return true;
+    String ov = cfgOverrideName(tool, d);
+    return ov != null && cv.contains(ov);
   }
 
   static OpDefNode rootOp(FastTool tool, String name) {

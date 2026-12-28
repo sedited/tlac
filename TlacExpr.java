@@ -1016,6 +1016,7 @@ abstract class TlacExpr extends TlacTypes {
   boolean deepForceOk(tlc2.value.impl.Value v, int depth) {
     if (v == null || depth > 16 || v instanceof LazyValue) return false;
     if (v instanceof FcnLambdaValue lv) {
+      if (depth > 0) return false;
       tlc2.value.impl.Value f = lv.toFcnRcd();
       return f != null && deepForceOk(f, depth + 1);
     }
@@ -1040,8 +1041,31 @@ abstract class TlacExpr extends TlacTypes {
     return v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue;
   }
 
+  boolean hasNestedFcn(SemanticNode n, Set<OpDefNode> seen, int depth) {
+    if (n == null) return false;
+    if (depth > 16) return true;
+    if (n instanceof LabelNode l) return hasNestedFcn(l.getBody(), seen, depth + 1);
+    if (n instanceof LetInNode l) {
+      for (OpDefNode d : l.getLets()) if (hasNestedFcn(d.getBody(), seen, depth + 1)) return true;
+      return hasNestedFcn(l.getBody(), seen, depth + 1);
+    }
+    if (!(n instanceof OpApplNode a)) return false;
+    if (a.getOperator() instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      if (oc == OPCODE_fc || oc == OPCODE_nrfs || oc == OPCODE_rfs || oc == OPCODE_soa || oc == OPCODE_sso) return true;
+      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
+        OpDefNode dd = resolveOpDef(d);
+        if (dd.getBody() != null && seen.add(dd) && hasNestedFcn(dd.getBody(), seen, depth + 1)) return true;
+      }
+    }
+    for (ExprOrOpArgNode g : a.getArgs()) if (hasNestedFcn(g, seen, depth + 1)) return true;
+    if (a.getBdedQuantBounds() != null) for (ExprNode b : a.getBdedQuantBounds()) if (hasNestedFcn(b, seen, depth + 1)) return true;
+    return false;
+  }
+
   boolean constFcnOk(OpApplNode a) {
-    if (levelOfNode(a) != 0 || !stateFree(a, new HashSet<>()) || !pure(a, new HashSet<>(), SIDE_EFFECTS)) return false;
+    if (levelOfNode(a) != 0 || !stateFree(a, new HashSet<>()) || !pure(a, new HashSet<>(), SIDE_EFFECTS)
+        || hasNestedFcn(a.getArgs()[0], new HashSet<>(), 0)) return false;
     try {
       long sz = 1;
       FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
@@ -1122,7 +1146,8 @@ abstract class TlacExpr extends TlacTypes {
       if (oa.getOp() instanceof OpDefNode od) dd = resolveOpDef(od);
       else if (oa.getOp() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
         Object o = tool.lookup(cd, Context.Empty, false);
-        dd = o instanceof OpDefNode od ? resolveOpDef(od) : cfgOverrideOp(cd);
+        OpDefNode od = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
+        if (od != null) dd = resolveOpDef(od);
       } else if (oa.getOp() instanceof FormalParamNode fp && !s0Safe && s.symsUnsafe.add(fp)) {
         s.chg = true;
       }
@@ -1905,7 +1930,8 @@ abstract class TlacExpr extends TlacTypes {
       if (oa.getOp() instanceof OpDefNode od) dd = resolveOpDef(od);
       else if (oa.getOp() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
         Object o = tool.lookup(cd, Context.Empty, false);
-        dd = o instanceof OpDefNode od ? resolveOpDef(od) : cfgOverrideOp(cd);
+        OpDefNode od = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
+        if (od != null) dd = resolveOpDef(od);
       }
       if (dd != null) {
         for (FormalParamNode p : dd.getParams()) if (p.getArity() == 0 && mlPut(lazyFormalParams, p, 15)) chg[0] = true;
@@ -3380,9 +3406,9 @@ abstract class TlacExpr extends TlacTypes {
     Object o = tool.lookup(d, Context.Empty, false);
     if ((!(o instanceof tlc2.value.impl.Value) || o instanceof FcnLambdaValue) && rfsBody(o instanceof OpDefNode od ? od : d) != null) throw refuse("recursive function " + d.getName() + " used other than in an application", n);
     if (o instanceof OpDefNode od && od != d) return evStdOrDef(od, g, x, n);
+    if (g.length == 0 && o instanceof tlc2.value.impl.Value && (isCfgValued(d) || (d.getBody() != null && !pure(d.getBody(), new HashSet<>(), PRINT_OPS)))) return constOf(d, n);
     OpDefNode ov = cfgOverrideOp(d);
     if (ov != null && ov != d && ov.getArity() == g.length) return evStdOrDef(ov, g, x, n);
-    if (g.length == 0 && o instanceof tlc2.value.impl.Value && (isCfgValued(d) || (d.getBody() != null && !pure(d.getBody(), new HashSet<>(), PRINT_OPS)))) return constOf(d, n);
     return evApplDef(d, g, x, n);
   }
 
