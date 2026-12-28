@@ -1344,6 +1344,130 @@ run_tlac "$T" "$W/out/r5_force_nested" "$W/specs" ViewForceR5 ViewForceR5 TLAC_T
 check_eq "r5_force_nested_rc" "$LAST_RC" "0"
 check_eq "r5_force_nested_distinct (2 distinct)" "$(extract_distinct "$LAST_OUT")" "2"
 
+echo "=== 13. Round-6 Audit Regressions (100% non-throwing try_force_cap) ==="
+cat > "$W/specs/ViewForceR6.tla" << 'EOF'
+---- MODULE ViewForceR6 ----
+EXTENDS Integers
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..11
+EmptyCap == ({1} \X {2}) \cap ({3} \X {4})
+RTProd == ({t} \X {2})
+V ==
+  IF t = 0 THEN <<0, {}>>
+  ELSE IF t = 1 THEN <<0, ([{1} -> {1}] \cap [1..268435457 -> {1}]) \X EmptyCap>>
+  ELSE IF t = 2 THEN <<0, ([{1} -> {1}] \ [1..268435457 -> {1}]) \X EmptyCap>>
+  ELSE IF t = 3 THEN <<0, ([{{1}} -> {1}] \cap [SUBSET (1..29) -> {1}]) \X EmptyCap>>
+  ELSE IF t = 4 THEN <<0, ([{1} -> {1}] \cap [Nat -> {1}]) \X EmptyCap>>
+  ELSE IF t = 5 THEN <<0, (RTProd \cup {1}) \X EmptyCap>>
+  ELSE IF t = 6 THEN <<0, (RTProd \cup [a : {1}]) \X EmptyCap>>
+  ELSE IF t = 7 THEN <<0, (RTProd \ {1}) \X EmptyCap>>
+  ELSE IF t = 8 THEN <<0, (RTProd \cap (1..268435457)) \X EmptyCap>>
+  ELSE IF t = 9 THEN <<0, [RTProd \cup {1} -> {}]>>
+  ELSE IF t = 10 THEN <<0, ((1..100000) \X {0}) \cap EmptyCap>>
+  ELSE <<0, (SUBSET ((1..1000) \X (1..1000))) \X EmptyCap>>
+====
+EOF
+cat > "$W/specs/ViewForceR6.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r6_nonthrow_tuple" "$W/specs" ViewForceR6 ViewForceR6 TLAC_THREADS=4
+check_eq "r6_nonthrow_tuple_rc" "$LAST_RC" "0"
+check_eq "r6_nonthrow_tuple_distinct (1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
+
+# Top-level (non-tuple) VIEW regressions + direct raw-K_LAZY non-throwing tl_vhash128 unit test
+cat > "$W/specs/ViewForceTopR6.tla" << 'EOF'
+---- MODULE ViewForceTopR6 ----
+EXTENDS Integers
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..7
+EmptyCap == ({1} \X {2}) \cap ({3} \X {4})
+RTProd == ({t} \X {2})
+V ==
+  IF t = 0 THEN {}
+  ELSE IF t = 1 THEN ([{1} -> {1}] \cap [1..268435457 -> {1}]) \X EmptyCap
+  ELSE IF t = 2 THEN ([{{1}} -> {1}] \cap [SUBSET (1..29) -> {1}]) \X EmptyCap
+  ELSE IF t = 3 THEN ([{1} -> {1}] \cap [Nat -> {1}]) \X EmptyCap
+  ELSE IF t = 4 THEN (RTProd \cup {1}) \X EmptyCap
+  ELSE IF t = 5 THEN (RTProd \cup [a : {1}]) \X EmptyCap
+  ELSE IF t = 6 THEN (RTProd \ {1}) \X EmptyCap
+  ELSE (RTProd \cap (1..268435457)) \X EmptyCap
+====
+EOF
+cat > "$W/specs/ViewForceTopR6.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r6_nonthrow_top" "$W/specs" ViewForceTopR6 ViewForceTopR6 TLAC_THREADS=4
+check_eq "r6_nonthrow_top_rc" "$LAST_RC" "0"
+check_eq "r6_nonthrow_top_distinct (1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
+
+# Also verify tl_vhash128 directly on raw unforced throwing-operand L_CUP/L_DIFF/L_CAP never throws!
+cat > "$W/test_vhash_nonthrow.c" << 'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "tlac.h"
+
+const tl_model tl_spec = {0};
+
+int main(void) {
+  tl_rt_init();
+  tl_transient = 1;
+  V s_a = v_str(0, "a");
+  V nat = mk_lazy(L_NAT, NULL, 0);
+  V v1 = v_int(1), v2 = v_int(2);
+  V set1 = mk_set(&v1, 1), set2 = mk_set(&v2, 1);
+  V set_set1 = mk_set(&set1, 1);
+  V p12_a[2] = {set1, set2};
+  V p12 = mk_lazy(L_PROD, p12_a, 2);
+  V rcd_a[2] = {s_a, set1};
+  V rcd = mk_lazy(L_RCDS, rcd_a, 2);
+  V big_i_a[2] = {v_int(1), v_int(268435457)};
+  V big_intv = mk_lazy(L_INTV, big_i_a, 2);
+  V s1_29 = v_interval(1, 29);
+  V sub29 = mk_lazy(L_SUBSET, &s1_29, 1);
+  V f11_a[2] = {set1, set1}, f11 = mk_lazy(L_FCNS, f11_a, 2);
+  V fbi_a[2] = {big_intv, set1}, fbi = mk_lazy(L_FCNS, fbi_a, 2);
+  V fs1_a[2] = {set_set1, set1}, fs1 = mk_lazy(L_FCNS, fs1_a, 2);
+  V fs29_a[2] = {sub29, set1}, fs29 = mk_lazy(L_FCNS, fs29_a, 2);
+  V fnat_a[2] = {nat, set1}, fnat = mk_lazy(L_FCNS, fnat_a, 2);
+
+  V cases[] = {
+    mk_lazy(L_CAP, (V[]){f11, fbi}, 2),
+    mk_lazy(L_DIFF, (V[]){f11, fbi}, 2),
+    mk_lazy(L_CAP, (V[]){fs1, fs29}, 2),
+    mk_lazy(L_CAP, (V[]){f11, fnat}, 2),
+    mk_lazy(L_CUP, (V[]){p12, set1}, 2),
+    mk_lazy(L_CUP, (V[]){p12, rcd}, 2),
+    mk_lazy(L_DIFF, (V[]){p12, set1}, 2),
+    mk_lazy(L_CAP, (V[]){p12, big_intv}, 2),
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    uint64_t h0 = 0, h1 = 0;
+    tl_vhash128(cases[i], &h0, &h1);
+    assert(h0 != 0 || h1 != 0);
+  }
+  printf("vhash_nonthrow_ok\n");
+  return 0;
+}
+EOF
+clang -O2 -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+  -I"$ROOT/rt" "$W/test_vhash_nonthrow.c" "$ROOT/rt/tlac.c" -o "$W/test_vhash_nonthrow"
+if ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+   "$W/test_vhash_nonthrow" | grep -q "vhash_nonthrow_ok"; then
+  ok "r6_vhash128_nonthrow_raw_asan_ubsan"
+else
+  fail "r6_vhash128_nonthrow_raw_asan_ubsan" "failed"
+fi
+
 echo ""
 echo "unified_fp summary: $P passed, $F failed"
 [ "$F" = 0 ]
