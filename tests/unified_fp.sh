@@ -1249,6 +1249,71 @@ EOF
 run_san "r3_view_obs_race" tsan "$W/specs" ViewObsRace ViewObsRace 0 TLAC_STATS=1 TLAC_OBS_VARS=y TLAC_THREADS=8
 run_san "r3_view_obs_race" asan "$W/specs" ViewObsRace ViewObsRace 0 TLAC_STATS=1 TLAC_OBS_VARS=y TLAC_THREADS=8
 
+echo "=== 11. Round-4 Audit Regressions (set_force_raw Pass-0 & L_FCNS EmptyCap) ==="
+cat > "$W/specs/ViewForceR4.tla" << 'EOF'
+---- MODULE ViewForceR4 ----
+EXTENDS Integers
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..16
+EmptyCap == ({1} \X {2}) \cap ({3} \X {4})
+V ==
+  IF t = 0 THEN 0
+  ELSE IF t = 1 THEN <<1, {1, "a"} \X {}>>
+  ELSE IF t = 2 THEN <<1, {}>>
+  ELSE IF t = 3 THEN <<2, (SUBSET (1..29)) \X {}>>
+  ELSE IF t = 4 THEN <<2, {}>>
+  ELSE IF t = 5 THEN <<3, [a : {1, "a"}, b : {}]>>
+  ELSE IF t = 6 THEN <<3, {}>>
+  ELSE IF t = 7 THEN <<4, [a : SUBSET (1..29), b : {}]>>
+  ELSE IF t = 8 THEN <<4, {}>>
+  ELSE IF t = 9 THEN <<5, {1, "a"} \X EmptyCap>>
+  ELSE IF t = 10 THEN <<5, {}>>
+  ELSE IF t = 11 THEN <<6, [1..268435457 -> EmptyCap]>>
+  ELSE IF t = 12 THEN <<6, {}>>
+  ELSE IF t = 13 THEN <<7, [{1, "a"} -> EmptyCap]>>
+  ELSE IF t = 14 THEN <<7, {}>>
+  ELSE IF t = 15 THEN <<8, [SUBSET (1..29) -> EmptyCap]>>
+  ELSE <<8, {}>>
+====
+EOF
+cat > "$W/specs/ViewForceR4.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r4_force_tuple" "$W/specs" ViewForceR4 ViewForceR4 TLAC_THREADS=4
+check_eq "r4_force_tuple_rc" "$LAST_RC" "0"
+check_eq "r4_force_tuple_distinct (1+8=9)" "$(extract_distinct "$LAST_OUT")" "9"
+
+# Top-level (non-tuple) VIEW == [1..268435457 -> EmptyCap], [{1,"a"} -> EmptyCap], [SUBSET (1..29) -> EmptyCap]
+cat > "$W/specs/ViewForceTopR4.tla" << 'EOF'
+---- MODULE ViewForceTopR4 ----
+EXTENDS Integers
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..5
+EmptyCap == ({1} \X {2}) \cap ({3} \X {4})
+V ==
+  IF t = 0 THEN {}
+  ELSE IF t = 1 THEN [1..268435457 -> EmptyCap]
+  ELSE IF t = 2 THEN [{1, "a"} -> EmptyCap]
+  ELSE IF t = 3 THEN [SUBSET (1..29) -> EmptyCap]
+  ELSE IF t = 4 THEN {1, "a"} \X EmptyCap
+  ELSE (SUBSET (1..29)) \X EmptyCap
+====
+EOF
+cat > "$W/specs/ViewForceTopR4.cfg" << 'EOF'
+INIT Init
+NEXT Next
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/r4_force_top" "$W/specs" ViewForceTopR4 ViewForceTopR4 TLAC_THREADS=4
+check_eq "r4_force_top_rc" "$LAST_RC" "0"
+check_eq "r4_force_top_distinct (all == {}, 1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
+
 echo ""
 echo "unified_fp summary: $P passed, $F failed"
 [ "$F" = 0 ]

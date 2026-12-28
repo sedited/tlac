@@ -428,11 +428,11 @@ static void act_stats_init(int nt) {
   memset(act_tstat, 0, (size_t)nt * sizeof(act_tstat_t));
   size_t n = na > 0 ? (size_t)na : 1;
   for (int i = 0; i < nt; i++) {
-    act_tstat[i].hits = calloc(n, sizeof(uint64_t));
-    act_tstat[i].edges = calloc(n, sizeof(uint64_t));
-    act_tstat[i].pairs = calloc(n, sizeof(uint64_t));
-    act_tstat[i].nondet = calloc(n, sizeof(uint64_t));
-    act_tstat[i].max_branch = calloc(n, sizeof(uint64_t));
+    act_tstat[i].hits = calloc(n, sizeof(_Atomic uint64_t));
+    act_tstat[i].edges = calloc(n, sizeof(_Atomic uint64_t));
+    act_tstat[i].pairs = calloc(n, sizeof(_Atomic uint64_t));
+    act_tstat[i].nondet = calloc(n, sizeof(_Atomic uint64_t));
+    act_tstat[i].max_branch = calloc(n, sizeof(_Atomic uint64_t));
     if (!act_tstat[i].hits || !act_tstat[i].edges || !act_tstat[i].pairs ||
         !act_tstat[i].nondet || !act_tstat[i].max_branch) {
       perror("calloc"); exit(75);
