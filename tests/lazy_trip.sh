@@ -1940,4 +1940,115 @@ EOF
 run_spec r5_let_setops ReproLetSetOpsLazy ReproLetSetOpsLazy 0 "2 distinct states found"
 echo "ok   51_r5_let_setops_and_rec_swap (2 states, \\cup/\\/SUBSET/[S->T]/[a:S]/\\X + Swap lazy)"
 
+# ============================================================================
+# 52. R6 HIGH (#1): nested same-module INSTANCE I(I(f)!Helper)!Helper
+# ============================================================================
+mkdir -p "$W/sp/r6_nested_inst"
+cat > "$W/sp/r6_nested_inst/Sub.tla" << 'EOF'
+---- MODULE Sub ----
+EXTENDS Integers
+CONSTANT K
+Helper == K + 1
+====
+EOF
+cat > "$W/sp/r6_nested_inst/Main.tla" << 'EOF'
+---- MODULE Main ----
+EXTENDS Integers
+VARIABLE x
+I(v) == INSTANCE Sub WITH K <- v
+Init == x = 0
+Next ==
+  x' = 1 /\
+  LET f == (x+1)+(x+2)+(x+3)+(x+4)+(x+5)+(x+6)+(x+7)+(x+8)+(x+9)+(x+10)+(x+11)+(x+12)+(x+13)+(x+14)+(x+15)+(x+16)
+      RECURSIVE R(_)
+      R(n) == IF n = 0 THEN (IF x = 0 THEN I(I(f)!Helper)!Helper ELSE 1) ELSE R(n - 1)
+  IN R(0) > 0 /\ [k \in 1..2 |-> IF k = 1 THEN I(I(f)!Helper)!Helper ELSE 0][1] > 0
+====
+EOF
+cat > "$W/sp/r6_nested_inst/Main.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r6_nested_inst Main Main 0 "2 distinct states found"
+echo "ok   52_r6_nested_same_module_inst (2 states, I(I(f)!Helper)!Helper captured cleanly)"
+
+# ============================================================================
+# 53. R6 HIGH (#2): opFnSubst closed-INSTANCE lazy fcn arg when thunk() is null
+# ============================================================================
+mkdir -p "$W/sp/r6_closed_inst_lazy"
+cat > "$W/sp/r6_closed_inst_lazy/Sub.tla" << 'EOF'
+---- MODULE Sub ----
+EXTENDS Integers
+CONSTANT K
+Get(p) == p[1]
+Test == Get([k \in 1..2 |-> IF k = 1 THEN K ELSE 1 \div 0])
+====
+EOF
+cat > "$W/sp/r6_closed_inst_lazy/Main.tla" << 'EOF'
+---- MODULE Main ----
+EXTENDS Integers
+VARIABLE x
+I == INSTANCE Sub WITH K <- 42
+Init == x = 0
+Next == I!Test = 42 /\ x' = 1
+====
+EOF
+cat > "$W/sp/r6_closed_inst_lazy/Main.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r6_closed_inst_lazy Main Main 0 "2 distinct states found"
+echo "ok   53_r6_closed_inst_lazy_arg (2 states, opFnSubst fallback used tl_lzt_th instead of eager ev)"
+
+# ============================================================================
+# 54. R6 HIGH (#3): LET-bound lazy fcn inside \E, \A, {y[1]: y \in {f}}, {y \in {f}: ...}
+# ============================================================================
+mkdir -p "$W/sp/r6_let_quant"
+cat > "$W/sp/r6_let_quant/ReproLetQuantLazy.tla" << 'EOF'
+---- MODULE ReproLetQuantLazy ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next ==
+  /\ x' = 1
+  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN /\ (\E y \in {f} : y[1] = 42)
+        /\ (\A y \in {f} : y[1] = 42)
+        /\ ({y[1] : y \in {f}} = {42})
+        /\ ({y \in {f} : y[1] = 42} # {})
+  /\ (\E y \in {[k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]} : y[1] = 42)
+====
+EOF
+cat > "$W/sp/r6_let_quant/ReproLetQuantLazy.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r6_let_quant ReproLetQuantLazy ReproLetQuantLazy 0 "2 distinct states found"
+echo "ok   54_r6_let_quant_lazy (2 states, \\E/\\A/soa/sso kept LET & inline lazy fcn bounds lazy)"
+
+# ============================================================================
+# 55. R6 MEDIUM (#4): nested EXCEPT LET capturing outer @ inside lazy fcn
+# ============================================================================
+mkdir -p "$W/sp/r6_nested_except_at"
+cat > "$W/sp/r6_nested_except_at/NestedExceptAt.tla" << 'EOF'
+---- MODULE NestedExceptAt ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next ==
+  LET a == <<10, 20>>
+      b == <<100, 200>>
+      res == [a EXCEPT ![1] =
+                LET g == @ + 1
+                IN [b EXCEPT ![2] = [k \in 1..2 |-> IF k = 1 THEN g ELSE @]][2][1]]
+  IN res[1] = 11 /\ x' = 1
+====
+EOF
+cat > "$W/sp/r6_nested_except_at/NestedExceptAt.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r6_nested_except_at NestedExceptAt NestedExceptAt 0 "2 distinct states found"
+echo "ok   55_r6_nested_except_let_at (2 states, BLet.at() preserved outer @ in collectLzCaps/remapLzEnv)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"
