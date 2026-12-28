@@ -1041,31 +1041,79 @@ abstract class TlacExpr extends TlacTypes {
     return v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue;
   }
 
-  boolean hasNestedFcn(SemanticNode n, Set<OpDefNode> seen, int depth) {
+  boolean constFcnBodyUnsafe(SemanticNode n, Set<OpDefNode> seen, int depth) {
     if (n == null) return false;
     if (depth > 16) return true;
-    if (n instanceof LabelNode l) return hasNestedFcn(l.getBody(), seen, depth + 1);
+    if (n instanceof NumeralNode || n instanceof StringNode || n instanceof DecimalNode || n instanceof AtNode) return false;
+    if (n instanceof LabelNode l) return constFcnBodyUnsafe(l.getBody(), seen, depth + 1);
     if (n instanceof LetInNode l) {
-      for (OpDefNode d : l.getLets()) if (hasNestedFcn(d.getBody(), seen, depth + 1)) return true;
-      return hasNestedFcn(l.getBody(), seen, depth + 1);
+      for (OpDefNode d : l.getLets()) if (d.getInRecursive() || constFcnBodyUnsafe(d.getBody(), seen, depth + 1)) return true;
+      return constFcnBodyUnsafe(l.getBody(), seen, depth + 1);
     }
-    if (!(n instanceof OpApplNode a)) return false;
-    if (a.getOperator() instanceof OpDefNode d) {
-      int oc = BuiltInOPs.getOpCode(d.getName());
-      if (oc == OPCODE_fc || oc == OPCODE_nrfs || oc == OPCODE_rfs || oc == OPCODE_soa || oc == OPCODE_sso) return true;
-      if (oc == 0 && d.getKind() == UserDefinedOpKind && !isStd(d)) {
-        OpDefNode dd = resolveOpDef(d);
-        if (dd.getBody() != null && seen.add(dd) && hasNestedFcn(dd.getBody(), seen, depth + 1)) return true;
+    if (n instanceof SubstInNode s) return s.getSubsts().length > 0 || constFcnBodyUnsafe(s.getBody(), seen, depth + 1);
+    if (n instanceof OpArgNode oa) {
+      OpDefNode dd = null;
+      if (oa.getOp() instanceof OpDefNode od) dd = resolveOpDef(od);
+      else if (oa.getOp() instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
+        Object o = tool.lookup(cd, Context.Empty, false);
+        OpDefNode od = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
+        if (od != null) dd = resolveOpDef(od);
       }
+      if (dd == null) return true;
+      return dd.getInRecursive() || (dd.getBody() != null && seen.add(dd) && constFcnBodyUnsafe(dd.getBody(), seen, depth + 1));
     }
-    for (ExprOrOpArgNode g : a.getArgs()) if (hasNestedFcn(g, seen, depth + 1)) return true;
-    if (a.getBdedQuantBounds() != null) for (ExprNode b : a.getBdedQuantBounds()) if (hasNestedFcn(b, seen, depth + 1)) return true;
+    if (!(n instanceof OpApplNode a)) return true;
+    SymbolNode op = a.getOperator();
+    if (op instanceof FormalParamNode fp) {
+      if (fp.getArity() > 0) return true;
+    } else if (op instanceof OpDeclNode cd) {
+      if (cd.getKind() != ConstantDeclKind) return true;
+      Object o = tool.lookup(cd, Context.Empty, false);
+      OpDefNode od = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
+      if (od != null) {
+        OpDefNode dd = resolveOpDef(od);
+        if (dd.getInRecursive() || (dd.getBody() != null && seen.add(dd) && constFcnBodyUnsafe(dd.getBody(), seen, depth + 1))) return true;
+      }
+    } else if (op instanceof OpDefNode d) {
+      int oc = BuiltInOPs.getOpCode(d.getName());
+      switch (oc) {
+      case OPCODE_fc: case OPCODE_nrfs: case OPCODE_rfs: case OPCODE_soa: case OPCODE_sso:
+      case OPCODE_subset: case OPCODE_union: case OPCODE_sof: case OPCODE_cp: case OPCODE_sor:
+        return true;
+      case OPCODE_be: case OPCODE_bf: case OPCODE_bc: {
+        ExprNode[] bs = a.getBdedQuantBounds();
+        if (bs == null || bs.length == 0) return true;
+        for (ExprNode b : bs) {
+          if (constFcnBodyUnsafe(b, seen, depth + 1)) return true;
+          tlc2.value.impl.Value bv = levelOfNode(b) == 0 && stateFree(b, new HashSet<>()) && pure(b, new HashSet<>()) ? constBoundEval(b) : null;
+          boolean small = (bv instanceof IntervalValue iv && (long) iv.high - iv.low + 1 <= 4096)
+              || (bv instanceof SetEnumValue se && se.elems.size() <= 4096);
+          if (!small) return true;
+        }
+        break;
+      }
+      case 0:
+        if (d.getKind() == UserDefinedOpKind && !isStd(d)) {
+          OpDefNode dd = resolveOpDef(d);
+          if (dd.getInRecursive() || (dd.getBody() != null && seen.add(dd) && constFcnBodyUnsafe(dd.getBody(), seen, depth + 1))) return true;
+        }
+        break;
+      default:
+        if (a.getBdedQuantBounds() != null && a.getBdedQuantBounds().length > 0) return true;
+        break;
+      }
+    } else {
+      return true;
+    }
+    if (!(op instanceof OpDefNode) && a.getBdedQuantBounds() != null && a.getBdedQuantBounds().length > 0) return true;
+    if (a.getUnbdedQuantSymbols() != null && a.getUnbdedQuantSymbols().length > 0) return true;
+    for (ExprOrOpArgNode g : a.getArgs()) if (constFcnBodyUnsafe(g, seen, depth + 1)) return true;
     return false;
   }
 
   boolean constFcnOk(OpApplNode a) {
     if (levelOfNode(a) != 0 || !stateFree(a, new HashSet<>()) || !pure(a, new HashSet<>(), SIDE_EFFECTS)
-        || hasNestedFcn(a.getArgs()[0], new HashSet<>(), 0)) return false;
+        || constFcnBodyUnsafe(a.getArgs()[0], new HashSet<>(), 0)) return false;
     try {
       long sz = 1;
       FormalParamNode[][] ps = a.getBdedQuantSymbolLists();
@@ -1180,6 +1228,7 @@ abstract class TlacExpr extends TlacTypes {
       if (cd.getKind() == ConstantDeclKind) {
         Object o = tool.lookup(cd, Context.Empty, false);
         OpDefNode od = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
+        if (od != null) od = resolveOpDef(od);
         if (od != null && od.getBody() != null) {
           if (underFa && s.opsUnderFa.add(od)) s.chg = true;
           if (underDom && s.opsUnderDom.add(od)) s.chg = true;
@@ -1950,6 +1999,7 @@ abstract class TlacExpr extends TlacTypes {
     else if (op instanceof OpDeclNode cd && cd.getKind() == ConstantDeclKind) {
       Object o = tool.lookup(cd, Context.Empty, false);
       callDef = o instanceof OpDefNode d ? d : cfgOverrideOp(cd);
+      if (callDef != null) callDef = resolveOpDef(callDef);
     }
     if (callDef != null && callDef.getBody() != null) {
       FormalParamNode[] ps = callDef.getParams();
@@ -3406,9 +3456,10 @@ abstract class TlacExpr extends TlacTypes {
     Object o = tool.lookup(d, Context.Empty, false);
     if ((!(o instanceof tlc2.value.impl.Value) || o instanceof FcnLambdaValue) && rfsBody(o instanceof OpDefNode od ? od : d) != null) throw refuse("recursive function " + d.getName() + " used other than in an application", n);
     if (o instanceof OpDefNode od && od != d) return evStdOrDef(od, g, x, n);
-    if (g.length == 0 && o instanceof tlc2.value.impl.Value && (isCfgValued(d) || (d.getBody() != null && !pure(d.getBody(), new HashSet<>(), PRINT_OPS)))) return constOf(d, n);
+    if (g.length == 0 && o instanceof tlc2.value.impl.Value && isCfgValued(d)) return constOf(d, n);
     OpDefNode ov = cfgOverrideOp(d);
     if (ov != null && ov != d && ov.getArity() == g.length) return evStdOrDef(ov, g, x, n);
+    if (g.length == 0 && o instanceof tlc2.value.impl.Value && d.getBody() != null && !pure(d.getBody(), new HashSet<>(), PRINT_OPS)) return constOf(d, n);
     return evApplDef(d, g, x, n);
   }
 
@@ -3416,6 +3467,7 @@ abstract class TlacExpr extends TlacTypes {
     int oc = BuiltInOPs.getOpCode(od.getName());
     if (oc != 0) return builtin(oc, n, x);
     if (isStd(od)) return std(od, g, x, n);
+    if (g.length == 0 && isCfgValued(od) && tool.lookup(od, Context.Empty, false) instanceof tlc2.value.impl.Value) return constOf(od, n);
     return evApplDef(od, g, x, n);
   }
 

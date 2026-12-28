@@ -1130,4 +1130,81 @@ LAST_MC="$(out_dir "$W/o/r5_huge_nested_fcn" R5HugeNestedFcn)/model.c"
 assert_has_lazy r5_huge_nested_fcn
 echo "ok   27_r5_huge_nested_fcn (1 state in <15s, no OOM/hang on nested 10^8 FcnLambdaValue)"
 
+# ============================================================================
+# 28. ADVERSARIAL (R6): PRINT_OPS def overridden by lazy fcn, huge const/SelectSeq,
+#     and CONSTANT C <- AltDom + AltDom = {} where AltDom == {x}
+# ============================================================================
+mkdir -p "$W/sp/r6_print_override"
+cat > "$W/sp/r6_print_override/R6PrintOverride.tla" << 'EOF'
+---- MODULE R6PrintOverride ----
+EXTENDS Integers, TLC
+VARIABLE x
+F == PrintT("dead_r6_print") /\ TRUE
+G == [i \in 1..2 |-> IF i = 1 THEN 0 ELSE 1 \div 0]
+Init == x = 0
+Next == x' = F[1]
+====
+EOF
+cat > "$W/sp/r6_print_override/R6PrintOverride.cfg" << 'EOF'
+CONSTANT F <- G
+INIT Init
+NEXT Next
+EOF
+TLA_OUT="$W/o/r6_print_override" "$T" "$W/sp/r6_print_override" R6PrintOverride R6PrintOverride > "$W/r6_print_override.log" 2>&1 \
+  || fail "r6_print_override failed: $(cat "$W/r6_print_override.log")"
+grep -q "1 distinct states found" "$W/r6_print_override.log" || fail "r6_print_override: unexpected output: $(cat "$W/r6_print_override.log")"
+if grep -q "dead_r6_print" "$W/r6_print_override.log"; then
+  fail "r6_print_override: dead PrintT body was evaluated despite CONSTANT F <- G!"
+fi
+LAST_MC="$(out_dir "$W/o/r6_print_override" R6PrintOverride)/model.c"
+assert_has_lazy r6_print_override
+echo "ok   28a_r6_print_override (1 state, CONSTANT F <- G skipped PrintT and kept G lazy)"
+
+mkdir -p "$W/sp/r6_huge_const_selectseq"
+cat > "$W/sp/r6_huge_const_selectseq/R6HugeConstSelectSeq.tla" << 'EOF'
+---- MODULE R6HugeConstSelectSeq ----
+EXTENDS Integers, Sequences
+CONSTANT Huge(_)
+VARIABLE x
+Impl(z) == {j \in 1..100000000 : j > z} = {}
+Init == x = 0
+Next ==
+  LET g1 == [i \in 1..2 |-> IF i = 1 THEN 0 ELSE IF Huge(i) THEN 1 ELSE 2]
+      g2 == [i \in 1..2 |-> IF i = 1 THEN 0 ELSE Len(SelectSeq(<<1>>, LAMBDA y : {j \in 1..100000000 : j > y} = {}))]
+  IN x' = g1[1] + g2[1]
+====
+EOF
+cat > "$W/sp/r6_huge_const_selectseq/R6HugeConstSelectSeq.cfg" << 'EOF'
+CONSTANT Huge <- Impl
+INIT Init
+NEXT Next
+EOF
+timeout 15 bash -c "
+  TLA_OUT='$W/o/r6_huge_const_selectseq' '$T' '$W/sp/r6_huge_const_selectseq' R6HugeConstSelectSeq R6HugeConstSelectSeq > '$W/r6_huge_const_selectseq.log' 2>&1
+" || fail "r6_huge_const_selectseq: timed out or failed! log: $(cat "$W/r6_huge_const_selectseq.log")"
+grep -q "1 distinct states found" "$W/r6_huge_const_selectseq.log" || fail "r6_huge_const_selectseq: unexpected output: $(cat "$W/r6_huge_const_selectseq.log")"
+LAST_MC="$(out_dir "$W/o/r6_huge_const_selectseq" R6HugeConstSelectSeq)/model.c"
+assert_has_lazy r6_huge_const_selectseq
+echo "ok   28b_r6_huge_const_selectseq (1 state in <15s, Huge<-Impl & SelectSeq LAMBDA stayed lazy)"
+
+mkdir -p "$W/sp/r6_const_chain_state"
+cat > "$W/sp/r6_const_chain_state/R6ConstChainState.tla" << 'EOF'
+---- MODULE R6ConstChainState ----
+EXTENDS Integers
+CONSTANT C
+VARIABLE x
+AltDom == {x}
+Init == x = 0
+Next == x' = IF C = {} THEN 0 ELSE 1
+====
+EOF
+cat > "$W/sp/r6_const_chain_state/R6ConstChainState.cfg" << 'EOF'
+CONSTANT C <- AltDom
+CONSTANT AltDom = {}
+INIT Init
+NEXT Next
+EOF
+run_spec r6_const_chain_state R6ConstChainState R6ConstChainState 0 "1 distinct states found"
+echo "ok   28c_r6_const_chain_state (1 state, CONSTANT C <- AltDom + AltDom = {} ignored AltDom == {x})"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"
