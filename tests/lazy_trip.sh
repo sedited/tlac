@@ -2053,4 +2053,170 @@ EOF
 run_spec r8_nested_except_at_all NestedExceptAll NestedExceptAll 0 "2 distinct states found"
 echo "ok   59_r8_nested_except_at_all (2 states, BExpr/BOpArg/BSubst/letPrimed preserved outer @)"
 
+# ============================================================================
+# 60. Regression: 2-hop INSTANCE SubstInNode resolution + BLzt.actLv (TLCSailfish1)
+# ============================================================================
+mkdir -p "$W/sp/reg_2hop_inst"
+cat > "$W/sp/reg_2hop_inst/Base2Hop.tla" << 'EOF'
+---- MODULE Base2Hop ----
+EXTENDS Integers
+CONSTANT Op(_)
+Once(n) == LET v == Op(n) IN v + v
+RECURSIVE Lin(_, _)
+Lin(acc, n) ==
+  IF n = 0 THEN acc
+  ELSE LET v == Op(n)
+           sub == Lin(acc + v, n - 1)
+       IN (sub + sub + sub) \div 3
+====
+EOF
+cat > "$W/sp/reg_2hop_inst/Mid2Hop.tla" << 'EOF'
+---- MODULE Mid2Hop ----
+EXTENDS Integers
+CONSTANT Op(_)
+B == INSTANCE Base2Hop WITH Op <- Op
+RunOnce(n) == B!Once(n)
+Run(n) == B!Lin(0, n)
+====
+EOF
+cat > "$W/sp/reg_2hop_inst/Main2Hop.tla" << 'EOF'
+---- MODULE Main2Hop ----
+EXTENDS Integers
+VARIABLE x
+MyOp(z) == z + 1
+M == INSTANCE Mid2Hop WITH Op <- MyOp
+Init == x = 0
+Next == x' = 1 - x /\ M!RunOnce(5) = 12 /\ M!Run(14) = 119
+====
+EOF
+cat > "$W/sp/reg_2hop_inst/Main2Hop.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+timeout 20 env TLA_OUT="$W/o/reg_2hop_inst" "$T" "$W/sp/reg_2hop_inst" Main2Hop Main2Hop 20 > "$W/reg_2hop_inst.sum" 2>&1 || { cat "$W/reg_2hop_inst.sum"; fail "60_reg_2hop_inst timed out or failed"; }
+grep -q "2 distinct states found" "$W/reg_2hop_inst.sum" || { cat "$W/reg_2hop_inst.sum"; fail "60_reg_2hop_inst wrong states"; }
+echo "ok   60_reg_2hop_inst_blzt_actlv (2 states in <20s, 3-way recursive LET cached via BLzt.actLv across 2-hop INSTANCE)"
+
+# ============================================================================
+# 61. Regression: 2-bit L_THUNK flags (cache concrete !VHASLAZY in unassigned
+#     Next, never cache VHASLAZY in unassigned Next -> exact TLC parity)
+# ============================================================================
+mkdir -p "$W/sp/reg_lzt_2bit"
+cat > "$W/sp/reg_lzt_2bit/Lzt2BitConc.tla" << 'EOF'
+---- MODULE Lzt2BitConc ----
+EXTENDS Integers, TLC
+VARIABLE x
+MakeF(v) == [k \in 1..2 |-> v + k]
+Init == x = 0
+Next ==
+  LET conc == Print("CONC_ONCE", x + 1)
+      f == MakeF(conc)
+  IN (conc + f[1] + conc = 3 * (x + 1) + 1) /\ x' = 1 - x
+====
+EOF
+cat > "$W/sp/reg_lzt_2bit/Lzt2BitConc.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+TLA_OUT="$W/o/reg_lzt_2bit_c" TLAC_THREADS=1 "$T" "$W/sp/reg_lzt_2bit" Lzt2BitConc Lzt2BitConc 30 > "$W/reg_lzt_2bit_c.sum" 2>&1 || { cat "$W/reg_lzt_2bit_c.sum"; fail "61a_reg_lzt_2bit_conc failed"; }
+grep -q "2 distinct states found" "$W/reg_lzt_2bit_c.sum" || { cat "$W/reg_lzt_2bit_c.sum"; fail "61a_reg_lzt_2bit_conc wrong states"; }
+cnt61=$(grep -c '"CONC_ONCE"' "$W/o/reg_lzt_2bit_c"/tlac/*/Lzt2BitConc/Lzt2BitConc.out || true)
+[ "$cnt61" = "2" ] || fail "61a_reg_lzt_2bit_conc expected 2 prints (1 per state), got $cnt61"
+
+cat > "$W/sp/reg_lzt_2bit/Lzt2BitLazy.tla" << 'EOF'
+---- MODULE Lzt2BitLazy ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next ==
+  LET lz == [k \in 1..2 |-> IF k = 1 THEN 1 ELSE 1 \div 0]
+  IN (lz[1] = 1 /\ DOMAIN lz = 1..2) /\ x' = 1 - x
+====
+EOF
+cat > "$W/sp/reg_lzt_2bit/Lzt2BitLazy.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec reg_lzt_2bit Lzt2BitLazy Lzt2BitLazy 75 ""
+echo "ok   61_reg_lzt_2bit_concrete_cache (concrete cached: 2 prints/2 states; VHASLAZY uncached in unassigned Next: exit 75)"
+
+# ============================================================================
+# 62. Regression: TLAC_NOFAST=1 fresh=0 action branch goto-label collision (seed 6068)
+# ============================================================================
+mkdir -p "$W/sp/reg_nofast_goto"
+cat > "$W/sp/reg_nofast_goto/NofastGoto.tla" << 'EOF'
+---- MODULE NofastGoto ----
+EXTENDS Integers
+VARIABLE x
+A1 == (CHOOSE b \in BOOLEAN : b) /\ x' = 1
+A2 == (CHOOSE b \in BOOLEAN : b) /\ x' = 0
+Init == x = 0
+Next == A1 \/ A2
+====
+EOF
+cat > "$W/sp/reg_nofast_goto/NofastGoto.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+TLA_OUT="$W/o/reg_nofast_goto" TLAC_NOFAST=1 "$T" "$W/sp/reg_nofast_goto" NofastGoto NofastGoto 30 > "$W/reg_nofast_goto.sum" 2>&1 || { cat "$W/reg_nofast_goto.sum"; fail "62_reg_nofast_goto failed under TLAC_NOFAST=1"; }
+grep -q "2 distinct states found" "$W/reg_nofast_goto.sum" || { cat "$W/reg_nofast_goto.sum"; fail "62_reg_nofast_goto wrong states"; }
+echo "ok   62_reg_nofast_spliced_goto_label (2 states under TLAC_NOFAST=1, 0 duplicate C labels)"
+
+# ============================================================================
+# 63. Regression: 10-param RECURSIVE + nested LET + LET DAG + nested calls
+#     in symUnderFa / symInFcnCtor (clusterlinearize CmpLoop)
+# ============================================================================
+mkdir -p "$W/sp/reg_rec10_dag"
+cat > "$W/sp/reg_rec10_dag/Rec10LetDag.tla" << 'EOF'
+---- MODULE Rec10LetDag ----
+EXTENDS Integers, Sequences
+VARIABLE x
+Wrap(z) == z + 1
+RECURSIVE Loop10(_, _, _, _, _, _, _, _, _, _)
+Loop10(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) ==
+  LET d0 == a0 = 0
+  IN IF d0 THEN a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9
+     ELSE LET mix == a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9
+              flag == mix > 0
+              n1 == IF flag THEN a1 ELSE a1 + 1
+              n2 == IF flag THEN a2 ELSE a2 + 1
+              n3 == IF flag THEN a3 ELSE a3 + 1
+              n4 == IF flag THEN a4 ELSE a4 + 1
+              n5 == IF flag THEN a5 ELSE a5 + 1
+              n6 == IF flag THEN a6 ELSE a6 + 1
+              n7 == IF flag THEN a7 ELSE a7 + 1
+              n8 == IF flag THEN a8 ELSE a8 + 1
+              n9 == IF flag THEN a9 + 1 ELSE a9
+          IN Loop10(a0 - 1, n1, n2, n3, n4, n5, n6, n7, n8, n9)
+LetDag(v) ==
+  LET l0 == v + 1
+      l1 == l0 + l0
+      l2 == l1 + l1
+      l3 == l2 + l2
+      l4 == l3 + l3
+      l5 == l4 + l4
+      l6 == l5 + l5
+      l7 == l6 + l6
+      l8 == l7 + l7
+      l9 == l8 + l8
+      l10 == l9 + l9
+  IN l10 > 0
+DeepWrap(v) ==
+  Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(v))))))))))))))))
+Init == x = 0
+Next ==
+  /\ x' = 1 - x
+  /\ Loop10(3, 1, 1, 0, 0, 0, 0, 0, 0, 0) = 5
+  /\ LetDag(x)
+  /\ DeepWrap(x) = x + 16
+====
+EOF
+cat > "$W/sp/reg_rec10_dag/Rec10LetDag.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+timeout 30 env TLA_OUT="$W/o/reg_rec10_dag" "$T" "$W/sp/reg_rec10_dag" Rec10LetDag Rec10LetDag 30 > "$W/reg_rec10_dag.sum" 2>&1 || { cat "$W/reg_rec10_dag.sum"; fail "63_reg_rec10_dag timed out or failed"; }
+grep -q "2 distinct states found" "$W/reg_rec10_dag.sum" || { cat "$W/reg_rec10_dag.sum"; fail "63_reg_rec10_dag wrong states"; }
+echo "ok   63_reg_10param_rec_let_dag (2 states in <30s, O(N) symUnderFa/symInFcnCtor on 10-param REC + 20-deep LET DAG + 16-deep Wrap)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"
