@@ -266,7 +266,9 @@ typedef struct { V shape; uint32_t cur, end; } rcur_t;
 static __thread rcur_t *rc_tab;
 static __thread uint32_t rc_cap, rc_cnt;
 typedef struct { uint64_t h; V id; uint32_t pad; } rc_ent;
+#ifndef TLAC_NOFAST
 static __thread rc_ent rcache[256];
+#endif
 #define UMEMO_N 4096u
 #define UMEMO_M (UMEMO_N - 1u)
 #define PMEMO_N 32u
@@ -406,7 +408,7 @@ static V intern(uint32_t w0, uint32_t n, const uint32_t *pay) {
     return ce->id;
   }
   stripe_t *s = &stripes[(h >> 44) & (NSTRIPE - 1)];
-  uint64_t slot;
+  uint64_t slot = 0;
   itab_t *tb = atomic_load_explicit(&s->tab, memory_order_acquire);
   if (tb) {
     int64_t r = iprobe(tb, w0, n, h, pay, pl, &slot);
@@ -3076,7 +3078,6 @@ int set_mem(V s, V x) {
 int set_mem_v(V s, V x) {
   if (VK(s) != K_SET) return set_mem(s, x);
   if (VK(x) == K_LAZY) x = v_norm(x);
-  uint32_t kx = VK(x);
   uint32_t hi = VN(s), *d = VD(s);
 #if !defined(TLAC_NOFAST) && !defined(TLAC_ANY)
   if (hi == 0) { TLC(TLC_SETMEM); return 0; }
@@ -3105,6 +3106,7 @@ int set_mem_v(V s, V x) {
 #endif
   V key[2] = {s, x}, *e = NULL;
 #ifndef TLAC_NOFAST
+  uint32_t kx = VK(x);
   if (kx == K_FCN || kx == K_SET) {
     V r = tl_memo_get(&sm_mc, 2, key, &e);
     if (r != VNONE) return (int)r;
@@ -4538,6 +4540,62 @@ static V vhash_try_force(V v) {
   return try_force_cap(v, 1048576u);
 }
 
+#ifdef TLAC_LAZY_FCN
+static V vhash_strip_lazy(V v) {
+  if (v == VNONE || v == VOOT) return v;
+  while (VLAZYT(v) || VLAZYF(v)) {
+    if (VLAZYT(v)) v = tl_lzt_force(v, 1);
+    if (VLAZYF(v)) v = fcn_force(v);
+  }
+  if (!VHASLAZY(v)) return v;
+  switch (VK(v)) {
+  case K_SET: {
+    uint32_t n = VN(v), *d = VD(v);
+    size_t m = tmp_mark();
+    V *o = tmp_alloc(n);
+    for (uint32_t i = 0; i < n; i++) o[i] = vhash_strip_lazy(d[i]);
+    V r = mk_set_sorted(o, n);
+    tmp_release(m);
+    return r;
+  }
+  case K_FCN: {
+    uint32_t n = VN(v), *k = fkeys(v), *x = fvals(v);
+    size_t m = tmp_mark();
+    V r;
+    if (VSEQ(v)) {
+      V *ov = tmp_alloc(n);
+      for (uint32_t i = 0; i < n; i++) ov[i] = vhash_strip_lazy(x[i]);
+      r = mk_seq(ov, n);
+    } else if (is_rec(v)) {
+      V *ov = tmp_alloc(n);
+      for (uint32_t i = 0; i < n; i++) ov[i] = vhash_strip_lazy(x[i]);
+      r = mk_rec_f(rec_shape(v), ov, n, VRS(v) ? 0u : (vp(v)[0] & F_FCN));
+    } else {
+      V *ok = tmp_alloc(n), *ov = tmp_alloc(n);
+      for (uint32_t i = 0; i < n; i++) {
+        ok[i] = vhash_strip_lazy(k[i]);
+        ov[i] = vhash_strip_lazy(x[i]);
+      }
+      r = mk_fcn_sorted(ok, ov, n);
+    }
+    tmp_release(m);
+    return r;
+  }
+  case K_LAZY: {
+    uint32_t sub = VSUB(v), n = VN(v), *a = VD(v);
+    size_t m = tmp_mark();
+    V *o = tmp_alloc(n);
+    for (uint32_t i = 0; i < n; i++) o[i] = vhash_strip_lazy(a[i]);
+    V r = mk_lazy(sub, o, n);
+    tmp_release(m);
+    return r;
+  }
+  default:
+    return v;
+  }
+}
+#endif
+
 static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
   if (v == VNONE) { vhash_mix(h0, h1, 0x100u); return; }
   if (v == VOOT) { vhash_mix(h0, h1, 0x101u); return; }
@@ -4642,6 +4700,13 @@ static void vhash128_rec(V v, uint64_t *h0, uint64_t *h1) {
       return;
     }
     V forced = vhash_try_force(v);
+#ifdef TLAC_LAZY_FCN
+    if (forced == VNONE && VHASLAZY(v)) {
+      v = vhash_strip_lazy(v);
+      sub = VSUB(v); n = VN(v); a = VD(v);
+      forced = vhash_try_force(v);
+    }
+#endif
     if (forced != VNONE) {
       vhash128_rec(forced, h0, h1);
       return;

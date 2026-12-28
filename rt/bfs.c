@@ -2751,9 +2751,8 @@ static void outside(const V *s, int init, int out) {
       if (DISK) {
         (void)fp_view_persist(s);
       } else {
-        uint64_t vm = TL_MARK(), h0, h1;
-        PHC(PH_VIEW, s, (fp_view_hash(s, &h0, &h1), 0));
-        TL_REL0(vm);
+        uint64_t h0, h1;
+        fp_hash_state(s, NULL, &h0, &h1);
       }
     }
     tstat_add(&tstat[tid].nnew, 1);

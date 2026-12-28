@@ -325,7 +325,10 @@ abstract class TlacExpr extends TlacTypes {
       c.append(", ").append(av[i]);
     }
     o.append(rel(rm, x.live, av));
-    return o.append("uint64_t ").append(rm).append("k = TL_MARK(); TL_KEEP(").append(rm).append("k, ").append(c).append(")); })").toString();
+    String rv = nm("_rv");
+    o.append("uint64_t ").append(rm).append("k = TL_MARK(); V ").append(rv).append(" = ").append(c).append("); ");
+    o.append(rel(rm + "k", x.live, rv));
+    return o.append(rv).append("; })").toString();
   }
 
   static String rel(String m, List<String> live, String... extra) {
@@ -2226,7 +2229,8 @@ abstract class TlacExpr extends TlacTypes {
   String addLzCap(LinkedHashMap<Object, String> capMap, List<String> capExprs, Object key, String expr) {
     String cn = capMap.get(key);
     if (cn != null) return cn;
-    cn = "_c" + capExprs.size();
+    boolean mut = key instanceof String ks && ks.startsWith("LV:") && ks.endsWith("[0]");
+    cn = (mut ? "_lmc" : "_c") + capExprs.size();
     capMap.put(key, cn);
     capExprs.add(expr);
     return cn;
@@ -2416,9 +2420,9 @@ abstract class TlacExpr extends TlacTypes {
       Env he = remapLzEnv(x.env, capMap, rm, lms);
       Env hs = remapLzEnv(x.subst, capMap, rm, lms);
       List<String> lv = new ArrayList<>();
-      for (int i = 0; i < capExprs.size(); i++) {
-        String cn = "_c" + i;
-        hdr.append("  V ").append(cn).append(" = lzt_caps(_t)[").append(i).append("];\n");
+      int capIdx = 0;
+      for (String cn : capMap.values()) {
+        hdr.append("  V ").append(cn).append(" = lzt_caps(_t)[").append(capIdx++).append("];\n");
         lv.add(cn);
       }
       for (String lm : lms) { hdr.append("  V ").append(lm).append(" = VNONE; (void)").append(lm).append(";\n"); lv.add(lm); }
@@ -2604,9 +2608,9 @@ abstract class TlacExpr extends TlacTypes {
       Env he = remapLzEnv(x.env, capMap, rm, lms);
       Env hs = remapLzEnv(x.subst, capMap, rm, lms);
       List<String> lv = new ArrayList<>();
-      for (int i = 0; i < capExprs.size(); i++) {
-        String cn = "_c" + i;
-        hdr.append("  V ").append(cn).append(" = lzf_caps(_f)[").append(i).append("];\n");
+      int capIdx = 0;
+      for (String cn : capMap.values()) {
+        hdr.append("  V ").append(cn).append(" = lzf_caps(_f)[").append(capIdx++).append("];\n");
         lv.add(cn);
       }
       for (String lm : lms) { hdr.append("  V ").append(lm).append(" = VNONE; (void)").append(lm).append(";\n"); lv.add(lm); }

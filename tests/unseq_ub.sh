@@ -1174,4 +1174,42 @@ pseq2=$(echo "$LAST_UB_OUT" | grep -oE 'I[23]_[AB]' | tr '\n' ',')
 [ "$pseq2" = "I3_B,I2_A,I3_B,I2_A," ] || fail "PureStackMain reordered prints: got '$pseq2' (want 'I3_B,I2_A,I3_B,I2_A,')"
 echo "ok   reg_r4_r5_pureInCtx_key_and_dag22 (I1!Helper before I2/I3!Helper in same call + depth-22 DAG <15s: I3_B,I2_A,I3_B,I2_A: 2 states)"
 
+# ============================================================================
+# 23. Wave 2 Seam Crit #1: [0]-derived live capture inside lzf_f_*/lzf_a_*
+#     must use _lmc* prefix so rel() preserves it across transient-arena TL_REL
+# ============================================================================
+mkdir -p "$W/sp/seamlz"
+cat > "$W/sp/seamlz/SeamLzCapMutMemo.tla" <<'EOF'
+---- MODULE SeamLzCapMutMemo ----
+EXTENDS Integers, FiniteSets
+VARIABLE x
+Init == x = 0
+Next == x' = (x + 1) % 3
+Inv ==
+  LET L == {1 \div (x + 1), x + 1, x + 2}
+      Outer ==
+        LET RECURSIVE F(_)
+            F(n) == IF n = 0 THEN Cardinality(L) + Cardinality(L) ELSE F(n - 1) + 1
+            M == [i \in 1..64 |->
+                    LET s == {k \in 1..8 : k <= F(1) + (i % 2)}
+                        churn == {k \in 1..32 : k <= i + x}
+                    IN Cardinality(s) + F(1) + (Cardinality(churn) - Cardinality(churn))]
+        IN M[1] + Cardinality({M})
+  IN Outer + Outer = (IF x = 0 THEN 24 ELSE 32)
+====
+EOF
+cat > "$W/sp/seamlz/SeamLzCapMutMemo.cfg" <<'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+EOF
+TLA_OUT="$W/o/seamlz" TLAC_BUILD_ONLY=1 "$T" "$W/sp/seamlz" SeamLzCapMutMemo SeamLzCapMutMemo 30 >/dev/null
+slod=$(out_dir "$W/o/seamlz" SeamLzCapMutMemo)
+grep -q 'TLAC_LAZY_FCN' "$slod/model.c" || fail "SeamLzCapMutMemo did not trigger TLAC_LAZY_FCN"
+grep -q '_lmc' "$slod/model.c" || fail "SeamLzCapMutMemo did not emit _lmc* capture for [0]-derived memo slot"
+verify_unseq "$slod" "SeamLzCapMutMemo/default" "" run "3 distinct states found"
+verify_unseq "$slod" "SeamLzCapMutMemo/TLAC_ASSERT_LAZY" "-DTLAC_ASSERT_LAZY" run "3 distinct states found"
+echo "ok   reg_w2_seam1_lz_cap_mut_memo (_lmc* capture preserved across TL_REL in lzf_a_*/lzf_f_*: 3 states)"
+
 echo "ALL UNSEQ UB TESTS PASSED (0 -Wunsequenced, 0 -Wsequence-point, 0 -Wmissing-prototypes, 0 UBSan errors)"

@@ -2795,9 +2795,9 @@ abstract class TlacTypes extends TlacFront {
       qs[i] = nm("_q");
       if (cu.ints) {
         cond.append("VK(").append(kv).append(") == K_INT");
-        body.append("int64_t ").append(qs[i]).append(" = int_of(").append(kv).append(") - ").append(cu.lo).append("ll; ");
+        body.append("uint64_t ").append(qs[i]).append(" = (uint64_t)int_of(").append(kv).append(") - (uint64_t)(").append(cu.lo).append("ll); ");
         if (i > 0) inB.append(" && ");
-        inB.append(qs[i]).append(" >= 0 && ").append(qs[i]).append(" < ").append(cu.n).append("ll");
+        inB.append(qs[i]).append(" < ").append(cu.n).append("ull");
       } else {
         cond.append("((VK(").append(kv).append(") == K_STR || VK(").append(kv).append(") == K_MV) && AIX(").append(kv).append(") < NATOMS && AT[AIX(").append(kv).append(")] == ").append(kv).append(")");
         body.append("int ").append(qs[i]).append(" = ").append(cu.hid).append("p[AIX(").append(kv).append(")]; ");
@@ -2867,7 +2867,7 @@ abstract class TlacTypes extends TlacFront {
     if (pt != null) return pt;
     if (dom.ints) {
       String kv = nm("_kv"), q = nm("_q");
-      return "({ V " + kv + " = " + ev(k, x) + "; __builtin_expect(VK(" + kv + ") == K_INT, 1) ? ({ int64_t " + q + " = int_of(" + kv + ") - " + dom.lo + "ll; (" + q + " >= 0 && " + q + " < " + dom.n + "ll) ? (int)" + q + " : -1; }) : tl_lpos(" + kv + ", " + dom.hid + "v, " + dom.n + "); })";
+      return "({ V " + kv + " = " + ev(k, x) + "; __builtin_expect(VK(" + kv + ") == K_INT, 1) ? ({ uint64_t " + q + " = (uint64_t)int_of(" + kv + ") - (uint64_t)(" + dom.lo + "ll); " + q + " < " + dom.n + "ull ? (int)" + q + " : -1; }) : tl_lpos(" + kv + ", " + dom.hid + "v, " + dom.n + "); })";
     }
     return null;
   }
@@ -2881,7 +2881,7 @@ abstract class TlacTypes extends TlacFront {
       if (t.c.startsWith("AT_")) return Integer.toString(dom.pos(t.c.substring(3)));
       return dom.hid + "p[" + t.c + "]";
     }
-    if (dom.ints && t.t.k == TI) return "({ int64_t _q = " + t.c + " - " + dom.lo + "ll; (_q >= 0 && _q < " + dom.n + ") ? (int)_q : -1; })";
+    if (dom.ints && t.t.k == TI) return "({ uint64_t _q = (uint64_t)(" + t.c + ") - (uint64_t)(" + dom.lo + "ll); _q < " + dom.n + "ull ? (int)_q : -1; })";
     return null;
   }
 

@@ -1542,6 +1542,49 @@ run_tlac "$T" "$W/out/r7_force_top" "$W/specs" ViewForceR7 ViewForceR7 TLAC_THRE
 check_eq "r7_force_top_rc" "$LAST_RC" "0"
 check_eq "r7_force_top_distinct (all == {}, 1 distinct)" "$(extract_distinct "$LAST_OUT")" "1"
 
+echo "=== 15. Wave 2 Seam Regressions (K_LAZY containing VLAZYF in VIEW) ==="
+cat > "$W/specs/SeamViewLazySet.tla" << 'EOF'
+---- MODULE SeamViewLazySet ----
+EXTENDS Integers
+VARIABLE t
+Init == t = 0
+Next == t = 0 /\ t' \in 1..9
+D == (1..2) \X (1..(IF t >= 0 THEN 2 ELSE 100))
+Lf == [p \in D |-> IF p[1] = 9 THEN 1 \div 0 ELSE p[1] + p[2]]
+Ef == [p \in {<<1, 1>>, <<1, 2>>, <<2, 1>>, <<2, 2>>} |-> p[1] + p[2]]
+Nf == [p \in D |-> IF p = <<1, 1>> THEN Lf ELSE IF p[1] = 9 THEN 1 \div 0 ELSE 0]
+Ng == [p \in {<<1, 1>>, <<1, 2>>, <<2, 1>>, <<2, 2>>} |-> IF p = <<1, 1>> THEN Ef ELSE 0]
+Inv == Lf[<<1, 1>>] = 2 /\ Nf[<<1, 1>>][<<1, 1>>] = 2
+V ==
+  IF t = 0 THEN <<1, SUBSET {Lf}>>
+  ELSE IF t = 1 THEN <<1, {{}, {Ef}}>>
+  ELSE IF t = 2 THEN <<2, {Lf} \X {1}>>
+  ELSE IF t = 3 THEN <<2, {<<Ef, 1>>}>>
+  ELSE IF t = 4 THEN <<3, [a : {Lf}, b : {1}]>>
+  ELSE IF t = 5 THEN <<3, {[a |-> Ef, b |-> 1]}>>
+  ELSE IF t = 6 THEN <<4, SUBSET {Nf}>>
+  ELSE IF t = 7 THEN <<4, {{}, {Ng}}>>
+  ELSE IF t = 8 THEN <<5, {Lf} \X {}>>
+  ELSE <<5, {}>>
+====
+EOF
+cat > "$W/specs/SeamViewLazySet.cfg" << 'EOF'
+INIT Init
+NEXT Next
+INVARIANT Inv
+VIEW V
+CHECK_DEADLOCK FALSE
+EOF
+run_tlac "$T" "$W/out/w2_seam_view_lazy" "$W/specs" SeamViewLazySet SeamViewLazySet TLAC_THREADS=4
+check_eq "w2_seam_view_lazy_rc" "$LAST_RC" "0"
+check_eq "w2_seam_view_lazy_distinct (5 distinct)" "$(extract_distinct "$LAST_OUT")" "5"
+if grep -q 'TLAC_LAZY_FCN' "$(dirname "$LAST_MOD")/model.c" && grep -q 'mk_lzf(' "$(dirname "$LAST_MOD")/model.c"; then
+  ok "w2_seam_view_lazy_is_lazy"
+else
+  fail "w2_seam_view_lazy_is_lazy" "model.c did not trigger TLAC_LAZY_FCN + mk_lzf"
+fi
+run_san "w2_seam_view_lazy" asan "$W/specs" SeamViewLazySet SeamViewLazySet 0 TLAC_THREADS=4
+
 echo ""
 echo "unified_fp summary: $P passed, $F failed"
 [ "$F" = 0 ]
