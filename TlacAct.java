@@ -683,7 +683,7 @@ abstract class TlacAct extends TlacExpr {
         }
         boolean ufa = d.getBody() != null && letSymUnderFa(l, li);
         if (d.getBody() != null && (lfc[li] || (!allAsgn && ufa))) {
-          String fl = allAsgn ? lztFlagsExpr(d.getBody(), c, null) : aaVar != null ? lztFlagsExpr(d.getBody(), c, aaVar) : "1u";
+          String fl = allAsgn ? lztFlagsExpr(d.getBody(), c, null) : lztFlagsExpr(d.getBody(), c, aaVar != null ? aaVar : "0");
           c = emitLetLzt(d, c, fl, ";\n", o, false);
           continue;
         }

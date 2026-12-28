@@ -120,9 +120,11 @@ int tl_v_has_lazy_walk(V v);
 #endif
 static inline V tl_lzt_force(V t, int cache) {
   if (!__builtin_expect(VLAZYT(t), 0)) return t;
-  if (cache) {
-    uint32_t *e = tl_ta + ((size_t)(t & VIDX) << 2);
-    if (!(e[5] & 1u) && e[4 + LZF_HDR] != VNONE) { V r = e[4 + LZF_HDR]; TL_CHECK_HAS_LAZY(r); return r; }
+  uint32_t *e = tl_ta + ((size_t)(t & VIDX) << 2);
+  if (!(e[5] & 1u) && e[4 + LZF_HDR] != VNONE && ((cache && !tl_no_cache) || !VHASLAZY(e[4 + LZF_HDR]))) {
+    V r = e[4 + LZF_HDR];
+    TL_CHECK_HAS_LAZY(r);
+    return r;
   }
   return tl_lzt_force_slow(t, cache);
 }

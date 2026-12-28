@@ -1117,10 +1117,14 @@ V tl_lzt_th_call(tl_th *t) { return tl_lzt_force(t->c[0], 1); }
 V tl_lzt_force_slow(V t, int cache) {
   if (!VLAZYT(t)) return t;
   uint32_t *e = vp(t);
-  if (e[5] & 1u) cache = 0;
-  if (cache && e[4 + LZF_HDR] != VNONE) { V r = e[4 + LZF_HDR]; TL_CHECK_HAS_LAZY(r); return r; }
+  uint32_t fl = e[5];
+  if (!(fl & 1u) && e[4 + LZF_HDR] != VNONE && ((cache && !tl_no_cache) || !VHASLAZY(e[4 + LZF_HDR]))) {
+    V r = e[4 + LZF_HDR];
+    TL_CHECK_HAS_LAZY(r);
+    return r;
+  }
   V r = tl_spec.lzts[e[4]](t);
-  if (cache) {
+  if (!(fl & 1u) && (!VHASLAZY(r) || (cache && !(fl & 2u) && !tl_no_cache))) {
     uint64_t toff = (uint64_t)(t & VIDX) << 2;
     int r_unp = r != VNONE && (r & VT) && ((uint64_t)(r & VIDX) << 2) < TA_PIN_BASE;
     if (toff < TA_PIN_BASE || !r_unp) {

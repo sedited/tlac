@@ -1629,8 +1629,15 @@ abstract class TlacExpr extends TlacTypes {
     if (x.primed || x.en != null) return "1u";
     int lv = levelInCtx(e, x);
     if (lv >= 2) return "1u";
-    if (lv == 1) return aaVar != null ? "(tl_in_init || tl_no_cache || !" + aaVar + " ? 1u : 0u)" : x.init ? "1u" : "(tl_in_init || tl_no_cache ? 1u : 0u)";
-    return aaVar != null ? "(tl_no_cache || !" + aaVar + " ? 1u : 0u)" : "(tl_no_cache ? 1u : 0u)";
+    if (lv == 1) {
+      if (x.init) return "1u";
+      if ("0".equals(aaVar)) return "(tl_in_init ? 1u : 2u)";
+      return aaVar != null
+          ? "(tl_in_init ? 1u : (tl_no_cache || !" + aaVar + " ? 2u : 0u))"
+          : "(tl_in_init ? 1u : (tl_no_cache ? 2u : 0u))";
+    }
+    if ("0".equals(aaVar)) return "2u";
+    return aaVar != null ? "(tl_no_cache || !" + aaVar + " ? 2u : 0u)" : "(tl_no_cache ? 2u : 0u)";
   }
 
   String lztExpr(ExprOrOpArgNode e, Ctx x, String flagsExpr) {
