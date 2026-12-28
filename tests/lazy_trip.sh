@@ -2051,4 +2051,57 @@ EOF
 run_spec r6_nested_except_at NestedExceptAt NestedExceptAt 0 "2 distinct states found"
 echo "ok   55_r6_nested_except_let_at (2 states, BLet.at() preserved outer @ in collectLzCaps/remapLzEnv)"
 
+# ============================================================================
+# 56. R7 HIGH (#1): unwrapFilter must not eagerly force lazy-fcn quantifier bounds
+# ============================================================================
+mkdir -p "$W/sp/r7_unwrap_filter"
+cat > "$W/sp/r7_unwrap_filter/ReproUnwrapFilterLazy.tla" << 'EOF'
+---- MODULE ReproUnwrapFilterLazy ----
+EXTENDS Integers
+VARIABLE x
+S(p) == {y \in {p} : TRUE}
+Init == x = 0
+Next ==
+  /\ x' = 1
+  /\ LET f == [k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]
+     IN /\ (\E z \in S(f) : z[1] = 42)
+        /\ ((CHOOSE z \in S(f) : z[1] = 42)[1] = 42)
+  /\ (\E z \in S([k \in 1..2 |-> IF k = 1 THEN 42 ELSE 1 \div 0]) : z[1] = 42)
+====
+EOF
+cat > "$W/sp/r7_unwrap_filter/ReproUnwrapFilterLazy.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r7_unwrap_filter ReproUnwrapFilterLazy ReproUnwrapFilterLazy 0 "2 distinct states found"
+echo "ok   56_r7_unwrap_filter_lazy (2 states, S(f) filter op kept lazy bound through \\E & CHOOSE)"
+
+# ============================================================================
+# 57. R7 MEDIUM (#2): nested EXCEPT LET-fn and infinite-fcn LET capturing outer @
+# ============================================================================
+mkdir -p "$W/sp/r7_nested_except_letfn"
+cat > "$W/sp/r7_nested_except_letfn/NestedExceptLetFnAt.tla" << 'EOF'
+---- MODULE NestedExceptLetFnAt ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next ==
+  LET a == <<10, 20>>
+      b == <<100, 200>>
+      r1 == [a EXCEPT ![1] =
+               LET G(y) == @ + y
+               IN [b EXCEPT ![2] = [k \in 1..2 |-> IF k = 1 THEN G(1) ELSE @]][2][1]]
+      r2 == [a EXCEPT ![1] =
+               LET h == [n \in Nat |-> @ + n]
+               IN [b EXCEPT ![2] = [k \in 1..2 |-> IF k = 1 THEN h[1] ELSE @]][2][1]]
+  IN r1[1] = 11 /\ r2[1] = 11 /\ x' = 1
+====
+EOF
+cat > "$W/sp/r7_nested_except_letfn/NestedExceptLetFnAt.cfg" << 'EOF'
+INIT Init
+NEXT Next
+EOF
+run_spec r7_nested_except_letfn NestedExceptLetFnAt NestedExceptLetFnAt 0 "2 distinct states found"
+echo "ok   57_r7_nested_except_letfn_at (2 states, BLetFn.at & inf-fcn BLet.at preserved outer @)"
+
 echo "ALL LAZY_TRIP TESTS PASSED!"

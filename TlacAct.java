@@ -1953,7 +1953,7 @@ abstract class TlacAct extends TlacExpr {
         if (d.getArity() == 0) {
           if (d.getBody() != null && resolveInfFcn(d.getBody(), c.env, c.subst, 0) != null) {
             Env en = c.env.with(d, null);
-            en.m.put(d, new BLet(d, en, c.subst, null));
+            en.m.put(d, new BLet(d, en, c.subst, null, c.at));
             c = c.env(en);
             continue;
           }
@@ -1987,7 +1987,7 @@ abstract class TlacAct extends TlacExpr {
           }
         } else {
           Env en = c.env.with(d, null);
-          en.m.put(d, new BLetFn(d, en, c.subst));
+          en.m.put(d, new BLetFn(d, en, c.subst, c.at));
           c = c.env(en);
         }
       }

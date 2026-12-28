@@ -67,8 +67,9 @@ abstract class TlacFront implements ToolGlobals, ASTConstants {
       this(def, env, subst, memo, th, pr, in, s1, deps, lzt, null);
     }
   }
-  record BLetFn(OpDefNode def, Env env, Env subst) implements Bind {
-    BLetFn(OpDefNode def, Env env) { this(def, env, null); }
+  record BLetFn(OpDefNode def, Env env, Env subst, String at) implements Bind {
+    BLetFn(OpDefNode def, Env env) { this(def, env, null, null); }
+    BLetFn(OpDefNode def, Env env, Env subst) { this(def, env, subst, null); }
   }
   record BOpArg(ExprOrOpArgNode arg, Env env, Env subst) implements Bind {
     BOpArg(ExprOrOpArgNode arg, Env env) { this(arg, env, null); }
